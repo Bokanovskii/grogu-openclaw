@@ -17,6 +17,7 @@ import {
   ProtectedAutomationDraftValidationSchema,
   ProtectedAutomationListResponseSchema,
   ProtectedAutomationResponseSchema,
+  ProtectedChatResponseSchema,
   ProtectedMeSchema,
   type ProtectedAutomationDraft,
   ProtectedMemoryListResponseSchema,
@@ -2897,6 +2898,142 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   );
   assert.equal(legacyDelete.status, 204);
   assert.equal((await readChat("alice", legacySide.id)).status, 404);
+});
+
+void test("chat reads return one page only to clients that ask for it", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-chat-pages-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+  const ambientStateDir = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  t.after(() => {
+    process.env.OPENCLAW_STATE_DIR = ambientStateDir;
+  });
+  const origin = "https://family.example";
+  const expiresAt = Date.now() + 120_000;
+  const usersRoot = await root(stateDir);
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: "https://identity.example",
+    stateDir,
+    usersRoot,
+    directory: { issuer: "https://identity.example", allowedSubjects: ["alice"] },
+    verifyIdentity: async () => ({
+      issuer: "https://identity.example",
+      subject: "alice",
+      kind: "human",
+      sessionId: createHash("sha256").update("alice").digest("hex"),
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    maxChatsPerUser: 3,
+    maxFileBytes: 60_000,
+    storageLimits: { globalBytes: 400_000, userBytes: 200_000, freeFloorBytes: 1 },
+    turns: {
+      models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic only" }],
+      async run() {
+        assert.fail("Turns are not used by this fixture.");
+      },
+      async steer() {
+        assert.fail("Steering is not used by this fixture.");
+      },
+    },
+  });
+  t.after(() => app.shutdown());
+  const pages = "chat-pages-v1, side-chats-v1";
+  const call = (route: string, capabilities = pages, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    headers.set("origin", origin);
+    headers.set("cookie", "alice");
+    headers.set("content-type", "application/json");
+    if (capabilities) {
+      headers.set("x-alcove-capabilities", capabilities);
+    }
+    return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
+  };
+  const seeder = createProtectedChats({
+    stateDir,
+    maxChatsPerUser: 3,
+    agentCatalog: createProtectedAgentCatalog([protectedResearchAgent]),
+    usersRoot,
+    maxFileBytes: 60_000,
+  });
+  const profileId = (await (await call("/me")).json()).user.id;
+  const seed = (chatId: string, question: string) =>
+    appendTranscriptMessages(
+      { ...seeder.scope({ profileId, assertCurrent() {} }, chatId), sessionId: chatId },
+      {
+        messages: [
+          { role: "user", content: question, timestamp: Date.now() },
+          {
+            role: "assistant",
+            content: [{ type: "text", text: `Answer to ${question}` }],
+            api: "openai-completions",
+            provider: "sparky",
+            model: "synthetic",
+            usage: makeZeroUsageSnapshot(),
+            stopReason: "stop",
+            timestamp: Date.now(),
+          },
+        ].map((message) => ({ message })),
+      },
+    );
+  const read = async (chatId: string, query = "", capabilities = pages) => {
+    const response = await call(`/chats/${chatId}${query}`, capabilities);
+    return { status: response.status, body: await response.json() };
+  };
+  const created = await call("/chats", pages, { method: "POST", body: "{}" });
+  assert.equal(created.status, 200, await created.clone().text());
+  const parent = (await created.json()).chat as { id: string };
+  for (const question of ["First", "Second", "Third"]) {
+    await seed(parent.id, question);
+  }
+
+  const full = await read(parent.id);
+  assert.equal(full.body.chat.messages.length, 6);
+  assert.equal("page" in full.body, false);
+  const legacy = await read(parent.id, "?limit=1", "");
+  assert.equal(legacy.body.chat.messages.length, 6);
+  assert.equal("page" in legacy.body, false);
+
+  const newest = await read(parent.id, "?limit=1");
+  assert.ok(Value.Check(ProtectedChatResponseSchema, newest.body));
+  assert.deepEqual(newest.body.chat.messages, full.body.chat.messages.slice(4));
+  assert.deepEqual(newest.body.page, { start: 4, total: 6 });
+  const anchor = encodeURIComponent(newest.body.chat.messages[0]!.id);
+  const older = await read(parent.id, `?limit=2&before=${anchor}`);
+  assert.deepEqual(older.body.chat.messages, full.body.chat.messages.slice(2, 4));
+  assert.deepEqual(older.body.page, { start: 2, total: 6 });
+  await seed(parent.id, "Fourth");
+  const window = await read(parent.id, `?limit=1&from=${anchor}`);
+  assert.deepEqual(window.body.chat.messages.slice(0, 2), newest.body.chat.messages);
+  assert.deepEqual(window.body.page, { start: 4, total: 8 });
+  assert.deepEqual((await read(parent.id, "?limit=1&from=gone")).body.page, {
+    start: 6,
+    total: 8,
+    reset: true,
+  });
+  for (const query of ["?limit=0", "?from=gone", "?limit=1&cursor=1"]) {
+    const refused = await read(parent.id, query);
+    assert.equal(refused.status, 400, query);
+    assert.equal(refused.body.error.code, "invalid_request");
+  }
+
+  // A side chat counts its messages from the fork, so it is always read whole.
+  const side = await call(`/chats/${parent.id}/side`, pages, {
+    method: "POST",
+    headers: { "x-grogu-profile": profileId },
+    body: JSON.stringify({ requestId: randomUUID() }),
+  });
+  assert.equal(side.status, 201, await side.clone().text());
+  const sideId = (await side.json()).chat.id;
+  await seed(sideId, "Side one");
+  await seed(sideId, "Side two");
+  const sideRead = await read(sideId, "?limit=1");
+  assert.equal(sideRead.body.chat.messages.length, 4);
+  assert.equal("page" in sideRead.body, false);
 });
 
 void test("the widget stream event names the earlier widget of the same title in its chat", async (t) => {
@@ -8407,6 +8544,12 @@ void test("automation authoring chats hold a server binding and save only the se
     ).json();
   assert.deepEqual((await read()).authoringDraft, { draft, draftRevision: "1" });
   assert.equal((await read()).authoringBusy, false);
+  // Draft cards are placed by message position, so an authoring chat is always read whole.
+  const paged = await (
+    await call("alice", `${route}?limit=1`, {}, `${recovery}, chat-pages-v1`)
+  ).json();
+  assert.equal("page" in paged, false);
+  assert.deepEqual(paged.authoringDraft, { draft, draftRevision: "1" });
   const listed = (await (await call("alice", "/chats", {}, recovery)).json()).chats;
   assert.equal(listed.find((item: { id: string }) => item.id === draftChat.id)?.title, draft.name);
   const legacy = await (await call("alice", route)).json();

@@ -945,6 +945,27 @@ Updates drain or interrupt them before the new listener starts.
 Saved terminal model failures appear in the chat as a failed assistant message
 with fixed, classified guidance. Provider error text is never returned.
 
+Clients that send `X-Alcove-Capabilities: chat-pages-v1` can read a long chat
+in pages, newest first:
+
+- `?limit=N` returns the newest messages. N is 1 to 1,000.
+- `?limit=N&before=<messageId>` returns the messages before that message.
+- `?limit=N&from=<messageId>` returns that message and all later messages. A
+  client uses it to keep the same first message while the chat grows.
+
+A page always starts at the user message that begins its turn, so it can hold
+more than N messages. The response adds `page: { start, total }`. `start` is
+the position of the first returned message, and `total` is the number of
+messages in the chat. If the anchor message is gone, the newest page returns
+with `page.reset: true`. OpenClaw core can remove it when it rewrites the end
+of a transcript. The client must then drop the pages that it holds.
+
+Without the capability, or without query keys, the full chat returns with no
+`page`. Side chats and automation drafts always return whole, because their
+clients count message positions. Any other query key, both anchors, or a bad
+limit returns 400 `invalid_request`. The server still reads the whole
+transcript. Pages make only the response and the work of the client smaller.
+
 ## Encrypted storage
 
 The protected runtime requires the host-owned 32-byte key at

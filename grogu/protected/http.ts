@@ -161,6 +161,12 @@ import {
   removeChatFilesDirectory,
 } from "./chat-files.js";
 import {
+  chatPagesCapability,
+  pageChatMessages,
+  parseChatPageQuery,
+  type ChatPageRequest,
+} from "./chat-pages.js";
+import {
   createProtectedChats,
   draftMismatch,
   readAuthoringDraft,
@@ -3616,8 +3622,16 @@ export function createProtectedHttp(options: {
         const owned = await chats.list(authority);
         return supportsSideChats(request) ? owned : owned.filter((chat) => !chat.side);
       };
-      const readChat = async (id: string, owner = authority) => {
+      const readChat = async (id: string, owner = authority, pageRequest?: ChatPageRequest) => {
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
+        // Side chats count from their fork and drafts place cards by position, so both stay whole.
+        const paged =
+          pageRequest && !chat.side && !chat.authoring
+            ? pageChatMessages(chat.messages, pageRequest)
+            : undefined;
+        if (paged) {
+          chat.messages = paged.messages;
+        }
         if (!hasClientCapability(request.headers, "specialist-stream-v1")) {
           for (const message of chat.messages) {
             delete message.runId;
@@ -3664,7 +3678,7 @@ export function createProtectedHttp(options: {
             owner.profileId,
           );
         }
-        return { chat, usage, entry };
+        return { chat, usage, entry, page: paged?.page };
       };
       const fileResponse = (
         chatId: string,
@@ -5502,9 +5516,12 @@ export function createProtectedHttp(options: {
         assertRunChatWritable(chatEntry);
       }
       if (!rest && method === "GET") {
+        const pageRequest = hasClientCapability(request.headers, chatPagesCapability)
+          ? parseChatPageQuery(new URL(request.url).searchParams)
+          : undefined;
         // If a run finishes during the read, keep the client polling for its final transcript.
         const wasBusy = runs.has(id) || mutations.has(id);
-        const { chat, usage, entry } = await readChat(id);
+        const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
         await revalidate();
         if (usage && !hasClientCapability(request.headers, "model-context-v1")) {
           delete usage.contextSize;
@@ -5526,6 +5543,7 @@ export function createProtectedHttp(options: {
         }
         return profileJson({
           chat,
+          ...(page ? { page } : {}),
           ...(usage ? { usage } : {}),
           ...(supportsDraftRecovery(request) && chat.authoring && !chat.authoring.automationId
             ? {

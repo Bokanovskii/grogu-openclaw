@@ -146,6 +146,7 @@ Run the CLI via `pnpm openclaw ...` or `pnpm dev`, never `node --import tsx src/
 
 Read matching guides in full; commands and details stay with them.
 
+- **Alcove/Grogu cross-repository work:** [agent workflow](grogu/agent-workflow.md) maps frontend/backend owners, paired protocol artifacts, isolated checks, and GroguBot setup/debugging. Shared lessons belong in versioned owner docs, not private memory.
 - **Plugins/SDK:** [plugins](extensions/AGENTS.md), [loader](src/plugins/AGENTS.md), [SDK](src/plugin-sdk/AGENTS.md) (owns public boundary expansion, including outside callers).
 - **Channels/message actions:** [channel boundary](src/channels/AGENTS.md), [channel responsibilities](docs/plugins/sdk-channel-plugins.md).
 - **Agent tools, prompts, admission, lifecycle:** [agents](src/agents/AGENTS.md), [Gateway](src/gateway/AGENTS.md).

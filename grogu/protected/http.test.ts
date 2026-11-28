@@ -14,6 +14,7 @@ import {
   ProtectedAgentCatalogV1Schema,
   ProtectedAutomationCatalogSchema,
   ProtectedAutomationCatalogV1Schema,
+  ProtectedAutomationDeletePreviewSchema,
   ProtectedAutomationDraftValidationSchema,
   ProtectedAutomationListResponseSchema,
   ProtectedAutomationResponseSchema,
@@ -490,7 +491,7 @@ void test("Protected turns load skills on request and retain credentials during 
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: scheduleNow });
   await app.startAutomations(() => {});
   const capabilities =
-    "automation-runs-v1, automation-results-v1, automations-context-v1, automations-pacing-v1";
+    "automation-runs-v1, automation-results-v1, automations-context-v1, automations-pacing-v1, automation-delete-run-chats-v1";
   const automationCall = (route: string, init?: RequestInit) =>
     call(route, {
       ...init,
@@ -719,6 +720,9 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.ok(scheduledRun.resultId);
   assert.ok(scheduledRun.runChatId);
   assert.equal(scheduledRun.runChatId, firstManualRun.runChatId);
+  const reusedChatPreview = await automationCall(`/automations/${automation.id}/delete-preview`);
+  assert.equal(reusedChatPreview.status, 200);
+  assert.equal((await reusedChatPreview.json()).runChatCount, 1);
   const automationRequest = requests
     .slice(automationRequestStart)
     .find((request) =>
@@ -912,7 +916,7 @@ void test("Protected turns load skills on request and retain credentials during 
   const activeRun = await automationCall(`/automations/${automation.id}/run`, { method: "POST" });
   assert.equal(activeRun.status, 202);
   await entered.promise;
-  const busyDelete = await automationCall(`/automations/${automation.id}`, {
+  const busyDelete = await automationCall(`/automations/${automation.id}?deleteRunChats=true`, {
     method: "DELETE",
     headers: { "if-match": (await paused.clone().json()).automation.version },
   });
@@ -7696,9 +7700,12 @@ void test("automation definitions consume member and global storage quota", asyn
     { profileId: bob.id, assertCurrent() {} },
   );
   assert.equal(binding.status, "bound");
-  const boundDelete = await call("bob", `/automations/${bobAutomation.id}`, {
+  const boundDelete = await call("bob", `/automations/${bobAutomation.id}?deleteRunChats=true`, {
     method: "DELETE",
-    headers: { "if-match": bobAutomation.version },
+    headers: {
+      "if-match": bobAutomation.version,
+      "x-alcove-capabilities": "automation-delete-run-chats-v1",
+    },
   });
   assert.equal(boundDelete.status, 409);
   assert.equal((await boundDelete.json()).error.code, "automation_busy");
@@ -7743,6 +7750,194 @@ void test("automation definitions consume member and global storage quota", asyn
     }),
   );
   assert.equal(disabledCreate.status, 404);
+});
+
+void test("automation deletion opts in to owned run chats and retries failed cleanup", async (t) => {
+  const stateDir = path.resolve(".artifacts", `automation-delete-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  protectedTestStateDirs.add(stateDir);
+  await prepareProtectedSharedState(stateDir, () => {});
+  const origin = "https://delete.example";
+  const issuer = "https://identity.example";
+  const expiresAt = Date.now() + 120_000;
+  const usersRoot = await root(stateDir);
+  const options = {
+    origin,
+    stateDir,
+    accessIssuer: issuer,
+    directory: { issuer, allowedSubjects: ["alice", "bob"] },
+    usersRoot,
+    verifyIdentity: async (request: Request) => {
+      const subject = request.headers.get("cookie");
+      if (subject !== "alice" && subject !== "bob") {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return {
+        issuer,
+        subject,
+        kind: "human" as const,
+        sessionId: subject,
+        expiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      };
+    },
+    maxChatsPerUser: 20,
+    maxFileBytes: 64_000,
+    turns: {
+      models: [
+        {
+          provider: "sparky" as const,
+          id: "synthetic-sparky",
+          label: "Synthetic",
+          thinking: { levels: ["low" as const], default: "low" as const },
+        },
+      ],
+      async run() {
+        assert.fail("Deletion does not run an agent.");
+      },
+      async steer() {
+        assert.fail("Deletion does not steer an agent.");
+      },
+    },
+  };
+  const app = createProtectedHttp({
+    ...options,
+    storageLimits: { globalBytes: 1_000_000, userBytes: 500_000, freeFloorBytes: 1 },
+  });
+  t.after(() => app.shutdown());
+  const call = (subject: string, route: string, init?: RequestInit) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        ...init,
+        headers: {
+          origin,
+          cookie: subject,
+          "x-alcove-capabilities": "automation-delete-run-chats-v1, automation-runs-v1",
+          "content-type": "application/json",
+          ...init?.headers,
+        },
+      }),
+    );
+  const alice = (await (await call("alice", "/me")).json()).user;
+  const bob = (await (await call("bob", "/me")).json()).user;
+  for (const subject of ["alice", "bob"]) {
+    await addProtectedSubject(stateDir, { issuer, subject });
+  }
+  await app.startAutomations(() => {});
+  const createAutomation = async () => {
+    const response = await call("alice", "/automations", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Delete proof",
+        instructions: "Use synthetic data.",
+        whenToNotify: "When useful.",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic-sparky" },
+        schedule: { kind: "every", everyMs: 60_000 },
+      }),
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+    return (await response.json()).automation as { id: string; version: string };
+  };
+  const chats = createProtectedChats({ ...options, agentCatalog: createProtectedAgentCatalog() });
+  const authority = { profileId: alice.id, assertCurrent() {} };
+  const runChat = (automationId: string, profileId = alice.id) =>
+    chats.create({ ...authority, profileId }, "Run proof", "grogu", undefined, {
+      chatId: randomUUID(),
+      automationId,
+    });
+  const first = await createAutomation();
+  const kept = await runChat(first.id);
+  const second = await createAutomation();
+  const target = `/automations/${second.id}`;
+  const previous = await runChat(second.id);
+  const blocked = await runChat(second.id);
+  const foreign = await runChat(second.id, bob.id);
+  const ordinary = await chats.create(authority, "Member chat");
+  const draft = await chats.create(authority, "Authoring draft", "grogu", {
+    kind: "automation",
+    automationId: second.id,
+  });
+  const gone = await runChat(second.id);
+  assert.equal(
+    (
+      await call("alice", `/chats/${gone.id}`, {
+        method: "DELETE",
+        headers: { "if-match": gone.version },
+      })
+    ).status,
+    204,
+  );
+  const preview = await call("alice", `${target}/delete-preview`);
+  const previewBody = await preview.json();
+  assert.equal(preview.status, 200);
+  assert.ok(Value.Check(ProtectedAutomationDeletePreviewSchema, previewBody));
+  assert.deepEqual(previewBody, { version: second.version, runChatCount: 2 });
+  assert.equal((await call("bob", `${target}/delete-preview`)).status, 404);
+  assert.equal(
+    (
+      await call("alice", `${target}/delete-preview`, {
+        headers: { "x-alcove-capabilities": "" },
+      })
+    ).status,
+    404,
+  );
+  const remove = (
+    version?: string,
+    query = "?deleteRunChats=true",
+    subject = "alice",
+    capabilities = "automation-delete-run-chats-v1",
+  ) =>
+    call(subject, `${target}${query}`, {
+      method: "DELETE",
+      headers: {
+        ...(version === undefined ? {} : { "if-match": version }),
+        "x-alcove-capabilities": capabilities,
+      },
+    });
+  assert.equal((await remove()).status, 428);
+  assert.equal((await remove("stale")).status, 412);
+  assert.equal((await remove(second.version, "?deleteRunChats=true", "bob")).status, 404);
+  assert.equal((await remove(second.version, "?deleteRunChats=true", "alice", "")).status, 409);
+  assert.equal((await remove(second.version, "?deleteRunChats=yes")).status, 400);
+  assert.equal(
+    (await remove(second.version, "?deleteRunChats=true&deleteRunChats=false")).status,
+    400,
+  );
+  assert.equal((await chats.automationRunChats(authority, second.id)).length, 2);
+
+  const userDirectory = path.join(stateDir, authorizedUserFilesDirectory(alice.id));
+  await mkdir(path.join(userDirectory, "chats"), { recursive: true, mode: 0o700 });
+  const external = path.join(stateDir, "external-proof");
+  await mkdir(external);
+  await writeFile(path.join(external, "keep"), "must remain");
+  const blockedDirectory = path.join(userDirectory, "chats", blocked.id);
+  await symlink(external, blockedDirectory, "dir");
+  const failed = await remove(second.version);
+  assert.notEqual(failed.status, 204);
+  assert.equal((await call("alice", target)).status, 200);
+  assert.ok((await chats.automationRunChats(authority, second.id)).length > 0);
+  assert.equal(await readFile(path.join(external, "keep"), "utf8"), "must remain");
+  await rm(blockedDirectory);
+  assert.equal((await remove(second.version)).status, 204);
+  assert.equal((await call("alice", target)).status, 404);
+  assert.equal((await call("alice", `/chats/${previous.id}`)).status, 404);
+  assert.equal((await call("alice", `/chats/${blocked.id}`)).status, 404);
+  for (const chat of [kept, ordinary, draft]) {
+    assert.equal((await call("alice", `/chats/${chat.id}`)).status, 200);
+  }
+  assert.equal((await call("bob", `/chats/${foreign.id}`)).status, 200);
+  assert.equal(
+    (
+      await call("alice", `/automations/${first.id}`, {
+        method: "DELETE",
+        headers: { "if-match": first.version },
+      })
+    ).status,
+    204,
+  );
+  assert.equal((await call("alice", `/chats/${kept.id}`)).status, 200);
 });
 
 void test("the owner sets member storage limits and is exempt from them", async (t) => {

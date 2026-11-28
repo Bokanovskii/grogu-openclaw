@@ -9,6 +9,7 @@ export const ProtectedAutomationCapabilitiesSchema = node({
   list: Type.Boolean(),
   create: Type.Boolean(),
   delete: Type.Optional(Type.Boolean()),
+  deleteRunChats: Type.Optional(Type.Boolean()),
   scheduleControl: Type.Boolean(),
   run: Type.Boolean(),
   sharing: Type.Boolean(),
@@ -149,6 +150,19 @@ export const ProtectedAutomationListResponseSchema = node({
 export const ProtectedAutomationResponseSchema = node({
   automation: ProtectedAutomationRecordSchema,
 });
+export const ProtectedAutomationDeletePreviewSchema = node({
+  version: Type.String({ minLength: 1, maxLength: 128 }),
+  runChatCount: Type.Integer({ minimum: 0 }),
+});
+export const ProtectedAutomationDeleteOptionsSchema = node({
+  deleteRunChats: Type.Optional(Type.Boolean()),
+});
+export type ProtectedAutomationDeletePreview = Static<
+  typeof ProtectedAutomationDeletePreviewSchema
+>;
+export type ProtectedAutomationDeleteOptions = Static<
+  typeof ProtectedAutomationDeleteOptionsSchema
+>;
 export const ProtectedAutomationRunResponseSchema = node({
   runId: id,
   status: Type.Literal("queued"),

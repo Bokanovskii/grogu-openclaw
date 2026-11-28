@@ -622,6 +622,32 @@ retiring those follow entries from the followers' storage; a follower's delete
 request returns 404. The member's run chat and authoring chat remain available
 after deletion. The run chat remains read only.
 
+Clients that negotiate `automation-delete-run-chats-v1` also receive
+`capabilities.automations.deleteRunChats: true` when deletion is available.
+`GET /api/protected/v1/automations/:id/delete-preview` returns
+`{ version, runChatCount }` for the signed-in owner. The count includes distinct,
+existing owned chats whose `protectedAutomationRunId` matches the automation.
+It does not use the bounded run history. A reused run chat counts once.
+Authoring drafts, ordinary chats, and other members' chats are excluded.
+
+To also delete those run chats, send
+`DELETE /api/protected/v1/automations/:id?deleteRunChats=true` with the negotiated
+capability and current `If-Match`. An omitted option or `false` keeps the chats.
+An explicit option without negotiation returns 409 `capability_required`.
+Invalid or repeated option values return 400. The server checks native ownership,
+version, job binding, and active runs before cleanup. Its existing lifecycle lease
+blocks concurrent runs and definition changes throughout cleanup and removal.
+The server locks the selected chats and uses the normal chat deletion owner for
+files, feedback, sharing, transcripts, and storage accounting.
+
+The response is 204 only after chat cleanup and automation removal succeed.
+Cleanup failures keep the automation definition and return an error.
+Some chats can already be removed. A retry discovers the remaining chats.
+Dependent cleanup runs before the chat entry is removed, so a failed cleanup
+remains discoverable. An uncertain automation commit uses the existing storage
+recovery owner. A lost response or later 404 does not prove that cleanup finished.
+This option does not delete authoring drafts or chats from other automations.
+
 Run chats are records of automation runs. Member turns, steering, and stop requests
 return `409 run_chat_read_only`. Automation runs can still write to their
 run chat. Clients that send `X-Alcove-Capabilities: automation-runs-v1`

@@ -20,6 +20,7 @@ import {
   type ProtectedAgentSelectionResponse,
   type ProtectedAutomationCatalog,
   type ProtectedAutomationCatalogV1,
+  type ProtectedAutomationDeletePreview,
   type ProtectedAutomationListResponse,
   type ProtectedAutomationRecord,
   type ProtectedAutomationResponse,
@@ -242,6 +243,7 @@ const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
 const automationContextCapability = "automations-context-v1";
 const automationPacingCapability = "automations-pacing-v1";
+const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
 
 function assertRunChatWritable(
@@ -4179,6 +4181,34 @@ export function createProtectedHttp(options: {
       ) => runProtectedSharing(options.stateDir, type, input, assertCurrent);
       const retireSharing = (removed: readonly StoredDataEntry[]) =>
         admitStorage?.retiredStoredData(removed.map((entry) => ({ removed: entry })));
+      const deleteChat = async (
+        chatId: string,
+        chatVersion: string,
+        sideChatIds?: readonly string[],
+      ) => {
+        await chats.delete(
+          authority,
+          chatId,
+          chatVersion,
+          async () => {
+            await files((owned) => removeChatFilesDirectory(owned, chatId));
+            await revalidate();
+            // Keep the entry discoverable until all dependent cleanup succeeds, so retries can finish.
+            await removeProtectedChatFeedback(options.stateDir, profile.id, chatId);
+            retireSharing(
+              await sharing("protectedSharing.delete", {
+                ownerProfileId: profile.id,
+                chatId,
+                storageOverheadBytes: storageEntryOverheadBytes,
+              }),
+            );
+            await revalidate();
+          },
+          sideChatIds,
+        );
+        admitStorage?.deletedChat(profile.id, chatId);
+        await revalidate();
+      };
       const requireSharing = () => {
         if (!sharingCapability) {
           notFound();
@@ -4288,14 +4318,21 @@ export function createProtectedHttp(options: {
             ? { ...automationCatalog, agents: agentCatalog.listV1() }
             : automationCatalog;
         const deletionCatalog =
-          hasClientCapability(request.headers, "automation-delete-v1") &&
+          (hasClientCapability(request.headers, "automation-delete-v1") ||
+            hasClientCapability(request.headers, automationDeleteRunChatsCapability)) &&
           automationSchedulerStarted &&
           !automationStorageRecovery.status().admissionClosed
             ? {
                 ...baseCatalog,
                 capabilities: {
                   ...baseCatalog.capabilities,
-                  automations: { ...baseCatalog.capabilities.automations, delete: true },
+                  automations: {
+                    ...baseCatalog.capabilities.automations,
+                    delete: true,
+                    ...(hasClientCapability(request.headers, automationDeleteRunChatsCapability)
+                      ? { deleteRunChats: true }
+                      : {}),
+                  },
                 },
               }
             : baseCatalog;
@@ -4785,10 +4822,55 @@ export function createProtectedHttp(options: {
           return await readPublicAutomation(automationId);
         }
       }
+      const automationDeletePreview = /^\/automations\/([^/]+)\/delete-preview$/u.exec(pathname);
+      if (automationDeletePreview && method === "GET") {
+        if (
+          !automationCatalog?.capabilities.automations.create ||
+          !hasClientCapability(request.headers, automationDeleteRunChatsCapability)
+        ) {
+          return notFound();
+        }
+        await revalidate();
+        const current = await readProtectedAutomationRecord(
+          options.stateDir,
+          { profileId: profile.id, automationId: automationDeletePreview[1]! },
+          authority,
+        );
+        if (!current) {
+          return notFound();
+        }
+        const runChats = await chats.automationRunChats(authority, current.id);
+        await revalidate();
+        const preview: ProtectedAutomationDeletePreview = {
+          version: current.version,
+          runChatCount: runChats.length,
+        };
+        return json(preview);
+      }
       const automationMatch = /^\/automations\/([^/]+)$/u.exec(pathname);
       if (automationMatch && method === "DELETE") {
         if (!automationCatalog?.capabilities.automations.create || !admitStorage) {
           return notFound();
+        }
+        const deleteOptions = new URL(request.url).searchParams.getAll("deleteRunChats");
+        if (
+          deleteOptions.length > 1 ||
+          (deleteOptions.length === 1 &&
+            deleteOptions[0] !== "true" &&
+            deleteOptions[0] !== "false")
+        ) {
+          throw new ProtectedError(400, "invalid_request", "Use deleteRunChats=true or false.");
+        }
+        const deleteRunChats = deleteOptions[0] === "true";
+        if (
+          deleteOptions.length > 0 &&
+          !hasClientCapability(request.headers, automationDeleteRunChatsCapability)
+        ) {
+          throw new ProtectedError(
+            409,
+            "capability_required",
+            "Update Alcove before deleting automation run chats.",
+          );
         }
         const version = request.headers.get("if-match");
         if (!version) {
@@ -4842,6 +4924,7 @@ export function createProtectedHttp(options: {
           storageLimit,
         }).lifecycle;
         let result;
+        const lockedChats: string[] = [];
         try {
           result = await writeProtectedAutomationLifecycle(
             options.stateDir,
@@ -4852,8 +4935,33 @@ export function createProtectedHttp(options: {
               expectedRevision: Number(version),
             },
             lifecycle,
+            deleteRunChats
+              ? {
+                  beforeRemove: async () => {
+                    const runChats = await chats.automationRunChats(authority, current.id);
+                    assertDeletionCurrent();
+                    for (const chat of runChats) {
+                      if (runs.has(chat.id) || mutations.has(chat.id)) {
+                        throw new ProtectedError(
+                          409,
+                          "busy",
+                          "Stop the current work before deleting.",
+                        );
+                      }
+                      mutations.add(chat.id);
+                      lockedChats.push(chat.id);
+                    }
+                    for (const chat of runChats) {
+                      await deleteChat(chat.id, chat.version, lockedChats);
+                    }
+                  },
+                }
+              : undefined,
           );
         } finally {
+          for (const id of lockedChats) {
+            mutations.delete(id);
+          }
           reconcileUncertainAutomationStorage();
         }
         if (result.status === "not-owner") {
@@ -5892,29 +6000,6 @@ export function createProtectedHttp(options: {
         // Locking the parent first stops a concurrent side chat creation from missing the cascade.
         const locked = [id];
         mutations.add(id);
-        const deleteChat = async (chatId: string, chatVersion: string, sideChatIds?: string[]) => {
-          await chats.delete(
-            authority,
-            chatId,
-            chatVersion,
-            async () => {
-              await files((owned) => removeChatFilesDirectory(owned, chatId));
-              await revalidate();
-            },
-            sideChatIds,
-          );
-          await removeProtectedChatFeedback(options.stateDir, profile.id, chatId);
-          retireSharing(
-            await sharing("protectedSharing.delete", {
-              ownerProfileId: profile.id,
-              chatId,
-              storageOverheadBytes: storageEntryOverheadBytes,
-            }),
-          );
-          await revalidate();
-          admitStorage?.deletedChat(profile.id, chatId);
-          await revalidate();
-        };
         try {
           const sideChats = await chats.sideChatsOf(authority, id);
           for (const sideChat of sideChats) {

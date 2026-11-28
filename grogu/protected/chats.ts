@@ -798,6 +798,15 @@ export function createProtectedChats(options: {
     scope,
     readEntry,
     list,
+    async automationRunChats(authority: ProtectedChatAuthority, automationId: string) {
+      return (await ownedEntries(authority))
+        .filter(
+          (entry) =>
+            entry.protectedAutomationRunId === automationId &&
+            entry.protectedAuthoringKind === undefined,
+        )
+        .map(summary);
+    },
     async hasAutomationRunHistory(authority: ProtectedChatAuthority, automationId: string) {
       authority.assertCurrent();
       const entries = await readSessionEntrySummariesInWorker({ agentId, env, storePath });

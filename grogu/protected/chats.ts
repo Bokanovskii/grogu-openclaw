@@ -431,13 +431,12 @@ export function createProtectedChats(options: {
       ];
     });
   };
-  const maxTranscriptEventBytes = 2 * 1024 * 1024;
+  // Chats must open at any size, so this read has no byte budget.
   const readTranscriptSource = async (authority: ProtectedChatAuthority, id: string) => {
     const entry = await readEntry(authority, id);
     const events = await loadTranscriptEvents({
       ...scope(authority, id),
       sessionId: entry.sessionId,
-      maxEventBytes: maxTranscriptEventBytes,
     });
     authority.assertCurrent();
     return { entry, events };
@@ -1086,7 +1085,6 @@ export function createProtectedChats(options: {
       const parentEvents = await loadTranscriptEvents({
         ...scope(authority, parent.sessionId),
         sessionId: parent.sessionId,
-        maxEventBytes: maxTranscriptEventBytes,
       });
       authority.assertCurrent();
       const source = resolveParentForkSourceTranscript(parentEvents, "last-completed");

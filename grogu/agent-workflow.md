@@ -1,0 +1,141 @@
+# Work across Alcove and Grogu
+
+Use this guide to find the owner of a change, pair frontend and backend work,
+and debug the right service on GroguBot. Read each repository's `AGENTS.md` and
+the nearest scoped instructions before editing. This guide adds downstream
+routing. It does not replace OpenClaw's contributor or safety instructions.
+
+## Find the owner
+
+| Responsibility                                                             | Source of truth                                                                                                                                      |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Alcove frontend, client setup, browser checks, and consumed protocol archive | [Bokanovskii/Alcove agent workflow](https://github.com/Bokanovskii/Alcove/blob/main/docs/agent-workflow.md)                                                |
+| Protected HTTP API, streaming, admission, storage, and protected agents      | [`grogu/protected/`](protected/) and its [runtime runbook](protected/README.md)                                                                          |
+| Shared client types and validators                                         | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                          |
+| Protected macOS installation and fixed service helpers                      | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/README.md#entrypoint) |
+| Personal Grogu Gateway, private profile, updates, and cleanup                | [Grogu maintenance](README.md)                                                                                                                        |
+
+Alcove was previously named `Bokanovskii/grogu-protected`. A repository or
+product rename does not rename the installed service account or security
+identifiers. Do not infer a service migration from a new product name.
+
+Keep each checkout and its dependencies independently owned. Do not switch
+another agent's branch or replace an installation that another task uses.
+Use the [source dependency instructions](../CONTRIBUTING.md#source-dependencies)
+for backend setup. Use the frontend guide for Alcove setup.
+
+## Pair a change to the shared contract
+
+Client DTOs, the typed objects sent across the API, come from
+`@openclaw/gateway-protocol/protected` and its exported protected subpaths.
+The backend owns these definitions. Do not copy them into a frontend-only
+schema or import backend private files from Alcove.
+
+When a change affects a shared contract:
+
+1. Record the affected route, event, capability, and installed-client behavior.
+   Read the [protected API runbook](protected/README.md) and package exports.
+2. Change the backend owner and shared types together. Keep unaffected clients
+   working, or obtain approval for a breaking contract.
+3. Build and pack the protocol package from the exact backend revision.
+   `packages/gateway-protocol/package.json` owns `build` and `prepack`.
+   Keep the generated archive in a task-owned output directory.
+4. Update Alcove's consumed archive, dependency reference, lockfile, and callers
+   together through its frontend workflow. Do not hand-edit generated contents.
+5. Record both revisions and the archive's SHA-256 digest in the paired PRs.
+   Link the PRs and state their merge and deployment order.
+6. Prove the changed frontend flow against the matching backend contract.
+   Report any untested installed-client or live-provider boundary.
+
+A package version is not a wire protocol number. Follow the
+[package versioning contract](../packages/gateway-protocol/README.md#versioning).
+Do not bump a version or publish a package without the required approval.
+Merging either PR does not deploy a service.
+
+## Use isolated checks
+
+Choose checks for the files and behavior in the current PR. Use the
+[protected isolated fixtures](protected/README.md#isolated-verification) for
+backend HTTP and administration boundaries. Follow their launcher and network
+isolation requirements. Use synthetic identities, a task-owned HOME and state,
+and unused loopback ports. Never point a fixture at member or personal state.
+
+Use the frontend guide for Alcove's focused tests, type checks, and browser
+proof. Run one heavy check at a time on a memory-limited host. Do not widen a
+small PR into whole-repository validation. For documentation-only work, inspect
+commands and links and run `git diff --check`.
+
+Keep the exact commands, results, revisions, and known gaps in the PR.
+Follow [scoped review](../AGENTS.md#scoped-review) for code changes.
+Tests of a helper do not prove a working frontend/backend flow.
+
+## Choose the service on GroguBot
+
+GroguBot runs the deployed services. A development checkout is not the installed
+runtime. Use the operator's configured SSH connection. On the current operator
+machine, that alias is `grogubot`. Other installations supply their own host.
+
+| Service                     | Current loopback endpoint on GroguBot | Control owner                                  |
+| --------------------------- | ------------------------------------ | ---------------------------------------------- |
+| Alcove protected listener   | `http://127.0.0.1:19789/healthz`       | `ai.grogu.protected-control`, target `runtime` |
+| Protected Cloudflare Tunnel | `http://127.0.0.1:19790/ready`         | `ai.grogu.protected-control`, target `tunnel`  |
+| Personal Grogu Gateway      | `http://127.0.0.1:18789/`              | Native `openclaw gateway` CLI                   |
+
+For a non-disruptive protected-service check, run these commands from the
+machine with the configured alias:
+
+```sh
+ssh -o BatchMode=yes grogubot 'sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control status runtime'
+ssh -o BatchMode=yes grogubot 'sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control status tunnel'
+ssh -o BatchMode=yes grogubot 'curl --fail --silent --show-error --max-time 5 --output /dev/null --write-out "%{http_code}\n" http://127.0.0.1:19789/healthz'
+ssh -o BatchMode=yes grogubot 'curl --fail --silent --show-error --max-time 5 --output /dev/null --write-out "%{http_code}\n" http://127.0.0.1:19790/ready'
+```
+
+The HTTP probes must return `200`. They prove local readiness, not Access
+sign-in, frontend compatibility, or a provider reply. For startup failures, use
+the [bounded startup-log command](protected/README.md#entrypoint).
+Inspect and sanitize its output before sharing. Redaction does not make raw
+logs safe to publish.
+
+Do not run `release-check` as a health probe. It requires a stopped listener and
+holds the service-state lock. Follow the
+[release gates](protected/README.md#verification-and-release-gates) only during
+approved maintenance. Use the
+[personal Gateway maintenance procedure](README.md#interrupt-active-work-for-maintenance)
+for personal Gateway restarts, not the protected control helper.
+
+The protected helpers bind `/Users/groguProtected` and
+`ai.grogu.protected.runtime` / `ai.grogu.protected.tunnel`.
+The existing sudo rules grant the fixed control helper root execution and the
+fixed maintenance helper execution as `groguProtected`. The operator also has
+an existing broader service-account grant. This is not permission to bypass
+the fixed helpers or change live state for a documentation task.
+
+Renaming the repository to Alcove requires no new sudo privileges.
+Do not rename the account, helper paths, or LaunchDaemon labels to match it.
+Any future security migration belongs in the source deployment helpers and
+requires explicit approval. Do not edit sudoers, secrets, member records, or
+live configuration as part of a source or package rename.
+
+## Save a verified lesson
+
+Versioned documentation is the shared source of truth for coding agents:
+
+| Lesson                                                          | Save it here                                                            |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Repository ownership or cross-repository handoff                  | This guide and Alcove's linked workflow                                  |
+| Protected API behavior, setup, recovery, or a fixed helper command | [Protected runtime runbook](protected/README.md) beside its owning source |
+| Personal Gateway maintenance or cleanup                          | [Grogu maintenance](README.md)                                           |
+| Frontend setup, client behavior, or browser debugging              | Alcove's `docs/agent-workflow.md` and the relevant frontend owner          |
+| Required instruction discovery                                   | A compact link in the nearest canonical `AGENTS.md`                       |
+| Reproduction, exact revisions, and results from one task           | The issue or PR, with sanitized evidence                                  |
+
+Update the owner document in the same focused PR as the behavior it describes.
+State the condition, supported action, expected result, and source or evidence.
+Remove superseded guidance rather than keeping competing procedures.
+
+Private skills and memory can point to these documents. Session history can
+supply evidence, but neither defines requirements for other contributors.
+Keep host aliases and private installation choices in operator configuration.
+Never save credentials, member content or identifiers, private configuration,
+or raw production logs in shared guides or memory.

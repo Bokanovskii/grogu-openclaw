@@ -6,6 +6,10 @@ Grogu behavior lands through reviewed pull requests. Nothing here is deployed by
 merging; production keeps running its installed release until an explicit,
 verified cutover.
 
+For coding agents, start with the [Alcove and Grogu workflow](agent-workflow.md).
+It maps repository owners, shared protocol updates, isolated checks, and host
+debugging without replacing this maintenance runbook.
+
 ## What lives where
 
 | Kind                                  | Location                                         | Tracked |

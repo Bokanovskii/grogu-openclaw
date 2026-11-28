@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
@@ -45,7 +45,10 @@ import {
   type ProtectedAutomationLifecycleUncertainCommit,
   type ProtectedAutomationLifecycleOwnerAuthority,
 } from "./automation-lifecycle-store.js";
-import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
+import {
+  readProtectedAutomationResultStorageUsage,
+  readProtectedAutomationRunRecord,
+} from "./automation-results-read.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import {
@@ -425,6 +428,7 @@ void test("isolated automation results require a matching active run", async (t)
     completedAtMs: 15,
     automationName: f.definition.name,
     privateFinalText: "Synthetic isolated result.",
+    notify: true,
     transcript: { sessionKey: "synthetic-isolated-run", sessionId: chatId },
   };
   const save = (input: Parameters<typeof commitProtectedAutomationFinishedResult>[1] = result) =>
@@ -1102,6 +1106,7 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
       completedAtMs: 15,
       automationName: f.definition.name,
       privateFinalText: "Synthetic paused-run result.",
+      notify: true,
       transcript: { sessionKey: "synthetic-paused-run", sessionId: chatId },
     },
     owner.resultAdmission,
@@ -1277,6 +1282,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
           completedAtMs: 1_002,
           automationName: "Synthetic lifecycle",
           privateFinalText: "Synthetic private final text.",
+          notify: true,
           transcript: { sessionKey: "synthetic-session-key", sessionId: chatId },
         },
         owner.resultAdmission,
@@ -1476,6 +1482,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
             completedAtMs: 3_004,
             automationName: "Synthetic unrelated run",
             privateFinalText: "Synthetic text.",
+            notify: true,
             transcript: { sessionKey: "synthetic-unrelated", sessionId: chatId },
           },
           owner.resultAdmission,
@@ -1577,6 +1584,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
           completedAtMs: 5_002,
           automationName: "Synthetic removal",
           privateFinalText: "Synthetic removal result.",
+          notify: true,
           transcript: { sessionKey: "synthetic-removal", sessionId: chatId },
         },
         owner.resultAdmission,
@@ -1922,7 +1930,7 @@ async function receiptFixture(
   const unpublish = () =>
     runProtectedSharing(f.stateDir, "protectedSharing.unpublishAutomation", sharing, () => {});
   // A finished run with a saved result, ready to deliver.
-  const run = async () => {
+  const run = async (result: { notify?: boolean; text?: string } = { notify: true }) => {
     const runId = randomUUID();
     const now = (clock += 10);
     assert.deepEqual(
@@ -1951,7 +1959,8 @@ async function receiptFixture(
         runAtMs: now,
         completedAtMs: now + 2,
         automationName: f.definition.name,
-        privateFinalText: "Synthetic private result.",
+        privateFinalText: result.text ?? "Synthetic private result.",
+        ...(result.notify === undefined ? {} : { notify: result.notify }),
         transcript: { sessionKey: `synthetic-${runId}`, sessionId: chatId },
       },
       owner.resultAdmission,
@@ -2008,6 +2017,138 @@ async function receiptFixture(
     receipts,
   };
 }
+
+void test("quiet decisions retain results without owner or follower notifications", async (t) => {
+  const sends: Array<{ subscription: unknown; payload: string }> = [];
+  const mocked = mock.module("web-push", {
+    exports: {
+      default: {
+        generateVAPIDKeys: () => ({
+          publicKey: "synthetic-public",
+          privateKey: "synthetic-private",
+        }),
+        setVapidDetails() {},
+        async sendNotification(subscription: unknown, payload: string) {
+          sends.push({ subscription, payload });
+          return { statusCode: 201 };
+        },
+      },
+    },
+  });
+  t.after(() => mocked.restore());
+  const { subscribeProtectedPush, notifyProtectedAutomationAlert } = await import("./push.js");
+  const r = await receiptFixture(t, "isolated");
+  const follower = await r.newFollower();
+  await r.follow(follower, true);
+  const subscription = {
+    endpoint: "https://push.example.invalid/owner",
+    keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
+  };
+  await subscribeProtectedPush({
+    stateDir: r.f.stateDir,
+    profileId: r.f.ownerId,
+    ...subscription,
+    assertCurrent() {},
+  });
+  await subscribeProtectedPush({
+    stateDir: r.f.stateDir,
+    profileId: follower.id,
+    endpoint: "https://push.example.invalid/follower",
+    keys: subscription.keys,
+    assertCurrent() {},
+  });
+  const push = (runId: string, revalidate = async () => {}) =>
+    notifyProtectedAutomationAlert({
+      stateDir: r.f.stateDir,
+      issuer,
+      ownerSubject: r.f.ownerSubject,
+      automation: {
+        profileId: r.f.ownerId,
+        automationId: r.f.automationId,
+        runId,
+        assertCurrent() {},
+        revalidate,
+      },
+    });
+  const quiet = await r.run({ notify: false, text: "Dry and calm all morning. No alert needed." });
+  assert.deepEqual(await r.deliver(quiet), { status: "committed" });
+  await push(quiet.runId);
+  assert.equal(sends.length, 0);
+  assert.deepEqual(await r.inbox(r.f.ownerId), []);
+  assert.deepEqual(await r.inbox(follower.id), []);
+  assert.deepEqual(await r.receipts(r.f.ownerId), []);
+  const quietResult = await readProtectedAutomationRunRecord(
+    r.f.stateDir,
+    { automationId: r.f.automationId, id: quiet.resultId },
+    { profileId: r.f.ownerId, revalidate: async () => {}, assertCurrent() {} },
+  );
+  assert.equal(quietResult.run.text, "Dry and calm all morning. No alert needed.");
+  assert.deepEqual(await r.deliver(quiet), { status: "unchanged" });
+  const alert = await r.run({
+    notify: true,
+    text: "No alert needed yesterday; the threshold is met now.",
+  });
+  assert.deepEqual(await r.deliver(alert), { status: "committed" });
+  assert.deepEqual(await r.inbox(r.f.ownerId), [alert.runId]);
+  assert.deepEqual(await r.inbox(follower.id), [alert.runId]);
+  await push(alert.runId);
+  assert.deepEqual(sends, [
+    {
+      subscription,
+      payload: JSON.stringify({
+        title: "Alcove",
+        body: "An automation alert is ready. Open Alcove to read it.",
+        tag: "automation-alert",
+        url: "/#notifications",
+      }),
+    },
+  ]);
+  let checks = 0;
+  await assert.rejects(
+    push(alert.runId, async () => {
+      if (++checks === 2) {
+        throw new Error("Synthetic authority revoked before push");
+      }
+    }),
+    /authority revoked before push/,
+  );
+  assert.equal(sends.length, 1);
+  for (const text of ["NO_REPLY", "HEARTBEAT_OK"]) {
+    const silent = await r.run({ notify: true, text });
+    assert.deepEqual(await r.deliver(silent), { status: "committed" });
+    assert.deepEqual(await r.inbox(r.f.ownerId), [alert.runId]);
+  }
+  for (const text of ["Dry and calm. No alert needed.", "An important update is ready."]) {
+    const legacy = await r.run({ text });
+    assert.deepEqual(await r.deliver(legacy), { status: "committed" });
+    const db = new DatabaseSync(
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: r.f.stateDir }),
+    );
+    try {
+      db.prepare(
+        "INSERT INTO protected_automation_owner_inbox (run_id, automation_id, profile_id, result_id, created_at_ms, charged_bytes) VALUES (?, ?, ?, ?, ?, ?)",
+      ).run(
+        legacy.runId,
+        r.f.automationId,
+        r.f.ownerId,
+        legacy.resultId,
+        legacy.deliveredAtMs,
+        640,
+      );
+    } finally {
+      db.close();
+    }
+    assert.deepEqual(await r.inbox(r.f.ownerId), [alert.runId]);
+    const legacyResult = await readProtectedAutomationRunRecord(
+      r.f.stateDir,
+      { automationId: r.f.automationId, id: legacy.resultId },
+      { profileId: r.f.ownerId, revalidate: async () => {}, assertCurrent() {} },
+    );
+    assert.equal(legacyResult.run.text, text);
+    await push(legacy.runId);
+    assert.equal(sends.length, 1);
+  }
+});
 
 void test("follower results require a current grant and an isolated finished run", async (t) => {
   const r = await receiptFixture(t, "isolated");

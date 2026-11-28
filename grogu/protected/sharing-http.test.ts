@@ -914,7 +914,7 @@ void test("legacy public automation data remains private at the HTTP boundary", 
     (await ok(await call("owner", "/automations/inbox", {}, capabilities))).entries.map(
       (entry: { runId: string }) => entry.runId,
     ),
-    [runId],
+    [],
   );
   // A legacy (non-isolated) run never gives followers a receipt.
   assert.deepEqual(

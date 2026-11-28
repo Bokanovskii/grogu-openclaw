@@ -16,6 +16,7 @@ import {
   AutomationsChatProposePatchParametersSchema,
   AutomationsChatReadParametersSchema,
   NEXT_CHECK_TOOL_NAME,
+  NOTIFICATION_DECISION_TOOL_NAME,
   isAutomationsAuthoringSaveParameters,
   isAutomationsAuthoringUpdateParameters,
   isAutomationsChatListParameters,
@@ -26,6 +27,7 @@ import {
   type AutomationsChatBindings,
 } from "./contract.ts";
 import { createNextCheckTool } from "./next-check.ts";
+import { createNotificationDecisionTool } from "./notification-decision.ts";
 
 function isAutomationsAuthoringBindings(value: unknown): value is AutomationsAuthoringBindings {
   return (
@@ -198,6 +200,10 @@ export default definePluginEntry({
     api.registerTool(
       { contextVersion: 2, create: createNextCheckTool },
       { name: NEXT_CHECK_TOOL_NAME, optional: true },
+    );
+    api.registerTool(
+      { contextVersion: 2, create: createNotificationDecisionTool },
+      { name: NOTIFICATION_DECISION_TOOL_NAME, optional: true },
     );
   },
 });

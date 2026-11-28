@@ -8,7 +8,7 @@ import type {
   ProtectedAutomationOwnerInboxEntry,
 } from "./protected-automation-lifecycle.types.js";
 import { readProtectedAutomationCheck } from "./protected-automation-pacing.js";
-import { isOwner } from "./protected-automation-results.js";
+import { isOwner, protectedAutomationResultNotifies } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationFollowerGrant } from "./protected-automation-sharing.js";
 import { readProtectedAutomation } from "./protected-automations.js";
@@ -102,6 +102,7 @@ export function readProtectedAutomationOwnerInbox(
         "inbox.result_id as resultId",
         "inbox.created_at_ms as createdAtMs",
         "run.profile_id as ownerProfileId",
+        "result.payload_json as payload_json",
       ])
       .where("inbox.profile_id", "=", input.profileId)
       .where("run.status", "=", "succeeded")
@@ -128,9 +129,15 @@ export function readProtectedAutomationOwnerInbox(
               })?.ownerProfileId,
         );
       }
-      return authorized.get(row.automationId) === row.ownerProfileId;
+      return (
+        authorized.get(row.automationId) === row.ownerProfileId &&
+        protectedAutomationResultNotifies(database.db, {
+          id: row.resultId,
+          payload_json: row.payload_json,
+        })
+      );
     })
-    .map(({ ownerProfileId: _owner, ...entry }) => entry);
+    .map(({ ownerProfileId: _owner, payload_json: _payload, ...entry }) => entry);
 }
 
 /** The cadence cursor is queue time, not the missed scheduled deadline or Run now. */

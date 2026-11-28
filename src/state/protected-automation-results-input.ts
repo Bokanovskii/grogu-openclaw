@@ -8,6 +8,7 @@ export function captureProtectedAutomationFinishedResult(
   // value would commit a row that can never be read back.
   if (
     typeof captured.privateFinalText !== "string" ||
+    (captured.notify !== undefined && typeof captured.notify !== "boolean") ||
     typeof captured.automationName !== "string" ||
     typeof captured.transcript?.sessionKey !== "string" ||
     typeof captured.transcript.sessionId !== "string"

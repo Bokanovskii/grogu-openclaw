@@ -30,7 +30,7 @@ import {
   protectedAutomationCheckColumns,
   resolveFinishedAutomationCheck,
 } from "./protected-automation-pacing.js";
-import { admitResults } from "./protected-automation-results.js";
+import { admitResults, protectedAutomationResultNotifies } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationSharingStorageUsage } from "./protected-automation-sharing.js";
 import { storedDefinitionCharge } from "./protected-automation-storage-codec.js";
@@ -412,11 +412,8 @@ export function prepareProtectedAutomationLifecycle(
         }
       }
     } else {
-      if (
-        row.status !== "succeeded" ||
-        !row.result_id ||
-        !matchingResult(database, row, row.result_id)
-      ) {
+      const result = row.result_id ? matchingResult(database, row, row.result_id) : undefined;
+      if (row.status !== "succeeded" || !result) {
         return { status: "result-missing" };
       }
       if (row.delivered_at_ms !== null) {
@@ -425,12 +422,14 @@ export function prepareProtectedAutomationLifecycle(
       if (command.now < (row.finished_at_ms ?? row.queued_at_ms)) {
         return { status: "conflict" };
       }
-      prepareProtectedAutomationInboxReceipts(
-        database,
-        write,
-        row,
-        automation.definitionRevision === row.definition_revision,
-      );
+      if (protectedAutomationResultNotifies(database.db, result)) {
+        prepareProtectedAutomationInboxReceipts(
+          database,
+          write,
+          row,
+          automation.definitionRevision === row.definition_revision,
+        );
+      }
     }
   }
   prepareProtectedAutomationLifecycleRetirements(database, write, rows, chat);
@@ -451,14 +450,14 @@ function matchingResult(database: OpenClawStateDatabase, row: RunRow, id: string
     database.db,
     typed(database.db).selectFrom("protected_automation_runs").selectAll().where("id", "=", id),
   ).rows[0];
-  return (
-    result &&
+  return result &&
     result.automation_id === row.automation_id &&
     result.central_owner_profile_id === row.profile_id &&
     result.native_run_id === row.id &&
     result.definition_revision === row.definition_revision &&
     result.run_at_ms === row.scheduled_at_ms
-  );
+    ? result
+    : undefined;
 }
 
 export function commitProtectedAutomationLifecycle(
@@ -657,7 +656,7 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
     const row = runRows(database, command.automationId).find(
       (candidate) => candidate.id === command.runId,
     );
-    if (!row?.result_id || !write.entries.some((entry) => entry.profileId === command.profileId)) {
+    if (!row?.result_id) {
       throw new Error("Protected automation delivery has no committed result or capacity.");
     }
     for (const inboxEntry of write.entries) {

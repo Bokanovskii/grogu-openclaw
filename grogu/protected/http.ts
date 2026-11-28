@@ -909,6 +909,7 @@ export function createProtectedHttp(options: {
     automationId?: string;
     automationContextAccess?: "isolated" | "member";
     proposeNextCheck?: (delayMs: number) => void;
+    decideNotification?: (notify: boolean) => void;
   }): Promise<{ response: Response; completion: Promise<ProtectedTurnCompletion> }> => {
     const {
       request,
@@ -923,6 +924,7 @@ export function createProtectedHttp(options: {
       files,
       timing,
       proposeNextCheck,
+      decideNotification,
       textLimit = 16_000,
     } = context;
     const automationCatalog = catalogFor(request);
@@ -1479,6 +1481,14 @@ export function createProtectedHttp(options: {
                     runId: run.id,
                     profileId: profile.id,
                     automationContextAccess: context.automationContextAccess,
+                    ...(decideNotification
+                      ? {
+                          decideNotification: (notify: boolean) => {
+                            assertRun();
+                            decideNotification(notify);
+                          },
+                        }
+                      : {}),
                     ...(proposeNextCheck
                       ? {
                           proposeNextCheck: (delayMs: number) => {
@@ -1875,6 +1885,7 @@ export function createProtectedHttp(options: {
       `Automation: ${definition.name}`,
       definition.instructions,
       `Notification intent: ${definition.whenToNotify}`,
+      "Before finishing, call notification_decision with notify:true only if this run meets the notification intent, otherwise notify:false. Save a useful final report either way. Without a decision, this run will not alert.",
       ...(definition.doneWhen ? [`Completion intent: ${definition.doneWhen}`] : []),
       ...(trigger === "scheduled" && definition.pacing && definition.schedule.kind === "every"
         ? [
@@ -1893,6 +1904,7 @@ export function createProtectedHttp(options: {
       }),
     });
     let proposedDelayMs: number | undefined;
+    let notify: boolean | undefined;
     const turn = await startProtectedTurn({
       request,
       id: chatId,
@@ -1901,6 +1913,9 @@ export function createProtectedHttp(options: {
       textLimit: 32_000,
       automationId: automation.id,
       automationContextAccess: admission.contextAccess,
+      decideNotification: (decision) => {
+        notify = decision;
+      },
       ...(trigger === "scheduled" && definition.pacing
         ? {
             proposeNextCheck: (delayMs: number) => {
@@ -1912,7 +1927,13 @@ export function createProtectedHttp(options: {
     releaseChatCreation?.();
     await turn.response.body?.cancel();
     const result = await turn.completion;
+    if (result.outcome === "complete" && notify === undefined) {
+      process.stderr.write(
+        "Protected automation completed without a notification decision; no alert sent.\n",
+      );
+    }
     return {
+      notify: notify ?? false,
       ...result,
       proposedDelayMs: result.outcome === "complete" ? proposedDelayMs : undefined,
     };
@@ -2213,6 +2234,9 @@ export function createProtectedHttp(options: {
         if (delivered.status !== "committed" && delivered.status !== "unchanged") {
           throw new Error("Protected automation inbox retry could not be recorded.");
         }
+        if (delivered.status === "committed") {
+          queueAutomationAlertPush(member, automationId, run.id);
+        }
       } catch (error) {
         if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
           throw error;
@@ -2224,6 +2248,28 @@ export function createProtectedHttp(options: {
       }
     }
   };
+  function queueAutomationAlertPush(member: AutomationMember, automationId: string, runId: string) {
+    const authority = automationAuthority(member);
+    void track(
+      loadProtectedPush()
+        .then(({ notifyProtectedAutomationAlert }) =>
+          notifyProtectedAutomationAlert({
+            stateDir: options.stateDir,
+            issuer: options.accessIssuer,
+            ownerSubject: options.ownerSubject,
+            automation: {
+              ...authority.authority,
+              automationId,
+              runId,
+              revalidate: authority.revalidate,
+            },
+          }),
+        )
+        .catch(() => {
+          process.stderr.write("Alcove could not deliver an automation alert notification.\n");
+        }),
+    );
+  }
   async function queueProtectedAutomationRun(
     member: AutomationMember,
     scheduled: ProtectedScheduledAutomation,
@@ -2444,6 +2490,7 @@ export function createProtectedHttp(options: {
               completedAtMs: Date.now(),
               automationName: automation.definition.name,
               privateFinalText: reply.text,
+              notify: turn.notify,
               transcript: {
                 sessionKey: chats.scope(runAuthority.authority, chatId).sessionKey,
                 sessionId: entry.sessionId,
@@ -2492,6 +2539,9 @@ export function createProtectedHttp(options: {
               "result_failed",
               "The inbox entry could not be recorded.",
             );
+          }
+          if (delivered.status === "committed") {
+            queueAutomationAlertPush(member, automation.id, runId);
           }
           return completed.check;
         } catch (error) {

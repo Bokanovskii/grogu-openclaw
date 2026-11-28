@@ -26,6 +26,14 @@ export const AUTOMATIONS_AUTHORING_TOOL_NAMES = [
   "automation_draft_save",
 ] as const;
 export const NEXT_CHECK_TOOL_NAME = "next_check";
+export const NOTIFICATION_DECISION_TOOL_NAME = "notification_decision";
+export const NotificationDecisionParametersSchema = node({ notify: Type.Boolean() });
+export type NotificationDecisionBindings = { decideNotification: (notify: boolean) => void };
+export function isNotificationDecisionParameters(
+  value: unknown,
+): value is Static<typeof NotificationDecisionParametersSchema> {
+  return Value.Check(NotificationDecisionParametersSchema, value);
+}
 
 export const NextCheckParametersSchema = node({
   in: Type.String({ minLength: 1, maxLength: 100, description: 'Relative delay, e.g. "15m".' }),

@@ -9,6 +9,7 @@ import {
   withBoundWebPushSubscriptions,
 } from "../../src/infra/push-web.js";
 import { listProtectedAdmissions } from "./admission-store.js";
+import { listProtectedAutomationOwnerInbox } from "./automation-lifecycle-store.js";
 
 function deviceId(endpoint: string): string {
   return `alcove-${createHash("sha256").update(endpoint).digest("hex")}`;
@@ -76,6 +77,13 @@ async function notifyProtectedOwner(params: {
   issuer: string;
   ownerSubject?: string;
   payload: { title?: string; body?: string; tag: string; url?: string };
+  automation?: {
+    profileId: string;
+    automationId: string;
+    runId: string;
+    revalidate(): Promise<void>;
+    assertCurrent(): void;
+  };
 }) {
   if (!params.ownerSubject || !(await hasBoundWebPushSubscriptions(params.stateDir))) {
     return;
@@ -86,13 +94,13 @@ async function notifyProtectedOwner(params: {
       person.subject === params.ownerSubject &&
       person.status === "approved",
   );
-  if (!owner?.profileId) {
+  if (!owner?.profileId || (params.automation && params.automation.profileId !== owner.profileId)) {
     return;
   }
   const send = await prepareWebPushNotificationSender(params.stateDir);
   const results = await withBoundWebPushSubscriptions(
     params.stateDir,
-    (subscriptions, assertCurrent) => {
+    async (subscriptions, assertCurrent) => {
       const targets = subscriptions.filter(
         (subscription) =>
           subscription.userProfileId === owner.profileId && subscription.devicePreferences.enabled,
@@ -100,9 +108,23 @@ async function notifyProtectedOwner(params: {
       if (targets.length === 0) {
         return undefined;
       }
+      const automation = params.automation;
+      if (automation) {
+        const entries = await listProtectedAutomationOwnerInbox(params.stateDir, automation);
+        if (
+          !entries.some(
+            (entry) =>
+              entry.runId === automation.runId && entry.automationId === automation.automationId,
+          )
+        ) {
+          return undefined;
+        }
+        await automation.revalidate();
+      }
       return {
         start: () => {
           assertCurrent();
+          automation?.assertCurrent();
           return send({
             subscriptions: targets,
             payload: params.payload,
@@ -143,5 +165,22 @@ export function notifyProtectedIssueReport(params: {
   return notifyProtectedOwner({
     ...params,
     payload: { tag: "issue-report" },
+  });
+}
+
+export function notifyProtectedAutomationAlert(params: {
+  stateDir: string;
+  issuer: string;
+  ownerSubject?: string;
+  automation: NonNullable<Parameters<typeof notifyProtectedOwner>[0]["automation"]>;
+}) {
+  return notifyProtectedOwner({
+    ...params,
+    payload: {
+      title: "Alcove",
+      body: "An automation alert is ready. Open Alcove to read it.",
+      tag: "automation-alert",
+      url: "/#notifications",
+    },
   });
 }

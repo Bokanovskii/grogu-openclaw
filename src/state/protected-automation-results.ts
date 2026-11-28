@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql, type Generated, type Selectable } from "kysely";
 import type { ProtectedAutomationFinishedRun } from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import { HEARTBEAT_TOKEN, isSilentReplyText } from "../auto-reply/tokens.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   deferSqliteWorkerCommitReceipt,
@@ -88,6 +89,7 @@ function privatePayload(input: PreparedProtectedAutomationFinishedResult) {
   return {
     automationName: input.automationName,
     privateFinalText: input.privateFinalText,
+    ...(input.notify === undefined ? {} : { notify: input.notify }),
     transcript: input.transcript,
   };
 }
@@ -95,12 +97,14 @@ function privatePayload(input: PreparedProtectedAutomationFinishedResult) {
 function isPrivatePayload(value: unknown): value is {
   automationName: string;
   privateFinalText: string;
+  notify?: boolean;
   transcript: { sessionKey: string; sessionId: string };
 } {
   return (
     isRecord(value) &&
     typeof value.automationName === "string" &&
     typeof value.privateFinalText === "string" &&
+    (value.notify === undefined || typeof value.notify === "boolean") &&
     isRecord(value.transcript) &&
     typeof value.transcript.sessionKey === "string" &&
     typeof value.transcript.sessionId === "string"
@@ -115,6 +119,19 @@ function openPayload(db: DatabaseSync, row: Pick<RunRow, "id" | "payload_json">)
     throw new Error("Retained protected automation run payload is invalid.");
   }
   return value;
+}
+
+export function protectedAutomationResultNotifies(
+  db: DatabaseSync,
+  row: Pick<RunRow, "id" | "payload_json">,
+): boolean {
+  const payload = openPayload(db, row);
+  return (
+    payload.notify === true &&
+    payload.privateFinalText.trim().length > 0 &&
+    !isSilentReplyText(payload.privateFinalText) &&
+    !isSilentReplyText(payload.privateFinalText, HEARTBEAT_TOKEN)
+  );
 }
 
 export function privateRecord(db: DatabaseSync, row: RunRow): ProtectedAutomationFinishedRun {

@@ -674,8 +674,26 @@ paused. Scheduled runs require an enabled automation. A first manual run reserve
 the same bounded run-metadata capacity as enabling a schedule, within the existing
 storage budgets. Runs use the owner's protected turn and one dedicated
 chat per automation. At most 50 runs and results per automation and 200 inbox
-entries per recipient are retained, oldest first. Push is not started; an inbox
+entries per recipient are retained, oldest first. An inbox
 delivery that cannot fit remains pending for retry.
+Every new run gets the run-bound `notification_decision` tool and must record
+`notify:true` only when the member's notification rule is met, or `notify:false`
+for a quiet check. The encrypted result retains that decision and the full report.
+Quiet runs do not create inbox entries. A missing decision is logged and defaults
+to quiet. Older results without a decision are unclassified and excluded from
+Notifications, but remain readable in Results. No historical prose is interpreted
+as a decision and no retroactive phone pushes are sent. Empty results and exact
+`NO_REPLY` or `HEARTBEAT_OK` acknowledgements never alert.
+
+After an eligible inbox commit, the configured service owner's existing enabled,
+profile-bound Web Push subscriptions receive only a generic `automation-alert`
+notice linking to `/#notifications`. Delivery rechecks current membership and
+inbox access before starting the send. No names, report text, run IDs, or account
+IDs leave the server. Access-request pushes are unchanged. Member phone
+subscriptions are not added by this route. Push is best effort: failures are
+logged, but never discard a saved result or rerun its model. A completed inbox
+delivery is not replayed on restart; its legacy `push:"not-started"` response field
+does not report provider delivery or prove that a phone displayed the notice.
 The owner owns an automation's runs and results. When a delivery commits, each
 subscribed follower of a published, isolated automation also gets its own inbox
 entry in the same transaction; the subscribers at that commit are the audience,

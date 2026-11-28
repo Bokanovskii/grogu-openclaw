@@ -152,6 +152,24 @@ void test("Protected turns load skills on request and retain credentials during 
   let overflow = false;
   let blockedAutomation: { entered: () => void; wait: Promise<void> } | undefined;
   let proposedNextCheck = false;
+  let notifyAutomation: boolean | undefined = true;
+  const pushDeliveries: Array<{ subscription: unknown; payload: string }> = [];
+  const webPush = mock.module("web-push", {
+    exports: {
+      default: {
+        generateVAPIDKeys: () => ({
+          publicKey: "synthetic-public",
+          privateKey: "synthetic-private",
+        }),
+        setVapidDetails() {},
+        async sendNotification(subscription: unknown, payload: string) {
+          pushDeliveries.push({ subscription, payload });
+          return { statusCode: 201 };
+        },
+      },
+    },
+  });
+  t.after(() => webPush.restore());
   const previousAmbientKey = process.env.SPARKY_API_KEY;
   process.env.SPARKY_API_KEY = "synthetic-ambient-key";
   t.after(() => {
@@ -198,21 +216,45 @@ void test("Protected turns load skills on request and retain credentials during 
         body.tools?.some(
           (tool: { function: { name: string } }) => tool.function.name === "next_check",
         );
+      const lastUser = body.messages.findLastIndex(
+        (message: { role: string }) => message.role === "user",
+      );
+      const decideNotification =
+        notifyAutomation !== undefined &&
+        body.tools?.some(
+          (tool: { function: { name: string } }) => tool.function.name === "notification_decision",
+        ) &&
+        !body.messages
+          .slice(lastUser + 1)
+          .some(
+            (message: { role: string; tool_calls?: Array<{ function: { name: string } }> }) =>
+              message.role === "assistant" &&
+              message.tool_calls?.some((tool) => tool.function.name === "notification_decision"),
+          );
       if (proposeCheck) {
         proposedNextCheck = true;
       }
       const delta =
-        readSkill || proposeCheck
+        readSkill || proposeCheck || decideNotification
           ? {
               role: "assistant",
               tool_calls: [
                 {
                   index: 0,
-                  id: proposeCheck ? "check-call" : "skill-call",
+                  id: proposeCheck
+                    ? "check-call"
+                    : decideNotification
+                      ? "notify-call"
+                      : "skill-call",
                   type: "function",
                   function: proposeCheck
                     ? { name: "next_check", arguments: '{"in":"4m"}' }
-                    : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
+                    : decideNotification
+                      ? {
+                          name: "notification_decision",
+                          arguments: JSON.stringify({ notify: notifyAutomation }),
+                        }
+                      : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
                 },
               ],
             }
@@ -237,7 +279,8 @@ void test("Protected turns load skills on request and retain credentials during 
             {
               index: 0,
               delta: {},
-              finish_reason: readSkill || proposeCheck ? "tool_calls" : "stop",
+              finish_reason:
+                readSkill || proposeCheck || decideNotification ? "tool_calls" : "stop",
             },
           ],
         })}\n\n`,
@@ -368,6 +411,15 @@ void test("Protected turns load skills on request and retain credentials during 
   const me = await call("/me");
   assert.equal(me.status, 200, await me.clone().text());
   const { user } = await me.json();
+  const pushSubscription = {
+    endpoint: "https://push.example.invalid/owner",
+    keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
+  };
+  const subscribed = await call("/admin/push/subscribe", {
+    method: "POST",
+    body: JSON.stringify(pushSubscription),
+  });
+  assert.equal(subscribed.status, 200, await subscribed.clone().text());
   const created = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(created.status, 200, await created.clone().text());
   const { chat } = await created.json();
@@ -807,6 +859,30 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.equal(inboxRows.filter((row) => row.runId === scheduledRun.id).length, 1);
   assert.equal(inboxRows.filter((row) => row.runId === manualRun.id).length, 1);
   assert.ok(inboxRows.every((row) => row.push === "not-started"));
+  const completedRuns = [...inboxRows.map((row) => row.runId), lostQueue.runId];
+  for (const decision of [false, undefined]) {
+    notifyAutomation = decision;
+    const quietDelivery = waitForDelivery("manual", completedRuns);
+    assert.equal(
+      (await automationCall(`/automations/${automation.id}/run`, { method: "POST" })).status,
+      202,
+    );
+    const quietRun = await quietDelivery;
+    completedRuns.push(quietRun.id);
+    const quietResults = (await (await automationCall(`/automations/${automation.id}/runs`)).json())
+      .runs;
+    assert.equal(
+      quietResults.find((row: { runId: string }) => row.runId === quietRun.id)?.text,
+      "Synthetic answer.",
+    );
+    assert.equal(
+      (await (await automationCall("/automations/inbox")).json()).entries.some(
+        (row: { runId: string }) => row.runId === quietRun.id,
+      ),
+      false,
+    );
+  }
+  notifyAutomation = true;
   const foreignHeaders = { "x-synthetic-subject": "synthetic-other" };
   assert.equal((await call("/me", { headers: foreignHeaders })).status, 200);
   assert.equal(
@@ -832,12 +908,7 @@ void test("Protected turns load skills on request and retain credentials during 
   const release = Promise.withResolvers<void>();
   t.after(() => release.resolve());
   blockedAutomation = { entered: entered.resolve, wait: release.promise };
-  const nextDelivery = waitForDelivery("manual", [
-    firstManualRun.id,
-    lostQueue.runId,
-    manualRun.id,
-    recreatedRun.id,
-  ]);
+  const nextDelivery = waitForDelivery("manual", completedRuns);
   const activeRun = await automationCall(`/automations/${automation.id}/run`, { method: "POST" });
   assert.equal(activeRun.status, 202);
   await entered.promise;
@@ -878,6 +949,16 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.equal(memberEnabled.status, 200, await memberEnabled.clone().text());
   await close(server);
   await app.shutdown();
+  assert.ok(pushDeliveries.length > 0, "eligible HTTP runs start owner push delivery");
+  for (const delivery of pushDeliveries) {
+    assert.deepEqual(delivery.subscription, pushSubscription);
+    assert.deepEqual(JSON.parse(delivery.payload), {
+      title: "Alcove",
+      body: "An automation alert is ready. Open Alcove to read it.",
+      tag: "automation-alert",
+      url: "/#notifications",
+    });
+  }
   t.mock.timers.tick(5 * 60_000);
   app = createProtectedHttp({
     ...appOptions,

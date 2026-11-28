@@ -77,9 +77,11 @@ import {
   AUTOMATIONS_CHAT_PLUGIN_ID,
   AUTOMATIONS_CHAT_TOOL_NAMES,
   NEXT_CHECK_TOOL_NAME,
+  NOTIFICATION_DECISION_TOOL_NAME,
   type AutomationsAuthoringBindings,
   type AutomationsChatBindings,
   type NextCheckBindings,
+  type NotificationDecisionBindings,
 } from "./automations-chat/contract.js";
 import type { ProtectedBrowserBroker, ProtectedBrowserSession } from "./browser/broker.js";
 import type { StorageFiles } from "./capacity.js";
@@ -141,6 +143,7 @@ export type ProtectedTurn = {
   automationChat?: AutomationsChatBindings | AutomationsAuthoringBindings;
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
+  decideNotification?: (notify: boolean) => void;
   /**
    * Server-derived: a fresh, empty browser with no profile or member data. Never set for authoring
    * turns, follow-ups in stored run chats, shared views or delegated children.
@@ -928,13 +931,19 @@ export function createCanonicalProtectedTurns(options: {
               bindings: turn.automationChat,
               names: authoring ? AUTOMATIONS_AUTHORING_TOOL_NAMES : AUTOMATIONS_CHAT_TOOL_NAMES,
             }
-          : turn.proposeNextCheck
+          : turn.proposeNextCheck || turn.decideNotification
             ? {
                 bindings: {
                   parseDurationMs,
-                  proposeNextCheck: turn.proposeNextCheck,
-                } satisfies NextCheckBindings,
-                names: [NEXT_CHECK_TOOL_NAME],
+                  ...(turn.proposeNextCheck ? { proposeNextCheck: turn.proposeNextCheck } : {}),
+                  ...(turn.decideNotification
+                    ? { decideNotification: turn.decideNotification }
+                    : {}),
+                } satisfies Partial<NextCheckBindings & NotificationDecisionBindings>,
+                names: [
+                  ...(turn.proposeNextCheck ? [NEXT_CHECK_TOOL_NAME] : []),
+                  ...(turn.decideNotification ? [NOTIFICATION_DECISION_TOOL_NAME] : []),
+                ],
               }
             : undefined;
         browserSession =
@@ -1179,7 +1188,7 @@ export function createCanonicalProtectedTurns(options: {
                     ? { contextIsolation: "isolated" as const }
                     : {}),
                   beforeCompaction,
-                  ...(memberMemory || turn.proposeNextCheck
+                  ...(memberMemory || turn.proposeNextCheck || turn.decideNotification
                     ? { assertInvocationCurrent: turn.assertCurrent }
                     : {}),
                   onExecutionPhase: ({ phase }) => {

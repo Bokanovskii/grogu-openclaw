@@ -13,6 +13,8 @@ export type PreparedProtectedAutomationFinishedResult = {
   completedAtMs: number;
   automationName: string;
   privateFinalText: string;
+  /** Missing only on results produced before explicit per-run decisions. */
+  notify?: boolean;
   transcript: {
     sessionKey: string;
     sessionId: string;

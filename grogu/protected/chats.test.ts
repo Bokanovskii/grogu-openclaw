@@ -685,6 +685,40 @@ void test("a side chat forks the parent's completed prefix and projects only its
   );
 });
 
+void test("a chat with more than 2 MiB of transcript opens and starts a side chat", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  // Tool results fill real transcripts, but the chat shows only the questions and replies.
+  const fetched = "x".repeat(800 * 1024);
+  for (const turn of [1, 2, 3]) {
+    const id = `call_${turn}`;
+    await append(parent.id, [
+      user(`Question ${turn}`),
+      {
+        ...assistant(""),
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id, name: "web_fetch", arguments: {} }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "web_fetch",
+        content: [{ type: "text", text: fetched }],
+        isError: false,
+        timestamp: Date.now(),
+      },
+      assistant(`Answer ${turn}`),
+    ]);
+  }
+  const { sessionKey } = chats.scope(authority, parent.id);
+  assert.ok((await chats.transcriptBytes(parent.id, sessionKey)) > 2 * 1024 * 1024);
+  assert.deepEqual(
+    (await chats.read(authority, parent.id)).messages.map(({ text }) => text),
+    ["Question 1", "Answer 1", "Question 2", "Answer 2", "Question 3", "Answer 3"],
+  );
+  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
+  assert.equal(side.side?.forkedAt?.messageCount, 6);
+});
+
 void test("a widget replaces the newest earlier widget of the same title in its own chat", async (t) => {
   const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
   const widgetId = (letter: string) => `cv_${letter.repeat(32)}`;

@@ -1633,6 +1633,19 @@ export function createProtectedHttp(options: {
                 "The reply could not be confirmed as saved.",
               );
             }
+            if (modelRequests.length && responseId !== null) {
+              const completedResponseId = responseId;
+              const saveUsage = () =>
+                chats.saveRunUsage(runAuthority, id, {
+                  runId: run.id,
+                  responseId: completedResponseId,
+                  parentLifecycleRevision,
+                  requests: modelRequests,
+                });
+              await (storage ? withTranscriptWriteBudget(storage.charge, saveUsage) : saveUsage());
+              ({ chat, usage } = await chats.readWithUsage(runAuthority, id));
+              await checkRun();
+            }
             if (
               contextBudget !== undefined &&
               responseId !== null &&

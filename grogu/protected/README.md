@@ -799,10 +799,21 @@ When context usage is available, the final stream includes a `usage` event and
 the chat response includes the latest completed reply's usage.
 With `model-context-v1`, usage also includes the effective `contextSize` for a
 completed turn that selected one. Older replies can omit it.
-Both include optional `inputTokens` and `outputTokens` for the latest parent
-turn, summed from its saved provider calls. The existing `contextTokens` remains
-the latest call's context size. Unknown counters and adapter-default zeros are
-omitted, as in native run usage. Admin usage totals do not change.
+Both include optional `inputTokens` and `outputTokens` for the latest completed
+user query. Input includes cached prompt reads and writes. Output is the sum of
+provider-reported output, including tool-call arguments and reasoning when the
+provider includes them. It is not a token count of the final visible answer.
+The totals include the parent run, query-owned specialists, and model calls for
+query-owned memory and compaction work. Accepted steering remains part of the
+active query. An addition sent as the next turn starts a separate total.
+
+The runtime saves the totals with the completed response in the canonical
+transcript, so streaming and reload use the same counts. Older transcripts use
+their saved provider calls and cannot recover deleted specialist usage.
+The existing `contextTokens` remains the latest call's context size, not the
+sum of query inputs. Unknown counters and adapter-default zeros are omitted.
+If any observed request lacks a counter, the query total omits that counter.
+Admin usage totals do not change.
 
 Reasoning is streamed as append-only `reasoning` text events when the provider
 exposes it. Tool activity uses `activity` events with a safe label and a running,

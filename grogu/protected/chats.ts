@@ -14,12 +14,13 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { classifyFailoverReason } from "../../src/agents/failover/classify.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
+import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import {
   chargeTranscriptWrite,
   hasTranscriptWriteBudget,
 } from "../../src/agents/sessions/transcript-write-budget.js";
 import { retireTransientSubagentRun } from "../../src/agents/subagents/registry/subagent-registry-transient-recovery.js";
-import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import {
   createSessionEntryWithTranscript,
@@ -51,6 +52,7 @@ import type { InternalSessionEntry, SessionEntry } from "../../src/config/sessio
 import {
   aggregateSessionTranscriptUsage,
   createSessionTranscriptUsageAccumulator,
+  type SessionTranscriptUsageSnapshot,
 } from "../../src/gateway/session-transcript-derived-readers.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { runExclusiveSessionLifecycleMutation } from "../../src/sessions/session-lifecycle-admission.js";
@@ -464,6 +466,25 @@ export function createProtectedChats(options: {
         continue;
       }
       const chainWidget = eventIndex < inheritedEvents ? (widget: Widget) => widget : widgetChain;
+      const runReceipt = event.message.protectedRunUsage;
+      if (
+        event.message.role === "assistant" &&
+        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
+        isRecord(runReceipt)
+      ) {
+        if (usage && reply?.id === runReceipt.responseId) {
+          for (const field of ["inputTokens", "outputTokens"] as const) {
+            delete usage[field];
+            const value = runReceipt[field];
+            if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+              usage[field] = value;
+            }
+          }
+        }
+        continue;
+      }
       const budgetReceipt = event.message.protectedContextBudget;
       if (
         event.message.role === "assistant" &&
@@ -551,6 +572,24 @@ export function createProtectedChats(options: {
         provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
         message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
         message.model === "protected-child";
+      const childUsage =
+        childMessage && isRecord(message.protectedChildUsage)
+          ? message.protectedChildUsage
+          : undefined;
+      const usageMessage = childUsage
+        ? {
+            ...message,
+            provider: childUsage.modelProvider,
+            model: childUsage.model,
+            usage: {
+              input: childUsage.inputTokens,
+              output: childUsage.outputTokens,
+              cacheRead: childUsage.cacheRead,
+              cacheWrite: childUsage.cacheWrite,
+              contextUsage: childUsage.contextUsage,
+            },
+          }
+        : message;
       if (message.role === "user") {
         runUsage = createSessionTranscriptUsageAccumulator();
       } else if (
@@ -558,9 +597,10 @@ export function createProtectedChats(options: {
         (provider === "sparky" ||
           provider === "github-copilot" ||
           provider === "anthropic" ||
-          provider === "openai")
+          provider === "openai" ||
+          childUsage)
       ) {
-        runUsage.add(message);
+        runUsage.add(usageMessage);
       }
       const errorText = typeof message.errorMessage === "string" ? message.errorMessage : "";
       const text =
@@ -583,8 +623,13 @@ export function createProtectedChats(options: {
                 : "complete"
           : undefined;
       if (message.role === "assistant" && status === "complete") {
-        const snapshot = aggregateSessionTranscriptUsage([message]);
+        const snapshot = childUsage ?? aggregateSessionTranscriptUsage([usageMessage]);
         const tokens = runUsage.finish();
+        const inputTokens = derivePromptTokens({
+          input: tokens?.inputTokens,
+          cacheRead: tokens?.cacheRead,
+          cacheWrite: tokens?.cacheWrite,
+        });
         const usageProvider = snapshot?.modelProvider;
         usage =
           typeof snapshot?.totalTokens === "number" &&
@@ -596,10 +641,8 @@ export function createProtectedChats(options: {
             ? {
                 contextTokens: snapshot.totalTokens,
                 // Native run usage omits zero counters, which can be adapter defaults.
-                ...(tokens?.inputTokens !== undefined &&
-                Number.isSafeInteger(tokens.inputTokens) &&
-                tokens.inputTokens > 0
-                  ? { inputTokens: tokens.inputTokens }
+                ...(inputTokens !== undefined && Number.isSafeInteger(inputTokens)
+                  ? { inputTokens }
                   : {}),
                 ...(tokens?.outputTokens !== undefined &&
                 Number.isSafeInteger(tokens.outputTokens) &&
@@ -767,6 +810,73 @@ export function createProtectedChats(options: {
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
     readWithUsage,
+    async saveRunUsage(
+      authority: ProtectedChatAuthority,
+      id: string,
+      result: {
+        runId: string;
+        responseId: string;
+        parentLifecycleRevision: string | null;
+        requests: readonly TerminalModelRequestMetadata[];
+      },
+    ) {
+      const tokens = aggregateSessionTranscriptUsage(
+        result.requests.map((request) => ({
+          usage: {
+            input: request.inputTokens ?? undefined,
+            output: request.outputTokens ?? undefined,
+          },
+        })),
+      );
+      const counters = {
+        ...(result.requests.every((request) => request.inputTokens !== null) &&
+        tokens?.inputTokens !== undefined &&
+        Number.isSafeInteger(tokens.inputTokens) &&
+        tokens.inputTokens > 0
+          ? { inputTokens: tokens.inputTokens }
+          : {}),
+        ...(result.requests.every((request) => request.outputTokens !== null) &&
+        tokens?.outputTokens !== undefined &&
+        Number.isSafeInteger(tokens.outputTokens) &&
+        tokens.outputTokens > 0
+          ? { outputTokens: tokens.outputTokens }
+          : {}),
+      };
+      const message = {
+        role: "assistant",
+        content: [],
+        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+        model: OPENCLAW_DELIVERY_MIRROR_MODEL,
+        usage: makeZeroUsageSnapshot(),
+        stopReason: "stop",
+        timestamp: Date.now(),
+        protectedRunUsage: {
+          runId: result.runId,
+          responseId: result.responseId,
+          ...counters,
+        },
+      } satisfies SessionTranscriptAssistantMessage & {
+        protectedRunUsage: {
+          runId: string;
+          responseId: string;
+          inputTokens?: number;
+          outputTokens?: number;
+        };
+      };
+      const saved = await appendExactAssistantMessageToSessionTranscript({
+        ...scope(authority, id),
+        expectedSessionId: id,
+        expectedLifecycleRevision: result.parentLifecycleRevision,
+        idempotencyKey: `protected-run-usage:${result.runId}`,
+        assertCurrent: authority.assertCurrent,
+        message,
+      });
+      authority.assertCurrent();
+      if (!saved.ok) {
+        throw new ProtectedError(500, "save_failed", "The run's token counts could not be saved.");
+      }
+    },
     async readReportChatSource(authority: ProtectedChatAuthority, id: string, eventCount?: number) {
       const { entry, events } = await readTranscriptSource(authority, id);
       // Report evidence for a side chat is its own events; the parent's prefix is not part of it.
@@ -835,6 +945,7 @@ export function createProtectedChats(options: {
         parentLifecycleRevision: string | null;
         widgets?: Widget[];
         status?: "complete" | "failed";
+        usage?: SessionTranscriptUsageSnapshot;
       },
     ) {
       await readEntry(authority, id);
@@ -857,11 +968,13 @@ export function createProtectedChats(options: {
         protectedChildRunId: result.runId,
         protectedChildStatus: result.status ?? "complete",
         protectedChildWidgets: result.widgets ?? [],
+        ...(result.usage ? { protectedChildUsage: result.usage } : {}),
       } satisfies SessionTranscriptAssistantMessage & {
         protectedAgentId: string;
         protectedChildRunId: string;
         protectedChildStatus: "complete" | "failed";
         protectedChildWidgets: Widget[];
+        protectedChildUsage?: SessionTranscriptUsageSnapshot;
       };
       const saved = await appendExactAssistantMessageToSessionTranscript({
         ...scope(authority, id),

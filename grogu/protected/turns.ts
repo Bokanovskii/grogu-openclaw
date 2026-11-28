@@ -50,6 +50,8 @@ import {
   createSyntheticPluginRuntimeClient,
   mergePluginRuntimeClientInternal,
 } from "../../src/gateway/server-plugin-runtime-client.js";
+import type { SessionTranscriptUsageSnapshot } from "../../src/gateway/session-transcript-derived-readers.js";
+import { readLatestSessionUsageFromTranscriptAsync } from "../../src/gateway/session-transcript-usage.js";
 import { onAgentEventForRun } from "../../src/infra/agent-events.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
@@ -177,6 +179,7 @@ export type ProtectedTurn = {
     timestamp: number;
     widgets?: Widget[];
     status?: "complete" | "failed";
+    usage?: SessionTranscriptUsageSnapshot;
   }) => Promise<void>;
   cleanupChildFiles: (sessionId: string) => Promise<void>;
   chargeChildCreation: () => void;
@@ -551,6 +554,13 @@ async function runMentionedAgent(
               if (updateError) {
                 throw updateError;
               }
+              const usage = await readLatestSessionUsageFromTranscriptAsync({
+                agentId: turn.target.agentId,
+                sessionKey: child.sessionKey,
+                sessionId: child.sessionId,
+                storePath: turn.target.storePath,
+              });
+              await turn.revalidate();
               if (child.outcome?.status === "ok" && (child.resultText?.trim() || widgets.length)) {
                 try {
                   turn.assertCurrent();
@@ -561,6 +571,7 @@ async function runMentionedAgent(
                     text: child.resultText ?? "",
                     timestamp: Date.now(),
                     widgets,
+                    ...(usage ? { usage } : {}),
                   });
                   savedResult = true;
                   turn.childResult({
@@ -587,6 +598,7 @@ async function runMentionedAgent(
                   timestamp: Date.now(),
                   status: "failed",
                   widgets,
+                  ...(usage ? { usage } : {}),
                 });
                 savedFailure = true;
                 turn.childEvent({
@@ -1097,31 +1109,34 @@ export function createCanonicalProtectedTurns(options: {
                   runtime.pluginGeneration,
                   () => {
                     const runFlush = () =>
-                      withoutModelRequestTelemetry(() =>
-                        withPluginRuntimeGenerationScope(runtime.snapshot, () =>
-                          withHostSessionAccess(turn.sessionAccess, () =>
-                            runMemoryFlushIfNeeded({
-                              cfg: config,
-                              followupRun,
-                              promptForEstimate: turn.input.text,
-                              defaultModel: model,
-                              resolvedVerboseLevel: "off",
-                              sessionEntry: currentEntry,
-                              sessionKey: turn.target.sessionKey,
-                              storePath: turn.target.storePath,
-                              isHeartbeat: false,
-                              abortSignal: turn.signal,
-                              forceMemberFlush,
-                              memberMemory: {
-                                audience: memory.binding.audience,
-                                assertCurrent: turn.assertCurrent,
-                                requestModelCredential: requestCredential.handle,
-                                userFileScope,
-                                bindDelegated: memory.bindDelegated,
-                              },
-                            }),
+                      withoutModelRequestTelemetry(
+                        () =>
+                          withPluginRuntimeGenerationScope(runtime.snapshot, () =>
+                            withHostSessionAccess(turn.sessionAccess, () =>
+                              runMemoryFlushIfNeeded({
+                                cfg: config,
+                                followupRun,
+                                promptForEstimate: turn.input.text,
+                                defaultModel: model,
+                                resolvedVerboseLevel: "off",
+                                sessionEntry: currentEntry,
+                                sessionKey: turn.target.sessionKey,
+                                storePath: turn.target.storePath,
+                                isHeartbeat: false,
+                                abortSignal: turn.signal,
+                                forceMemberFlush,
+                                memberMemory: {
+                                  audience: memory.binding.audience,
+                                  assertCurrent: turn.assertCurrent,
+                                  requestModelCredential: requestCredential.handle,
+                                  userFileScope,
+                                  bindDelegated: memory.bindDelegated,
+                                },
+                              }),
+                            ),
                           ),
-                        ),
+                        undefined,
+                        turn.modelRequest,
                       );
                     return forceMemberFlush
                       ? runFlush()

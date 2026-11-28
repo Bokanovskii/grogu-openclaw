@@ -573,6 +573,89 @@ async function seedSideParent(t: TestContext) {
   return { chats, authority, parent, append, user, assistant, rawEvents };
 }
 
+void test("latest run input includes cached prompt reads and writes", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  for (const usage of [
+    { input: 3, output: 234, cacheRead: 81_897, cacheWrite: 0 },
+    { input: 0, output: 234, cacheRead: 80_000, cacheWrite: 1_900 },
+    {
+      input_tokens: 81_900,
+      output_tokens: 234,
+      input_tokens_details: { cached_tokens: 80_000, cache_write_tokens: 1_897 },
+    },
+  ]) {
+    await append(parent.id, [user("A cached question"), { ...assistant("A reply"), usage }]);
+    assert.deepEqual((await chats.readWithUsage(authority, parent.id)).usage, {
+      contextTokens: 81_900,
+      inputTokens: 81_900,
+      outputTokens: 234,
+      provider: "sparky",
+      model: "synthetic",
+    });
+  }
+});
+
+void test("latest run tokens sum model requests without counting tools, receipts or earlier turns", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  await append(parent.id, [
+    user("An earlier run"),
+    { ...assistant("Earlier reply"), usage: { input: 50_000, output: 5_000 } },
+    user("A run with a tool"),
+    {
+      ...assistant("Checking."),
+      stopReason: "toolUse",
+      content: [
+        { type: "thinking", thinking: "Check the synthetic source." },
+        { type: "toolCall", id: "lookup", name: "web_search", arguments: { query: "synthetic" } },
+      ],
+      usage: { input: 3, cacheRead: 80_000, cacheWrite: 2_000, output: 100, reasoningTokens: 60 },
+    },
+    {
+      role: "toolResult",
+      toolCallId: "lookup",
+      toolName: "web_search",
+      content: [{ type: "text", text: "Synthetic result" }],
+      usage: { input: 90_000, output: 9_000 },
+      isError: false,
+      timestamp: Date.now(),
+    },
+    {
+      ...assistant("The final visible answer."),
+      usage: { input: 10, cacheRead: 82_000, output: 234, reasoningTokens: 34 },
+    },
+  ]);
+  assert.deepEqual((await chats.readWithUsage(authority, parent.id)).usage, {
+    contextTokens: 82_010,
+    inputTokens: 164_013,
+    outputTokens: 334,
+    provider: "sparky",
+    model: "synthetic",
+  });
+
+  await append(parent.id, [
+    user("A later tool-only run"),
+    {
+      ...assistant("Preparing."),
+      stopReason: "toolUse",
+      usage: { input: 0, cacheRead: 500, cacheWrite: 50, output: 40 },
+    },
+    {
+      ...assistant(""),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+      model: OPENCLAW_DELIVERY_MIRROR_MODEL,
+      protectedTerminalCompletion: "tool-batch",
+    },
+  ]);
+  assert.deepEqual((await chats.readWithUsage(authority, parent.id)).usage, {
+    contextTokens: 550,
+    inputTokens: 550,
+    outputTokens: 40,
+    provider: "sparky",
+    model: "synthetic",
+  });
+});
+
 void test("Copilot tool calls without reasoning keep distinct live and saved activities", async (t) => {
   const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
   // Responses pairs the call ID with an opaque item ID, including on the tool result.

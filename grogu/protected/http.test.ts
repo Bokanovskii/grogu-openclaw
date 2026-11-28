@@ -1032,7 +1032,13 @@ function providerSse(events: Array<{ type: string; [field: string]: unknown }>, 
 
 function responsesReply(
   text: string,
-  usage: { input_tokens?: number; output_tokens?: number; total_tokens?: number } | null = {
+  usage: {
+    input_tokens?: number;
+    input_tokens_details?: { cached_tokens?: number };
+    output_tokens?: number;
+    output_tokens_details?: { reasoning_tokens?: number };
+    total_tokens?: number;
+  } | null = {
     input_tokens: 3,
     output_tokens: 1,
     total_tokens: 4,
@@ -5392,6 +5398,13 @@ async function exerciseCanonicalTurns(
     return;
   }
   if (scenario === "copilot-specialist") {
+    copilotUsage = {
+      input_tokens: 81_900,
+      input_tokens_details: { cached_tokens: 81_897 },
+      output_tokens: 234,
+      output_tokens_details: { reasoning_tokens: 130 },
+      total_tokens: 82_134,
+    };
     const { chat } = await (await call("/chats", { method: "POST", body: "{}" })).json();
     const response = await call(`/chats/${chat.id}/turns`, {
       method: "POST",
@@ -5408,6 +5421,14 @@ async function exerciseCanonicalTurns(
     const stream = await response.text();
     assert.match(stream, /"type":"child-result".*"text":"Canonical Copilot reply\."/);
     assert.match(stream, /"type":"done"/);
+    assert.deepEqual(
+      stream
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .find((event) => event.type === "usage"),
+      { type: "usage", contextTokens: 81_900, inputTokens: 81_900, outputTokens: 234 },
+    );
     // The member named the agent, so the selected agent sends no request of its own.
     assert.deepEqual(
       copilotBodies.map((body) => [body.model, body.reasoning?.effort]),
@@ -5424,6 +5445,13 @@ async function exerciseCanonicalTurns(
     const saved = await (
       await call(`/chats/${chat.id}`, { headers: { "x-grogu-profile": user.id } })
     ).json();
+    assert.deepEqual(saved.usage, {
+      contextTokens: 81_900,
+      inputTokens: 81_900,
+      outputTokens: 234,
+      provider: "github-copilot",
+      model: accountModel,
+    });
     assert.deepEqual(
       saved.chat.messages.map(({ role, text, agentId }: Record<string, unknown>) => [
         role,

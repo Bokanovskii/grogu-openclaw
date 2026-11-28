@@ -321,6 +321,126 @@ void test("protected chunks publish without remote access work and stop at local
       remoteFixtureMs: 100,
     }),
   );
+  await t.test(
+    "last query totals include steering and specialists in both stream and saved chat",
+    async () => {
+      const query = await setup("query-tokens");
+      const request = (turn: ProtectedTurn, inputTokens: number, outputTokens: number | null) =>
+        turn.modelRequest({
+          requestId: randomUUID(),
+          provider: "sparky",
+          model: "synthetic",
+          workClass: null,
+          outcome: "completed",
+          usageSource: "native_terminal",
+          wallDurationMs: null,
+          queueWaitMs: null,
+          timeToHeadersMs: null,
+          timeToFirstByteMs: null,
+          timeToFirstOutputMs: null,
+          timeToFirstTextMs: null,
+          timeToFirstReasoningMs: null,
+          inputTokens,
+          outputTokens,
+          cacheReadTokens: null,
+          cacheWriteTokens: null,
+          reasoningTokens: null,
+        });
+      const append = async (turn: ProtectedTurn, message: object) => {
+        await appendTranscriptMessage(
+          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+          { message },
+        );
+      };
+      const reply = (input: number, output: number) => ({
+        role: "assistant",
+        provider: "sparky",
+        model: "synthetic",
+        api: "openai-completions",
+        content: "Synthetic reply",
+        usage: { input, output },
+        stopReason: "stop",
+        timestamp: Date.now(),
+      });
+      run = async (turn) => {
+        await turn.saveUserMessage();
+        request(turn, 1_000, 100);
+        await append(turn, reply(1_000, 100));
+      };
+      assert.match(
+        await (await start("query-tokens", query.profileId, query.route)).text(),
+        /"type":"done"/u,
+      );
+      run = async (turn) => {
+        await turn.saveUserMessage();
+        request(turn, 100, 10);
+        await append(turn, {
+          ...reply(3, 10),
+          usage: { input: 3, cacheRead: 97, output: 10 },
+          stopReason: "toolUse",
+        });
+        // Accepted steering is a user row inside this same run, not a new HTTP turn.
+        await append(turn, { role: "user", content: "A steering addition", timestamp: Date.now() });
+        request(turn, 200, 20);
+        await append(turn, reply(200, 20));
+        request(turn, 300, 30);
+        await turn.saveChildResult({
+          runId: randomUUID(),
+          agentId: "travel",
+          text: "The query's specialist answer",
+          timestamp: Date.now(),
+          usage: {
+            modelProvider: "sparky",
+            model: "synthetic",
+            inputTokens: 3,
+            cacheRead: 297,
+            outputTokens: 30,
+            totalTokens: 300,
+          },
+        });
+      };
+      const result = await start("query-tokens", query.profileId, query.route);
+      const events = (await result.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(events.at(-1)?.type, "done");
+      assert.deepEqual(events.at(-2), {
+        type: "usage",
+        contextTokens: 300,
+        inputTokens: 600,
+        outputTokens: 60,
+      });
+      const completed = await (await call("query-tokens", query.route)).json();
+      assert.deepEqual(completed.usage, {
+        contextTokens: 300,
+        inputTokens: 600,
+        outputTokens: 60,
+        provider: "sparky",
+        model: "synthetic",
+      });
+      assert.equal(completed.chat.messages.at(-1)?.agentId, "travel");
+      for (const incomplete of [false, true]) {
+        run = async (turn) => {
+          await turn.saveUserMessage();
+          request(turn, 50, 5);
+          if (incomplete) {
+            request(turn, 50, null);
+          }
+          await append(turn, reply(50, 5));
+        };
+        const next = await start("query-tokens", query.profileId, query.route);
+        assert.match(await next.text(), /"type":"done"/u);
+        assert.deepEqual((await (await call("query-tokens", query.route)).json()).usage, {
+          contextTokens: 50,
+          inputTokens: incomplete ? 100 : 50,
+          ...(incomplete ? {} : { outputTokens: 5 }),
+          provider: "sparky",
+          model: "synthetic",
+        });
+      }
+    },
+  );
   for (const kind of ["expiry", "logout", "revoke", "stop"] as const) {
     const subject = `synthetic-${kind}`;
     const { profileId, route } = await setup(subject);

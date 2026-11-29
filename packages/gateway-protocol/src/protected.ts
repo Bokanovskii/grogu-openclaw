@@ -20,11 +20,13 @@ import {
   ProtectedCredentialSchema,
 } from "./protected-fields.js";
 import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
+import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 
 export * from "./protected-automation.js";
 export * from "./protected-files.js";
 export * from "./protected-attachments.js";
+export * from "./protected-scripts.js";
 export {
   ProtectedThinkLevelSchema,
   ProtectedProviderSchema,
@@ -129,6 +131,7 @@ export const ProtectedActivitySchema = node({
   ]),
   label: Type.String({ maxLength: 200 }),
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
+  script: Type.Optional(ProtectedScriptActivitySchema),
 });
 const ProtectedWidgetDraftEventSchema = node({
   type: Type.Literal("widget-draft"),
@@ -319,6 +322,16 @@ export const ProtectedMeSchema = node({
     artifactRetention: Type.Optional(Type.Boolean()),
     specialistRetry: Type.Optional(Type.Boolean()),
     attachments: Type.Optional(ProtectedAttachmentPolicySchema),
+    scripts: Type.Optional(
+      node({
+        available: Type.Boolean(),
+        reason: Type.Union([
+          Type.Literal("disabled"),
+          Type.Literal("unavailable"),
+          Type.Literal("ready"),
+        ]),
+      }),
+    ),
   }),
 });
 const protectedAutomationCatalogFields = {

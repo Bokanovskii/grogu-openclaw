@@ -1,6 +1,8 @@
 """Trusted operator diagnostics with unavailable kernel boundaries, not VM acceptance."""
 
 from pathlib import Path
+import hashlib
+import json
 import sys
 import threading
 import unittest
@@ -9,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import member_worker_relay_engine as engine_module
+import member_worker_relay_network as network_module
 import member_worker_relay_proof as proof
 
 
@@ -136,6 +139,186 @@ class OperatorDiagnosticsTest(unittest.TestCase):
         self.assertEqual(evidence["controlRefusal"]["phase"], "delayed-container-absence")
         self.assertEqual(evidence["controlRefusal"]["code"], "not-ready")
         self.assertNotIn("control", evidence)
+
+
+class FiniteMcpProofTest(unittest.TestCase):
+    def test_wrapper_refuses_before_any_guest_work(self):
+        with patch.object(proof.os, "geteuid", return_value=0), \
+                patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
+                patch.object(proof, "Relay", side_effect=AssertionError("Guest work must not start.")):
+            for wrapper in (b"", b"x" * proof.MCP_WRAPPER_BYTES, bytearray(proof.MCP_WRAPPER_BYTES)):
+                with self.subTest(kind=type(wrapper).__name__, size=len(wrapper)):
+                    with self.assertRaisesRegex(AssertionError, "exact byte/digest"):
+                        proof.run_mcp(SimpleNamespace(image="not-admitted"), wrapper)
+
+    def test_complete_text_reads_actual_relay_chunks_and_requires_settled_eof(self):
+        engine = SimpleNamespace(available=True)
+        relay = proof.Relay(engine)
+        workspace = SimpleNamespace(closing=False, job=None)
+        job = engine_module.Job(engine, workspace, {"jobId": IDENTITY})
+        job.text = bytearray(b"x" * (proof.CHUNK_BYTES + 137))
+        job.settled = True
+        workspace.job = job
+        relay.workspaces[IDENTITY] = workspace
+        client = proof.Client(proof.Service(relay), {})
+        with patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True):
+            self.assertEqual(client.text(IDENTITY, IDENTITY, complete=True), bytes(job.text))
+            job.settled = False
+            with self.assertRaisesRegex(AssertionError, "settled EOF"):
+                client.text(IDENTITY, IDENTITY, complete=True)
+            job.text = bytearray(b"x" * (proof.TEXT_BYTES + 1))
+            with self.assertRaisesRegex(AssertionError, "returned-text size"):
+                client.text(IDENTITY, IDENTITY, complete=True)
+
+    def test_fixture_is_bound_to_actual_job_and_retired_after_transport_failure(self):
+        for fault in (None, proof.Refused("invalid-request"), RuntimeError("synthetic fixture I/O failure")):
+            with self.subTest(fault=str(fault)):
+                engine = SimpleNamespace(available=True)
+                relay = proof.Relay(engine)
+                workspace = SimpleNamespace(
+                    identity=IDENTITY, member_key=IDENTITY, closing=False, settled=False, job=None,
+                    used_jobs=set(), file_busy=False,
+                    worker=SimpleNamespace(call=lambda request: {"complete": True}),
+                )
+                relay.workspaces[IDENTITY] = workspace
+                client = proof.Client(proof.Service(relay), {})
+                accepted = threading.Event()
+                finished = threading.Event()
+                calls, retired = [], []
+
+                class Channel:
+                    def grant_browser(self):
+                        self.assert_current()
+                        calls.append("grant")
+
+                    def assert_current(self):
+                        if not self.current():
+                            raise AssertionError("The actual accepted Job is not current.")
+
+                    def prepare(self, max_messages):
+                        calls.append("prepare")
+                        return []
+
+                    def accept(self, packets):
+                        calls.append(packets)
+                        if packets:
+                            accepted.set()
+                            if fault is not None:
+                                raise fault
+
+                    def revoke(self, reason):
+                        retired.append(reason)
+
+                channel = Channel()
+
+                def open_channel(current, deadline):
+                    self.assertIsNotNone(workspace.job)
+                    self.assertEqual(deadline, workspace.job.started + proof.EXECUTION_SECONDS)
+                    channel.current = current
+                    return channel
+
+                def run(job):
+                    try:
+                        job.network.wait_for_binding(job.started + proof.EXECUTION_SECONDS, proof.Refused)
+                        job.network.local([{"type": "open.browser", "streamId": IDENTITY,
+                                            "hostname": "member-network-fixture.test", "port": 80}],
+                                          8, proof.Refused)
+                        if not accepted.wait(timeout=1):
+                            raise AssertionError("The fixture never received the actual guest packet.")
+                        job.exit_code = 0
+                        job.state = "exited"
+                    finally:
+                        job.network.close()
+                        job.settled = True
+                        finished.set()
+
+                fixture = SimpleNamespace(open_channel=open_channel)
+                with patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
+                        patch.object(engine_module.Job, "run", run):
+                    identity = client.execute(IDENTITY, "node", "synthetic kernel boundary", network=fixture)
+                    try:
+                        self.assertTrue(finished.wait(timeout=2))
+                        if fault is None:
+                            self.assertEqual(client.wait(IDENTITY, identity)["exitCode"], 0)
+                        else:
+                            with self.assertRaisesRegex(AssertionError, "Admission fixture failed"):
+                                client.wait(IDENTITY, identity)
+                    finally:
+                        accepted.set()
+                        workspace.job.thread.join(timeout=1)
+                        client.stop_all()
+                self.assertEqual(calls[0], "grant")
+                self.assertIn([{"type": "open.browser", "streamId": IDENTITY,
+                                "hostname": "member-network-fixture.test", "port": 80}], calls)
+                self.assertFalse(channel.current())
+                self.assertEqual(retired, ["job_complete"])
+                self.assertFalse(workspace.job.thread.is_alive())
+
+    def test_failed_guest_entrypoint_retains_evidence_and_attempts_every_cleanup(self):
+        wrapper = b"x" * proof.MCP_WRAPPER_BYTES
+        fixture = MagicMock()
+        fixture.__enter__.return_value = fixture
+        fixture.__exit__.return_value = False
+        fixture.close.side_effect = RuntimeError("Synthetic fixture cleanup refused.")
+        evidence = {}
+        with patch.object(proof.os, "geteuid", return_value=0), \
+                patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
+                patch.object(proof, "MCP_WRAPPER_SHA256", hashlib.sha256(wrapper).hexdigest()), \
+                patch.object(network_module, "create_fixed_network_fixture", return_value=fixture, create=True), \
+                patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
+                patch("member_worker_relay.Workspace", side_effect=proof.Refused("not-ready")), \
+                patch.object(proof.Relay, "shutdown", return_value=True) as shutdown:
+            with self.assertRaisesRegex(RuntimeError, "fixture cleanup refused"):
+                proof.run_mcp(SimpleNamespace(image="synthetic-admitted-image", available=True), wrapper, evidence)
+        self.assertFalse(evidence["completed"])
+        self.assertFalse(evidence["fixtureBrowserAccepted"])
+        self.assertEqual(evidence["refusal"]["stage"], "mcp-workspace")
+        self.assertEqual(evidence["cleanupRefusal"]["stage"], "mcp-shutdown")
+        shutdown.assert_called_once()
+
+    def test_zero_exit_with_wrapper_failure_is_not_browser_acceptance(self):
+        wrapper = b"x" * proof.MCP_WRAPPER_BYTES
+        fixture = MagicMock()
+        fixture.__enter__.return_value = fixture
+        fixture.__exit__.return_value = False
+        fixture.open_channel.return_value.prepare.return_value = []
+        finished = threading.Event()
+
+        def workspace(identity, key):
+            return SimpleNamespace(
+                identity=identity, member_key=key, closing=False, settled=False, job=None,
+                used_jobs=set(), file_busy=False, last_used=proof.time.monotonic(),
+                worker=SimpleNamespace(call=lambda request: {"complete": True}),
+            )
+
+        def run(job):
+            try:
+                job.network.wait_for_binding(job.started + proof.EXECUTION_SECONDS, proof.Refused)
+                job.text = bytearray(json.dumps({
+                    "status": "unavailable", "reason": "destination_blocked", "network": [],
+                }).encode())
+                job.state, job.exit_code = "exited", 0
+            finally:
+                job.network.close()
+                job.settled = True
+                finished.set()
+
+        evidence = {}
+        with patch.object(proof.os, "geteuid", return_value=0), \
+                patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
+                patch.object(proof, "MCP_WRAPPER_SHA256", hashlib.sha256(wrapper).hexdigest()), \
+                patch.object(network_module, "create_fixed_network_fixture", return_value=fixture, create=True), \
+                patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
+                patch("member_worker_relay.Workspace", side_effect=workspace), \
+                patch.object(engine_module.Job, "run", run), \
+                patch.object(proof.time, "sleep", side_effect=lambda seconds: finished.wait(timeout=1)), \
+                patch.object(proof.Relay, "shutdown", return_value=True):
+            with self.assertRaisesRegex(AssertionError, "no successful structured result"):
+                proof.run_mcp(SimpleNamespace(image="synthetic-admitted-image", available=True), wrapper, evidence)
+        self.assertFalse(evidence["completed"])
+        self.assertFalse(evidence["fixtureBrowserAccepted"])
+        self.assertEqual(evidence["refusal"]["stage"], "mcp-result")
+        fixture.snapshot.assert_not_called()
 
 
 if __name__ == "__main__":

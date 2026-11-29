@@ -38,6 +38,8 @@ END = 0
 DAEMONS = []
 EVIDENCE = {}
 IMAGE_DIGEST = None
+BROWSER_PROOF_BYTES = 29905
+BROWSER_PROOF_SHA256 = "63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70"
 ACTIVE = set()
 ACTIVE_BROWSER = False
 JOB_SEQUENCE = 0
@@ -224,6 +226,11 @@ def verify_media():
                 and IMAGE_DIGEST.startswith("sha256:")
                 and all(c in "0123456789abcdef" for c in IMAGE_DIGEST[7:]),
                 "Proof media lacks its exact image digest.")
+    if OPERATION == "relay-proof" and "browser.mjs" in data["files"]:
+        require(data["files"]["browser.mjs"] == {
+            "bytes": BROWSER_PROOF_BYTES, "sha256": BROWSER_PROOF_SHA256},
+            "The browser proof artifact differs from its fixed size/hash admission.")
+        expected.add("browser.mjs")
     require(set(data["files"]) == expected
             and {p.name for p in MEDIA.iterdir()} == expected | {"manifest.json"},
             "Unexpected control media files.")
@@ -693,7 +700,12 @@ def prove_relay(image):
         engine = Engine(image, ROOT / "seccomp.json", sha(MEDIA / "seccomp.json"))
         EVIDENCE["relaySourceRevision"] = RELAY_SOURCE_REVISION
         EVIDENCE["relay"] = {}
-        run(engine, EVIDENCE["relay"])
+        wrapper = MEDIA / "browser.mjs"
+        if wrapper.exists():
+            from member_worker_relay_proof import run_mcp
+            run_mcp(engine, wrapper.read_bytes(), EVIDENCE["relay"])
+        else:
+            run(engine, EVIDENCE["relay"])
         require(EVIDENCE["relay"].get("completed") is True, "The relay proof did not complete.")
     except (AssertionError, RuntimeError, Refused) as error:
         raise ValueError(f"Fixed relay proof refused: {error}") from error

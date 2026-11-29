@@ -303,3 +303,35 @@ The private error code remains `not-ready`; these diagnostics are not normal RPC
 Records replace bounded slots rather than append a log.
 `completed` stays false unless both the campaign and shutdown complete.
 Known exceptions still propagate. Partial diagnostics are not execution, resource, or readiness acceptance.
+
+## Finite maintained browser proof
+
+The optional `run_mcp(engine, wrapper, evidence=None)` campaign uses the same actual relay and Job.
+The default `run` campaign remains unchanged.
+Only the [operator media owner](member-script-foundation.md) delivers the separately admitted fifth payload.
+The wrapper must match its fixed 29905-byte SHA-256 contract before any workspace opens.
+The proof stages `member-tools/browser.mjs` and the fixed `browser-code.txt` through `Client.write`.
+It then runs the fixed Node launcher through `Client.execute`.
+There is no wrapper rebuild, host execution, image change, new seed module, or resource override.
+
+The optional fixture serves only `http://member-network-fixture.test/finite` from an owned guest loopback listener.
+Its route scope captures the actual accepted Job and its existing monotonic deadline.
+The proof grants this synthetic browser route after execution admission, before the first empty transport bind.
+Later exchanges use the existing bounded packets, credits, and stream retirement.
+The fixture refuses other destinations and fetch recipes.
+It does not resolve member-selected names or supply production host authority.
+
+The proof requires successful structured wrapper output, an actual HTTP 200 document, its fixed title and text, and sandbox evidence.
+The independently observed origin User-Agent must match the browser result and maintained identity evidence.
+The fixed in-Job launcher also records its UID, private cgroup view, shared-memory size, and supervisor deadline.
+These receipts are observed guest data, not authority.
+The supervisor reads actual cgroup limits, task and memory peaks, memory events, and aggregate I/O limits before scratch removal.
+It retrieves all returned text through offsets within the existing 64 KiB limit.
+A zero exit with a wrapper failure, missing evidence, truncated text, or failed cleanup does not pass.
+
+Before completion, the proof settles its packet pump, fixture sockets, container descendants, IPC, staging helper, and scratch.
+Its retained evidence sets `fixtureBrowserAccepted: true` only after campaign and shutdown success.
+`browserAccepted` and `networkAvailable` remain false because this is synthetic guest-contained evidence.
+It does not prove production port 4051, native private routing, installed grants, host policy, or public egress.
+Source tests do not execute Chromium or establish this physical acceptance.
+Preparation and execution still require separate admission of the exact complete published source closure.

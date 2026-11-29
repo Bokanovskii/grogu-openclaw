@@ -1,6 +1,7 @@
 """Prepare read-only inputs for fixed trusted guest operations, never member jobs."""
 
 import argparse
+import ast
 import hashlib
 import importlib.util
 import json
@@ -29,7 +30,9 @@ PINS = {
 }
 OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof")
 LIMIT = 2 * 1024**3
-RELAY_SOURCE_REVISION = "6343bb216334a0754a98fb493473f323821ae956"
+BROWSER_PROOF_BYTES = 29905
+BROWSER_PROOF_SHA256 = "63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70"
+RELAY_SOURCE_REVISION = "4344bc2eaadbe37aa8de1bd7f220921da059087f"
 RELAY_SOURCE_PINS = {
     "member_worker_resources.py": "bee9a1ce8a804c154d7879798bbba954641a7ce664a33d0d33d00fa65bc22240",
     "member_worker_relay.py": "d0db9ab924e6983ed5726a6e210aff119d0893a5efd8c84f76503056fef28230",
@@ -37,9 +40,9 @@ RELAY_SOURCE_PINS = {
     "member_worker_relay_files.py": "d0341b7d7505fd83325067ce191e0e8377e07b815b39c346587261730f30366a",
     "member_worker_relay_file_worker.py": "832dd7e68c001b6a6212aaa02d543977c1b79d3d2604ad7c14d88638f2062914",
     "member_worker_relay_protocol.py": "8ba340e6c2a0167887054c1c537195ae2bece921836b9a473447494291f96de6",
-    "member_worker_relay_network.py": "eda0617ce99a753bef3e36710be13a8952ba0377e58126d6fa73f78192c33992",
+    "member_worker_relay_network.py": "224ff8fc176f52620316765ca140f85a832fd7167ece368759efe6cc2bbbfea6",
     "member_worker_relay_ipc.py": "448b8e00f67e15eed2c1c90b9b467a73f7c1a3e9c3963590ddde49d355caaf01",
-    "member_worker_relay_proof.py": "d662c64faba08717f6cb4c7d02492df1ebac315d225e42b274a15e6d992d114a",
+    "member_worker_relay_proof.py": "0a9c615a3fcb855d406fbdf7e2c36e36c85578ba03a9676cd3af40d634f5dcd0",
 }
 
 
@@ -58,6 +61,16 @@ def private(path, directory=False):
             or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
             or (not directory and info.st_nlink != 1)):
         raise ValueError("Inputs must be private operator-owned paths without links.")
+
+
+def read_browser_artifact(path):
+    private(path)
+    with path.open("rb") as stream:
+        content = stream.read(BROWSER_PROOF_BYTES + 1)
+    if (len(content) != BROWSER_PROOF_BYTES
+            or hashlib.sha256(content).hexdigest() != BROWSER_PROOF_SHA256):
+        raise ValueError("The browser proof artifact differs from its fixed size/hash admission.")
+    return content
 
 
 def safe_entries(archive, limit=LIMIT):
@@ -107,9 +120,14 @@ def fetch_relay_sources(owner, revision, pins):
     return sources
 
 
-def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None):
+def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
+            browser_proof_artifact=None):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise ValueError("Use the native operator Mac without sudo.")
+    if browser_proof_artifact is not None:
+        if operation != "relay-proof":
+            raise ValueError("The fixed browser artifact is only for operator relay-proof.")
+        read_browser_artifact(browser_proof_artifact)
     production = operation == "service"
     if production:
         if not stage.is_absolute() or stage.exists() or stage.is_symlink():
@@ -140,6 +158,14 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     spec.loader.exec_module(owner)
     relay_sources = (fetch_relay_sources(owner, RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
                      if operation in ("relay-proof", "service") else None)
+    if browser_proof_artifact is not None:
+        try:
+            definitions = ast.parse(relay_sources["member_worker_relay_proof.py"]).body
+        except SyntaxError as error:
+            raise ValueError("The pinned browser proof source is invalid.") from error
+        if sum(isinstance(node, ast.FunctionDef) and node.name == "run_mcp"
+               for node in definitions) != 1:
+            raise ValueError("The pinned relay closure lacks its finite run_mcp entrypoint.")
     limits = owner.service_limits() if production else None
     media_limit = limits["control.iso"] if production else LIMIT
     if production:
@@ -174,9 +200,19 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
             raise ValueError("Official engine artifact does not match its source pin.")
         files[name] = {"sha256": expected, "bytes": path.stat().st_size}
     for name, source, expected in (
-        ("inputs.tar", inputs, inputs_sha), ("recipe.tar", recipe, None)
+        ("inputs.tar", inputs, inputs_sha), ("recipe.tar", recipe, None),
+        ("browser.mjs", browser_proof_artifact, BROWSER_PROOF_SHA256),
     ):
         if source is None:
+            continue
+        if name == "browser.mjs":
+            content = read_browser_artifact(source)
+            copied = directory / name
+            with copied.open("xb") as outgoing:
+                outgoing.write(content)
+            copied.chmod(0o600)
+            content = read_browser_artifact(copied)
+            files[name] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
             continue
         private(source)
         limit = 2 * 1024**2 if name == "recipe.tar" else media_limit
@@ -187,7 +223,8 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         with source.open("rb") as incoming, (directory / name).open("xb") as outgoing:
             while chunk := incoming.read(1024 * 1024):
                 outgoing.write(chunk)
-        files[name] = {"sha256": digest(directory / name), "bytes": source.stat().st_size}
+        copied = directory / name
+        files[name] = {"sha256": digest(copied), "bytes": copied.stat().st_size}
     if sum(item["bytes"] for item in files.values()) > media_limit:
         raise ValueError("Combined control media exceeds its fixed composition limit.")
     manifest = directory / "manifest.json"
@@ -282,11 +319,14 @@ if __name__ == "__main__":
     parser.add_argument("--inputs-sha256")
     parser.add_argument("--recipe", type=Path)
     parser.add_argument("--image-digest")
+    parser.add_argument("--browser-proof-artifact", type=Path,
+                        help="Exact admitted per-job browser artifact; operator relay-proof only.")
     parser.add_argument("--refresh-seed", action="store_true")
     parser.add_argument("--export-plan", action="store_true")
     args = parser.parse_args()
     try:
-        if (args.refresh_seed or args.export_plan) and (args.inputs or args.inputs_sha256 or args.recipe or args.image_digest):
+        if (args.refresh_seed or args.export_plan) and (args.inputs or args.inputs_sha256 or args.recipe
+                                                      or args.image_digest or args.browser_proof_artifact):
             raise ValueError("Seed refresh and plan export do not accept build inputs.")
         if args.export_plan:
             if args.operation != "apt-plan" or args.refresh_seed:
@@ -295,6 +335,7 @@ if __name__ == "__main__":
         elif args.refresh_seed:
             refresh_seed(args.stage, args.operation)
         else:
-            prepare(args.stage, args.operation, args.inputs, args.inputs_sha256, args.recipe, args.image_digest)
+            prepare(args.stage, args.operation, args.inputs, args.inputs_sha256, args.recipe,
+                    args.image_digest, args.browser_proof_artifact)
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"Control media preparation failed: {error}")

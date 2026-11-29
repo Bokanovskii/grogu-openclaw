@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import type {
+  ProtectedAutomationStartRequest,
+  ProtectedMessage,
+} from "@openclaw/gateway-protocol/protected";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { Value } from "typebox/value";
+import {
+  ProtectedCloseTopicResponseSchema,
+  ProtectedResearchStateSchema,
+  ProtectedResearchTopicsResponseSchema,
+} from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
   ProtectedChatShareResponseSchema,
   ProtectedPublicAutomationResponseSchema,
@@ -16,38 +29,41 @@ import {
 import {
   ProtectedAutomationCatalogSchema,
   ProtectedAutomationResponseSchema,
-  ProtectedMeSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
-import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
-import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
+import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
-import { root } from "../../src/infra/fs-safe.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
-import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
-import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
+import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
-import { createStorageValueEncryption } from "../../src/storage/encryption.js";
+import researchPlugin from "../plugins/research-topics/index.js";
+import { parseRequest } from "../plugins/research-topics/schema.js";
 import {
+  addProtectedSubject,
   listProtectedAdmissions,
-  migrateProtectedSubjects,
   removeProtectedAdmission,
 } from "./admission-store.js";
-import { createProtectedAgentCatalog } from "./agents.js";
 import {
-  readProtectedAutomationLifecycleStorageUsage,
   writeProtectedAutomationLifecycle,
   type ProtectedAutomationLifecycleAuthority,
 } from "./automation-lifecycle-store.js";
-import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
-import { readProtectedAutomationStorageUsage } from "./automations-store.js";
-import { measureProtectedStorage, storageEntryOverheadBytes } from "./capacity.js";
+import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
+import { canonicalProtectedTurns, priorResearchMarker } from "./canonical-turns.test-support.js";
+import {
+  createStorageAdmission,
+  measureProtectedStorage,
+  storageEntryOverheadBytes,
+} from "./capacity.js";
 import { chatArtifactsDirectory, restrictChatFiles } from "./chat-files.js";
-import { createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
-import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
-import { createProtectedHttp } from "./http.js";
+import { managedResearchId, managedResearchRequestId } from "./managed-research.js";
+import {
+  createProtectedResearchStorage,
+  protectedResearchDatabasePath,
+  readProtectedResearchStorageUsage,
+} from "./research-storage.js";
 import { createProtectedServer } from "./server.js";
+import { createSharingFixture, subjects, type Member } from "./sharing-fixture.test-support.js";
 import {
   canMemberReadAutomation,
   canMemberReadAutomationRun,
@@ -55,11 +71,9 @@ import {
   canMemberReadChatArtifact,
   runProtectedSharing,
 } from "./sharing-store.js";
-import {
-  captureProtectedStateWorkerContext,
-  prepareProtectedSharedState,
-} from "./state-worker-context.js";
+import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
+import { protectedStorageMeasurement } from "./storage-measurement.js";
 
 function seedLegacyPublication(databasePath: string, automationId: string, followerId: string) {
   const db = new DatabaseSync(databasePath);
@@ -83,14 +97,19 @@ function seedLegacyPublication(databasePath: string, automationId: string, follo
 
 const originalStateDir = process.env.OPENCLAW_STATE_DIR;
 const originalStorageKeyFile = process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+const originalHome = process.env.HOME;
+const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
 const keyStateDir = path.resolve(".artifacts", `protected-sharing-key-${randomUUID()}`);
 const keyFile = `${keyStateDir}.key`;
 
 before(async () => {
   await mkdir(keyStateDir, { recursive: true, mode: 0o700 });
+  await mkdir(path.join(keyStateDir, "home"), { mode: 0o700 });
   await writeFile(keyFile, randomBytes(32), { flag: "wx", mode: 0o600 });
   process.env.OPENCLAW_STATE_DIR = keyStateDir;
   process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = keyFile;
+  process.env.HOME = path.join(keyStateDir, "home");
+  process.env.OPENCLAW_CONFIG_PATH = path.join(keyStateDir, "openclaw.json");
 });
 
 after(async () => {
@@ -99,6 +118,8 @@ after(async () => {
   for (const [name, value] of [
     ["OPENCLAW_STATE_DIR", originalStateDir],
     ["OPENCLAW_PROTECTED_STORAGE_KEY_FILE", originalStorageKeyFile],
+    ["HOME", originalHome],
+    ["OPENCLAW_CONFIG_PATH", originalConfigPath],
   ] as const) {
     if (value === undefined) {
       delete process.env[name];
@@ -108,204 +129,1838 @@ after(async () => {
   }
 });
 
-const subjects = {
-  admin: "00000000-0000-4000-8000-000000000001",
-  owner: "00000000-0000-4000-8000-000000000002",
-  recipient: "00000000-0000-4000-8000-000000000003",
-  second: "00000000-0000-4000-8000-000000000004",
-  outsider: "00000000-0000-4000-8000-000000000005",
-  development: `service-token:${"d".repeat(32)}.access`,
-};
-type Member = keyof typeof subjects;
-
-async function createSharingFixture(t: TestContext) {
-  const stateDir = path.resolve(".artifacts", `protected-sharing-test-${randomUUID()}`);
-  const usersDir = path.join(stateDir, "users");
-  await mkdir(usersDir, { recursive: true, mode: 0o700 });
-  const issuer = "https://access.example";
-  const allowed = new Set<string>(Object.values(subjects));
-  const expiresAt = Date.now() + 120_000;
-  await prepareProtectedSharedState(stateDir, () => {});
-  await migrateProtectedSubjects(stateDir, { issuer, subjects: [...allowed] });
-  const encryption = createStorageValueEncryption(randomBytes(32));
-  const usersRoot = await root(usersDir);
-  const storageLimits = { globalBytes: 50_000_000, userBytes: 10_000_000, freeFloorBytes: 1 };
-  const app = createProtectedHttp({
-    origin: "https://alcove.example",
-    accessIssuer: issuer,
-    directory: {
-      issuer,
-      get allowedSubjects() {
-        return [...allowed];
-      },
-    },
-    ownerSubject: subjects.admin,
-    onRemoveSubject: (subject) => allowed.delete(subject),
+void test("protected Research pages encrypted member lanes with quota and retirement fences", async (t) => {
+  const { app, call, ok, id, stateDir, usersRoot, encryption, chats, storageLimits } =
+    await createSharingFixture(t);
+  await ok(await call("owner", "/me"));
+  const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
+  const measurement = protectedStorageMeasurement({
     stateDir,
     usersRoot,
     encryption,
-    verifyIdentity: async (request) => {
-      const subject = request.headers.get("x-test-subject") ?? "";
-      if (!allowed.has(subject)) {
-        throw new ProtectedError(401, "unauthorized", "Sign in.");
-      }
-      return {
-        issuer,
-        subject,
-        kind: subject === subjects.development ? "development" : "human",
-        sessionId: `session-${subject}`,
-        expiresAt,
-        assertCurrent() {},
-        async revalidate() {},
-      };
-    },
-    maxChatsPerUser: 5,
+    chats,
     maxFileBytes: 4096,
-    storageLimits,
-    turns: {
-      models: [
-        {
-          provider: "sparky",
-          id: "synthetic",
-          label: "Synthetic",
-          thinking: { levels: ["low"], default: "low" },
-        },
-      ],
-      async run(turn) {
-        for (const message of [
-          { role: "user" as const, content: turn.input.text },
-          {
-            role: "assistant" as const,
-            content: `Synthetic reply to ${turn.input.text}`,
-            stopReason: "stop" as const,
-          },
-        ]) {
-          turn.assertCurrent();
-          await appendTranscriptMessage(
-            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-            { message },
-          );
-        }
-      },
-      async steer() {
-        assert.fail("This fixture does not steer turns.");
-      },
-    },
   });
-  const chats = createProtectedChats({
+  const admit = createStorageAdmission({ ...measurement, limits: storageLimits });
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  let userLimit = storageLimits.userBytes;
+  const research = createProtectedResearchStorage({
     stateDir,
-    maxChatsPerUser: 5,
-    agentCatalog: createProtectedAgentCatalog(),
-    usersRoot,
-    maxFileBytes: 4096,
+    assertCurrent() {},
+    admit: (grant, operation) => admit(grant.profileId, grant.assertCurrent, operation, userLimit),
+    retireStoredData: (entries) => admit.retiredStoredData(entries.map((removed) => ({ removed }))),
+    enrollPublication: recovery.enrollPublication,
+    retainUncertainCommit: recovery.retainUncertainRemovalCommit,
   });
-  const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
-  t.after(async () => {
-    await app.shutdown();
-    encryption.dispose();
-    await closeSessionTranscriptReconcileWorkerPool();
-    await closeOpenClawAgentDatabasesAsync(stateDir);
-    await closeOpenClawStateDatabaseByPathAsync(databasePath);
-    await rm(stateDir, { recursive: true, force: true });
-  });
-
-  const profiles = new Map<Member, string>();
-  const call = (
-    member: Member,
-    pathname: string,
-    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
-    capabilities = "sharing-v1",
-  ) =>
-    app.fetch(
-      new Request(`https://alcove.example/api/protected/v1${pathname}`, {
-        method: init.method ?? "GET",
-        headers: {
-          origin: "https://alcove.example",
-          "x-test-subject": subjects[member],
-          ...(capabilities ? { "X-Alcove-Capabilities": capabilities } : {}),
-          ...(profiles.has(member) ? { "x-grogu-profile": profiles.get(member)! } : {}),
-          ...(init.body ? { "content-type": "application/json" } : {}),
-          ...init.headers,
-        },
-        ...(init.body ? { body: JSON.stringify(init.body) } : {}),
-      }),
+  try {
+    const ledger = research.ledger(authority, "member");
+    const request = (value: unknown, lane: "member" | "isolated" = "member") =>
+      research.mutate(authority, lane, (assertCurrent, admission) =>
+        research.ledger(authority, lane).run(
+          (scope) =>
+            scope.execute({
+              type: "request",
+              input: { request: parseRequest(value), now: Date.now() },
+            }),
+          assertCurrent,
+          true,
+          admission,
+        ),
+      );
+    const topics = (member: Member, query = "") =>
+      call(member, `/research/topics${query}`, {}, "automation-conversations-v1");
+    assert.deepEqual(await ok(await topics("outsider")), { topics: [] });
+    assert.deepEqual(await readProtectedResearchStorageUsage(stateDir, () => {}), []);
+    await request({
+      action: "add",
+      id: "synthetic-goal",
+      title: "Synthetic goal",
+      brief: "Initial evidence",
+    });
+    await request({ action: "add", id: "zz-goal", title: "Second member goal" });
+    await request(
+      { action: "add", id: "synthetic-goal", title: "Isolated goal", brief: "Private run context" },
+      "isolated",
     );
-  const ok = async (response: Response, status = 200) => {
-    assert.equal(response.status, status, await response.clone().text());
-    return status === 204 ? undefined : await response.json();
-  };
-  const errorCode = async (response: Response) => (await response.json()).error.code;
-
-  const legacyMe = await ok(await call("owner", "/me", {}, ""));
-  assert.equal("sharing" in legacyMe.capabilities, false);
-  for (const member of Object.keys(subjects) as Member[]) {
-    const me = await ok(await call(member, "/me", {}, "profile-v1, agents-v1, sharing-v1"));
-    assert.ok(Value.Check(ProtectedMeSchema, me));
-    assert.equal(me.capabilities.sharing, member !== "development");
-    profiles.set(member, me.user.id);
+    const first = await ok(await topics("owner", "?limit=1"));
+    assert.ok(Value.Check(ProtectedResearchTopicsResponseSchema, first));
+    assert.equal(first.topics.length, 1);
+    assert.ok(first.topics[0]);
+    assert.equal(first.topics[0].id, "synthetic-goal");
+    assert.equal(first.topics[0].revision, "1");
+    assert.equal(first.topics[0].lane, "member");
+    assert.equal(Object.hasOwn(first.topics[0], "brief"), false);
+    assert.ok(first.nextCursor);
+    const second = await ok(await topics("owner", `?limit=1&cursor=${first.nextCursor}`));
+    assert.ok(Value.Check(ProtectedResearchTopicsResponseSchema, second));
+    assert.ok(second.topics[0]);
+    assert.equal(second.topics[0].id, "zz-goal");
+    assert.equal(second.topics[0].lane, "member");
+    assert.ok(second.nextCursor);
+    const third = await ok(await topics("owner", `?limit=1&cursor=${second.nextCursor}`));
+    assert.ok(Value.Check(ProtectedResearchTopicsResponseSchema, third));
+    assert.ok(third.topics[0]);
+    assert.equal(third.topics[0].id, "synthetic-goal");
+    assert.equal(third.topics[0].lane, "isolated");
+    assert.equal(third.nextCursor, undefined);
+    assert.deepEqual(await ok(await topics("recipient")), { topics: [] });
+    assert.equal((await topics("recipient", `?cursor=${first.nextCursor}`)).status, 400);
+    const tampered = Buffer.from(first.nextCursor, "base64url");
+    tampered[Math.floor(tampered.length / 2)]! ^= 1;
+    assert.equal((await topics("owner", `?cursor=${tampered.toString("base64url")}`)).status, 400);
+    for (const query of [
+      "?limit=0",
+      "?limit=51",
+      "?limit=01",
+      "?limit=1&limit=2",
+      "?lane=member",
+    ]) {
+      assert.equal((await topics("owner", query)).status, 400);
+    }
+    const stored = await readProtectedResearchStorageUsage(stateDir, () => {});
+    assert.equal(stored.length, 2);
+    assert.equal(stored[0]?.profileId, authority.profileId);
+    assert.equal(stored[0]?.id, "protected-research-ledger:member");
+    assert.ok(stored[0]!.bytes > storageEntryOverheadBytes);
+    const storageBefore = await measureProtectedStorage(
+      measurement,
+      authority.profileId,
+      () => {},
+      false,
+    );
+    userLimit = storageBefore.personalBytes + 64;
+    await assert.rejects(
+      request({
+        action: "update",
+        id: "synthetic-goal",
+        expectedRevision: 1,
+        changes: { brief: "Unadmitted growth".repeat(100) },
+      }),
+      (error: unknown) => error instanceof ProtectedError && error.code === "quota_exceeded",
+    );
+    const topic = await ledger.run(
+      (scope) =>
+        scope.execute({
+          type: "request",
+          input: { request: { action: "get", id: "synthetic-goal" }, now: Date.now() },
+        }),
+      authority.assertCurrent,
+      false,
+    );
+    assert.ok(isRecord(topic));
+    assert.equal(topic.revision, 1);
+    assert.equal(topic.brief, "Initial evidence");
+    userLimit = storageLimits.userBytes;
+    const retired = { ...authority, profileId: id("recipient") };
+    const oldRecipientLedger = research.ledger(retired, "member");
+    for (const lane of ["member", "isolated"] as const) {
+      await research.mutate(retired, lane, (assertCurrent, admission) =>
+        research.ledger(retired, lane).run(
+          (scope) =>
+            scope.execute({
+              type: "request",
+              input: {
+                request: { action: "add", id: "retired-goal", title: `Private ${lane} goal` },
+                now: Date.now(),
+              },
+            }),
+          assertCurrent,
+          true,
+          admission,
+        ),
+      );
+    }
+    await research.retire(retired.profileId);
+    assert.equal(
+      (await readProtectedResearchStorageUsage(stateDir, () => {})).filter(
+        (item) => item.profileId === retired.profileId,
+      ).length,
+      2,
+    );
+    await assert.rejects(
+      research.mutate(retired, "isolated", (assertCurrent, admission) =>
+        research.ledger(retired, "isolated").run(
+          (scope) =>
+            scope.execute({
+              type: "request",
+              input: {
+                request: { action: "add", id: "late-goal", title: "Must not be created" },
+                now: Date.now(),
+              },
+            }),
+          assertCurrent,
+          true,
+          admission,
+        ),
+      ),
+      /Protected Research member retired/,
+    );
+    userLimit = 0;
+    const erasure = research.eraseMember(retired);
+    await Promise.all([erasure, research.eraseMember(retired)]);
+    await research.eraseMember(retired);
+    assert.deepEqual(await readProtectedResearchStorageUsage(stateDir, () => {}), stored);
+    for (const lane of ["member", "isolated"] as const) {
+      const filename = protectedResearchDatabasePath(stateDir, retired.profileId, lane);
+      for (const suffix of ["", "-wal", "-shm"]) {
+        await assert.rejects(stat(`${filename}${suffix}`), { code: "ENOENT" });
+      }
+    }
+    await assert.rejects(
+      async () => oldRecipientLedger.readTopic("retired-goal", retired.assertCurrent),
+      /Research Topics ledger stopped/,
+    );
+    userLimit = storageLimits.userBytes;
+    await research.close();
+    assert.deepEqual(await readProtectedResearchStorageUsage(stateDir, () => {}), stored);
+    recovery.assertSettled();
+    await app.startAutomations(() => {});
+    const main = await ok(
+      await call("owner", "/conversations/main", {}, "automation-conversations-v1"),
+    );
+    const mainBefore = await ok(await call("owner", `/chats/${main.chatId}`));
+    const closeRequest = {
+      requestId: "close-synthetic-goal",
+      expectedRevision: "1",
+      lane: "member",
+      confirm: true,
+    } as const;
+    const close = (member: Member, closeInput: object = closeRequest) =>
+      call(
+        member,
+        "/research/topics/synthetic-goal/close",
+        {
+          method: "POST",
+          body: closeInput,
+        },
+        "automation-conversations-v1",
+      );
+    assert.equal((await close("owner", { ...closeRequest, confirm: false })).status, 400);
+    assert.equal((await close("owner", { ...closeRequest, expectedRevision: "2" })).status, 412);
+    assert.equal((await close("recipient")).status, 404);
+    const closed = await ok(await close("owner"));
+    assert.ok(Value.Check(ProtectedCloseTopicResponseSchema, closed));
+    assert.equal(closed.outcome.title, "Synthetic goal");
+    assert.equal(closed.outcome.outcome, "closed-by-member");
+    assert.equal(closed.outcome.automationId, undefined);
+    assert.equal(closed.outcome.main, undefined);
+    assert.deepEqual(await ok(await close("owner")), closed);
+    assert.equal(
+      (await close("owner", { ...closeRequest, requestId: "another-close" })).status,
+      409,
+    );
+    assert.deepEqual(
+      (await ok(await topics("owner"))).topics.map((item: { id: string; lane: string }) => [
+        item.lane,
+        item.id,
+      ]),
+      [
+        ["member", "zz-goal"],
+        ["isolated", "synthetic-goal"],
+      ],
+    );
+    const isolatedClose = await ok(await close("owner", { ...closeRequest, lane: "isolated" }));
+    assert.ok(Value.Check(ProtectedCloseTopicResponseSchema, isolatedClose));
+    assert.notEqual(isolatedClose.outcome.id, closed.outcome.id);
+    assert.equal(isolatedClose.outcome.title, "Isolated goal");
+    assert.deepEqual(
+      await ok(await close("owner", { ...closeRequest, lane: "isolated" })),
+      isolatedClose,
+    );
+    assert.deepEqual(
+      (await ok(await call("owner", `/chats/${main.chatId}`))).chat.messages,
+      mainBefore.chat.messages,
+    );
+  } finally {
+    await research.close();
   }
-  const id = (member: Member) => profiles.get(member)!;
-  await ok(
-    await call("owner", "/account/name", {
-      method: "PUT",
-      body: { displayName: "Synthetic Owner" },
+});
+
+void test("protected conversations negotiate private Main and recover one creation through activation", async (t) => {
+  const { app, call, ok, id, chats } = await createSharingFixture(t);
+  const capabilities =
+    "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automations-context-v1";
+  const invoke = (
+    member: Member,
+    route: string,
+    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
+  ) => call(member, route, init, capabilities);
+  const main = await ok(await invoke("owner", "/conversations/main"));
+  assert.deepEqual(await ok(await invoke("owner", "/conversations/main")), main);
+  const followerMain = await ok(await invoke("recipient", "/conversations/main"));
+  assert.notEqual(main.chatId, followerMain.chatId);
+  assert.equal((await invoke("recipient", `/chats/${main.chatId}`)).status, 404);
+  assert.equal(
+    (
+      await invoke("owner", "/conversations/main", {
+        headers: { "x-grogu-profile": id("recipient") },
+      })
+    ).status,
+    403,
+  );
+  assert.equal((await call("owner", "/conversations/main", {}, "")).status, 404);
+  assert.deepEqual(await ok(await invoke("owner", "/research/outcomes?limit=1")), {
+    outcomes: [],
+  });
+  assert.equal((await invoke("owner", "/research/outcomes?limit=51")).status, 400);
+  assert.equal((await invoke("owner", "/research/outcomes?filter=successful")).status, 400);
+  assert.equal((await call("owner", "/research/outcomes", {}, "")).status, 404);
+  const oldChats = await ok(await call("owner", "/chats", {}, ""));
+  assert.equal(
+    oldChats.chats.some(
+      (chat: Record<string, unknown>) => "main" in chat || "automationReply" in chat,
+    ),
+    false,
+  );
+  const catalog = await ok(await invoke("owner", "/automations/catalog"));
+  const request = {
+    requestId: "synthetic-weather",
+    start: true,
+    draft: {
+      name: "Synthetic weather watch",
+      instructions: "Observe synthetic weather in a supplied fixture location.",
+      whenToNotify: "Only when useful.",
+      contextAccess: "member",
+      agentId: catalog.defaultAgentId,
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+    },
+  } satisfies ProtectedAutomationStartRequest;
+  const intentOnly = { ...request, requestId: "synthetic-intent-only" };
+  const ownerAuthority = {
+    profileId: id("owner"),
+    assertCurrent() {},
+    async revalidate() {},
+  };
+  await chats.appendConversationMessage(ownerAuthority, main.chatId, {
+    operationId: `protected-automation-create-intent:${intentOnly.requestId}`,
+    text: "",
+    creationIntent: intentOnly,
+    expectedLifecycleRevision:
+      (await chats.readEntry(ownerAuthority, main.chatId)).lifecycleRevision ?? null,
+  });
+  const unresolvedIntent = await invoke("owner", `/automations/start/${intentOnly.requestId}`);
+  assert.equal(unresolvedIntent.status, 409);
+  assert.equal((await unresolvedIntent.json()).error.code, "creation_pending");
+  const recoveredIntent = await ok(
+    await invoke("owner", "/automations/start", { method: "POST", body: intentOnly }),
+  );
+  assert.equal(recoveredIntent.status, "saved-not-started");
+  assert.equal(recoveredIntent.enabled, false);
+  assert.deepEqual(
+    await ok(await invoke("owner", "/automations/start", { method: "POST", body: intentOnly })),
+    recoveredIntent,
+  );
+  const partial = await ok(
+    await invoke("owner", "/automations/start", { method: "POST", body: request }),
+    201,
+  );
+  assert.equal(partial.status, "saved-not-started");
+  assert.equal(partial.enabled, false);
+  assert.equal(partial.error.code, "scheduler_unavailable");
+  const pausedRequest = { ...request, requestId: "synthetic-paused-before-activation" };
+  const pendingPause = await ok(
+    await invoke("owner", "/automations/start", { method: "POST", body: pausedRequest }),
+    201,
+  );
+  const pausedBeforeActivation = await ok(
+    await invoke("owner", `/automations/${pendingPause.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": pendingPause.version },
+      body: { enabled: false },
     }),
   );
-  const removeMember = async (member: Member) => {
-    const { people } = await ok(await call("admin", "/admin/people"));
-    const person = people.find((entry: { subject?: string }) => entry.subject === subjects[member]);
-    await ok(
-      await call("admin", `/admin/people/${person.id}/remove`, { method: "POST", body: {} }),
-    );
-  };
-  // Mirrors the service's measurement, so a limit squeezed from it admits nothing new.
-  const globalUsage = async () =>
+  assert.ok(Value.Check(ProtectedAutomationResponseSchema, pausedBeforeActivation));
+  const deletedRequest = { ...request, requestId: "synthetic-deleted-before-activation" };
+  const pendingDelete = await ok(
+    await invoke("owner", "/automations/start", { method: "POST", body: deletedRequest }),
+    201,
+  );
+  const editedRequest = { ...request, requestId: "synthetic-edited" };
+  const editedPartial = await ok(
+    await invoke("owner", "/automations/start", { method: "POST", body: editedRequest }),
+    201,
+  );
+  await ok(
+    await invoke("owner", `/automations/${editedPartial.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": editedPartial.version },
+      body: { name: "Member-edited weather watch" },
+    }),
+  );
+  const changedRetry = await invoke("owner", "/automations/start", {
+    method: "POST",
+    body: editedRequest,
+  });
+  assert.equal(changedRetry.status, 409);
+  assert.equal((await changedRetry.json()).error.code, "creation_definition_changed");
+  assert.equal((await invoke("recipient", `/automations/start/${request.requestId}`)).status, 404);
+  assert.equal(
     (
-      await measureProtectedStorage(
-        {
-          chats,
-          usersRoot,
-          maxFileBytes: 4096,
-          encryption,
-          automationUsage: (profileId, assertCurrent) =>
-            readProtectedAutomationStorageUsage(stateDir, profileId, assertCurrent),
-          storedDataUsage: async (_profileId, assertCurrent) => [
-            ...(await readProtectedFeedbackStorageUsage(
-              stateDir,
-              storageEntryOverheadBytes,
-              assertCurrent,
-            )),
-            ...(await readProtectedAutomationResultStorageUsage(stateDir, assertCurrent)),
-            ...(await readProtectedAutomationLifecycleStorageUsage(stateDir, assertCurrent)),
-            ...(await runProtectedSharing(
-              stateDir,
-              "protectedSharing.storageUsage",
-              storageEntryOverheadBytes,
-              assertCurrent,
-            )),
-          ],
+      await invoke("owner", "/automations/start", {
+        method: "POST",
+        body: { ...request, start: false },
+      })
+    ).status,
+    409,
+  );
+  await app.startAutomations(() => {});
+  const activatedIntent = await ok(
+    await invoke("owner", "/automations/start", { method: "POST", body: intentOnly }),
+  );
+  assert.equal(activatedIntent.automationId, recoveredIntent.automationId);
+  assert.equal(activatedIntent.status, "started");
+  assert.deepEqual(
+    await ok(await invoke("owner", `/automations/start/${intentOnly.requestId}`)),
+    activatedIntent,
+  );
+  await ok(
+    await call(
+      "owner",
+      `/automations/${pendingDelete.automationId}`,
+      { method: "DELETE", headers: { "if-match": pendingDelete.version } },
+      `${capabilities}, automation-delete-v1`,
+    ),
+    204,
+  );
+  const started = await ok(
+    await invoke("owner", "/automations/start", { method: "POST", body: request }),
+  );
+  assert.equal(started.automationId, partial.automationId);
+  assert.equal(started.status, "started");
+  assert.equal(started.enabled, true);
+  assert.ok(started.nextCheckAt);
+  const resumePaused = await ok(
+    await invoke("owner", "/automations/start", { method: "POST", body: pausedRequest }),
+  );
+  assert.equal(resumePaused.enabled, false);
+  assert.equal(resumePaused.status, "saved-not-started");
+  assert.equal(resumePaused.version, pausedBeforeActivation.automation.version);
+  assert.equal(resumePaused.nextCheckAt, null);
+  assert.equal(resumePaused.error.code, "activation_interrupted");
+  assert.deepEqual(
+    await ok(await invoke("owner", "/automations/start", { method: "POST", body: pausedRequest })),
+    resumePaused,
+  );
+  for (const response of [
+    await invoke("owner", `/automations/start/${deletedRequest.requestId}`),
+    await invoke("owner", "/automations/start", { method: "POST", body: deletedRequest }),
+  ]) {
+    assert.equal(response.status, 404);
+    assert.equal((await response.json()).error.code, "automation_unavailable");
+  }
+  const { contextAccess: _contextAccess, ...isolatedDraft } = request.draft;
+  const draftOnly = await ok(
+    await invoke("owner", "/automations/start", {
+      method: "POST",
+      body: { requestId: "synthetic-draft", draft: isolatedDraft, start: false },
+    }),
+    201,
+  );
+  assert.equal(draftOnly.status, "draft");
+  assert.equal(draftOnly.enabled, false);
+  assert.equal(draftOnly.definition.contextAccess, "isolated");
+  assert.deepEqual(
+    await ok(await invoke("owner", "/automations/start", { method: "POST", body: request })),
+    started,
+  );
+  assert.deepEqual(
+    await ok(await invoke("owner", `/automations/start/${request.requestId}`)),
+    started,
+  );
+  const paused = await ok(
+    await invoke("owner", `/automations/${started.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": started.version },
+      body: { enabled: false },
+    }),
+  );
+  assert.ok(Value.Check(ProtectedAutomationResponseSchema, paused));
+  assert.equal(paused.automation.enabled, false);
+  const reconciled = await ok(await invoke("owner", `/automations/start/${request.requestId}`));
+  assert.equal(reconciled.enabled, false);
+  assert.equal(reconciled.status, "saved-not-started");
+  assert.equal(reconciled.version, paused.automation.version);
+  assert.equal(reconciled.nextCheckAt, null);
+  assert.deepEqual(
+    await ok(await invoke("owner", "/automations/start", { method: "POST", body: request })),
+    reconciled,
+  );
+  const listing = await ok(await invoke("owner", "/automations"));
+  assert.equal(
+    listing.automations.some((record: { id: string }) => record.id === pendingDelete.automationId),
+    false,
+  );
+  assert.equal(
+    listing.automations.filter((record: { id: string }) => record.id === partial.automationId)
+      .length,
+    1,
+  );
+  const transcript = await ok(await invoke("owner", `/chats/${main.chatId}`));
+  assert.equal(
+    transcript.chat.messages.filter(
+      (message: { automationCreated?: { requestId: string; status: string } }) =>
+        message.automationCreated?.requestId === request.requestId &&
+        message.automationCreated.status === "started",
+    ).length,
+    1,
+  );
+  const oldTranscript = await ok(await call("owner", `/chats/${main.chatId}`, {}, ""));
+  assert.equal(
+    oldTranscript.chat.messages.some(
+      (message: Record<string, unknown>) => "automationCreated" in message,
+    ),
+    false,
+  );
+  const anchor = transcript.chat.messages.find(
+    (message: { id: string; automationCreated?: { requestId: string; status: string } }) =>
+      message.automationCreated?.requestId === request.requestId &&
+      message.automationCreated.status === "started",
+  ).id;
+  await appendTranscriptMessages(
+    {
+      ...chats.scope({ profileId: id("owner"), assertCurrent() {} }, main.chatId),
+      sessionId: main.chatId,
+    },
+    {
+      messages: Array.from({ length: 41 }, (_, index) => ({
+        message: {
+          role: "user",
+          content: `Synthetic retained turn ${index}`,
+          timestamp: Date.now(),
         },
-        id("owner"),
-        () => {},
-        true,
-      )
-    ).globalBytes;
-  return {
+      })),
+    },
+  );
+  const pagedCapabilities = `${capabilities}, chat-pages-v1`;
+  const newest = await ok(
+    await call("owner", `/chats/${main.chatId}?limit=40`, {}, pagedCapabilities),
+  );
+  assert.equal(newest.chat.messages.length, 40);
+  assert.equal(
+    newest.chat.messages.some((message: { id: string }) => message.id === anchor),
+    false,
+  );
+  const anchored = await ok(
+    await call(
+      "owner",
+      `/chats/${main.chatId}?limit=40&from=${encodeURIComponent(anchor)}`,
+      {},
+      pagedCapabilities,
+    ),
+  );
+  assert.equal(anchored.chat.messages[0].id, anchor);
+  assert.equal(anchored.page.reset, undefined);
+  const legacyFull = await ok(await invoke("owner", `/chats/${main.chatId}?limit=40`));
+  assert.equal("page" in legacyFull, false);
+  assert.ok(legacyFull.chat.messages.some((message: { id: string }) => message.id === anchor));
+  await ok(
+    await call(
+      "owner",
+      `/automations/${draftOnly.automationId}`,
+      { method: "DELETE", headers: { "if-match": draftOnly.version } },
+      `${capabilities}, automation-delete-v1`,
+    ),
+    204,
+  );
+  for (const response of [
+    await invoke("owner", "/automations/start/synthetic-draft"),
+    await invoke("owner", "/automations/start", {
+      method: "POST",
+      body: { requestId: "synthetic-draft", draft: isolatedDraft, start: false },
+    }),
+  ]) {
+    assert.equal(response.status, 404);
+    assert.equal((await response.json()).error.code, "automation_unavailable");
+  }
+});
+
+function memberResearchFactory() {
+  let registration: Parameters<OpenClawPluginApi["registerTool"]>[0] | undefined;
+  const api = createTestPluginApi({
+    id: "research-topics",
+    pluginConfig: { ledgerMode: "member" },
+    runtimeSource: fileURLToPath(new URL("../plugins/research-topics/index.ts", import.meta.url)),
+    registerTool: (tool) => {
+      registration = tool;
+    },
+  });
+  researchPlugin.register(api);
+  const factory = registration;
+  if (
+    !factory ||
+    typeof factory !== "object" ||
+    !("contextVersion" in factory) ||
+    factory.contextVersion !== 2
+  ) {
+    throw new Error("Expected the native Research tool factory");
+  }
+  return factory;
+}
+
+void test("protected Research intake binds ordinary and side turns to their native conversation", async (t) => {
+  const factory = memberResearchFactory();
+  const results = new Map<string, unknown>();
+  const { call, ok, id, chats, stateDir, removeMember, restart, admitMember, stop } =
+    await createSharingFixture(
+      t,
+      async (turn) => {
+        const tool = factory.create({
+          sessionKey: turn.target.sessionKey,
+          sessionId: turn.id,
+          assertInvocationCurrent: turn.assertCurrent,
+          toolRuntimeBindings: { "research-topics": turn.researchTopics },
+        });
+        if (turn.input.text === "Legacy question") {
+          assert.equal(tool, null);
+          return;
+        }
+        assert.ok(tool && !Array.isArray(tool));
+        results.set(
+          turn.input.text,
+          (
+            await tool.execute("intake", {
+              action: "add",
+              id: turn.input.text,
+              title: "Synthetic protected question",
+            })
+          ).details,
+        );
+      },
+      "second",
+    );
+  const capabilities = "profile-v1, agents-v1, automation-conversations-v1, side-chats-v1";
+  const invoke = (member: Member, route: string, init: { method?: string; body?: object } = {}) =>
+    call(member, route, init, capabilities);
+  const { chat } = await ok(await invoke("owner", "/chats", { method: "POST", body: {} }));
+  const send = async (member: Member, chatId: string, text: string, caps = capabilities) => {
+    const response = await call(
+      member,
+      `/chats/${chatId}/turns`,
+      {
+        method: "POST",
+        body: { text, provider: "sparky", model: "synthetic" },
+      },
+      caps,
+    );
+    assert.equal(response.status, 200, await response.clone().text());
+    const stream = await response.text();
+    assert.equal(stream.includes('"type":"error"'), false, stream);
+    assert.equal(stream.includes('"type":"done"'), true, stream);
+  };
+  await send("owner", chat.id, "http-origin");
+  const { chat: side } = await ok(
+    await invoke("owner", `/chats/${chat.id}/side`, {
+      method: "POST",
+      body: { requestId: randomUUID() },
+    }),
+    201,
+  );
+  await send("owner", side.id, "http-side");
+  const authority = { profileId: id("owner"), assertCurrent() {} };
+  for (const [topicId, chatId] of [
+    ["http-origin", chat.id],
+    ["http-side", side.id],
+  ]) {
+    const result = results.get(topicId);
+    assert.ok(isRecord(result));
+    assert.deepEqual(result.sessionRefs, [
+      {
+        sessionKey: chats.scope(authority, chatId).sessionKey,
+        sessionId: chatId,
+      },
+    ]);
+  }
+  const { chat: recipient } = await ok(
+    await invoke("recipient", "/chats", {
+      method: "POST",
+      body: {},
+    }),
+  );
+  await send("recipient", recipient.id, "recipient-origin");
+  await send("owner", chat.id, "Legacy question", "profile-v1, agents-v1");
+  const ownerTopics = await ok(await invoke("owner", "/research/topics"));
+  const recipientTopics = await ok(await invoke("recipient", "/research/topics"));
+  assert.deepEqual(
+    ownerTopics.topics.map((topic: { id: string }) => topic.id),
+    ["http-origin", "http-side"],
+  );
+  assert.deepEqual(
+    recipientTopics.topics.map((topic: { id: string }) => topic.id),
+    ["recipient-origin"],
+  );
+  await removeMember("recipient");
+  assert.equal((await invoke("recipient", "/research/topics")).status, 401);
+  const retiredFilename = protectedResearchDatabasePath(stateDir, id("recipient"), "member");
+  for (const suffix of ["", "-wal", "-shm"]) {
+    await assert.rejects(stat(`${retiredFilename}${suffix}`), { code: "ENOENT" });
+  }
+  await restart();
+  assert.equal((await invoke("recipient", "/research/topics")).status, 401);
+  assert.deepEqual(await ok(await invoke("owner", "/research/topics")), ownerTopics);
+  await admitMember("second");
+  assert.notEqual(id("second"), id("recipient"));
+  const state = await ok(await invoke("second", "/research"));
+  assert.ok(Value.Check(ProtectedResearchStateSchema, state));
+  assert.deepEqual(await ok(await invoke("second", "/research/topics")), { topics: [] });
+  const { chat: fresh } = await ok(await invoke("second", "/chats", { method: "POST", body: {} }));
+  await send("second", fresh.id, "new-member-origin");
+  assert.deepEqual(
+    (await ok(await invoke("second", "/research/topics"))).topics.map(
+      (topic: { id: string }) => topic.id,
+    ),
+    ["new-member-origin"],
+  );
+  for (const suffix of ["", "-wal", "-shm"]) {
+    await assert.rejects(stat(`${retiredFilename}${suffix}`), { code: "ENOENT" });
+  }
+  assert.equal(
+    await addProtectedSubject(stateDir, {
+      issuer: "https://access.example",
+      subject: subjects.recipient,
+    }),
+    "removed",
+  );
+  await stop();
+  const admission = (await listProtectedAdmissions(stateDir)).find(
+    (member) => member.profileId === id("second"),
+  );
+  assert.ok(admission);
+  const removed = await removeProtectedAdmission(
+    stateDir,
+    { id: admission.id, issuer: "https://access.example", ownerSubject: subjects.admin },
+    () => {},
+    () => {},
+    () => {},
+    {
+      profileId: id("second"),
+      admissionRevision: admission.revision,
+      revalidate: async () => {},
+      assertWritersStopped: () => {},
+      enrollPublication: () => ({ finish: () => {} }),
+      retireStorage: () => {},
+      retainUncertainRemovalCommit: () => assert.fail("Stopped-fixture removal must settle."),
+    },
+  );
+  assert.ok(removed && removed !== "owner_protected");
+  assert.equal(removed.status, "removed");
+  const unfinishedFilename = protectedResearchDatabasePath(stateDir, id("second"), "member");
+  assert.ok((await stat(unfinishedFilename)).size > 0);
+  await restart();
+  for (const suffix of ["", "-wal", "-shm"]) {
+    await assert.rejects(stat(`${unfinishedFilename}${suffix}`), { code: "ENOENT" });
+  }
+  assert.equal((await invoke("second", "/research/topics")).status, 401);
+  assert.deepEqual(await ok(await invoke("owner", "/research/topics")), ownerTopics);
+});
+
+void test("protected producers admit bounded intake into separate native Research lanes", async (t) => {
+  const factory = memberResearchFactory();
+  const observed = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      const pass = observed.get(input.id);
+      return schedule.call(
+        this,
+        pass
+          ? {
+              ...input,
+              run: async () => {
+                try {
+                  return await input.run();
+                } finally {
+                  pass.resolve();
+                }
+              },
+            }
+          : input,
+      );
+    },
+  );
+  const wallNow = Date.now.bind(Date);
+  let offset = 0;
+  t.mock.method(Date, "now", () => wallNow() + offset);
+  const found = new Map<string, unknown>();
+  const fixture = await createSharingFixture(t, async (turn) => {
+    assert.equal(turn.researchTopics?.producer, true);
+    assert.equal(turn.researchPass, undefined);
+    assert.equal(turn.researchTopics?.conversation, undefined);
+    assert.equal(turn.researchTopics?.resultScope, undefined);
+    const tool = factory.create({
+      sessionKey: turn.target.sessionKey,
+      sessionId: turn.id,
+      assertInvocationCurrent: turn.assertCurrent,
+      toolRuntimeBindings: { "research-topics": turn.researchTopics },
+    });
+    assert.ok(tool && !Array.isArray(tool));
+    const lane = turn.automationContextAccess === "isolated" ? "isolated" : "member";
+    await tool.execute("intake", {
+      action: "add",
+      id: "producer-goal",
+      title: `${lane} source evidence`,
+    });
+    for (const request of [
+      { action: "due" },
+      {
+        action: "record_check",
+        id: "producer-goal",
+        expectedRevision: 1,
+        operationId: "forged-check",
+      },
+      { action: "source_set", id: "provider", minimumIntervalMinutes: 1 },
+    ]) {
+      assert.equal(Value.Check(tool.parameters, request), false);
+      await assert.rejects(
+        tool.execute("denied", request),
+        /producer admits source and topic intake only/,
+      );
+    }
+    const details = (await tool.execute("read", { action: "get", id: "producer-goal" })).details;
+    found.set(lane, details);
+  });
+  const { app, call, ok, id, restart } = fixture;
+  const capabilities =
+    "profile-v1, agents-v1, automations-context-v1, automation-runs-v1, automation-conversations-v1";
+  const invoke = (
+    member: Member,
+    route: string,
+    init: {
+      method?: string;
+      body?: object;
+      headers?: Record<string, string>;
+    } = {},
+  ) => call(member, route, init, capabilities);
+  await app.startAutomations(() => {});
+  for (const member of ["admin", "owner", "recipient", "second", "outsider"] as const) {
+    const state = await ok(await invoke(member, "/research"));
+    await ok(
+      await invoke(member, `/automations/${state.automationId}`, {
+        method: "PATCH",
+        headers: { "if-match": state.version },
+        body: { enabled: false },
+      }),
+    );
+  }
+  const catalog = await ok(await invoke("owner", "/automations/catalog"));
+  for (const lane of ["member", "isolated"] as const) {
+    const { automation } = await ok(
+      await invoke("owner", "/automations", {
+        method: "POST",
+        body: {
+          name: `${lane} source producer`,
+          instructions: "Collect one bounded synthetic source update.",
+          whenToNotify: "Only for useful new evidence.",
+          agentId: catalog.defaultAgentId,
+          model: { provider: "sparky", id: "synthetic" },
+          contextAccess: lane,
+          schedule: { kind: "every", everyMs: 60_000 },
+        },
+      }),
+      201,
+    );
+    const pass = createDeferredCore<void>();
+    observed.set(`protected-automation:${automation.id}`, pass);
+    await ok(
+      await invoke("owner", `/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": automation.version },
+        body: { enabled: true },
+      }),
+    );
+    offset += 61_000;
+    await restart();
+    await pass.promise;
+    const history = await ok(await invoke("owner", `/automations/${automation.id}/run-history`));
+    assert.equal(history.runs.length, 1);
+    assert.equal(history.runs[0].status, "succeeded");
+    const saved = await ok(await invoke("owner", `/automations/${automation.id}`));
+    await ok(
+      await invoke("owner", `/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": saved.automation.version },
+        body: { enabled: false },
+      }),
+    );
+    const topic = found.get(lane);
+    assert.ok(isRecord(topic));
+    assert.equal(topic.title, `${lane} source evidence`);
+    assert.equal(topic.serviceCount, 0);
+    assert.equal(topic.origin, "automation");
+    assert.deepEqual(topic.sessionRefs, []);
+  }
+  const topics = await ok(await invoke("owner", "/research/topics"));
+  assert.deepEqual(
+    topics.topics.map((topic: { lane: string; title: string }) => [topic.lane, topic.title]),
+    [
+      ["member", "member source evidence"],
+      ["isolated", "isolated source evidence"],
+    ],
+  );
+  assert.deepEqual(await ok(await invoke("recipient", "/research/topics")), { topics: [] });
+  assert.notEqual(id("owner"), id("recipient"));
+});
+
+void test("protected managed Research admits one native record and preserves pause across restart", async (t) => {
+  let modelTurns = 0;
+  let isolatedReadTitle: string | undefined;
+  const factory = memberResearchFactory();
+  const {
     app,
+    call,
+    ok,
+    restart,
+    id,
+    admitMember,
     stateDir,
     usersRoot,
     encryption,
-    storageLimits,
-    globalUsage,
     chats,
-    databasePath,
+    storageLimits,
+    useCanonicalResearchRun,
+  } = await createSharingFixture(
+    t,
+    async (turn) => {
+      modelTurns += 1;
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool), "Managed Research requires its admitted lane tool.");
+      if (turn.input.text === "Admit a ready topic.") {
+        await tool.execute("scheduled-intake", {
+          action: "add",
+          id: "scheduled-ready",
+          title: "A synthetic ready question",
+        });
+      } else if (turn.input.text === "Inspect and steer the isolated topic.") {
+        const selected = (
+          await tool.execute("isolated-reply-read", {
+            action: "get",
+            id: "scheduled-ready",
+          })
+        ).details;
+        assert.ok(isRecord(selected) && typeof selected.revision === "number");
+        isolatedReadTitle = typeof selected.title === "string" ? selected.title : undefined;
+        assert.equal(isolatedReadTitle, "A synthetic isolated question");
+        await tool.execute("isolated-reply-steer", {
+          action: "update",
+          id: "scheduled-ready",
+          expectedRevision: selected.revision,
+          changes: { brief: "A member-selected isolated follow-up." },
+        });
+      } else {
+        const due = (await tool.execute("scheduled-due", { action: "due", limit: 1 })).details;
+        assert.ok(isRecord(due) && Array.isArray(due.topics));
+        assert.equal(due.topics[0]?.id, "scheduled-ready");
+      }
+      turn.decideNotification?.(false);
+    },
+    "outsider",
+  );
+  const capabilities =
+    "profile-v1,agents-v1,automation-runs-v1,automation-conversations-v1,automations-context-v1";
+  const invoke = (
+    route: string,
+    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
+  ) => call("owner", route, init, capabilities);
+  await app.startAutomations(() => {});
+  for (const member of ["owner", "recipient", "admin"] as const) {
+    const saved = await ok(
+      await call(member, `/automations/${managedResearchId(id(member))}`, {}, capabilities),
+    );
+    assert.equal(saved.automation.name, "Research");
+    assert.equal(saved.automation.enabled, true);
+  }
+  const development = await call(
+    "development",
+    `/automations/${managedResearchId(id("development"))}`,
+    {},
+    capabilities,
+  );
+  assert.equal(development.status, 404);
+  await admitMember("outsider");
+  const newcomer = await ok(
+    await call("outsider", `/automations/${managedResearchId(id("outsider"))}`, {}, capabilities),
+  );
+  assert.equal(newcomer.automation.name, "Research");
+  assert.equal(newcomer.automation.enabled, true);
+  const catalog = await ok(await invoke("/automations/catalog"));
+  const forged = await invoke("/automations/start", {
+    method: "POST",
+    body: {
+      requestId: managedResearchRequestId,
+      start: true,
+      draft: {
+        name: "Forged Research",
+        instructions: "Replace the system objective.",
+        whenToNotify: "Always",
+        agentId: catalog.defaultAgentId,
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      },
+    },
+  });
+  assert.equal(forged.status, 409, await forged.clone().text());
+  const research = await ok(await invoke("/research"));
+  assert.ok(Value.Check(ProtectedResearchStateSchema, research));
+  assert.equal(research.enabled, true);
+  assert.deepEqual(await ok(await invoke("/research")), research);
+  const saved = await ok(await invoke(`/automations/${research.automationId}`));
+  assert.equal(saved.automation.name, "Research");
+  assert.deepEqual(saved.automation.model, { provider: "sparky", id: "synthetic" });
+  assert.equal(saved.automation.thinking, "medium");
+  assert.equal(saved.automation.contextAccess, "isolated");
+  assert.deepEqual((await ok(await invoke("/automations"))).automations, []);
+  for (const [route, method, body] of [
+    [`/automations/${research.automationId}`, "DELETE", undefined],
+    [`/automations/${research.automationId}/publish`, "POST", {}],
+    [`/automations/${research.automationId}`, "PATCH", { instructions: "Replace the objective." }],
+  ] as const) {
+    const denied = await invoke(route, {
+      method,
+      ...(body ? { body } : {}),
+      headers: { "if-match": research.version },
+    });
+    assert.equal(denied.status, 409, await denied.clone().text());
+  }
+  const paused = await ok(
+    await invoke(`/automations/${research.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": research.version },
+      body: { enabled: false },
+    }),
+  );
+  const pausedState = await ok(await invoke("/research"));
+  assert.equal(pausedState.enabled, false);
+  assert.equal(pausedState.version, paused.automation.version);
+  await restart();
+  assert.deepEqual(await ok(await invoke("/research")), pausedState);
+  const resumed = await ok(
+    await invoke(`/automations/${research.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": pausedState.version },
+      body: { enabled: true },
+    }),
+  );
+  assert.deepEqual(await ok(await invoke("/research")), {
+    ...pausedState,
+    version: resumed.automation.version,
+    enabled: true,
+  });
+  assert.equal(modelTurns, 0);
+  let pass = createDeferredCore<void>();
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${research.automationId}`) {
+        return schedule.call(this, input);
+      }
+      const observed = pass;
+      return schedule.call(this, {
+        ...input,
+        run: async () => {
+          try {
+            return await input.run();
+          } finally {
+            observed.resolve();
+          }
+        },
+      });
+    },
+  );
+  const wallNow = Date.now.bind(Date);
+  let scheduledOffset = 1_800_001;
+  t.mock.method(Date, "now", () => wallNow() + scheduledOffset);
+  await restart();
+  await pass.promise;
+  assert.equal(modelTurns, 0, "An empty due queue must not call a model.");
+  const emptyRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
+  assert.deepEqual(emptyRuns.runs, [], "An empty pass must not fabricate a completed run.");
+
+  const { chat: intake } = await ok(await invoke("/chats", { method: "POST", body: {} }));
+  const ordinary = await invoke(`/chats/${intake.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Admit a ready topic." },
+  });
+  assert.equal(ordinary.status, 200, await ordinary.clone().text());
+  const ordinaryStream = await ordinary.text();
+  assert.equal(ordinaryStream.includes('"type":"error"'), false, ordinaryStream);
+  const admission = createStorageAdmission({
+    ...protectedStorageMeasurement({
+      stateDir,
+      usersRoot,
+      encryption,
+      chats,
+      maxFileBytes: 4096,
+    }),
+    limits: storageLimits,
+  });
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  const createResearchStorage = () =>
+    createProtectedResearchStorage({
+      stateDir,
+      assertCurrent() {},
+      admit: (grant, operation) =>
+        admission(grant.profileId, grant.assertCurrent, operation, storageLimits.userBytes),
+      retireStoredData: (entries) =>
+        admission.retiredStoredData(entries.map((removed) => ({ removed }))),
+      enrollPublication: recovery.enrollPublication,
+      retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+    });
+  const storage = createResearchStorage();
+  const topicAuthority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
+  try {
+    await storage.mutate(topicAuthority, "isolated", (assertCurrent, mutation) =>
+      storage.ledger(topicAuthority, "isolated").run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: {
+              request: parseRequest({
+                action: "add",
+                id: "scheduled-ready",
+                title: "A synthetic isolated question",
+              }),
+              now: Date.now(),
+            },
+          }),
+        assertCurrent,
+        true,
+        mutation,
+      ),
+    );
+  } finally {
+    await storage.close();
+  }
+  const previousState = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  t.after(() => {
+    if (previousState === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = previousState;
+    }
+  });
+  const canonical = await canonicalProtectedTurns(t, stateDir);
+  useCanonicalResearchRun(canonical.turns.run);
+  const beforeReadyPass = modelTurns;
+  pass = createDeferredCore<void>();
+  scheduledOffset += 1_800_001;
+  await restart();
+  await pass.promise;
+  assert.equal(
+    modelTurns,
+    beforeReadyPass + 2,
+    "Each eligible lane must admit its own model pass.",
+  );
+  const readyRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
+  assert.equal(readyRuns.runs.length, 2);
+  assert.deepEqual(canonical.errors, []);
+  assert.equal(
+    readyRuns.runs[0].status,
+    "succeeded",
+    JSON.stringify({ run: readyRuns.runs[0], providerRequests: canonical.requests.length }),
+  );
+  assert.equal(canonical.requests.length, 4);
+  assert.deepEqual(canonical.topicTitles.toSorted(), [
+    "A synthetic isolated question",
+    "A synthetic ready question",
+  ]);
+  assert.equal(readyRuns.runs[0].scheduledAtMs, readyRuns.runs[1].scheduledAtMs);
+  assert.ok(readyRuns.runs.every((run: { resultId: unknown }) => typeof run.resultId === "string"));
+  assert.equal(new Set(readyRuns.runs.map((run: { resultId: string }) => run.resultId)).size, 2);
+  const completedPasses = modelTurns;
+  pass = createDeferredCore<void>();
+  scheduledOffset += 1_800_001;
+  await restart();
+  await pass.promise;
+  assert.equal(modelTurns, completedPasses + 2);
+  assert.deepEqual(canonical.errors, []);
+  assert.equal(canonical.requests.length, 8);
+  assert.deepEqual(canonical.topicTitles.toSorted(), [
+    "A synthetic isolated question",
+    "A synthetic isolated question",
+    "A synthetic ready question",
+    "A synthetic ready question",
+  ]);
+  const repeatedRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
+  assert.equal(repeatedRuns.runs.length, 4);
+  assert.equal(
+    repeatedRuns.runs.every((run: { status: string }) => run.status === "succeeded"),
+    true,
+  );
+  assert.equal(canonical.stagedOperations.length, 4);
+  assert.equal(new Set(canonical.stagedOperations).size, 4);
+  const pending = createResearchStorage();
+  try {
+    const main = (await chats.list(topicAuthority)).find((chat) => chat.main);
+    assert.ok(main, "Managed staging must resolve the member's actual native Main.");
+    const mainEntry = await chats.readEntry(topicAuthority, main.id);
+    const seenRuns = new Set<string>();
+    const seenOperations = new Set<string>();
+    let replyAnchor: { resultId: string; topicId: string; mainMessageId: string } | undefined;
+    let isolatedAnchor: typeof replyAnchor;
+    for (const lane of ["member", "isolated"] as const) {
+      const page = await pending.ledger(topicAuthority, lane).run(
+        (scope) =>
+          scope.execute({
+            type: "memberPublications",
+            input: { limit: 10, includeConfirmed: true },
+          }),
+        topicAuthority.assertCurrent,
+        false,
+      );
+      assert.equal(page.operations.length, 2);
+      for (const publication of page.operations) {
+        const nativeRun = repeatedRuns.runs.find(
+          (run: { id: string }) => run.id === publication.runId,
+        );
+        assert.ok(nativeRun, "Staging must use the actual lifecycle run, not its child turn ID.");
+        assert.equal(publication.automationId, research.automationId);
+        assert.equal(publication.resultId, nativeRun.resultId);
+        assert.equal(publication.sessionId, main.id);
+        assert.equal(publication.sessionKey, chats.scope(topicAuthority, main.id).sessionKey);
+        assert.equal(publication.destinationLifecycleRevision, mainEntry.lifecycleRevision);
+        assert.ok(publication.receiptJson, "The native adapter must confirm actual delivery.");
+        const receipt: unknown = JSON.parse(publication.receiptJson);
+        assert.ok(isRecord(receipt));
+        assert.equal(receipt.kind, "owner_inbox");
+        assert.equal(receipt.sessionKey, publication.sessionKey);
+        assert.equal(receipt.sessionId, publication.sessionId);
+        const mainMessages: ProtectedMessage[] = (
+          await chats.readWithUsage(topicAuthority, main.id)
+        ).chat.messages;
+        const cards = mainMessages.filter(
+          (message) => message.automationAlert?.runId === publication.runId,
+        );
+        assert.equal(cards.length, 1, "Staged delivery must not add a second generic result card.");
+        assert.equal(cards[0]?.id, receipt.messageId);
+        assert.equal(cards[0]?.text, publication.message);
+        assert.equal(cards[0]?.automationAlert?.topicId, publication.topicId);
+        const card = cards[0];
+        assert.ok(card && publication.resultId);
+        replyAnchor ??= {
+          resultId: publication.resultId,
+          topicId: publication.topicId,
+          mainMessageId: card.id,
+        };
+        if (lane === "isolated") {
+          isolatedAnchor ??= {
+            resultId: publication.resultId,
+            topicId: publication.topicId,
+            mainMessageId: card.id,
+          };
+        }
+        seenRuns.add(publication.runId);
+        seenOperations.add(publication.operationId);
+      }
+    }
+    assert.equal(seenRuns.size, 4);
+    assert.deepEqual([...seenOperations].toSorted(), canonical.stagedOperations.toSorted());
+    assert.ok(replyAnchor);
+    const replyRequest = { ...replyAnchor, requestId: randomUUID(), destination: "new" };
+    const replyRoute = `/automations/${research.automationId}/replies`;
+    const unrelatedTopic = await invoke(replyRoute, {
+      method: "POST",
+      body: { ...replyRequest, requestId: randomUUID(), topicId: "unrelated-topic" },
+    });
+    assert.equal(unrelatedTopic.status, 404, await unrelatedTopic.clone().text());
+    const linked = await ok(await invoke(replyRoute, { method: "POST", body: replyRequest }));
+    const replay = await ok(await invoke(replyRoute, { method: "POST", body: replyRequest }));
+    assert.equal(linked.created, true);
+    assert.equal(replay.created, false);
+    assert.equal(replay.chatId, linked.chatId);
+    assert.equal(linked.context.topicId, replyAnchor.topicId);
+    assert.equal(linked.context.resultId, replyAnchor.resultId);
+    const destination = await chats.readEntry(topicAuthority, linked.chatId);
+    const linkedSession = {
+      sessionKey: chats.scope(topicAuthority, linked.chatId).sessionKey,
+      sessionId: destination.sessionId,
+    };
+    for (const lane of ["member", "isolated"] as const) {
+      const topic = await pending.ledger(topicAuthority, lane).run(
+        async (scope) => {
+          const selected = await scope.execute({
+            type: "memberTopic",
+            input: { id: replyRequest.topicId },
+          });
+          assert.ok(selected.topic);
+          return scope.execute({
+            type: "publication",
+            input: { id: selected.topic.id, expectedRevision: selected.topic.revision },
+          });
+        },
+        topicAuthority.assertCurrent,
+        false,
+      );
+      assert.equal(
+        topic.sessionRefs.filter(
+          (ref) =>
+            ref.sessionKey === linkedSession.sessionKey &&
+            ref.sessionId === linkedSession.sessionId,
+        ).length,
+        lane === "member" ? 1 : 0,
+        "Reply replay must register once in its publication lane, not the same-ID sibling.",
+      );
+    }
+    assert.ok(isolatedAnchor);
+    const isolatedReply = await ok(
+      await invoke(replyRoute, {
+        method: "POST",
+        body: { ...isolatedAnchor, requestId: randomUUID(), destination: "new" },
+      }),
+    );
+    const isolatedTurn = await invoke(`/chats/${isolatedReply.chatId}/turns`, {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        text: "Inspect and steer the isolated topic.",
+        replyContext: { bindingId: isolatedReply.context.bindingId },
+      },
+    });
+    assert.equal(isolatedTurn.status, 200);
+    const isolatedStream = await isolatedTurn.text();
+    assert.equal(isolatedReadTitle, "A synthetic isolated question");
+    assert.equal(isolatedStream.includes('"type":"error"'), false, isolatedStream);
+    for (const lane of ["member", "isolated"] as const) {
+      const topic = await pending.ledger(topicAuthority, lane).run(
+        async (scope) => {
+          const selected = await scope.execute({
+            type: "memberTopic",
+            input: { id: "scheduled-ready" },
+          });
+          assert.ok(selected.topic);
+          return scope.execute({
+            type: "publication",
+            input: { id: selected.topic.id, expectedRevision: selected.topic.revision },
+          });
+        },
+        topicAuthority.assertCurrent,
+        false,
+      );
+      assert.equal(
+        topic.brief === "A member-selected isolated follow-up.",
+        lane === "isolated",
+        "Reply steering must not edit a same-ID topic in the private lane.",
+      );
+    }
+    assert.equal(
+      canonical.requests.length,
+      8,
+      "Opening a topic reply must not start a model turn.",
+    );
+  } finally {
+    await pending.close();
+  }
+  const runChat = await ok(await invoke(`/chats/${repeatedRuns.runs[0].runChatId}`));
+  assert.ok(
+    runChat.chat.messages.some((message: { text: string }) =>
+      message.text.includes(priorResearchMarker),
+    ),
+  );
+});
+
+void test("a member without room for Main does not stop other members' Research scheduling", async (t) => {
+  const { app, chats, call, ok, id } = await createSharingFixture(t);
+  const owner = { profileId: id("owner"), assertCurrent() {} };
+  const main = (await chats.list(owner)).find((chat) => chat.main);
+  assert.ok(main);
+  await chats.delete(owner, main.id, main.version, async () => {});
+  const occupied = [];
+  for (let index = 0; index < 5; index += 1) {
+    occupied.push(await chats.create(owner, `Existing private chat ${index}`));
+  }
+  await app.startAutomations(() => {});
+  const capabilities = "profile-v1,automation-runs-v1,automation-conversations-v1";
+  const research = await ok(await call("recipient", "/research", {}, capabilities));
+  assert.equal(research.enabled, true);
+  const admitted = await ok(
+    await call("recipient", `/automations/${research.automationId}`, {}, capabilities),
+  );
+  assert.ok(admitted.automation.nextCheckAt);
+  assert.equal(
+    (await chats.list(owner)).some((chat) => chat.main),
+    false,
+  );
+  assert.equal((await chats.list(owner)).length, 5);
+  const freed = occupied[0];
+  assert.ok(freed);
+  await chats.delete(owner, freed.id, freed.version, async () => {});
+  await app.startAutomations(() => {});
+  const recovered = await ok(await call("owner", "/research", {}, capabilities));
+  assert.equal(recovered.enabled, true);
+  assert.equal((await chats.list(owner)).find((chat) => chat.main)?.id, main.id);
+  assert.equal(
+    (await ok(await call("recipient", "/research", {}, capabilities))).automationId,
+    research.automationId,
+  );
+});
+
+async function pendingLinkedResearch(t: TestContext, holdMain = false) {
+  const busyEntered = createDeferredCore<void>();
+  const releaseBusy = createDeferredCore<void>();
+  t.signal.addEventListener(
+    "abort",
+    () => {
+      busyEntered.resolve();
+      releaseBusy.resolve();
+    },
+    { once: true },
+  );
+  const factory = memberResearchFactory();
+  const fixture = await createSharingFixture(t, async (turn) => {
+    if (turn.input.text === "Hold this linked destination.") {
+      busyEntered.resolve();
+      await releaseBusy.promise;
+      return;
+    }
+    if (turn.researchPass) {
+      return;
+    }
+    const tool = factory.create({
+      sessionKey: turn.target.sessionKey,
+      sessionId: turn.id,
+      assertInvocationCurrent: turn.assertCurrent,
+      toolRuntimeBindings: { "research-topics": turn.researchTopics },
+    });
+    assert.ok(tool && !Array.isArray(tool));
+    await tool.execute("completion-intake", {
+      action: "add",
+      id: "scheduled-ready",
+      title: "A synthetic ready question",
+      completionRule: "Synthetic evidence answers the recorded question.",
+    });
+  });
+  const {
+    app,
     call,
     ok,
-    errorCode,
+    restart,
+    stateDir,
     id,
+    storageLimits,
+    removeMember,
+    chats: nativeChats,
+    useCanonicalResearchRun,
+  } = fixture;
+  const capabilities = "profile-v1,automation-runs-v1,automation-conversations-v1";
+  const invoke = (
+    route: string,
+    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
+  ) => call("owner", route, init, capabilities);
+  await app.startAutomations(() => {});
+  const research = await ok(await invoke("/research"));
+  const { chats } = await ok(await invoke("/chats"));
+  const main = chats.find((chat: { main?: boolean }) => chat.main);
+  assert.ok(main);
+  const { chat: linked } = await ok(await invoke("/chats", { method: "POST", body: {} }));
+  const intake = await invoke(`/chats/${linked.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Answer this synthetic question." },
+  });
+  assert.equal(intake.status, 200, await intake.clone().text());
+  assert.equal((await intake.text()).includes('"type":"error"'), false);
+  const previousState = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  t.after(() => {
+    if (previousState === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = previousState;
+    }
+  });
+  const canonical = await canonicalProtectedTurns(t, stateDir, "linked", undefined, holdMain);
+  useCanonicalResearchRun(canonical.turns.run);
+  const pass = createDeferredCore<void>();
+  const scheduled = createDeferredCore<void>();
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${research.automationId}`) {
+        return schedule.call(this, input);
+      }
+      return schedule.call(this, {
+        ...input,
+        run: async () => {
+          try {
+            scheduled.resolve();
+            await busyEntered.promise;
+            return await input.run();
+          } finally {
+            pass.resolve();
+          }
+        },
+      });
+    },
+  );
+  const wallNow = Date.now.bind(Date);
+  t.mock.method(Date, "now", () => wallNow() + 1_800_001);
+  const restarting = restart();
+  await scheduled.promise;
+  const busy = await invoke(`/chats/${holdMain ? main.id : linked.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Hold this linked destination." },
+  });
+  try {
+    assert.equal(busy.status, 200);
+    await busyEntered.promise;
+    await restarting;
+    await pass.promise;
+    assert.deepEqual(canonical.errors, []);
+    assert.equal(canonical.requests.length, 3);
+    assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, []);
+    const pending = (await ok(await invoke("/research/topics"))).topics;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].status, "completion_pending");
+    const partialMain = (await ok(await invoke(`/chats/${main.id}`))).chat.messages;
+    assert.equal(
+      partialMain.filter(
+        (message: ProtectedMessage) => message.automationAlert?.topicId === "scheduled-ready",
+      ).length,
+      holdMain ? 0 : 1,
+      "Only the busy destination defers its Research message.",
+    );
+    if (holdMain) {
+      await fixture.app.startAutomations(() => {});
+    }
+  } finally {
+    busyEntered.resolve();
+    releaseBusy.resolve();
+  }
+  assert.equal((await busy.text()).includes('"type":"error"'), false);
+  return {
+    invoke,
+    call,
+    ok,
+    restart,
+    canonical,
+    stateDir,
+    id,
+    main,
+    linked,
+    research,
+    storageLimits,
+    nativeChats,
     removeMember,
   };
 }
+
+void test("a deferred staged Main notice owns its inbox projection and replays only one card", async (t) => {
+  const { invoke, ok, restart, canonical, main, research } = await pendingLinkedResearch(t, true);
+  await ok(await invoke("/automations/inbox"));
+  const cards = async () =>
+    (await ok(await invoke(`/chats/${main.id}`))).chat.messages.filter(
+      (message: ProtectedMessage) =>
+        message.automationAlert?.automationId === research.automationId,
+    );
+  assert.equal(
+    (await cards()).length,
+    0,
+    "Inbox projection must not bypass staged Main ownership.",
+  );
+  await restart();
+  assert.equal(canonical.requests.length, 3, "Delivery replay cannot rerun Research.");
+  const delivered = await cards();
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].automationAlert.topicId, "scheduled-ready");
+  assert.equal((await ok(await invoke("/research/outcomes"))).outcomes.length, 1);
+});
+
+void test("native Research recovers busy and quota-deferred delivery after result history pruning", async (t) => {
+  const {
+    invoke,
+    ok,
+    restart,
+    canonical,
+    stateDir,
+    id,
+    main,
+    linked,
+    research,
+    storageLimits,
+    nativeChats,
+  } = await pendingLinkedResearch(t);
+  const originalUserLimit = storageLimits.userBytes;
+  storageLimits.userBytes = 0;
+  try {
+    await restart();
+    assert.equal(
+      canonical.requests.length,
+      3,
+      "Quota recovery must not rerun successful Research.",
+    );
+    assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, []);
+    const pending = (await ok(await invoke("/research/topics"))).topics;
+    assert.equal(pending[0].status, "completion_pending");
+    const mainMessages = (await ok(await invoke(`/chats/${main.id}`))).chat.messages;
+    assert.equal(
+      mainMessages.filter(
+        (message: ProtectedMessage) => message.automationAlert?.topicId === "scheduled-ready",
+      ).length,
+      1,
+      "A quota-denied linked replay must preserve the existing Main acknowledgment.",
+    );
+    const linkedMessages = (await ok(await invoke(`/chats/${linked.id}`))).chat.messages;
+    assert.equal(
+      linkedMessages.some(
+        (message: ProtectedMessage) => message.text === "Synthetic queued linked Research finding.",
+      ),
+      false,
+      "A denied destination cannot receive unadmitted text.",
+    );
+  } finally {
+    storageLimits.userBytes = originalUserLimit;
+  }
+  const originalCard = (await ok(await invoke(`/chats/${main.id}`))).chat.messages.find(
+    (message: ProtectedMessage) => message.automationAlert?.topicId === "scheduled-ready",
+  );
+  assert.ok(originalCard?.automationAlert);
+  const originalResultId = originalCard.automationAlert.resultId;
+  const originalHistory = await ok(
+    await invoke(`/automations/${research.automationId}/run-history`),
+  );
+  const originalRun = originalHistory.runs.find(
+    (run: { resultId?: string }) => run.resultId === originalResultId,
+  );
+  assert.ok(originalRun?.runChatId);
+  const retentionAuthority = {
+    profileId: id("owner"),
+    async revalidate() {},
+    assertCurrent() {},
+    enrollPublication: () => ({ finish() {} }),
+    reserveStorage: async () => ({ settle() {}, release() {} }),
+    reserveReplacement: async () => ({ settle() {}, release() {} }),
+    reserveBatchReplacement: async () => ({ settle() {}, release() {} }),
+    reserveRecipient: async () => ({ settle() {}, release() {} }),
+    retireStorage() {},
+    retainUncertainCommit: () => assert.fail("Unexpected retention-fixture reconciliation."),
+  } satisfies ProtectedAutomationLifecycleAuthority;
+  // Native queue/commit/finish retires history; these synthetic results request no model turns.
+  for (let index = 0; index < 51; index += 1) {
+    const runId = randomUUID();
+    const now = Date.now();
+    const write = (command: Parameters<typeof writeProtectedAutomationLifecycle>[1]) =>
+      writeProtectedAutomationLifecycle(stateDir, command, retentionAuthority);
+    const queued = await write({
+      kind: "queue",
+      profileId: id("owner"),
+      automationId: research.automationId,
+      definitionRevision: Number(research.version),
+      contextAccess: "isolated",
+      trigger: "manual",
+      scheduledAtMs: now,
+      runId,
+      now,
+    });
+    assert.equal(queued.status, "committed");
+    assert.equal(
+      (
+        await write({
+          kind: "start",
+          profileId: id("owner"),
+          automationId: research.automationId,
+          runId,
+          chatId: originalRun.runChatId,
+          now,
+        })
+      ).status,
+      "committed",
+    );
+    const result = await commitProtectedAutomationFinishedResult(
+      stateDir,
+      {
+        automationId: research.automationId,
+        definitionRevision: Number(research.version),
+        centralOwnerProfileId: id("owner"),
+        jobId: research.automationId,
+        runAtMs: now,
+        runId,
+        completedAtMs: now + 1,
+        automationName: "Research",
+        privateFinalText: "Synthetic retention-only result.",
+        transcript: {
+          sessionKey: nativeChats.scope(retentionAuthority, originalRun.runChatId).sessionKey,
+          sessionId: originalRun.runChatId,
+        },
+      },
+      retentionAuthority,
+    );
+    assert.equal(result.status, "created");
+    if (result.status !== "created") {
+      assert.fail("The retention fixture must commit its native result.");
+    }
+    assert.equal(
+      (
+        await write({
+          kind: "finish",
+          profileId: id("owner"),
+          automationId: research.automationId,
+          runId,
+          now: now + 1,
+          outcome: { status: "succeeded", resultId: result.id },
+        })
+      ).status,
+      "committed",
+    );
+  }
+  assert.equal(
+    (await invoke(`/automations/${research.automationId}/runs/${originalResultId}`)).status,
+    404,
+    "The original full report must actually be pruned.",
+  );
+  const retainedHistory = await ok(
+    await invoke(`/automations/${research.automationId}/run-history`),
+  );
+  assert.equal(
+    retainedHistory.runs.some((run: { resultId?: string }) => run.resultId === originalResultId),
+    false,
+    "Recovery must not depend on the bounded native lifecycle history.",
+  );
+  await restart();
+  assert.deepEqual(canonical.errors, []);
+  assert.equal(canonical.requests.length, 3);
+  const { outcomes } = await ok(await invoke("/research/outcomes"));
+  assert.equal(outcomes.length, 1, "Actual Main acknowledgment must retain the completed goal.");
+  const outcome = outcomes[0];
+  assert.equal(outcome.topicId, "scheduled-ready");
+  assert.equal(outcome.outcome, "evidence-completed");
+  assert.equal(outcome.summary, "Synthetic queued Research finding.");
+  assert.equal(outcome.automationId, research.automationId);
+  assert.equal(outcome.main.chatId, main.id);
+  const { chat } = await ok(await invoke(`/chats/${main.id}`));
+  const card = chat.messages.find(
+    (message: { id: string }) => message.id === outcome.main.messageId,
+  );
+  assert.ok(card, "The retained outcome must refer to an actual saved Main card.");
+  assert.equal(card.automationAlert.resultId, outcome.resultId);
+  assert.equal(card.automationAlert.topicId, outcome.topicId);
+  assert.equal(card.text, outcome.summary);
+  assert.equal(
+    chat.messages.filter(
+      (message: ProtectedMessage) => message.automationAlert?.resultId === outcome.resultId,
+    ).length,
+    1,
+  );
+  assert.equal(canonical.stagedOperations.length, 2);
+  const receipt = await nativeChats.appendConversationMessage(
+    { profileId: id("owner"), assertCurrent() {} },
+    main.id,
+    {
+      operationId: `protected-research-publication:${canonical.stagedOperations[0]}`,
+      text: card.text,
+      alert: card.automationAlert,
+    },
+  );
+  assert.equal(receipt.messageId, card.id);
+  const linkedChat = (await ok(await invoke(`/chats/${linked.id}`))).chat;
+  const updates = linkedChat.messages.filter(
+    (message: ProtectedMessage) => message.text === "Synthetic queued linked Research finding.",
+  );
+  assert.equal(updates.length, 1);
+  const linkedReceipt = await nativeChats.appendConversationMessage(
+    { profileId: id("owner"), assertCurrent() {} },
+    linked.id,
+    {
+      operationId: `protected-research-publication:${canonical.stagedOperations[1]}`,
+      text: updates[0].text,
+    },
+  );
+  assert.equal(linkedReceipt.messageId, updates[0].id);
+  assert.equal(outcome.completedAtMs, Math.max(receipt.completedAtMs, linkedReceipt.completedAtMs));
+  assert.deepEqual((await ok(await invoke("/research/topics"))).topics, []);
+  await restart();
+  assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, outcomes);
+  assert.equal(canonical.requests.length, 3, "Recovery cannot rerun successful research.");
+});
+
+void test("native Research fences deleted and replaced linked destinations without fabricated completion", async (t) => {
+  const { invoke, ok, restart, canonical, id, main, linked, nativeChats } =
+    await pendingLinkedResearch(t);
+  const current = await ok(await invoke(`/chats/${linked.id}`));
+  await ok(
+    await invoke(`/chats/${linked.id}`, {
+      method: "DELETE",
+      headers: { "if-match": current.chat.version },
+    }),
+    204,
+  );
+  for (const replaced of [false, true]) {
+    if (replaced) {
+      await nativeChats.create(
+        { profileId: id("owner"), assertCurrent() {} },
+        "Synthetic replacement",
+        "grogu",
+        undefined,
+        undefined,
+        { chatId: linked.id, kind: "reply" },
+      );
+    }
+    await restart();
+    assert.equal(canonical.requests.length, 3);
+    assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, []);
+    const pending = (await ok(await invoke("/research/topics"))).topics;
+    assert.equal(pending[0].status, "completion_pending");
+    const mainMessages = (await ok(await invoke(`/chats/${main.id}`))).chat.messages;
+    assert.equal(
+      mainMessages.filter(
+        (message: ProtectedMessage) => message.automationAlert?.topicId === "scheduled-ready",
+      ).length,
+      1,
+    );
+    if (replaced) {
+      assert.deepEqual((await ok(await invoke(`/chats/${linked.id}`))).chat.messages, []);
+    } else {
+      assert.equal((await invoke(`/chats/${linked.id}`)).status, 404);
+    }
+  }
+});
+
+void test("native member removal fences pending linked Research and preserves another member", async (t) => {
+  const { call, ok, restart, canonical, stateDir, id, removeMember } =
+    await pendingLinkedResearch(t);
+  const capabilities = "profile-v1,automation-runs-v1,automation-conversations-v1";
+  const recipient = (
+    route: string,
+    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
+  ) => call("recipient", route, init, capabilities);
+  const research = await ok(await recipient("/research"));
+  await ok(
+    await recipient(`/automations/${research.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": research.version },
+      body: { enabled: false },
+    }),
+  );
+  const { chat } = await ok(await recipient("/chats", { method: "POST", body: {} }));
+  const intake = await recipient(`/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "A separate synthetic question." },
+  });
+  assert.equal(intake.status, 200);
+  assert.equal((await intake.text()).includes('"type":"error"'), false);
+  const retainedTopics = await ok(await recipient("/research/topics"));
+  assert.equal(retainedTopics.topics.length, 1);
+  await removeMember("owner");
+  await restart();
+  assert.equal((await call("owner", "/research/topics", {}, capabilities)).status, 401);
+  assert.deepEqual(await ok(await recipient("/research/topics")), retainedTopics);
+  assert.equal(canonical.requests.length, 3, "Retirement must not rerun committed Research.");
+  for (const lane of ["member", "isolated"] as const) {
+    await assert.rejects(stat(protectedResearchDatabasePath(stateDir, id("owner"), lane)), {
+      code: "ENOENT",
+    });
+  }
+});
 
 void test("isolated child files and widget promotion stay within their run", async (t) => {
   const { usersRoot, encryption, id } = await createSharingFixture(t);

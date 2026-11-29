@@ -14,6 +14,8 @@ import {
   type ProtectedAutomationDatabase,
 } from "./protected-automations.js";
 
+export const PROTECTED_AUTOMATION_RESULT_RETENTION_LIMIT = 50;
+
 export function isolatedAutomationHasActiveRun(
   db: DatabaseSync,
   automationId: string,
@@ -122,7 +124,8 @@ export function prepareProtectedAutomationLifecycleRetirements(
         })),
     ].toSorted((a, b) => b.at - a.at || b.sequence - a.sequence || a.id.localeCompare(b.id));
     const retained = new Set(active);
-    const limit = command.kind === "provision" ? 50 : 49;
+    const limit =
+      PROTECTED_AUTOMATION_RESULT_RETENTION_LIMIT - (command.kind === "provision" ? 0 : 1);
     for (const row of history) {
       if (retained.size >= limit) {
         break;
@@ -219,9 +222,9 @@ export function protectedAutomationResultHistoryFull(
       .selectFrom("protected_automation_runs")
       .select("native_run_id")
       .where("automation_id", "=", input.automationId)
-      .limit(50),
+      .limit(PROTECTED_AUTOMATION_RESULT_RETENTION_LIMIT),
   ).rows;
-  if (results.length >= 50) {
+  if (results.length >= PROTECTED_AUTOMATION_RESULT_RETENTION_LIMIT) {
     return true;
   }
   const tables = getAdmittedSqliteSchemaFacts(database.db)?.tables;
@@ -237,11 +240,11 @@ export function protectedAutomationResultHistoryFull(
       .selectFrom("protected_automation_run_lifecycle")
       .select("id")
       .where("automation_id", "=", input.automationId)
-      .limit(51),
+      .limit(PROTECTED_AUTOMATION_RESULT_RETENTION_LIMIT + 1),
   ).rows;
   return (
     new Set([input.runId, ...runs.map((row) => row.id), ...results.map((row) => row.native_run_id)])
-      .size > 50
+      .size > PROTECTED_AUTOMATION_RESULT_RETENTION_LIMIT
   );
 }
 

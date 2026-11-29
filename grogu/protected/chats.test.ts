@@ -29,6 +29,7 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
+import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
@@ -57,6 +58,112 @@ async function createChats(t: TestContext) {
     maxFileBytes: 64_000,
   });
 }
+
+test("automation conversations use private native Main anchors and replay-bound linked chats", async (t) => {
+  const chats = await createChats(t);
+  const member = { profileId: randomUUID(), assertCurrent() {}, async revalidate() {} };
+  const follower = { ...member, profileId: randomUUID() };
+  const outsider = { ...member, profileId: randomUUID() };
+  const automationId = randomUUID();
+  const resultId = randomUUID();
+  const runId = randomUUID();
+  const conversations = createProtectedAutomationConversations({
+    chats,
+    async readResult(authority) {
+      if (authority.profileId !== member.profileId && authority.profileId !== follower.profileId) {
+        throw new ProtectedError(404, "not_found", "Result not found.");
+      }
+      return {
+        text: "Synthetic automation finding",
+        alert: {
+          automationId,
+          resultId,
+          runId,
+          audience: authority.profileId === member.profileId ? "owner" : "follower",
+        },
+      };
+    },
+    async assertResearchOwner(authority, selectedAutomationId) {
+      if (authority.profileId !== member.profileId || selectedAutomationId !== automationId) {
+        throw new ProtectedError(403, "forbidden", "Research delivery requires member ownership.");
+      }
+    },
+    withStorage: (_authority, _kind, operation) => operation(),
+    assertIdle() {},
+  });
+  const main = await conversations.main(member);
+  assert.deepEqual(await conversations.main(member), main);
+  const followerMain = await conversations.main(follower);
+  assert.notEqual(followerMain.chatId, main.chatId);
+  const delivered = await conversations.deliver(member, {
+    text: "Never trust supplied delivery text",
+    alert: { automationId, resultId, runId, audience: "owner" },
+  });
+  assert.deepEqual(
+    await conversations.deliver(member, {
+      text: "Retry",
+      alert: { automationId, resultId, runId, audience: "owner" },
+    }),
+    delivered,
+  );
+  const messages = (await chats.read(member, main.chatId)).messages;
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.id, delivered.messageId);
+  assert.equal(messages[0]?.text, "Synthetic automation finding");
+  assert.equal(messages[0]?.automationAlert?.runId, runId);
+  assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);
+  await assert.rejects(chats.read(follower, main.chatId), /Chat not found/);
+  await assert.rejects(
+    conversations.availability(outsider, automationId, resultId),
+    /Result not found/,
+  );
+  assert.deepEqual(await conversations.availability(member, automationId, resultId), {
+    latestChatId: null,
+  });
+  await assert.rejects(
+    conversations.reply(member, automationId, {
+      requestId: "no-latest",
+      resultId,
+      destination: "latest",
+    }),
+    /No linked chat/,
+  );
+
+  const request = { requestId: "discussion", resultId, destination: "new" as const };
+  const created = await conversations.reply(member, automationId, request);
+  const replay = await conversations.reply(member, automationId, request);
+  assert.equal(created.created, true);
+  assert.equal(replay.created, false);
+  assert.equal(replay.chatId, created.chatId);
+  assert.deepEqual(replay.context, created.context);
+  assert.equal((await chats.read(member, created.chatId)).messages.length, 0);
+  assert.deepEqual(await conversations.availability(member, automationId, resultId), {
+    latestChatId: created.chatId,
+  });
+  await assert.rejects(
+    conversations.reply(member, automationId, {
+      ...request,
+      destination: "main",
+      mainMessageId: delivered.messageId,
+    }),
+    /another result/,
+  );
+  const selected = await conversations.reply(member, automationId, {
+    requestId: "main-reference",
+    resultId,
+    destination: "main",
+    mainMessageId: delivered.messageId,
+  });
+  assert.equal(selected.chatId, main.chatId);
+  assert.equal(
+    (await conversations.resolveReply(member, main.chatId, selected.context.bindingId)).text,
+    "Synthetic automation finding",
+  );
+  await assert.rejects(
+    conversations.resolveReply(member, created.chatId, selected.context.bindingId),
+    /Reply context not found/,
+  );
+});
 
 async function seedTransientChild(t: TestContext, inSideChat = false) {
   const {
@@ -572,6 +679,57 @@ async function seedSideParent(t: TestContext) {
     loadTranscriptEvents({ ...chats.scope(authority, chatId), sessionId: chatId });
   return { chats, authority, parent, append, user, assistant, rawEvents };
 }
+
+void test("Research cards preserve native receipt time on replay without replacing model usage", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  await append(parent.id, [
+    user("A synthetic question"),
+    { ...assistant("A model reply"), usage: { input: 8, output: 3 } },
+  ]);
+  const beforeCard = Date.now();
+  const input = {
+    operationId: "synthetic-research-card",
+    text: "A committed Research finding.",
+    expectedLifecycleRevision:
+      (await chats.readEntry(authority, parent.id)).lifecycleRevision ?? null,
+  };
+  const first = await chats.appendConversationMessage(authority, parent.id, input);
+  assert.ok(first.completedAtMs >= beforeCard);
+  t.mock.method(Date, "now", () => first.completedAtMs + 60_000);
+  const replay = await chats.appendConversationMessage(authority, parent.id, input);
+  assert.equal(replay.messageId, first.messageId);
+  assert.equal(replay.completedAtMs, first.completedAtMs);
+  const saved = await chats.readWithUsage(authority, parent.id);
+  assert.deepEqual(
+    saved.chat.messages.map((message) => ({ id: message.id, text: message.text })).slice(-1),
+    [{ id: first.messageId, text: input.text }],
+  );
+  assert.equal(saved.chat.messages.length, 3);
+  assert.deepEqual(saved.usage, {
+    contextTokens: 8,
+    inputTokens: 8,
+    outputTokens: 3,
+    provider: "sparky",
+    model: "synthetic",
+  });
+  const scope = chats.scope(authority, parent.id);
+  await deleteSessionEntryLifecycle({
+    ...scope,
+    target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+    expectedSessionId: parent.id,
+    archiveTranscript: false,
+    deleteTranscriptWithoutArchive: true,
+  });
+  await chats.create(authority, "Replacement", "grogu", undefined, undefined, {
+    chatId: parent.id,
+    kind: "reply",
+  });
+  await assert.rejects(
+    chats.appendConversationMessage(authority, parent.id, input),
+    (error) => error instanceof ProtectedError && error.code === "delivery_pending",
+  );
+  assert.equal((await chats.readWithUsage(authority, parent.id)).chat.messages.length, 0);
+});
 
 void test("latest run input includes cached prompt reads and writes", async (t) => {
   const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);

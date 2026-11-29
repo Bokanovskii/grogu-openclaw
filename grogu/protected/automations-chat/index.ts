@@ -1,4 +1,8 @@
 import {
+  ProtectedAutomationStartRequestSchema,
+  isProtectedAutomationStartRequest,
+} from "@openclaw/gateway-protocol/protected";
+import {
   definePluginEntry,
   type OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
@@ -81,6 +85,22 @@ function createTools(context: OpenClawPluginToolContext<2>) {
     });
 
   return [
+    ...(bindings.start
+      ? [
+          {
+            name: "automations_start",
+            label: "Create automation",
+            description:
+              "Only for the member's explicit request to create or start an automation: save a complete private definition and activate it when start is true, without a second approval. For draft-only requests use start false. Never invent a location, credential or required context. Retain the same requestId and exact draft after an uncertain result; retry this operation, never create a new one. Return the server receipt's actual status, defaults and next check. This does not authorize publication or deletion.",
+            parameters: ProtectedAutomationStartRequestSchema,
+            async execute(_toolCallId: string, params: unknown) {
+              return isProtectedAutomationStartRequest(params)
+                ? invoke(() => bindings.start!(params))
+                : invalid();
+            },
+          },
+        ]
+      : []),
     {
       name: "automations_list",
       label: "List automations",
@@ -187,8 +207,7 @@ function createAuthoringTools(
 export default definePluginEntry({
   id: AUTOMATIONS_CHAT_PLUGIN_ID,
   name: "Alcove Automations Chat",
-  description:
-    "Member-scoped read, proposal, and authoring-draft tools for protected automation conversations.",
+  description: "Member-scoped automation reads, creation, proposals, and authoring drafts.",
   register(api) {
     api.registerTool(
       {

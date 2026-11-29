@@ -85,13 +85,18 @@ async function notifyProtectedOwner(params: {
     assertCurrent(): void;
   };
 }) {
-  if (!params.ownerSubject || !(await hasBoundWebPushSubscriptions(params.stateDir))) {
+  if (
+    (!params.ownerSubject && !params.automation) ||
+    !(await hasBoundWebPushSubscriptions(params.stateDir))
+  ) {
     return;
   }
   const owner = (await listProtectedAdmissions(params.stateDir)).find(
     (person) =>
       person.issuer === params.issuer &&
-      person.subject === params.ownerSubject &&
+      (params.automation
+        ? person.profileId === params.automation.profileId
+        : person.subject === params.ownerSubject) &&
       person.status === "approved",
   );
   if (!owner?.profileId || (params.automation && params.automation.profileId !== owner.profileId)) {
@@ -173,6 +178,7 @@ export function notifyProtectedAutomationAlert(params: {
   issuer: string;
   ownerSubject?: string;
   automation: NonNullable<Parameters<typeof notifyProtectedOwner>[0]["automation"]>;
+  main: { chatId: string; messageId: string };
 }) {
   return notifyProtectedOwner({
     ...params,
@@ -180,7 +186,7 @@ export function notifyProtectedAutomationAlert(params: {
       title: "Alcove",
       body: "An automation alert is ready. Open Alcove to read it.",
       tag: "automation-alert",
-      url: "/#notifications",
+      url: `/#main/${encodeURIComponent(params.main.chatId)}/${encodeURIComponent(params.main.messageId)}`,
     },
   });
 }

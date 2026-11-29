@@ -12,6 +12,19 @@ import {
   type ProtectedAuthoringDraft,
 } from "@openclaw/gateway-protocol/protected-authoring";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
+import {
+  ProtectedAutomationAlertSchema,
+  ProtectedAutomationReplyContextSchema,
+  ProtectedAutomationCreationReceiptSchema,
+  isProtectedAutomationReplyRequest,
+  isProtectedAutomationStartRequest,
+  type ProtectedAutomationAlert,
+  type ProtectedAutomationReplyContext,
+  type ProtectedAutomationReplyRequest,
+  type ProtectedAutomationStartRequest,
+  type ProtectedAutomationCreationReceipt,
+} from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { classifyFailoverReason } from "../../src/agents/failover/classify.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
@@ -149,6 +162,11 @@ function sideOf(entry: SessionEntry) {
 }
 
 const sideReturnModel = "protected-side-return";
+const conversationPluginId = "alcove-conversations";
+
+function conversationOf(entry: SessionEntry) {
+  return entry.pluginExtensions?.[conversationPluginId];
+}
 
 /** A parent-chat message that a member sent back from one of its side chats. */
 function sideReturnOf(message: Record<string, unknown>) {
@@ -167,6 +185,7 @@ function sideReturnOf(message: Record<string, unknown>) {
 
 function summary(entry: SessionEntry): ProtectedChatSummary {
   const side = sideOf(entry);
+  const conversation = conversationOf(entry);
   return {
     id: entry.sessionId,
     title: entry.displayName ?? "New chat",
@@ -189,6 +208,10 @@ function summary(entry: SessionEntry): ProtectedChatSummary {
         }
       : {}),
     ...(side ? { side } : {}),
+    ...(conversation?.kind === "main" ? { main: true as const } : {}),
+    ...(Value.Check(ProtectedAutomationReplyContextSchema, conversation?.context)
+      ? { automationReply: conversation!.context as ProtectedAutomationReplyContext }
+      : {}),
   };
 }
 
@@ -545,6 +568,62 @@ export function createProtectedChats(options: {
       }
       const content = transcriptText(message.content);
       const provider = typeof message.provider === "string" ? message.provider : undefined;
+      if (
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        message.model === "protected-automation-created" &&
+        Value.Check(ProtectedAutomationCreationReceiptSchema, message.protectedAutomationCreated)
+      ) {
+        const receipt = message.protectedAutomationCreated as ProtectedAutomationCreationReceipt;
+        messages.push({
+          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
+          role: "assistant",
+          text: content,
+          status: "complete",
+          automationCreated: receipt,
+        });
+        continue;
+      }
+      if (
+        message.model === "protected-automation-create-intent" &&
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
+      ) {
+        continue;
+      }
+      if (
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        message.model === "protected-automation-alert" &&
+        Value.Check(ProtectedAutomationAlertSchema, message.protectedAutomationAlert)
+      ) {
+        messages.push({
+          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
+          role: "assistant",
+          text: content,
+          status: "complete",
+          automationAlert: message.protectedAutomationAlert as ProtectedAutomationAlert,
+        });
+        continue;
+      }
+      if (
+        message.model === "protected-reply-binding" &&
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
+      ) {
+        continue;
+      }
+      if (
+        message.model === "protected-research-update" &&
+        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
+      ) {
+        messages.push({
+          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
+          role: "assistant",
+          text: content,
+          status: "complete",
+        });
+        continue;
+      }
       const sideReturn = sideReturnOf(message);
       if (sideReturn) {
         // A returned reply stands alone: it is not the turn's reply and carries no usage or timing.
@@ -798,6 +877,15 @@ export function createProtectedChats(options: {
     scope,
     readEntry,
     list,
+    async automationRunChats(authority: ProtectedChatAuthority, automationId: string) {
+      return (await ownedEntries(authority))
+        .filter(
+          (entry) =>
+            entry.protectedAutomationRunId === automationId &&
+            entry.protectedAuthoringKind === undefined,
+        )
+        .map(summary);
+    },
     async hasAutomationRunHistory(authority: ProtectedChatAuthority, automationId: string) {
       authority.assertCurrent();
       const entries = await readSessionEntrySummariesInWorker({ agentId, env, storePath });
@@ -810,6 +898,152 @@ export function createProtectedChats(options: {
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
     readWithUsage,
+    async creationOperations(authority: ProtectedChatAuthority, id: string) {
+      const { events } = await readTranscriptSource(authority, id);
+      return events.flatMap<{
+        request?: ProtectedAutomationStartRequest;
+        receipt?: ProtectedAutomationCreationReceipt;
+      }>((event) => {
+        if (!isRecord(event) || !isRecord(event.message)) {
+          return [];
+        }
+        const message = event.message;
+        if (
+          message.api !== OPENCLAW_TRANSCRIPT_ARTIFACT_API ||
+          message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
+        ) {
+          return [];
+        }
+        if (
+          message.model === "protected-automation-create-intent" &&
+          isProtectedAutomationStartRequest(message.protectedAutomationCreateIntent)
+        ) {
+          return [{ request: message.protectedAutomationCreateIntent }];
+        }
+        if (
+          message.model === "protected-automation-created" &&
+          Value.Check(ProtectedAutomationCreationReceiptSchema, message.protectedAutomationCreated)
+        ) {
+          return [
+            { receipt: message.protectedAutomationCreated as ProtectedAutomationCreationReceipt },
+          ];
+        }
+        return [];
+      });
+    },
+    async conversationBindings(authority: ProtectedChatAuthority, id: string) {
+      const { events } = await readTranscriptSource(authority, id);
+      return events.flatMap((event) => {
+        if (!isRecord(event) || !isRecord(event.message)) {
+          return [];
+        }
+        const message = event.message;
+        const binding = message.protectedReplyBinding;
+        return message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+          message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+          message.model === "protected-reply-binding" &&
+          isRecord(binding) &&
+          typeof binding.requestId === "string" &&
+          isProtectedAutomationReplyRequest(binding.request) &&
+          Value.Check(ProtectedAutomationReplyContextSchema, binding.context)
+          ? [
+              {
+                requestId: binding.requestId,
+                request: binding.request,
+                context: binding.context as ProtectedAutomationReplyContext,
+              },
+            ]
+          : [];
+      });
+    },
+    async appendConversationMessage(
+      authority: ProtectedChatAuthority,
+      id: string,
+      input: {
+        operationId: string;
+        text: string;
+        expectedLifecycleRevision?: string | null;
+        alert?: ProtectedAutomationAlert;
+        creationIntent?: ProtectedAutomationStartRequest;
+        creationReceipt?: ProtectedAutomationCreationReceipt;
+        binding?: {
+          requestId: string;
+          request: ProtectedAutomationReplyRequest;
+          context: ProtectedAutomationReplyContext;
+        };
+      },
+    ) {
+      const entry = await readEntry(authority, id);
+      if (
+        input.expectedLifecycleRevision !== undefined &&
+        input.expectedLifecycleRevision !== (entry.lifecycleRevision ?? null)
+      ) {
+        throw new ProtectedError(409, "delivery_pending", "The Research destination was replaced.");
+      }
+      const message: SessionTranscriptAssistantMessage & {
+        protectedAutomationAlert?: ProtectedAutomationAlert;
+        protectedAutomationCreateIntent?: ProtectedAutomationStartRequest;
+        protectedAutomationCreated?: ProtectedAutomationCreationReceipt;
+        protectedReplyBinding?: typeof input.binding;
+      } = {
+        role: "assistant",
+        content: input.text ? [{ type: "text", text: input.text }] : [],
+        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+        model: input.creationIntent
+          ? "protected-automation-create-intent"
+          : input.creationReceipt
+            ? "protected-automation-created"
+            : input.alert
+              ? "protected-automation-alert"
+              : input.binding
+                ? "protected-reply-binding"
+                : "protected-research-update",
+        usage: makeZeroUsageSnapshot(),
+        stopReason: "stop",
+        timestamp: Date.now(),
+        ...(input.alert ? { protectedAutomationAlert: input.alert } : {}),
+        ...(input.creationIntent ? { protectedAutomationCreateIntent: input.creationIntent } : {}),
+        ...(input.creationReceipt ? { protectedAutomationCreated: input.creationReceipt } : {}),
+        ...(input.binding ? { protectedReplyBinding: input.binding } : {}),
+      };
+      let committed: { messageId: string; completedAtMs: number } | undefined;
+      const saved = await appendExactAssistantMessageToSessionTranscript({
+        ...scope(authority, id),
+        expectedSessionId: id,
+        expectedLifecycleRevision: entry.lifecycleRevision ?? null,
+        idempotencyKey: input.operationId,
+        assertCurrent: authority.assertCurrent,
+        message,
+        onMessageCommitted: (receipt) => {
+          if (
+            !isRecord(receipt.message) ||
+            typeof receipt.message.timestamp !== "number" ||
+            !Number.isSafeInteger(receipt.message.timestamp) ||
+            receipt.message.timestamp < 0
+          ) {
+            throw new ProtectedError(
+              409,
+              "delivery_pending",
+              "The stored chat update has no native timestamp. Reconcile this operation.",
+            );
+          }
+          committed = {
+            messageId: receipt.messageId,
+            completedAtMs: receipt.message.timestamp,
+          };
+        },
+      });
+      authority.assertCurrent();
+      if (!saved.ok || !committed || committed.messageId !== saved.messageId) {
+        throw new ProtectedError(
+          409,
+          "delivery_pending",
+          "The chat update was not confirmed. Retry the same operation.",
+        );
+      }
+      return { ...saved, completedAtMs: committed.completedAtMs };
+    },
     async saveRunUsage(
       authority: ProtectedChatAuthority,
       id: string,
@@ -1090,6 +1324,13 @@ export function createProtectedChats(options: {
       selectedAgentId = options.agentCatalog.defaultAgentId,
       authoring?: { kind: "automation"; automationId?: string; snapshot?: ProtectedAuthoringDraft },
       automationRun?: { chatId: string; automationId: string },
+      conversation?: {
+        chatId: string;
+        kind: "main" | "reply";
+        context?: ProtectedAutomationReplyContext;
+        requestId?: string;
+        request?: ProtectedAutomationReplyRequest;
+      },
     ): Promise<ProtectedChat> {
       authority.assertCurrent();
       if (automationRun && (authoring || !validId(automationRun.automationId))) {
@@ -1102,7 +1343,7 @@ export function createProtectedChats(options: {
           "Your chat budget is full. Export or delete a chat.",
         );
       }
-      const id = automationRun?.chatId ?? randomUUID();
+      const id = automationRun?.chatId ?? conversation?.chatId ?? randomUUID();
       if (!validId(id)) {
         throw new ProtectedError(400, "invalid_request", "The chat identity is invalid.");
       }
@@ -1118,10 +1359,23 @@ export function createProtectedChats(options: {
             ok: true,
             entry: {
               sessionId: id,
+              lifecycleRevision: randomUUID(),
               updatedAt: now,
               createdAt: now,
               displayName: title,
               protectedAgentId: selectedAgentId,
+              ...(conversation
+                ? {
+                    pluginExtensions: {
+                      [conversationPluginId]: {
+                        kind: conversation.kind,
+                        ...(conversation.context ? { context: conversation.context } : {}),
+                        ...(conversation.requestId ? { requestId: conversation.requestId } : {}),
+                        ...(conversation.request ? { request: conversation.request } : {}),
+                      },
+                    },
+                  }
+                : {}),
               ...(automationRun ? { protectedAutomationRunId: automationRun.automationId } : {}),
               ...(authoring
                 ? {
@@ -1205,6 +1459,7 @@ export function createProtectedChats(options: {
       const now = Date.now();
       const entry: SessionEntry = {
         sessionId: id,
+        lifecycleRevision: randomUUID(),
         updatedAt: now,
         createdAt: now,
         displayName: input.title ?? "Side chat",

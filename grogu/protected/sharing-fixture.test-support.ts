@@ -1,0 +1,279 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
+import { Value } from "typebox/value";
+import { ProtectedMeSchema } from "../../packages/gateway-protocol/src/protected.js";
+import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
+import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
+import { root } from "../../src/infra/fs-safe.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { createStorageValueEncryption } from "../../src/storage/encryption.js";
+import { addProtectedSubject, migrateProtectedSubjects } from "./admission-store.js";
+import { createProtectedAgentCatalog } from "./agents.js";
+import { readProtectedAutomationLifecycleStorageUsage } from "./automation-lifecycle-store.js";
+import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
+import { readProtectedAutomationStorageUsage } from "./automations-store.js";
+import { measureProtectedStorage, storageEntryOverheadBytes } from "./capacity.js";
+import { createProtectedChats } from "./chats.js";
+import { ProtectedError } from "./errors.js";
+import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
+import { createProtectedHttp } from "./http.js";
+import { runProtectedSharing } from "./sharing-store.js";
+import { prepareProtectedSharedState } from "./state-worker-context.js";
+import type { ProtectedTurn } from "./turns.js";
+
+export const subjects = {
+  admin: "00000000-0000-4000-8000-000000000001",
+  owner: "00000000-0000-4000-8000-000000000002",
+  recipient: "00000000-0000-4000-8000-000000000003",
+  second: "00000000-0000-4000-8000-000000000004",
+  outsider: "00000000-0000-4000-8000-000000000005",
+  development: `service-token:${"d".repeat(32)}.access`,
+};
+export type Member = keyof typeof subjects;
+
+export type FixtureCleanup = {
+  after(callback: () => void | Promise<void>): void;
+};
+
+export async function createSharingFixture(
+  t: FixtureCleanup,
+  onTurn?: (turn: ProtectedTurn) => Promise<void>,
+  deferredMember?: Member,
+  options: { origin?: string; stateDir?: string; maxChatsPerUser?: number } = {},
+) {
+  const stateDir =
+    options.stateDir ?? path.resolve(".artifacts", `protected-sharing-test-${randomUUID()}`);
+  const origin = options.origin ?? "https://alcove.example";
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  const issuer = "https://access.example";
+  const allowed = new Set<string>(
+    Object.entries(subjects)
+      .filter(([member]) => member !== deferredMember)
+      .map(([, subject]) => subject),
+  );
+  const expiresAt = Date.now() + 86_400_000;
+  await prepareProtectedSharedState(stateDir, () => {});
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [...allowed] });
+  const encryption = createStorageValueEncryption(randomBytes(32));
+  const usersRoot = await root(usersDir);
+  const storageLimits = { globalBytes: 50_000_000, userBytes: 10_000_000, freeFloorBytes: 1 };
+  let canonicalResearchRun: ((turn: ProtectedTurn) => Promise<void>) | undefined;
+  const httpOptions: Parameters<typeof createProtectedHttp>[0] = {
+    origin,
+    accessIssuer: issuer,
+    directory: {
+      issuer,
+      get allowedSubjects() {
+        return [...allowed];
+      },
+    },
+    ownerSubject: subjects.admin,
+    onRemoveSubject: (subject) => allowed.delete(subject),
+    stateDir,
+    usersRoot,
+    encryption,
+    verifyIdentity: async (request) => {
+      const subject = request.headers.get("x-test-subject") ?? "";
+      if (!allowed.has(subject)) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+
+      return {
+        issuer,
+        subject,
+        kind: subject === subjects.development ? "development" : "human",
+        sessionId: `session-${subject}`,
+        expiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      };
+    },
+    maxChatsPerUser: options.maxChatsPerUser ?? 5,
+    maxFileBytes: 4096,
+    storageLimits,
+    turns: {
+      models: [
+        {
+          provider: "sparky",
+          id: "synthetic",
+          label: "Synthetic",
+          thinking: { levels: ["low", "medium"], default: "low" },
+        },
+      ],
+      async run(turn) {
+        await onTurn?.(turn);
+        if (turn.researchPass && canonicalResearchRun) {
+          await canonicalResearchRun(turn);
+          return;
+        }
+        for (const message of [
+          { role: "user" as const, content: turn.input.text },
+          {
+            role: "assistant" as const,
+            content: `Synthetic reply to ${turn.input.text}`,
+            stopReason: "stop" as const,
+          },
+        ]) {
+          turn.assertCurrent();
+          await appendTranscriptMessage(
+            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+            { message },
+          );
+        }
+      },
+      async steer() {
+        assert.fail("This fixture does not steer turns.");
+      },
+    },
+  };
+  let app = createProtectedHttp(httpOptions);
+  const chats = createProtectedChats({
+    stateDir,
+    maxChatsPerUser: options.maxChatsPerUser ?? 5,
+    agentCatalog: createProtectedAgentCatalog(),
+    usersRoot,
+    maxFileBytes: 4096,
+  });
+  const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
+  t.after(async () => {
+    await app.shutdown();
+    const { closePreparedModelRuntimeSnapshots } =
+      await import("../../src/agents/prepared-model-runtime.lifecycle.js");
+    const { closeSkillsWatchers } = await import("../../src/skills/runtime/refresh.js");
+    await closePreparedModelRuntimeSnapshots();
+    await closeSkillsWatchers();
+    encryption.dispose();
+    await closeSessionTranscriptReconcileWorkerPool();
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+    await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    await rm(stateDir, { recursive: true, force: true });
+  });
+
+  const profiles = new Map<Member, string>();
+  const call = (
+    member: Member,
+    pathname: string,
+    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
+    capabilities = "sharing-v1",
+  ) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${pathname}`, {
+        method: init.method ?? "GET",
+        headers: {
+          origin,
+          "x-test-subject": subjects[member],
+          ...(capabilities ? { "X-Alcove-Capabilities": capabilities } : {}),
+          ...(profiles.has(member) ? { "x-grogu-profile": profiles.get(member)! } : {}),
+          ...(init.body ? { "content-type": "application/json" } : {}),
+          ...init.headers,
+        },
+        ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+      }),
+    );
+  const ok = async (response: Response, status = 200) => {
+    assert.equal(response.status, status, await response.clone().text());
+    return status === 204 ? undefined : await response.json();
+  };
+  const errorCode = async (response: Response) => (await response.json()).error.code;
+
+  const legacyMe = await ok(await call("owner", "/me", {}, ""));
+  assert.equal("sharing" in legacyMe.capabilities, false);
+  for (const member of Object.keys(subjects) as Member[]) {
+    if (member === deferredMember) {
+      continue;
+    }
+    const me = await ok(await call(member, "/me", {}, "profile-v1, agents-v1, sharing-v1"));
+    assert.ok(Value.Check(ProtectedMeSchema, me));
+    assert.equal(me.capabilities.sharing, member !== "development");
+    profiles.set(member, me.user.id);
+  }
+  const id = (member: Member) => profiles.get(member)!;
+  await ok(
+    await call("owner", "/account/name", {
+      method: "PUT",
+      body: { displayName: "Synthetic Owner" },
+    }),
+  );
+  const removeMember = async (member: Member) => {
+    const { people } = await ok(await call("admin", "/admin/people"));
+    const person = people.find((entry: { subject?: string }) => entry.subject === subjects[member]);
+    await ok(
+      await call("admin", `/admin/people/${person.id}/remove`, { method: "POST", body: {} }),
+    );
+  };
+  // Mirrors the service's measurement, so a limit squeezed from it admits nothing new.
+  const globalUsage = async () =>
+    (
+      await measureProtectedStorage(
+        {
+          chats,
+          usersRoot,
+          maxFileBytes: 4096,
+          encryption,
+          automationUsage: (profileId, assertCurrent) =>
+            readProtectedAutomationStorageUsage(stateDir, profileId, assertCurrent),
+          storedDataUsage: async (_profileId, assertCurrent) => [
+            ...(await readProtectedFeedbackStorageUsage(
+              stateDir,
+              storageEntryOverheadBytes,
+              assertCurrent,
+            )),
+            ...(await readProtectedAutomationResultStorageUsage(stateDir, assertCurrent)),
+            ...(await readProtectedAutomationLifecycleStorageUsage(stateDir, assertCurrent)),
+            ...(await runProtectedSharing(
+              stateDir,
+              "protectedSharing.storageUsage",
+              storageEntryOverheadBytes,
+              assertCurrent,
+            )),
+          ],
+        },
+        id("owner"),
+        () => {},
+        true,
+      )
+    ).globalBytes;
+  return {
+    get app() {
+      return app;
+    },
+    stateDir,
+    usersRoot,
+    encryption,
+    storageLimits,
+    globalUsage,
+    chats,
+    databasePath,
+    call,
+    ok,
+    errorCode,
+    id,
+    removeMember,
+    useCanonicalResearchRun: (run: (turn: ProtectedTurn) => Promise<void>) => {
+      canonicalResearchRun = run;
+    },
+    useCanonicalTurns: (turns: typeof httpOptions.turns) => {
+      httpOptions.turns = turns;
+    },
+    admitMember: async (member: Member) => {
+      await addProtectedSubject(stateDir, {
+        issuer,
+        subject: subjects[member],
+      });
+      allowed.add(subjects[member]);
+      const me = await ok(await call(member, "/me", {}, "profile-v1"));
+      profiles.set(member, me.user.id);
+    },
+    stop: () => app.shutdown(),
+    restart: async () => {
+      await app.shutdown();
+      app = createProtectedHttp(httpOptions);
+      await app.startAutomations(() => {});
+    },
+  };
+}

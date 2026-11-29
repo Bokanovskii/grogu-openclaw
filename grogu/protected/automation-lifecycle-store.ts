@@ -36,8 +36,9 @@ export async function writeProtectedAutomationLifecycle(
   stateDir: string,
   original: ProtectedAutomationLifecycleCommand,
   authority: ProtectedAutomationLifecycleAuthority,
+  options?: { beforeRemove(): Promise<void> },
 ) {
-  return writeLifecycle(stateDir, original, authority, { kind: "member" });
+  return writeLifecycle(stateDir, original, authority, { kind: "member" }, undefined, options);
 }
 
 export async function writeProtectedAutomationLifecycleForOwner(
@@ -66,6 +67,7 @@ async function writeLifecycle(
   authority: ProtectedAutomationLifecycleAuthority,
   access: ProtectedAutomationLifecycleAccess,
   assertOwnerCurrent?: () => void,
+  options?: { beforeRemove(): Promise<void> },
 ) {
   const command = structuredClone(original);
   if (command.profileId !== authority.profileId) {
@@ -269,6 +271,12 @@ async function writeLifecycle(
     }
     await authority.revalidate();
     assertCurrent();
+    if (command.kind === "remove" && options) {
+      // The lifecycle lease fences runs and edits while dependent chat cleanup finishes.
+      await options.beforeRemove();
+      await authority.revalidate();
+      assertCurrent();
+    }
     const facts = write;
     expectedReceipt = { kind: "protected-automation-lifecycle-committed", write };
     const receipt = expectedReceipt;

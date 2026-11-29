@@ -8,6 +8,7 @@ import {
   type StorageLimits,
 } from "./capacity.js";
 import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
+import { readProtectedResearchStorageUsage } from "./research-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 
 /** The listener and offline maintenance must measure the same stored owners. */
@@ -22,6 +23,7 @@ export function protectedStorageMeasurement(
     automationUsage: (profileId: string, assertCurrent: () => void) =>
       readProtectedAutomationStorageUsage(options.stateDir, profileId, assertCurrent),
     storedDataUsage: async (_profileId: string, assertCurrent: () => void) => [
+      ...(await readProtectedResearchStorageUsage(options.stateDir, assertCurrent)),
       ...(await readProtectedFeedbackStorageUsage(
         options.stateDir,
         storageEntryOverheadBytes,

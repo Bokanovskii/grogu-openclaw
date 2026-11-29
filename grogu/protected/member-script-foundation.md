@@ -231,6 +231,8 @@ That operation must create separate service ownership, reserve storage, and cont
 Its installation needs an administrator platform gate.
 Prepared releases can carry reviewed source and binaries, but do not supply this separate worker ownership.
 Do not broaden operator sudo or reuse the protected service-account helper.
+The separate [fixed worker installation owner](member-worker-installation.md)
+defines source-only custody and lifecycle. Its production pin is unset, so installation and start remain disabled.
 
 ## Keep one native VM owner
 

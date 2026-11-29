@@ -56,8 +56,6 @@ import {
 } from "../../src/gateway/session-transcript-derived-readers.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { runExclusiveSessionLifecycleMutation } from "../../src/sessions/session-lifecycle-admission.js";
-import { buildPersistedUserTurnMessage } from "../../src/sessions/user-turn-transcript.message.js";
-import { buildRunUserTurnIdempotencyKey } from "../../src/sessions/user-turn-transcript.metadata.js";
 import {
   isTranscriptOnlyOpenClawAssistantMessage,
   OPENCLAW_DELIVERY_MIRROR_MODEL,
@@ -66,6 +64,11 @@ import {
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
 import { legacyDefaultProtectedAgentId, type ProtectedAgentCatalog } from "./agents.js";
+import {
+  protectedSavedAttachments,
+  protectedUserMessage,
+  type PreparedAttachment,
+} from "./attachments.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { removeChatFilesDirectory } from "./chat-files.js";
 import { ProtectedError, publicError } from "./errors.js";
@@ -682,12 +685,22 @@ export function createProtectedChats(options: {
       }
       const completedAt =
         typeof event.timestamp === "string" ? Date.parse(event.timestamp) : Number.NaN;
+      const attachments = message.role === "user" ? protectedSavedAttachments(message) : [];
+      const metadata = message["__openclaw"];
       const projected: ProtectedMessage = {
         id:
           completedReply?.id ??
           (typeof event.id === "string" ? event.id : `${id}:${messages.length}`),
         role: message.role,
         text,
+        ...(message.role === "user" && isRecord(metadata)
+          ? {
+              ...(typeof metadata.protectedRequestId === "string"
+                ? { requestId: metadata.protectedRequestId }
+                : {}),
+              ...(attachments.length ? { attachments } : {}),
+            }
+          : {}),
         ...(message.role === "assistant" &&
         typeof message.protectedAgentId === "string" &&
         /^[a-z][a-z0-9-]{0,47}$/u.test(message.protectedAgentId)
@@ -1007,6 +1020,8 @@ export function createProtectedChats(options: {
         runId: string;
         text: string;
         timestamp: number;
+        requestId?: string;
+        attachments?: readonly PreparedAttachment[];
         parentLifecycleRevision: string | null;
       },
     ) {
@@ -1020,10 +1035,12 @@ export function createProtectedChats(options: {
         touchSessionEntry: true,
         messages: [
           {
-            message: buildPersistedUserTurnMessage({
+            message: protectedUserMessage({
               text: input.text,
               timestamp: input.timestamp,
-              idempotencyKey: buildRunUserTurnIdempotencyKey(input.runId),
+              runId: input.runId,
+              requestId: input.requestId,
+              attachments: input.attachments,
             }),
             idempotencyLookup: "scan",
             ...(chargeWrite

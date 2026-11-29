@@ -26,6 +26,7 @@ import { isToolsMemoryFlushPlan, resolveMemoryFlushPlanForRun } from "./memory-f
 import {
   deriveMemoryFlushId,
   ensureMemoryFlushTargetFile,
+  memberMemoryFlushViews,
   prepareMemoryFlushSession,
 } from "./memory-flush-session.js";
 import type { FollowupRun } from "./queue.js";
@@ -228,6 +229,13 @@ export async function prepareMemoryFlushAttempt(params: {
       selection,
       preparedRunAdmission,
       memorySession,
+      memoryViews: params.memberMemory
+        ? memberMemoryFlushViews(
+            memorySession.sessionManager,
+            params.contextWindowTokens,
+            plan.reserveTokensFloor,
+          )
+        : [memorySession.sessionManager],
       memoryAudience: delegated?.audience,
       memberMemoryBinding:
         params.memberMemory && delegated

@@ -1119,8 +1119,8 @@ export async function runMemoryFlushIfNeeded(params: {
         ? params.sessionStore?.[params.sessionKey]?.systemPromptReport
         : undefined),
   );
-  let persistenceToolCallSucceeded = false;
-  let persistenceToolCallFailed = false;
+  let persistenceToolCallSucceeded: boolean;
+  let persistenceToolCallFailed: boolean;
   let preparedAttempt: Awaited<
     ReturnType<typeof import("./memory-flush-prepare.js").prepareMemoryFlushAttempt>
   >;
@@ -1162,6 +1162,7 @@ export async function runMemoryFlushIfNeeded(params: {
     selection,
     preparedRunAdmission,
     memorySession,
+    memoryViews,
     memoryAudience: flushMemoryAudience,
     memberMemoryBinding,
     memoryFlushTools,
@@ -1225,126 +1226,135 @@ export async function runMemoryFlushIfNeeded(params: {
       sourceSessionKey: params.sessionKey,
       sourceSessionId: entry?.sessionId,
     });
-    const flushExecution = await runEmbeddedAgentEntry({
-      preparedRunAdmission,
-      selection: buildRunEntrySelection(selection, params.followupRun.run),
-      identity: {
-        runId: flushRunId,
-        agentId: params.followupRun.run.agentId,
-        sessionId: memorySession.sessionId,
-        sessionKey: memorySession.sessionKey,
-        lane: CommandLane.Main,
-      },
-      harness: {
-        workspaceDir: params.followupRun.run.workspaceDir,
-        sessionKey: resolveRuntimePolicySessionKey(),
-        preparation: { kind: "direct" },
-        resolveRuntimeOverride: (provider) =>
-          resolveSessionRuntimeOverrideForProvider({
-            provider,
-            entry,
-            cfg: params.cfg,
-          }),
-      },
-      behavior: { kind: "maintenance" },
-      sessionOverride: { kind: "preserve" },
-      abortSignal: deferredLifecycle.signal,
-      runCandidate: async (provider, model, runOptions) => {
-        if (params.memberMemory && (provider !== selection.provider || model !== selection.model)) {
-          throw new Error("Member memory flush cannot use a different model route.");
-        }
-        const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
-        const candidateThinkLevel = resolveRunThinkingLevelForFallbackCandidate({
-          cfg: params.cfg,
-          provider,
-          modelId: model,
-          run: params.followupRun.run,
-          catalog: params.followupRun.run.thinkingCatalog,
-          agentId: params.followupRun.run.agentId,
-          sessionKey: resolveRuntimePolicySessionKey(),
-          sessionEntry: entry,
-          agentRuntime: sessionRuntimeOverride,
-        });
-        const runBaseParams = await buildEmbeddedRunExecutionParams({
-          run: {
-            ...maintenanceRun,
-            thinkLevel: candidateThinkLevel,
-          },
-          sessionCtx: {},
-          hasRepliedRef: undefined,
-          provider,
-          model,
+    for await (const sessionManager of memoryViews) {
+      assertMemoryFlushCurrent();
+      persistenceToolCallSucceeded = false;
+      persistenceToolCallFailed = false;
+      const flushExecution = await runEmbeddedAgentEntry({
+        preparedRunAdmission,
+        selection: buildRunEntrySelection(selection, params.followupRun.run),
+        identity: {
           runId: flushRunId,
-          promptCacheKey: params.opts?.promptCacheKey,
-          allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
-        });
-        const runtime = await embeddedAgentRuntimeLoader.load();
-        const result = await runtime.runEmbeddedAgent({
-          preparedRunAdmission,
-          ...runBaseParams,
-          ...memorySession,
-          agentHarnessId: resolveSessionPinnedHarnessId(entry),
-          agentHarnessRuntimeOverride: sessionRuntimeOverride,
-          sandboxSessionKey: sourcePolicySessionKey,
-          memoryAudience: flushMemoryAudience,
-          ...(params.memberMemory
-            ? {
-                requestModelCredential: params.memberMemory.requestModelCredential,
-                userFileScope: params.memberMemory.userFileScope,
-                modelSelectionLocked: true,
-                modelFallbacksOverride: [],
-                bootstrapContextMode: "lightweight",
-                ...(params.forceMemberFlush ? { lane: CommandLane.Nested } : {}),
-                toolRuntimeBindings: { "memory-core": memberMemoryBinding },
-                assertInvocationCurrent: assertMemoryFlushCurrent,
-              }
-            : {}),
-          allowGatewaySubagentBinding: !params.memberMemory,
-          silentExpected: true,
-          allowEmptyAssistantReplyAsSilent: true,
-          terminalReplyExpectation: "optional",
-          trigger: "memory",
-          contextTokenBudget: contextWindowTokens,
-          memoryFlushWritePath,
-          memoryFlushTools,
-          initialTurnTainted:
-            !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
-          prompt: activeMemoryFlushPlan.prompt,
-          transcriptPrompt: "",
-          extraSystemPrompt: flushSystemPrompt,
-          isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
-          bootstrapPromptWarningSignaturesSeen,
-          bootstrapPromptWarningSignature: bootstrapPromptWarningSignaturesSeen.at(-1),
-          abortSignal: deferredLifecycle.signal,
-          onDeferredLifecycleOwner: deferredLifecycle.adopt,
-          onDeferredLifecycleAbort: deferredLifecycle.abort,
-          onRetryWait: deferredLifecycle.beginRetryWait,
-          assistantErrorTranscript: runOptions.assistantErrorTranscript,
-          authProfileFailurePolicy: runOptions.authProfileFailurePolicy,
-          contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
-          onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
-        });
-        visibleErrorPayloads = resolveVisibleMemoryFlushErrorPayloads(result.payloads);
-        bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
-          result.meta?.systemPromptReport,
-        );
-        return result;
-      },
-    });
-    deferredLifecycle.signal.throwIfAborted();
-    if (visibleErrorPayloads.length > 0) {
-      // Do not stamp memory-flush success for a resolved run that returned an error.
-      throw buildVisibleMemoryFlushFailure(visibleErrorPayloads);
-    }
-    if (persistenceToolCallFailed) {
-      throw new Error("Member memory persistence tool failed.");
-    }
-    if (
-      memoryFlushTools &&
-      !persistenceToolCallSucceeded &&
-      !memoryFlushResultIsSilent(flushExecution.result)
-    ) {
-      throw new Error("no persistence tool call succeeded");
+          agentId: params.followupRun.run.agentId,
+          sessionId: memorySession.sessionId,
+          sessionKey: memorySession.sessionKey,
+          lane: CommandLane.Main,
+        },
+        harness: {
+          workspaceDir: params.followupRun.run.workspaceDir,
+          sessionKey: resolveRuntimePolicySessionKey(),
+          preparation: { kind: "direct" },
+          resolveRuntimeOverride: (provider) =>
+            resolveSessionRuntimeOverrideForProvider({
+              provider,
+              entry,
+              cfg: params.cfg,
+            }),
+        },
+        behavior: { kind: "maintenance" },
+        sessionOverride: { kind: "preserve" },
+        abortSignal: deferredLifecycle.signal,
+        runCandidate: async (provider, model, runOptions) => {
+          if (
+            params.memberMemory &&
+            (provider !== selection.provider || model !== selection.model)
+          ) {
+            throw new Error("Member memory flush cannot use a different model route.");
+          }
+          const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
+          const candidateThinkLevel = resolveRunThinkingLevelForFallbackCandidate({
+            cfg: params.cfg,
+            provider,
+            modelId: model,
+            run: params.followupRun.run,
+            catalog: params.followupRun.run.thinkingCatalog,
+            agentId: params.followupRun.run.agentId,
+            sessionKey: resolveRuntimePolicySessionKey(),
+            sessionEntry: entry,
+            agentRuntime: sessionRuntimeOverride,
+          });
+          const runBaseParams = await buildEmbeddedRunExecutionParams({
+            run: {
+              ...maintenanceRun,
+              thinkLevel: candidateThinkLevel,
+            },
+            sessionCtx: {},
+            hasRepliedRef: undefined,
+            provider,
+            model,
+            runId: flushRunId,
+            promptCacheKey: params.opts?.promptCacheKey,
+            allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
+          });
+          const runtime = await embeddedAgentRuntimeLoader.load();
+          const result = await runtime.runEmbeddedAgent({
+            preparedRunAdmission,
+            ...runBaseParams,
+            ...memorySession,
+            sessionManager,
+            agentHarnessId: resolveSessionPinnedHarnessId(entry),
+            agentHarnessRuntimeOverride: sessionRuntimeOverride,
+            sandboxSessionKey: sourcePolicySessionKey,
+            memoryAudience: flushMemoryAudience,
+            ...(params.memberMemory
+              ? {
+                  requestModelCredential: params.memberMemory.requestModelCredential,
+                  userFileScope: params.memberMemory.userFileScope,
+                  modelSelectionLocked: true,
+                  modelFallbacksOverride: [],
+                  bootstrapContextMode: "lightweight",
+                  ...(params.forceMemberFlush ? { lane: CommandLane.Nested } : {}),
+                  toolRuntimeBindings: { "memory-core": memberMemoryBinding },
+                  assertInvocationCurrent: assertMemoryFlushCurrent,
+                }
+              : {}),
+            allowGatewaySubagentBinding: !params.memberMemory,
+            silentExpected: true,
+            allowEmptyAssistantReplyAsSilent: true,
+            terminalReplyExpectation: "optional",
+            trigger: "memory",
+            contextTokenBudget: contextWindowTokens,
+            memoryFlushWritePath,
+            memoryFlushTools,
+            initialTurnTainted:
+              !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
+            prompt: activeMemoryFlushPlan.prompt,
+            transcriptPrompt: "",
+            extraSystemPrompt: flushSystemPrompt,
+            isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
+            bootstrapPromptWarningSignaturesSeen,
+            bootstrapPromptWarningSignature: bootstrapPromptWarningSignaturesSeen.at(-1),
+            abortSignal: deferredLifecycle.signal,
+            onDeferredLifecycleOwner: deferredLifecycle.adopt,
+            onDeferredLifecycleAbort: deferredLifecycle.abort,
+            onRetryWait: deferredLifecycle.beginRetryWait,
+            assistantErrorTranscript: runOptions.assistantErrorTranscript,
+            authProfileFailurePolicy: runOptions.authProfileFailurePolicy,
+            contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
+            onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
+          });
+          visibleErrorPayloads = resolveVisibleMemoryFlushErrorPayloads(result.payloads);
+          bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
+            result.meta?.systemPromptReport,
+          );
+          return result;
+        },
+      });
+      deferredLifecycle.signal.throwIfAborted();
+      if (visibleErrorPayloads.length > 0) {
+        // Do not stamp memory-flush success for a resolved run that returned an error.
+        throw buildVisibleMemoryFlushFailure(visibleErrorPayloads);
+      }
+      if (persistenceToolCallFailed) {
+        throw new Error("Member memory persistence tool failed.");
+      }
+      if (
+        memoryFlushTools &&
+        !persistenceToolCallSucceeded &&
+        !memoryFlushResultIsSilent(flushExecution.result)
+      ) {
+        throw new Error("no persistence tool call succeeded");
+      }
     }
     if (params.storePath && params.sessionKey) {
       try {

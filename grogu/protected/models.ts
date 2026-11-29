@@ -16,6 +16,7 @@ import {
   parseGithubCopilotBoundToken,
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { LiveModelCatalogHttpError } from "../../src/plugin-sdk/provider-catalog-live-runtime.js";
+import { protectedModelAttachments } from "./attachments.js";
 import { ProtectedError } from "./errors.js";
 
 type CopilotApi = Pick<
@@ -193,6 +194,7 @@ export function createProtectedCopilotModelLookup(
               provider: "github-copilot",
               id: definition.id,
               label: definition.name,
+              attachments: protectedModelAttachments("github-copilot", definition.input),
               ...(vendor ? { vendor } : {}),
               ...(contextSizes ? { contextSizes } : {}),
               ...(definition.contextWindow === undefined

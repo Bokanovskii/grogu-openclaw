@@ -202,14 +202,19 @@ export async function buildRelease(profile: OperatorProfile, source: string) {
     );
   } catch (error) {
     const failure = error as Error & { stdout?: string; stderr?: string };
-    const receipt = await writePrivateReceipt(directory, "release-build-failed.json", {
-      sourceCommit,
+    const diagnostics = await writePrivateReceipt(directory, "release-build-output.json", {
       stdout: failure.stdout,
       stderr: failure.stderr,
     });
-    throw new Error(`Release build failed; candidate not admitted. Private receipt: ${receipt}`, {
-      cause: error,
+    const receipt = await writePrivateReceipt(directory, "release-build-failed.json", {
+      sourceCommit,
     });
+    throw new Error(
+      `Release build failed; candidate not admitted. Private diagnostics: ${diagnostics}. Receipt: ${receipt}`,
+      {
+        cause: error,
+      },
+    );
   }
   await writePrivateReceipt(directory, "release-build-output.json", output);
   for (const entry of ["grogu-maint.js", "model-request-telemetry-store.worker.js"]) {

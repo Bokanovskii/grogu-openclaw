@@ -27,6 +27,7 @@ type ChildConstraints = Pick<
   | "extraSystemPrompt"
   | "clientCaps"
   | "skillsSnapshot"
+  | "images"
 > & {
   onResultUsage?: (usage: NormalizedUsage | undefined) => void;
 };

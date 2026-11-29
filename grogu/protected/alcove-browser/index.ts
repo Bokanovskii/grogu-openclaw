@@ -14,6 +14,7 @@ import {
   AlcoveBrowserSnapshotParametersSchema,
   isAlcoveBrowserFollowLinkParameters,
   isAlcoveBrowserOpenParameters,
+  isAlcoveBrowserSnapshotParameters,
   type AlcoveBrowserBindings,
   type AlcoveBrowserResult,
 } from "./contract.ts";
@@ -42,16 +43,29 @@ function render(result: AlcoveBrowserResult): string {
       ? `${text}\n${wrapExternalContent(`URL: ${result.url}`, { source: "browser" })}`
       : text;
   }
-  return wrapExternalContent(
-    [
-      `URL: ${result.url}`,
-      `HTTP status: ${result.httpStatus}`,
-      `Title: ${result.title}`,
-      result.snapshot,
-      ...(result.truncated ? ["[snapshot truncated]"] : []),
-    ].join("\n"),
-    { source: "browser" },
-  );
+  return [
+    `HTTP status: ${result.httpStatus}`,
+    `Readiness: ${result.readiness} (observed loading, requests and page changes only; not a guarantee against future updates).`,
+    `Snapshot characters: ${result.snapshotOffset}-${result.snapshotOffset + result.snapshot.length} of ${result.snapshotTotalChars} retained.`,
+    ...(result.readiness === "loading"
+      ? ["[incomplete/loading: call browser_snapshot without a cursor later for a fresh read]"]
+      : []),
+    ...(result.nextCursor
+      ? [
+          `[more captured text: call browser_snapshot with cursor "${result.nextCursor}". Continuations read this capture, not live updates. A fresh capture or navigation invalidates its cursors.]`,
+        ]
+      : []),
+    ...(result.captureLimited
+      ? ["[capture memory limit reached: remaining page text is unavailable]"]
+      : []),
+    ...(result.truncated || result.readiness === "loading"
+      ? ["[incomplete read: do not infer that an item is absent from this content]"]
+      : []),
+    wrapExternalContent(
+      [`URL: ${result.url}`, `Title: ${result.title}`, result.snapshot].join("\n"),
+      { source: "browser" },
+    ),
+  ].join("\n");
 }
 
 function createTools(context: OpenClawPluginToolContext<2>) {
@@ -83,10 +97,13 @@ function createTools(context: OpenClawPluginToolContext<2>) {
     {
       name: ALCOVE_BROWSER_TOOL_NAMES[1],
       label: "Read web page",
-      description: "Return a fresh text snapshot of the current page in this chat's browser.",
+      description:
+        "Read the current page with bounded loading checks. Without a cursor, capture fresh text and invalidate old cursors. With the returned nextCursor, read the next bounded portion of that same capture in this turn. Read all portions before inferring absence; loading or captureLimited results remain incomplete.",
       parameters: AlcoveBrowserSnapshotParametersSchema,
-      async execute() {
-        return invoke(() => bindings.snapshot());
+      async execute(_toolCallId: string, params: unknown = {}) {
+        return isAlcoveBrowserSnapshotParameters(params)
+          ? invoke(() => bindings.snapshot(params))
+          : invalid();
       },
     },
     {

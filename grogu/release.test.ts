@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import { promisify } from "node:util";
 import { useAutoCleanupTempDirTracker } from "../test/helpers/temp-dir.js";
 import { sha256File, type OperatorProfile } from "./operator.js";
-import { activatePersonalRelease, deployPersonalRelease, prepareRelease } from "./release.js";
+import {
+  activatePersonalRelease,
+  buildRelease,
+  deployPersonalRelease,
+  prepareRelease,
+} from "./release.js";
+import { cleanupGroguArtifacts, withGroguStorageLock } from "./storage-artifacts.js";
 
 const execute = promisify(execFile);
 const temp = useAutoCleanupTempDirTracker(afterEach);
@@ -192,6 +198,61 @@ async function calls(state: string) {
         JSON.parse(line) as { candidate: boolean; selectedCandidate: boolean; args: string[] },
     );
 }
+
+void test("failed builds retain diagnostics without blocking artifact cleanup", async () => {
+  const f = await fixture();
+  const { stdout: pnpmVersion } = await execute("pnpm", ["--version"]);
+  const metadata = JSON.parse(await readFile(path.join(f.source, "package/package.json"), "utf8"));
+  metadata.packageManager = `pnpm@${pnpmVersion.trim()}+fixture`;
+  const { stdout: upstreamCommit } = await execute("git", ["-C", f.source, "rev-parse", "HEAD"]);
+  await mkdir(path.join(f.source, "grogu"));
+  await mkdir(path.join(f.source, "scripts"));
+  await writeFile(path.join(f.source, "package.json"), JSON.stringify(metadata));
+  await writeFile(
+    path.join(f.source, "grogu/toolchain.json"),
+    JSON.stringify({
+      node: process.versions.node,
+      pnpm: pnpmVersion.trim(),
+    }),
+  );
+  await writeFile(
+    path.join(f.source, "grogu/upstream.json"),
+    JSON.stringify({
+      commit: upstreamCommit.trim(),
+    }),
+  );
+  const diagnostics = "synthetic build diagnostic\n".repeat(4000);
+  await writeFile(
+    path.join(f.source, "scripts/package-openclaw-for-docker.mjs"),
+    `process.stdout.write(${JSON.stringify(diagnostics)}, () => process.exit(1));`,
+  );
+  await execute("git", ["-C", f.source, "add", "."]);
+  await execute("git", [
+    "-C",
+    f.source,
+    "-c",
+    "user.name=Synthetic fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "--quiet",
+    "-m",
+    "failed build fixture",
+  ]);
+  await assert.rejects(
+    buildRelease(f.profile, f.source),
+    /Release build failed; candidate not admitted/,
+  );
+  const name = (await readdir(f.profile.releasesDir)).find((entry) => entry !== "candidate")!;
+  const failed = path.join(f.profile.releasesDir, name);
+  const output = JSON.parse(await readFile(path.join(failed, "release-build-output.json"), "utf8"));
+  assert.equal(output.stdout, diagnostics);
+  const cleaned = await withGroguStorageLock(f.profile, (assertCurrent) =>
+    cleanupGroguArtifacts(f.profile, { apply: true, assertCurrent }),
+  );
+  assert.deepEqual(cleaned.removed, [failed]);
+  assert.deepEqual(await readdir(f.profile.releasesDir), ["candidate"]);
+});
 
 test("complete personal preparation leaves the serving launcher intact and unchanged deploy is a no-op", async () => {
   const f = await fixture();

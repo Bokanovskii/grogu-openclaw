@@ -1,0 +1,289 @@
+"""Synthetic custody tests. No root, accounts, sudo, service, or VM operations."""
+
+import contextlib
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+SOURCE = Path(__file__).with_name("member-worker-install.py")
+spec = importlib.util.spec_from_file_location("worker_install", SOURCE)
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+
+
+class WorkerCustodyTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+        self.fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.fd)
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(worker, "ROOT", os.getuid()))
+        stack.enter_context(patch.object(worker, "IDENTITY", os.getuid()))
+        stack.enter_context(patch.object(worker, "GROUP_ID", os.getgid()))
+
+    def file(self, name, contents=b"synthetic reviewed input"):
+        path = self.path / name
+        path.write_bytes(contents)
+        path.chmod(0o600)
+        return path
+
+    def test_missing_producer_refuses_real_cli_before_any_privileged_operation(self):
+        for action in ("bootstrap", "start", "verify"):
+            result = subprocess.run(
+                [sys.executable, "-B", "-I", "-S", str(SOURCE), action],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Production payload is absent", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_cli_never_accepts_paths_services_programs_or_pin_overrides(self):
+        for args in (["start", "/bin/sh"], ["stop", "ai.grogu.protected"],
+                     ["bootstrap", "--sha256", "0" * 64], ["restart"], []):
+            with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+                with self.assertRaisesRegex(worker.Refused, "Usage"):
+                    worker.main(args)
+
+    def test_regular_file_admission_refuses_links_permissions_and_special_files(self):
+        original = self.file("original")
+        os.symlink(original, self.path / "symbolic")
+        os.link(original, self.path / "hard")
+        os.mkfifo(self.path / "pipe", 0o600)
+        for name in ("original", "hard", "symbolic", "pipe"):
+            with self.assertRaises((OSError, worker.Refused)):
+                worker.open_file(self.fd, name, os.getuid(), 0o600)
+        os.unlink(self.path / "hard")
+        original.chmod(0o660)
+        with self.assertRaises(worker.Refused):
+            worker.open_file(self.fd, "original", os.getuid(), 0o600)
+        for name in ("../original", "/tmp/unrelated", ".", ""):
+            with self.assertRaises(worker.Refused):
+                worker.write_new(self.fd, name, b"must not escape")
+
+    def test_transfer_pins_the_copied_bytes_and_never_overwrites_existing_custody(self):
+        content = b"reviewed production input"
+        self.file("kernel", content)
+        destination = self.path / "destination"
+        destination.mkdir(mode=0o700)
+        fd = os.open(destination, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        pin = hashlib.sha256(content).hexdigest()
+        worker.copy_payload(self.fd, fd, "kernel", pin, 0o440)
+        installed = destination / "kernel"
+        self.assertEqual(installed.read_bytes(), content)
+        self.assertEqual(installed.stat().st_mode & 0o777, 0o440)
+        with self.assertRaises(FileExistsError):
+            worker.copy_payload(self.fd, fd, "kernel", pin, 0o440)
+        self.assertEqual(installed.read_bytes(), content)
+        with self.assertRaisesRegex(worker.Refused, "source pin"):
+            worker.copy_payload(self.fd, fd, "kernel", "0" * 64, 0o440)
+
+    def test_mutation_between_admission_and_copy_does_not_certify_changed_payload(self):
+        original = b"original reviewed bytes"
+        source = self.file("kernel", original)
+        destination = self.path / "destination"
+        destination.mkdir(mode=0o700)
+        fd = os.open(destination, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        real_digest = worker.digest
+
+        def mutate_after_hash(handle, limit):
+            value = real_digest(handle, limit)
+            source.write_bytes(b"unreviewed replacement")
+            return value
+
+        with patch.object(worker, "digest", side_effect=mutate_after_hash):
+            with self.assertRaisesRegex(worker.Refused, "changed during custody transfer"):
+                worker.copy_payload(self.fd, fd, "kernel",
+                                    hashlib.sha256(original).hexdigest(), 0o440)
+        self.assertEqual((destination / "kernel").stat().st_mode & 0o777, 0o600)
+
+    def test_descriptor_custody_does_not_follow_replaced_input_name(self):
+        original = self.file("kernel")
+        fd = worker.open_file(self.fd, "kernel", os.getuid(), 0o600)
+        self.addCleanup(os.close, fd)
+        original.rename(self.path / "retained")
+        os.symlink("/dev/null", original)
+        self.assertEqual(worker.digest(fd, 1024),
+                         hashlib.sha256(b"synthetic reviewed input").hexdigest())
+        with self.assertRaises(OSError):
+            worker.open_file(self.fd, "kernel", os.getuid(), 0o600)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native APFS reservation contract")
+    def test_native_reservation_is_complete_and_does_not_recreate_a_disk(self):
+        content = b"synthetic ext4 input"
+        self.file("root.img", content)
+        state = self.path / "state"
+        state.mkdir(mode=0o700)
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        # Exercise the real native allocator with a small synthetic disk, not 8 GiB.
+        with patch.object(worker, "DISK_BYTES", 1024 * 1024):
+            pin = hashlib.sha256(content).hexdigest()
+            worker.reserve_disk(fd, self.fd, pin)
+            disk = state / "disk.img"
+            self.assertEqual(disk.stat().st_size, 1024 * 1024)
+            self.assertGreaterEqual(disk.stat().st_blocks * 512, 1024 * 1024)
+            self.assertEqual(disk.read_bytes()[:21], b"synthetic ext4 input\0")
+            with self.assertRaises(FileExistsError):
+                worker.reserve_disk(fd, self.fd, pin)
+            disk.chmod(0o600)
+            handle = worker.open_file(fd, "disk.img", os.getuid(), 0o600)
+            self.addCleanup(os.close, handle)
+            os.truncate(disk, 128)
+            with self.assertRaisesRegex(worker.Refused, "lost its fixed"):
+                worker.verify_disk(handle)
+
+    def test_identity_collision_never_adopts_an_unrelated_record(self):
+        for inventory in ({worker.ACCOUNT: 900}, {"unrelated": worker.IDENTITY}):
+            with patch.object(worker, "identity_inventory", return_value=inventory):
+                with patch.object(worker, "checked", side_effect=AssertionError("no writes")):
+                    with self.assertRaisesRegex(worker.Refused, "already exists"):
+                        worker.create_identities("synthetic-user", "synthetic-group")
+
+    def test_stop_refuses_an_unrelated_definition_without_touching_launchd(self):
+        self.file(worker.LABEL + ".plist", plistlib.dumps({"Label": "unrelated"})).chmod(0o644)
+
+        @contextlib.contextmanager
+        def synthetic_directory(path):
+            self.assertEqual(path, "/Library/LaunchDaemons")
+            yield self.fd
+
+        with patch.object(worker, "directory", synthetic_directory):
+            with patch.object(worker, "command", side_effect=AssertionError("no launchd calls")):
+                with self.assertRaisesRegex(worker.Refused, "unrelated definition"):
+                    worker.lifecycle("stop")
+
+    def test_stop_uses_only_the_fixed_service_and_preserves_disk_on_unknown_stop(self):
+        self.file(worker.LABEL + ".plist", worker.daemon()).chmod(0o644)
+        disk = self.file("disk.img", b"retain this active disk")
+        calls = []
+
+        @contextlib.contextmanager
+        def synthetic_directory(path):
+            self.assertEqual(path, "/Library/LaunchDaemons")
+            yield self.fd
+
+        def native(arguments, timeout=15):
+            calls.append(arguments)
+            return subprocess.CompletedProcess(arguments, 0, b"", b"")
+
+        with patch.object(worker, "directory", synthetic_directory), \
+                patch.object(worker, "command", side_effect=native), \
+                patch.object(worker.time, "monotonic", side_effect=[0, 121]):
+            with self.assertRaisesRegex(worker.Refused, "stop is unconfirmed"):
+                worker.lifecycle("stop")
+        self.assertEqual(calls, [
+            ["/bin/launchctl", "print", "system/" + worker.LABEL],
+            ["/bin/launchctl", "bootout", "system/" + worker.LABEL],
+            ["/bin/launchctl", "print", "system/" + worker.LABEL],
+        ])
+        self.assertEqual(disk.read_bytes(), b"retain this active disk")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native APFS reservation contract")
+    def test_pinned_bootstrap_admits_custody_and_start_rejects_later_permission_reuse(self):
+        roots = {name: self.path / name for name in ("db", "inputs", "helpers", "daemons", "adopted")}
+        for path in roots.values():
+            path.mkdir(mode=0o700)
+        (roots["adopted"] / SOURCE.name).write_bytes(SOURCE.read_bytes())
+        (roots["adopted"] / SOURCE.name).chmod(0o600)
+        pins = {}
+        for name in worker.LIMITS:
+            content = (struct.pack("<II", 0xFEEDFACF, 0x0100000C) + b"synthetic binary"
+                       if name == "worker" else b"synthetic " + name.encode())
+            path = roots["inputs"] / name
+            path.write_bytes(content)
+            path.chmod(0o600)
+            pins[name] = hashlib.sha256(content).hexdigest()
+        mapping = {
+            worker.INPUT: roots["inputs"], "/private/var/db": roots["db"],
+            "/Library/PrivilegedHelperTools": roots["helpers"],
+            "/Library/LaunchDaemons": roots["daemons"],
+            str(SOURCE.parent): roots["adopted"],
+        }
+        records = {"Users": {}, "Groups": {}}
+        calls = []
+        extra_group = False
+
+        @contextlib.contextmanager
+        def synthetic_directory(path):
+            if path in mapping:
+                target = mapping[path]
+            else:
+                self.assertTrue(path == worker.BASE or path.startswith(worker.BASE + "/"))
+                target = roots["db"] / worker.LABEL / path[len(worker.BASE):].lstrip("/")
+            fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+
+        def native(args, timeout=15):
+            calls.append(args)
+            output = b""
+            if args[0] == "/usr/bin/dscl":
+                if "-create" in args:
+                    kind, name = args[3].strip("/").split("/")
+                    records[kind].setdefault(name, {})[args[4]] = [args[5]]
+                elif "-read" in args:
+                    kind, name = args[4].strip("/").split("/")
+                    output = plistlib.dumps({
+                        ("dsAttrTypeNative:" if key == "IsHidden" else "dsAttrTypeStandard:") + key: value
+                        for key, value in records[kind][name].items()
+                    })
+                elif "-search" in args:
+                    output = b"unrelated group\n" if extra_group else b""
+                else:
+                    kind = args[3].strip("/")
+                    attribute = args[4] if len(args) == 5 else None
+                    output = "\n".join(
+                        name + (" " + values[attribute][0] if attribute else "")
+                        for name, values in records[kind].items()
+                    ).encode()
+            elif args[0] == "/usr/bin/codesign":
+                if "--display" in args:
+                    output = plistlib.dumps({"com.apple.security.virtualization": True})
+            else:
+                self.fail("Bootstrap/admission cannot run another native program: " + repr(args))
+            return subprocess.CompletedProcess(args, 0, output, b"")
+
+        with patch.object(worker, "directory", synthetic_directory), \
+                patch.object(worker, "command", side_effect=native), \
+                patch.object(worker, "PRODUCTION_PINS", pins), \
+                patch.object(worker, "DISK_BYTES", 1024 * 1024):
+            worker.bootstrap()
+            receipt = worker.admission()
+            installed = roots["db"] / worker.LABEL
+            self.assertEqual(receipt["pins"], pins)
+            self.assertEqual(receipt["userUUID"],
+                             records["Users"][worker.ACCOUNT]["GeneratedUID"][0])
+            self.assertEqual(receipt["groupUUID"],
+                             records["Groups"][worker.ACCOUNT]["GeneratedUID"][0])
+            self.assertEqual(set((installed / "payload").iterdir()),
+                             {installed / "payload" / name for name in pins if name != "root.img"})
+            self.assertEqual(plistlib.loads((roots["daemons"] / (worker.LABEL + ".plist")).read_bytes())
+                             ["ProgramArguments"],
+                             ["/usr/bin/env", "-i", "HOME=/var/empty",
+                              "PATH=/usr/bin:/bin", worker.BASE + "/payload/worker"])
+            self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))
+            extra_group = True
+            with self.assertRaisesRegex(worker.Refused, "supplemental permissions"):
+                worker.lifecycle("start")
+            self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))
+            self.assertEqual((installed / "state/disk.img").stat().st_size, 1024 * 1024)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,7 +22,10 @@ import {
   withoutModelRequestTelemetry,
   type TerminalModelRequestMetadata,
 } from "../../src/agents/model-request-telemetry.js";
-import { withPreparedModelRuntimePluginGenerationScope } from "../../src/agents/prepared-model-runtime-generation-scope.js";
+import {
+  scopePreparedModelRuntimeLease,
+  withPreparedModelRuntimePluginGenerationScope,
+} from "../../src/agents/prepared-model-runtime-generation-scope.js";
 import { createRequestModelCredential } from "../../src/agents/request-model-credential.js";
 import { withRequestScopedChildExecution } from "../../src/agents/request-scoped-child-execution.js";
 import { bindRequestOwnedSubagentExecution } from "../../src/agents/subagents/registry/subagent-registry-transient-content.js";
@@ -1267,32 +1270,53 @@ export function createCanonicalProtectedTurns(options: {
           withoutModelRequestTelemetry(
             () =>
               withHostSessionAccess(turn.sessionAccess, async () => {
-                for (const child of children) {
-                  turn.assertCurrent();
-                  const task =
-                    child.task ??
-                    (turn.input.text ||
-                      JSON.stringify({
-                        attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-                      }));
-                  await turn.specialistTask?.begin(child.agent.id, task);
-                  try {
-                    await runMentionedAgent(
-                      config,
-                      turn,
-                      child.agent,
-                      requestCredential,
-                      recordUsage,
-                      memberMemory,
-                      options.scripts,
-                      task,
-                    );
-                    await turn.specialistTask?.finish("complete");
-                  } catch (error) {
-                    await turn.specialistTask?.finish("failed");
-                    throw error;
-                  }
-                }
+                const { acquireAgentRunPreparedModelRuntime } =
+                  await import("../../src/agents/prepared-model-runtime.js");
+                await using runtime = scopePreparedModelRuntimeLease(
+                  await acquireAgentRunPreparedModelRuntime(
+                    protectedTurnRuntimeInput(
+                      {
+                        config,
+                        agentId: turn.target.agentId,
+                        agentDir: options.agentDir,
+                        workspaceDir: options.workspaceDir,
+                      },
+                      provider,
+                      model,
+                    ),
+                    { catalogMode: "static", abortSignal: turn.signal },
+                  ),
+                );
+                await runtime.run(() =>
+                  withPluginRuntimeGenerationScope(runtime.snapshot, async () => {
+                    for (const child of children) {
+                      turn.assertCurrent();
+                      const task =
+                        child.task ??
+                        (turn.input.text ||
+                          JSON.stringify({
+                            attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+                          }));
+                      await turn.specialistTask?.begin(child.agent.id, task);
+                      try {
+                        await runMentionedAgent(
+                          config,
+                          turn,
+                          child.agent,
+                          requestCredential,
+                          recordUsage,
+                          memberMemory,
+                          options.scripts,
+                          task,
+                        );
+                        await turn.specialistTask?.finish("complete");
+                      } catch (error) {
+                        await turn.specialistTask?.finish("failed");
+                        throw error;
+                      }
+                    }
+                  }),
+                );
               }),
             () => turn.markStep("childProviderOutput"),
             turn.modelRequest,

@@ -253,10 +253,21 @@ matching source. Include `grogu-release.json` at the archive root:
 Add `rollbackCompatibleWith` only when review proves compatibility with that
 exact predecessor. Record the paired-revision compatibility test and both full
 commits in the release PR. Matching schema numbers alone do not certify recovery.
-Do not certify a release that changes stored formats,
-schema versions, or update admission. Without certification, failed startup
-keeps maintenance active until the operator resolves compatibility.
+Stored-format changes require migration and recovery qualification for the exact
+paired revisions, with documented recovery limits. If recovery needs
+`rollback-prepare-v1`, qualify the installed entry and the
+[artifact restore](#restore-legacy-artifacts-before-a-rollback) before activation.
+Do not certify unproven compatibility, schema-version or update-admission changes,
+or code-only recovery that cannot read current data. Without certification, failed
+startup keeps maintenance active until the operator resolves compatibility.
 Never add private configuration, credentials, state, or member files to an archive.
+
+An approved, qualified deployment includes its tested data migrations and
+automatic rollback within the documented recovery limits. These tested steps do
+not need separate approval. Ask the user only for sudo authentication or other
+steps that need credentials. Never collect credentials in chat or reuse cached
+administrator authentication. Required platform permissions and safety gates
+still apply.
 
 A frontend archive contains only its built client files and
 `grogu-release.json` with `kind: "frontend"` and its full reviewed source commit.

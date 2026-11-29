@@ -173,6 +173,9 @@ Service commands run with a clean environment and the isolated service account's
 home, never the operator's inherited `HOME`. Only this initial root installation
 requires native authentication. Ordinary releases use the fixed `sudo -n` helper
 below without a password prompt or unrestricted root access.
+Native control waits for confirmed unload before returning from stop or restart.
+Adoption also waits when using the reviewed older, asynchronous control helper;
+it never treats an accepted bootout request as completed shutdown.
 
 If adoption fails before runtime stops, inspect the installed helpers, listeners,
 deployment lock, and any newly created `entry/` and `client/` staging. The deployment

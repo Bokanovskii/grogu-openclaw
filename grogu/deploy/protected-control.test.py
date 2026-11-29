@@ -42,7 +42,7 @@ class ProtectedControlTest(unittest.TestCase):
             self.assertEqual((root / "inbox/runtime.tar").read_bytes(), b"not extracted")
             self.assertEqual(list(root.glob("service-update.*")), [])
 
-    def run_control(self, stuck=False, refused=False, action="restart", component="runtime"):
+    def run_control(self, stuck=False, refused=False, action="restart", component="runtime", follow_with_start=False):
         source = Path(__file__).with_name("protected-bootstrap-macos.sh").read_text()
         marker = '\nSCRIPT\n} > "$stage/control"'
         before_control = source.split(marker, 1)[0]
@@ -90,8 +90,15 @@ esac
                 + control.replace("/bin/launchctl", str(fake))
                 .replace("/usr/bin/sudo", str(sudo))
             )
+            arguments = ["/bin/sh", str(script), action, component]
+            if follow_with_start:
+                arguments = [
+                    "/bin/sh", "-c",
+                    '/bin/sh "$1" stop runtime && /bin/sh "$1" start runtime',
+                    "--", str(script),
+                ]
             result = subprocess.run(
-                ["/bin/sh", str(script), action, component],
+                arguments,
                 env={
                     **os.environ, "TEST_ROOT": directory, "STUCK": "1" if stuck else "0",
                     "REFUSED": "1" if refused else "0", "ACTION": action,
@@ -104,6 +111,12 @@ esac
 
     def test_waits_until_unloaded_before_bootstrap(self):
         status, stderr, bootstrapped, checked = self.run_control()
+        self.assertEqual(status, 0, stderr)
+        self.assertTrue(bootstrapped)
+        self.assertTrue(checked)
+
+    def test_stop_settles_unload_before_a_separate_start(self):
+        status, stderr, bootstrapped, checked = self.run_control(action="stop", follow_with_start=True)
         self.assertEqual(status, 0, stderr)
         self.assertTrue(bootstrapped)
         self.assertTrue(checked)
@@ -257,7 +270,7 @@ elif name == "node":
                                     "old_maintain=" + hashlib.sha256(old_maintain).hexdigest())
             context = f"#!/bin/sh\nset -eu\numask 077\nSERVICE_USER='groguProtected'\nSERVICE_HOME='{home}'\nLABEL='ai.grogu.protected'\n"
             new_bytes = {}
-            for target, pin in (("control", "d548f30ff825394a3beb467c5dbb22b9efbca9e0a4d542bfe71318fbaf069f9b"),
+            for target, pin in (("control", "59ef7e38f8f27cef3d639a5fd0b40d22b84cac878148cedfc675532f49bb78c9"),
                                 ("maintain", "e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410")):
                 body = source.split('\nSCRIPT\n} > "$stage/' + target + '"', 1)[0].rsplit("cat <<'SCRIPT'\n", 1)[1] + "\n"
                 new_bytes[target] = (context + body).encode()

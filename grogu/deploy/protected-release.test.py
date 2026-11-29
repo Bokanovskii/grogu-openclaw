@@ -7,6 +7,35 @@ import unittest
 
 
 class PreparedReleaseCommandTest(unittest.TestCase):
+    def test_legacy_adoption_waits_until_control_reports_unloaded(self):
+        source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
+        stop = source.split("# The adopted runtime still owns state", 1)[1].split(
+            'install -o root -g wheel -m 755 "$stage/runtime"', 1
+        )[0]
+        stop = "# The adopted runtime still owns state" + stop
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            count = root / "pending"
+            control = root / "ai.grogu.protected-control"
+            control.write_text(
+                "#!/bin/sh\n"
+                f'count="{count}"\n'
+                'case "$1" in\n'
+                ' stop) echo 2 > "$count" ;;\n'
+                ' status) n="$(cat "$count")"; [ "$n" -gt 0 ] || exit 1; '
+                'echo $((n - 1)) > "$count" ;;\n'
+                ' *) exit 99 ;;\nesac\n'
+            )
+            control.chmod(0o700)
+            result = subprocess.run(
+                ["/bin/sh", "-c",
+                 f'helpers="{root}"\nhome="{root}"\nlabel=ai.grogu.protected\n'
+                 'service() { :; }\nsleep() { :; }\n' + stop],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(count.read_text().strip(), "0")
+
     def test_adoption_isolates_service_home_from_the_operator_environment(self):
         source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
         service = source.split("service() {", 1)[1].split("\n# Preparation", 1)[0]

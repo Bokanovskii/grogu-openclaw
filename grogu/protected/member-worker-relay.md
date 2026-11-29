@@ -144,9 +144,12 @@ is no retry as Node and no public schema or capability change.
 
 The broker stages the maintained module, job-specific UTF-8 code, and exact
 launcher as its last three acknowledged writes. The file worker consumes those
-current inode/generation/hash facts once. It verifies the 30,451-byte module
-SHA-256 `385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087`,
+current inode/generation/hash facts once. It verifies the 32,910-byte module
+SHA-256 `5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`,
 the canonical Job/code/launcher relationship, and nonempty code at most 48 KiB.
+The 49,152-byte decoded limit applies separately to each staged file.
+It is not a combined module, code, and launcher limit.
+Each JSON request must still fit the unchanged 98,304-byte frame.
 Edits, replacements, incomplete transfers, stale acknowledgments, and
 cross-workspace or reused Jobs cannot supply browser admission.
 

@@ -276,11 +276,14 @@ The guest checks their hashes before relay admission.
 The canonical resource module owns the aggregate, workspace, and container limits.
 Its I/O verifier accepts the kernel's field order and optional unlimited IOPS fields.
 It still requires exactly one fixed-device record and both 10 MiB/sec byte limits.
-The relay production pin remains unset.
+The immutable publication uses three backward-pinned source revisions: D, P, and F.
+Diagnostic `relay-proof` uses P's producer with D's nine-module closure, where the relay production pin is `None`.
+F's producer targets P's closure with the restored production literal for `service`.
+Do not use F's producer for diagnostics or change previously consumed metadata.
 
 For the separately admitted finite MCP browser proof, `relay-proof` also accepts `--browser-proof-artifact /absolute/private/browser.mjs`.
-That artifact must be a private single-link regular file of exactly 30451 bytes.
-Its SHA-256 must be `385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087`.
+That artifact must be a private single-link regular file of exactly 32910 bytes.
+Its SHA-256 must be `5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.
 The producer checks it before downloads and checks the copied bytes before it creates the manifest.
 It refuses a published relay closure without the fixed `run_mcp` entrypoint before it stages engine media.
 The guest independently enforces the same size and hash.

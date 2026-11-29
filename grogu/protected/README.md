@@ -101,6 +101,13 @@ node grogu/protected/browser/build-guest.mjs
 ```
 
 The module is `.artifacts/member-runtime/member-tools/browser.mjs`.
+The exact backend release archive must explicitly include the reviewed module at
+`service/.artifacts/member-runtime/member-tools/browser.mjs`.
+Host and guest admission require 32910 bytes and SHA-256
+`5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.
+The worker's six media/control artifacts do not deliver this production host module.
+A successful `pnpm build`, `git archive`, or health check alone does not qualify its delivery.
+Make sure that the extracted backend release archive contains the exact admitted bytes.
 It is staged in the actual job workspace together with a separately staged
 function and fixed Node launcher. The host never imports or executes guest code.
 Only one controlled browser execution can run at a time.
@@ -110,7 +117,7 @@ receive no browser grant. Generic Node code with a browser grant can use the
 opaque proxy, so this is not a browser-only method or body restriction.
 
 These source adapters do not prove production `4051` readiness, the live clock,
-installed native custody, integrated browser capacity under the 64-task limit,
+installed native custody, integrated browser capacity under the 256-task limit,
 actual file-format readability, or the host bridge's measured memory overhead.
 The production entrypoint remains disabled. Building the module is not permission
 to install, start, deploy, or enable the native worker.

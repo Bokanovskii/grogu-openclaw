@@ -108,7 +108,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                     owned = next(item for item in workspaces if
                                  "--cgroup-parent=/grogu-jobs/" + item.name in args)
                     self.assertEqual((owned.group / "pids.max").read_text().strip(),
-                                     "128" if len(created) == 1 else "64")
+                                     "256" if len(created) == 1 else "64")
                     raise proof.Refused("not-ready")
                 return b""
 
@@ -130,7 +130,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                     self.assertFalse(owned.job.thread.is_alive())
                 self.assertEqual(len(created), 1)
                 self.assertIn("--security-opt=seccomp=" + str(policy), created[0])
-                self.assertIn("--pids-limit=128", created[0])
+                self.assertIn("--pids-limit=256", created[0])
                 self.assertEqual((workspaces[0].group / "pids.max").read_text().strip(), "64")
                 self.assertEqual(engine.seccomp, root / "ordinary-seccomp.json")
 
@@ -198,12 +198,12 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                     return data
 
                 def write(fd, data):
-                    if fault == "write" and data == b"128\n" or fault == "restore" and data == b"64\n":
+                    if fault == "write" and data == b"256\n" or fault == "restore" and data == b"64\n":
                         raise OSError("Synthetic task controller write refused.")
-                    if fault == "short-write" and data == b"128\n":
+                    if fault == "short-write" and data == b"256\n":
                         return original_write(fd, data[:-1])
                     count = original_write(fd, data)
-                    if data == b"128\n":
+                    if data == b"256\n":
                         if fault == "cancelled":
                             job.cancel.set()
                         elif fault == "closing":
@@ -213,11 +213,11 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                 def command(args, **_):
                     if "create" in args:
                         created.append(args)
-                        self.assertEqual(controller.read_text().strip(), "128")
+                        self.assertEqual(controller.read_text().strip(), "256")
                         raise proof.Refused("not-ready")
                     if "rm" in args:
                         self.assertFalse(job.settled)
-                        self.assertEqual(controller.read_text().strip(), "128")
+                        self.assertEqual(controller.read_text().strip(), "256")
                         if fault == "cleanup":
                             raise proof.Refused("not-ready")
                         if fault == "replaced-job":

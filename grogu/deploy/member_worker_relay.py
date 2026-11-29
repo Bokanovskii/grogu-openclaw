@@ -24,11 +24,7 @@ from member_worker_relay_protocol import (
 
 
 # Legacy startup stays disabled. The trusted bootstrap adapter owns production admission.
-PRODUCTION_PINS = {
-    "image": "docker.io/library/grogu-runtime@sha256:8884fda9e7d483da2689fd95cf1553e43d9da2863cbb908e8b7869cc72386aba",
-    "seccomp": "/var/lib/grogu-worker/seccomp.json",
-    "seccompSha256": "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
-}
+PRODUCTION_PINS = None
 LOG = logging.getLogger("member-relay")
 
 

@@ -297,13 +297,15 @@ This wiring preserves both existing policy byte sets and does not prove Chromium
 Without this artifact, the existing relay campaign runs unchanged.
 Other operations, including `service`, reject the option.
 
-Trusted browser Jobs use an initial bounded 128-task budget, including the charged staging helper and Docker child.
+Trusted browser Jobs use a bounded 256-task budget, including the charged staging helper and Docker child.
 Ordinary Bash, Python, and Node Jobs remain at 64 tasks; every Job keeps 512 MiB, no swap, private 64 MiB shared memory, and the 60-second deadline.
 Only the existing trusted browser binding selects the higher budget, for both staged member-browser admission and the fixed MCP proof.
-The workspace starts at 64 tasks, borrows 128 only at browser launch, and restores 64 after complete child and input settlement, before another Job can be admitted.
+The workspace starts at 64 tasks, borrows 256 only at browser launch, and restores 64 after complete child and input settlement, before another Job can be admitted.
 Controller writes require the creation owner's root-owned directory/file custody and current Job authority; failed writes or restoration disable admission and retain unsettled custody when necessary.
 No aggregate PID ceiling is changed: this bootstrap configures no finite ancestor PID ceiling, while CPU, memory, swap, I/O, workspace count, and concurrency controls remain unchanged.
-The 128-task value is a diagnostic starting budget, not measured production headroom.
+The initial 128-task browser proof recorded a same-Job PID-controller rejection at its task ceiling, but did not prove Chromium's namespace and seccomp sandbox.
+That rejection does not establish a particular EAGAIN or the entire sandbox-failure cause.
+The 256-task value is the next bounded diagnostic budget, not measured production headroom; sandbox and MCP success checks remain strict.
 This proof uses that browser Job with its private proxy and a guest-contained controlled HTTP fixture.
 Fixture policy and host identity are synthetic.
 This result cannot establish production host policy, private native routing, or public egress.
@@ -442,7 +444,8 @@ Both aggregate and per-job controls must exist before the guest accepts a job.
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | VM                     | Two vCPUs, 2 GiB guest memory, fixed 8 GiB disk with host reservation, no snapshots |
 | Aggregate job cgroup   | One CPU, 1 GiB memory                                                               |
-| Each job               | One CPU, 512 MiB memory, 64 tasks (processes and threads), 256 MiB private scratch  |
+| Ordinary script job    | One CPU, 512 MiB memory, 64 tasks (processes and threads), 256 MiB private scratch  |
+| Trusted browser job    | Same CPU, memory, and scratch limits; 256 tasks through the trusted browser binding |
 | Execution and output   | 60 seconds, 64 KiB returned text                                                    |
 | Admission              | One active job per member, two across the worker, at most one browser job           |
 | Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                            |

@@ -27,8 +27,20 @@ PINS = {
         "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
     ),
 }
-OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity")
+OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof")
 LIMIT = 2 * 1024**3
+RELAY_SOURCE_REVISION = "c28f73a8f88c81174c37a85d8e4d1246b59de8df"
+RELAY_SOURCE_PINS = {
+    "member_worker_resources.py": "bee9a1ce8a804c154d7879798bbba954641a7ce664a33d0d33d00fa65bc22240",
+    "member_worker_relay.py": "35272b6d6a5fa522ad76006662328d0232aefc89b00bbc6c1eac98d397fb4b96",
+    "member_worker_relay_engine.py": "196ae34534d75c0d3213fe8e4452ca7c1ae1a483fa228e29755ac1e0171cf4db",
+    "member_worker_relay_files.py": "d0341b7d7505fd83325067ce191e0e8377e07b815b39c346587261730f30366a",
+    "member_worker_relay_file_worker.py": "832dd7e68c001b6a6212aaa02d543977c1b79d3d2604ad7c14d88638f2062914",
+    "member_worker_relay_protocol.py": "30e75599c769e1c77f7afdbe767e425d2ea637a6f5f467c3eeaa8f18bc9715d8",
+    "member_worker_relay_network.py": "eda0617ce99a753bef3e36710be13a8952ba0377e58126d6fa73f78192c33992",
+    "member_worker_relay_ipc.py": "448b8e00f67e15eed2c1c90b9b467a73f7c1a3e9c3963590ddde49d355caaf01",
+    "member_worker_relay_proof.py": "7249b3b7141ba5722916c4c16f4e9613c5cc0d7dc66f462f4c70f5f379f8930a",
+}
 
 
 def digest(path):
@@ -66,6 +78,35 @@ def safe_entries(archive, limit=LIMIT):
     return entries
 
 
+def fetch_relay_sources(owner, revision, pins):
+    if (not isinstance(pins, dict)
+            or set(pins) != set(owner.RELAY_FILES) | {"member_worker_resources.py"}
+            or not isinstance(revision, str) or len(revision) != 40
+            or any(c not in "0123456789abcdef" for c in revision)
+            or any(not isinstance(value, str) or len(value) != 64
+                   or any(c not in "0123456789abcdef" for c in value)
+                   for value in pins.values())):
+        raise ValueError("The fixed relay source pin set is invalid.")
+    resource = Path(__file__).with_name("member_worker_resources.py")
+    if (not resource.is_file() or resource.is_symlink() or resource.stat().st_size > 65536
+            or digest(resource) != pins[resource.name]):
+        raise ValueError("The shared resource owner differs from the proof source pin.")
+    sources = {}
+    deadline = time.monotonic() + 300
+    for name in sorted(owner.RELAY_FILES):
+        if time.monotonic() >= deadline:
+            raise ValueError("Relay source download exceeded its total deadline.")
+        url = f"https://raw.githubusercontent.com/Bokanovskii/grogu-openclaw/{revision}/grogu/deploy/{name}"
+        request = urllib.request.Request(url, headers={"User-Agent": "grogu-offline-proof"})
+        with urllib.request.urlopen(request, timeout=30) as source:
+            content = source.read(65537)
+        if (not 0 < len(content) <= 65536 or time.monotonic() >= deadline
+                or hashlib.sha256(content).hexdigest() != pins[name]):
+            raise ValueError("Published relay source differs from its byte/digest contract.")
+        sources[name] = content.decode("utf-8")
+    return sources
+
+
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise ValueError("Use the native operator Mac without sudo.")
@@ -78,7 +119,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         raise ValueError("A live run owns this stage.")
     if operation in ("apt-plan", "runtime") and not (inputs and inputs_sha and recipe):
         raise ValueError("This operation requires exact-hash inputs and a reviewed recipe archive.")
-    if operation in ("proof", "sandbox", "capacity"):
+    if operation in ("proof", "sandbox", "capacity", "relay-proof"):
         if not (inputs and inputs_sha and image_digest) or recipe:
             raise ValueError("Proof requires only a verified OCI archive and its image digest.")
         if (not image_digest.startswith("sha256:") or len(image_digest) != 71
@@ -89,6 +130,11 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     if any((stage / name).exists() for name in
            ("control.iso", "control.sha256", "control-manifest.sha256")):
         raise ValueError("Inspect and remove the settled control medium before preparing a replacement.")
+    spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
+    owner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(owner)
+    relay_sources = (fetch_relay_sources(owner, RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
+                     if operation == "relay-proof" else None)
     directory = stage / "control-media"
     directory.mkdir(mode=0o700)
     files = {}
@@ -137,10 +183,9 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     (stage / "control.sha256").chmod(0o600)
     (stage / "control-manifest.sha256").write_text(digest(manifest))
     (stage / "control-manifest.sha256").chmod(0o600)
-    spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
-    owner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(owner)
-    owner.write_seed(stage, operation=operation, manifest_sha=digest(manifest))
+    owner.write_seed(stage, operation=operation, manifest_sha=digest(manifest),
+                     relay_sources=relay_sources,
+                     relay_revision=RELAY_SOURCE_REVISION if relay_sources is not None else None)
     for path in directory.iterdir():
         path.unlink()
     directory.rmdir()
@@ -156,7 +201,10 @@ def refresh_seed(stage, operation):
     spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
-    owner.write_seed(stage, operation, (stage / "control-manifest.sha256").read_text())
+    relay_sources = (fetch_relay_sources(owner, RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
+                     if operation == "relay-proof" else None)
+    owner.write_seed(stage, operation, (stage / "control-manifest.sha256").read_text(),
+                     relay_sources, RELAY_SOURCE_REVISION if relay_sources is not None else None)
 
 
 def export_plan(stage):

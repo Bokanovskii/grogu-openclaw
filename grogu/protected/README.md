@@ -20,6 +20,42 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
+## Local connection RPC (source only)
+
+`local-connection-rpc.ts` supplies a client and a listener for a future local
+connection service. Nothing in the protected runtime starts or calls either
+one. This transport does not authorize members, connections, or operations;
+the private broker must validate the payload and own those decisions.
+
+Both entry points take operator-provided `{ port, ca, cert, key }` with a fixed
+nonzero port and explicit PEM credentials. They dial and bind only
+`127.0.0.1`. TLS 1.3 validates the configured trust root and requires a single,
+exact DNS SAN: `protected-runtime.localhost` for the client and
+`connection-service.localhost` for the service. Neither hostname is resolved.
+The client uses a new direct connection per call; it does not follow redirects
+or use the system proxy.
+
+The only request is HTTP/1.1 `POST /rpc/v1` with
+`{ requestId, deadlineMs, payload }`.
+`deadlineMs` is absolute Unix time in milliseconds, at most 30 seconds ahead.
+The client generates a fresh UUIDv4 per call. HTTP 200 contains
+`{ requestId, result }` with the matching ID. Header and body limits are 8 KiB
+and 64 KiB in each direction. The listener accepts at most 32 concurrent
+connections and one request per connection. Bodies are length-delimited UTF-8
+JSON with `Content-Type: application/json`; compressed and chunked bodies
+are rejected.
+Invalid peers or envelopes are not dispatched or returned as success. The
+client aborts on timeout or caller cancellation. The handler receives an abort
+signal on deadline or disconnect and must cooperate; neither event proves an
+operation was rolled back or makes a retry safe.
+
+Before any activation, deployment must review port ownership and provision a
+dedicated trust root and role-separated credentials, with private keys readable
+only by their respective runtime accounts. Separate acceptance must prove
+credential custody and rotation, correct listener ownership, and broker
+authorization. This slice adds no bootstrap, configuration loader, listener
+installation, or privilege changes.
+
 ## Temporary member scripts
 
 The temporary script plugin is disabled in the production entrypoint.

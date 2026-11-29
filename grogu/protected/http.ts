@@ -204,6 +204,11 @@ import {
   resolveProtectedProfile,
   type ProtectedIdentityVerifier,
 } from "./identity.js";
+import {
+  createProtectedMaintenance,
+  isProtectedMaintenanceControl,
+  protectedMaintenanceResponse,
+} from "./maintenance.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
 import {
@@ -265,6 +270,7 @@ type Run = {
   sessionHash?: string;
   controller: AbortController;
   steering: Map<string, AbortController>;
+  releaseUserDrain: () => void;
 };
 type ProtectedTurnCompletion = {
   runId: string;
@@ -593,6 +599,7 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  const releaseMaintenance = createProtectedMaintenance();
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
     options.providerRelay?.invalidate({ profileId });
@@ -1192,6 +1199,7 @@ export function createProtectedHttp(options: {
           ...(sessionHash === undefined ? {} : { sessionHash }),
           controller: new AbortController(),
           steering: new Map(),
+          releaseUserDrain: context.automationId ? () => {} : releaseMaintenance.trackUser(),
         };
         runs.set(id, run);
         timing.note("activeTurns", runs.size);
@@ -1861,6 +1869,7 @@ export function createProtectedHttp(options: {
             storage?.release();
             clearInterval(liveCheck);
             runs.delete(id);
+            run.releaseUserDrain();
             for (const queued of run.steering.values()) {
               queued.abort();
             }
@@ -2126,6 +2135,9 @@ export function createProtectedHttp(options: {
       : undefined;
   };
   const automationScheduler = createProtectedAutomationScheduler(async (scheduled, due) => {
+    if (releaseMaintenance.active) {
+      return undefined;
+    }
     const member = automationMembers.get(scheduled.id);
     if (!member) {
       return undefined;
@@ -2297,6 +2309,16 @@ export function createProtectedHttp(options: {
     trigger: "scheduled" | "manual",
     scheduledAtMs: number,
   ) {
+    const assertAdmission = () => {
+      if (releaseMaintenance.active) {
+        throw new ProtectedError(
+          503,
+          "service_maintenance",
+          "The service is updating. Try again shortly.",
+        );
+      }
+    };
+    assertAdmission();
     const memberAuthority = automationAuthority(member);
     await memberAuthority.revalidate();
     const automation = await readOwnedProtectedAutomationStorageRecord(
@@ -2342,7 +2364,13 @@ export function createProtectedHttp(options: {
           runId,
           now: queuedAtMs,
         },
-        lifecycle,
+        {
+          ...lifecycle,
+          assertCurrent: () => {
+            assertAdmission();
+            lifecycle.assertCurrent();
+          },
+        },
       );
     } catch (error) {
       recoverOrphanedAutomationRunInBackground(automation.id, member.profileId, runId);
@@ -2659,7 +2687,21 @@ export function createProtectedHttp(options: {
     let mutationProfile: string | undefined;
     try {
       if (path === "/healthz" && request.method === "GET") {
-        return json({ ready: !shutdown.signal.aborted }, shutdown.signal.aborted ? 503 : 200);
+        const ready =
+          automationSchedulerStarted && !shutdown.signal.aborted && !releaseMaintenance.active;
+        return json({ ready }, ready ? 200 : 503);
+      }
+      if (path === `${base}/service-status` && request.method === "GET") {
+        return json(
+          releaseMaintenance.status(automationSchedulerStarted && !shutdown.signal.aborted),
+        );
+      }
+      if (
+        releaseMaintenance.active &&
+        !["GET", "HEAD"].includes(request.method) &&
+        !isProtectedMaintenanceControl(request)
+      ) {
+        return protectedMaintenanceResponse();
       }
       if (shutdown.signal.aborted) {
         throw new ProtectedError(503, "unavailable", "The service is stopping.");
@@ -6320,7 +6362,16 @@ export function createProtectedHttp(options: {
   };
   return {
     fetch(this: void, request: Request) {
-      return track(handle(request));
+      const release =
+        !releaseMaintenance.active && !["GET", "HEAD"].includes(request.method)
+          ? releaseMaintenance.trackUser()
+          : () => {};
+      return track(handle(request).finally(release));
+    },
+    async drainUserRequests(signal?: AbortSignal) {
+      releaseMaintenance.begin();
+      automationScheduler.beginClose();
+      return releaseMaintenance.drain(signal);
     },
     async startAutomations(assertHostCurrent: () => void) {
       if (automationSchedulerStarted || !admitStorage) {

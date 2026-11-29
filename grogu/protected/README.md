@@ -169,6 +169,18 @@ The installer prepares the entry and copies the installed client while runtime
 still runs. It drains user requests, then stops runtime through its fixed control
 helper. It retires legacy receive, install, update, dependencies, and toolchain
 provisioning commands. Native state maintenance and runtime control remain available.
+Service commands run with a clean environment and the isolated service account's
+home, never the operator's inherited `HOME`. Only this initial root installation
+requires native authentication. Ordinary releases use the fixed `sudo -n` helper
+below without a password prompt or unrestricted root access.
+
+If adoption fails before runtime stops, inspect the installed helpers, listeners,
+deployment lock, and any newly created `entry/` and `client/` staging. The deployment
+owner may remove verified, settled staging from that failed attempt while leaving
+the running runtime and member state untouched. Do not blindly repeat the installer:
+it refuses preexisting paths, and artifacts from an active or completed adoption
+must remain with their owner.
+
 The runtime moves to loopback port 19791. The new entry keeps port 19789.
 It starts both listeners and waits up to ten minutes for runtime readiness.
 This startup wait is separate from the 120-second user drain.

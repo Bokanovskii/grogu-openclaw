@@ -7,6 +7,33 @@ import unittest
 
 
 class PreparedReleaseCommandTest(unittest.TestCase):
+    def test_adoption_isolates_service_home_from_the_operator_environment(self):
+        source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
+        service = source.split("service() {", 1)[1].split("\n# Preparation", 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "service-home"
+            home.mkdir()
+            sudo = root / "sudo"
+            sudo.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+            sudo.chmod(0o700)
+            wrapper = service.replace("/usr/bin/sudo", str(sudo))
+            result = subprocess.run(
+                [
+                    "/bin/sh", "-c",
+                    f'home="{home}"\nservice() {{{wrapper}\nservice /usr/bin/env',
+                ],
+                env={
+                    "PATH": "/usr/bin:/bin", "HOME": str(root / "operator-home"),
+                    "SPARKY_API_KEY": "synthetic",
+                },
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            environment = dict(line.split("=", 1) for line in result.stdout.splitlines())
+            self.assertEqual(environment["HOME"], str(home))
+            self.assertNotIn("SPARKY_API_KEY", environment)
+
     def run_release(self, kind="backend", failure="", unsettled=False):
         source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
         release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]

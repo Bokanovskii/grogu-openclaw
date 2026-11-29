@@ -182,7 +182,9 @@ PLIST
 plutil -lint "$stage/entry.plist" >/dev/null
 printf '%s ALL=(root) NOPASSWD: %s/%s-release\n' "$operator" "$helpers" "$label" > "$stage/sudoers"
 visudo -cf "$stage/sudoers" >/dev/null
-service() { /usr/bin/sudo -n -u groguProtected "$@"; }
+service() {
+  /usr/bin/sudo -n -u groguProtected /usr/bin/env -i HOME="$home" PATH="$PATH" "$@"
+}
 # Preparation remains online. The installed runtime must already support runtime-control.sock.
 service /bin/mkdir -m 700 "$home/entry" "$home/client"
 cat "$stage/entry.tar" | service /usr/bin/tar -xf - -C "$home/entry"

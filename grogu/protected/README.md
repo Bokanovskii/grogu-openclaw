@@ -891,6 +891,20 @@ automation turns the Research Topics tool. Automation IDs are canonical
 lowercase UUID v4 values; the protocol's `ProtectedAutomationIdSchema` defines
 the accepted form.
 
+For each queued automation push, runtime stderr records one JSON
+`automation-alert-push` event with its `runId` and a fixed `outcome`.
+Skipped sends name the gate: `owner-not-configured`, `no-bound-subscriptions`,
+`owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`, or
+`inbox-ineligible`. A completed transport records `attempted`, `accepted`,
+`expired`, `failed`, and distinct numeric `statusCodes`.
+Its outcome is `accepted`, `rejected`, or `expired`; preparation or authority
+errors record `failed`. An accepted push means the provider accepted it, not
+that a phone displayed it. These private logs contain no endpoints, credentials,
+member IDs, automation names, report text, or provider error messages.
+Quiet runs can record `inbox-ineligible` because they commit delivery without an
+inbox entry. Inspect the encrypted decision and retained run before interpreting
+that outcome as a defect. Logs do not change retention or authorize a replay.
+
 Unsaved automation chats appear in the member's `GET /chats` list with
 `authoring.kind: "automation"` and no `authoring.automationId`. Clients that send
 `automations-chat-v1, automations-authoring-v1, automations-draft-recovery-v1`

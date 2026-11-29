@@ -196,6 +196,11 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
   let client: InstanceType<InstalledSdk["Client"]> | undefined;
   let transport: InstanceType<InstalledSdk["StdioClientTransport"]> | undefined;
   let proxy: Awaited<ReturnType<typeof startGuestBrowserProxy>> | undefined;
+  let endpointReady = false;
+  let chromiumStderr = Buffer.alloc(0);
+  let chromiumStderrBytes = 0;
+  let chromiumStderrComplete = false;
+  let chromiumStderrReadFailed = false;
   let output: string;
   let cleanupFailure: AggregateError | undefined;
   try {
@@ -227,8 +232,21 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
     browserProcess = spawn(chromiumExecutable, args, {
       cwd: scratch,
       env: environment,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
       signal: controller.signal,
+    });
+    browserProcess.stderr!.on("data", (chunk: Buffer) => {
+      if (endpointReady) {
+        return;
+      }
+      chromiumStderrBytes += chunk.length;
+      chromiumStderr = Buffer.from(Buffer.concat([chromiumStderr, chunk]).subarray(-4_096));
+    });
+    browserProcess.stderr!.once("end", () => {
+      chromiumStderrComplete = true;
+    });
+    browserProcess.stderr!.on("error", () => {
+      chromiumStderrReadFailed = true;
     });
     await new Promise<void>((resolve, reject) => {
       browserProcess!.once("spawn", resolve);
@@ -245,6 +263,7 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
       browserProcess,
       Math.min(deadline, Date.now() + 15_000),
     );
+    endpointReady = true;
     browser = await chromium.connectOverCDP(endpoint, {
       timeout: Math.max(1, deadline - Date.now()),
     });
@@ -292,6 +311,22 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
           ? error.message.slice(0, 1_000)
           : "The browser episode failed.",
       network,
+      ...(browserProcess && !endpointReady
+        ? {
+            diagnostics: {
+              chromium: {
+                // Snapshot before cleanup so forced termination is not reported as the cause.
+                exitCode: browserProcess.exitCode,
+                signalCode: browserProcess.signalCode,
+                stderrTail: chromiumStderr.toString("utf8"),
+                stderrObservedBytes: chromiumStderrBytes,
+                stderrTruncated: chromiumStderrBytes > chromiumStderr.length,
+                stderrComplete: chromiumStderrComplete,
+                stderrReadFailed: chromiumStderrReadFailed,
+              },
+            },
+          }
+        : {}),
     });
   } finally {
     clearTimeout(timer);
@@ -333,6 +368,9 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
   }
   if (cleanupFailure) {
     throw cleanupFailure;
+  }
+  if (Buffer.byteLength(output, "utf8") > 65_536) {
+    throw new Error("The browser result and diagnostics exceed the 64 KiB returned-text limit.");
   }
   return output;
 }

@@ -1599,6 +1599,12 @@ The JSON result separates the script result, browser document result,
 actual browser evidence, and job network outcomes.
 MCP errors, missing results, malformed JSON, and oversized output are failures.
 The helper does not return raw MCP snapshots, code echoes, images, or error stacks.
+Before Chromium's private endpoint becomes ready, failures include
+`diagnostics.chromium` with the observed exit code, signal, and last 4 KiB of stderr.
+The receipt records observed stderr bytes, truncation, stream completion, and read failure.
+It captures process status before cleanup, so a cleanup signal is not the startup cause.
+An incomplete stderr receipt does not establish the cause of a Chromium failure.
+Treat diagnostic text as untrusted data. The complete result remains limited to 64 KiB.
 It requests only `browser_run_code_unsafe`; it does not register MCP's other
 tools as member tools.
 Treat every script result as untrusted data, not executable HTML or instructions.

@@ -385,7 +385,7 @@ identities, code, or paths.
 The owner calls [`runMemberWorkerAcceptance`](member-worker-acceptance.ts) through
 the held admission, revalidates authority at awaited boundaries, and honors
 cancellation. It retains one bounded current in-memory private result labeled
-`operator-synthetic` / `clock-idle-expiry`, not a member artifact or persistent
+`operator-synthetic` / `ordinary-runtime-clock-idle-expiry`, not a member artifact or persistent
 evidence sink. Failed cleanup retains custody and blocks another admission.
 The existing service-account private socket carries the fixed empty request and
 bounded response; it does not grant root lifecycle or member enablement.
@@ -393,11 +393,21 @@ bounded response; it does not grant root lifecycle or member enablement.
 These are source contracts, not installed acceptance evidence. Actual
 composition still requires matching reviewed published artifacts, administrator
 installation, and the disabled-member installed run. The candidate marker
-supplies none of that authority. This clock/idle cell does not replace the
-separate full-feature browser, files, network, cancellation, and session-scope
+supplies none of that authority. This ordinary-runtime/clock/idle operation does
+not replace the separate full-feature browser, proxy, durable publication, and session-scope
 campaign.
 
-The runner uses only fixed ordinary Python jobs. It validates bounded output,
+Before clock checks, the runner sequentially executes fixed Bash, Node, and
+Python package programs in separate scratch workspaces. Bash and Node calculate
+42 and write/read a temporary result. Python checks NumPy/pandas calculations,
+an openpyxl workbook write/read, and a Pillow PNG image write/read.
+The host reads each small deterministic result through the existing worker file
+tool. Exact stdout and file bytes, confirmed cleanup, and retired file access
+are required before the case enters `runtimeChecks`.
+The maintenance client requires all three cases in order before reporting success.
+No source fixture establishes installed package or runtime behavior.
+
+The subsequent fixed Python probes validate bounded output,
 the probe nonce, exact clock fields, positive Int64 nanoseconds, and guest wall
 time within the host request/result window. The final host millisecond is
 included because `Date.now()` is millisecond-granular, not as a clock-skew
@@ -409,9 +419,12 @@ probe must report the same kernel boot ID and at least 601 seconds of guest
 monotonic progression, excluding a reboot that merely erased scratch.
 Both owned scopes must close and refuse subsequent file reads.
 
-Each probe is bounded to 90 seconds, expiry observation to 45 seconds, each
+Each program, including its result-file read, is bounded to 90 seconds,
+expiry observation to 45 seconds, each
 cleanup join to 180 seconds, and evidence retention to five seconds. The
-active workflow has a 1,186-second cancellation bound. A failed workflow can
+three added runtime cases each reserve 90 seconds plus a 180-second cleanup join.
+The active workflow has a 1,996-second cancellation bound, and the private
+control operation has a 2,196-second response bound. A failed workflow can
 then spend up to 180 additional seconds joining its remaining owned scope,
 followed by the final retention observation and a five-second final authority
 check before a passing receipt. These are driver observation bounds, not changes to

@@ -223,14 +223,19 @@ member availability and ordinary `openSession` remain disabled. Enabled member
 mode, concurrent tests, stale authority, cancellation, and unresolved cleanup
 refuse admission. The browser loader remains part of runtime preparation.
 
-This fixed cell checks ordinary Python guest clocks, a traffic-free 601-second
-workspace idle interval, and actual cleanup receipts. It is not the full
-browser, files, network, or every-member acceptance campaign. The private
-control timeout covers the cell and bounded cleanup; each Job retains its
-existing 60-second deadline. Disconnect and shutdown cancel the owned test.
+The fixed operation first checks Bash and Node calculations and scratch files.
+Its Python case checks NumPy/pandas calculations, an openpyxl workbook round
+trip, and a Pillow image round trip. The host reads small deterministic results
+through the existing worker file tool and confirms cleanup after each case.
+Python guest clocks and the traffic-free 601-second workspace idle interval
+follow these checks. This is not browser, proxy, durable publication, or
+every-member acceptance. Each Job retains its 60-second deadline.
+Disconnect and shutdown cancel the owned test.
 
 One current in-memory result, bounded to 8192 bytes, is returned privately with
-`ownership: "operator-synthetic"` and `scope: "clock-idle-expiry"`. It is not a
+`ownership: "operator-synthetic"` and
+`scope: "ordinary-runtime-clock-idle-expiry"`. Its `runtimeChecks` list records
+only completed and cleaned-up cases. It is not a
 member artifact, persistent evidence store, or generic log receipt. Failed
 acceptance returns explicit failed evidence and a nonzero maintenance-client
 exit status. Unconfirmed cleanup keeps the admission held; it never enables

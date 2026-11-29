@@ -21,8 +21,78 @@ const evidenceMilliseconds = 5_000;
 const outputBytes = 2048;
 const probePath = "installed_acceptance.py";
 const idleNanoseconds = BigInt(idleMilliseconds) * 1_000_000n;
+const runtimeResultPath = "runtime-result.txt";
+const runtimePrograms = [
+  {
+    check: "bash",
+    language: "bash",
+    path: "runtime-bash.sh",
+    source: [
+      "set -eu",
+      "value=$((6 * 7))",
+      'printf "bash:%s\\n" "$value" > runtime-result.txt',
+      "cat runtime-result.txt",
+      "",
+    ].join("\n"),
+    expected: "bash:42\n",
+  },
+  {
+    check: "node",
+    language: "node",
+    path: "runtime-node.mjs",
+    source: [
+      'import { readFile, writeFile } from "node:fs/promises";',
+      "const value = [2, 3, 7].reduce((product, next) => product * next, 1);",
+      'await writeFile("runtime-result.txt", `node:${value}\\n`, "utf8");',
+      'const result = await readFile("runtime-result.txt", "utf8");',
+      'if (result !== "node:42\\n") throw new Error("Node scratch round trip failed.");',
+      "process.stdout.write(result);",
+      "",
+    ].join("\n"),
+    expected: "node:42\n",
+  },
+  {
+    check: "python-packages",
+    language: "python",
+    path: "runtime-packages.py",
+    source: [
+      "import numpy as np",
+      "import pandas as pd",
+      "from openpyxl import Workbook, load_workbook",
+      "from PIL import Image",
+      "squares = np.square(np.array([2, 3, 5], dtype=np.int64))",
+      'frame = pd.DataFrame({"value": squares})',
+      'total = int(frame["value"].sum())',
+      'assert total == 38, "NumPy/pandas calculation failed"',
+      "workbook = Workbook()",
+      'workbook.active["A1"] = total',
+      'workbook.save("runtime.xlsx")',
+      "workbook.close()",
+      'restored = load_workbook("runtime.xlsx", read_only=True, data_only=True)',
+      'assert restored.active["A1"].value == 38, "Workbook round trip failed"',
+      "restored.close()",
+      'image = Image.new("RGB", (2, 2), (12, 34, 56))',
+      'image.save("runtime.png")',
+      "image.close()",
+      'with Image.open("runtime.png") as restored_image:',
+      '    assert restored_image.mode == "RGB" and restored_image.size == (2, 2)',
+      "    assert restored_image.getpixel((1, 1)) == (12, 34, 56)",
+      'with open("runtime-result.txt", "w", encoding="ascii") as result:',
+      '    result.write("python-packages:38\\n")',
+      'print("python-packages:38")',
+      "",
+    ].join("\n"),
+    expected: "python-packages:38\n",
+  },
+] as const;
+const runtimeMilliseconds = runtimePrograms.length * (probeMilliseconds + cleanupMilliseconds);
 export const memberWorkerAcceptanceControlMs =
-  idleMilliseconds + 2 * probeMilliseconds + 3 * cleanupMilliseconds + expiryMilliseconds + 20_000;
+  runtimeMilliseconds +
+  idleMilliseconds +
+  2 * probeMilliseconds +
+  3 * cleanupMilliseconds +
+  expiryMilliseconds +
+  20_000;
 
 type Probe = {
   nonce: string;
@@ -37,6 +107,7 @@ export type MemberWorkerAcceptanceEvidence = {
   version: 1;
   outcome: "passed" | "failed";
   stage: string;
+  runtimeChecks: (typeof runtimePrograms)[number]["check"][];
   before?: Probe;
   after?: Probe;
   idleElapsedNs?: string;
@@ -55,7 +126,7 @@ export class MemberWorkerAcceptanceFailure extends Error {
 
 export type PrivateMemberWorkerAcceptanceResult = {
   ownership: "operator-synthetic";
-  scope: "clock-idle-expiry";
+  scope: "ordinary-runtime-clock-idle-expiry";
   evidence: MemberWorkerAcceptanceEvidence;
 };
 
@@ -78,7 +149,7 @@ export function createProtectedMemberWorkerAcceptance(options: {
   function retain(evidence: MemberWorkerAcceptanceEvidence) {
     const value: PrivateMemberWorkerAcceptanceResult = {
       ownership: "operator-synthetic",
-      scope: "clock-idle-expiry",
+      scope: "ordinary-runtime-clock-idle-expiry",
       evidence: structuredClone(evidence),
     };
     if (Buffer.byteLength(JSON.stringify(value)) > 8192) {
@@ -103,6 +174,7 @@ export function createProtectedMemberWorkerAcceptance(options: {
       version: 1,
       outcome: "failed",
       stage: "admission",
+      runtimeChecks: [],
       expired: false,
       cleanup: "not-opened",
       scopesRetired: false,
@@ -287,6 +359,7 @@ export async function runMemberWorkerAcceptance(options: {
     version: 1,
     outcome: "failed",
     stage: "admission",
+    runtimeChecks: [],
     expired: false,
     cleanup: "not-opened",
     scopesRetired: false,
@@ -297,7 +370,11 @@ export async function runMemberWorkerAcceptance(options: {
   const lifetime = new AbortController();
   const deadline = setTimeout(
     () => lifetime.abort(),
-    idleMilliseconds + 2 * probeMilliseconds + 2 * cleanupMilliseconds + expiryMilliseconds,
+    runtimeMilliseconds +
+      idleMilliseconds +
+      2 * probeMilliseconds +
+      2 * cleanupMilliseconds +
+      expiryMilliseconds,
   );
   deadline.unref?.();
   const signal = AbortSignal.any([invocation.signal, lifetime.signal]);
@@ -333,23 +410,29 @@ export async function runMemberWorkerAcceptance(options: {
     }
   }
   signal.addEventListener("abort", onAbort, { once: true });
-  async function probe(): Promise<{ session: ProtectedScriptSession; result: Probe }> {
+  async function runProgram(program: {
+    language: "bash" | "node" | "python";
+    path: string;
+    source: string;
+    expected?: string;
+  }) {
     await assertCurrent();
     const session = options.admission
       ? options.admission.openSession(signal)
       : broker.openSession(current);
     sessions.add(session);
     evidence.cleanup = "unconfirmed";
-    const nonce = randomUUID();
     const start = unixNanoseconds();
-    const source = probeSource(nonce);
     return raceWithTimeout(
       async () => {
-        const written = await session.bindings.write({ path: probePath, text: source });
-        if (written.writtenBytes !== Buffer.byteLength(source)) {
-          fail("probe-write");
+        const written = await session.bindings.write({ path: program.path, text: program.source });
+        if (written.writtenBytes !== Buffer.byteLength(program.source)) {
+          fail("program-write");
         }
-        let status = await session.bindings.execute({ language: "python", path: probePath });
+        let status = await session.bindings.execute({
+          language: program.language,
+          path: program.path,
+        });
         while (!status.settled) {
           await sleepWithAbort(250, signal);
           await assertCurrent();
@@ -363,7 +446,7 @@ export async function runMemberWorkerAcceptance(options: {
           status.textTruncated ||
           status.textBytes > outputBytes
         ) {
-          fail("probe-settlement");
+          fail("program-settlement");
         }
         const output = await session.bindings.output({ offset: 0, limit: outputBytes });
         // Date.now is millisecond-granular; the exclusive endpoint includes that final millisecond.
@@ -375,14 +458,52 @@ export async function runMemberWorkerAcceptance(options: {
           output.totalBytes !== status.textBytes ||
           Buffer.byteLength(output.text) !== output.totalBytes
         ) {
-          fail("probe-output");
+          fail("program-output");
         }
-        return { session, result: parseProbe(output.text, nonce, start, end) };
+        if (program.expected !== undefined) {
+          if (output.text !== program.expected) {
+            fail("runtime-output");
+          }
+          const file = await session.bindings.read({
+            path: runtimeResultPath,
+            offset: 0,
+            limit: outputBytes,
+          });
+          await assertCurrent();
+          if (
+            file.text !== program.expected ||
+            file.offset !== 0 ||
+            file.nextOffset !== undefined ||
+            file.totalBytes !== Buffer.byteLength(program.expected)
+          ) {
+            fail("runtime-file");
+          }
+        }
+        return { session, text: output.text, start, end };
       },
       probeMilliseconds,
-      () => fail("probe-deadline"),
+      () => fail("program-deadline"),
       { signal },
     );
+  }
+  async function assertRetired(session: ProtectedScriptSession, sourcePath: string) {
+    try {
+      await session.bindings.read({ path: sourcePath, limit: 1 });
+      fail("scope-not-retired");
+    } catch (error) {
+      if (!(error instanceof ProtectedError) || error.code !== "script_unavailable") {
+        throw error;
+      }
+    }
+  }
+  async function probe(): Promise<{ session: ProtectedScriptSession; result: Probe }> {
+    const nonce = randomUUID();
+    const { session, text, start, end } = await runProgram({
+      language: "python",
+      path: probePath,
+      source: probeSource(nonce),
+    });
+    return { session, result: parseProbe(text, nonce, start, end) };
   }
   try {
     await assertCurrent();
@@ -397,6 +518,14 @@ export async function runMemberWorkerAcceptance(options: {
       fail("admission");
     }
     options.admission?.assertCurrent();
+    for (const program of runtimePrograms) {
+      evidence.stage = `runtime-${program.check}`;
+      const { session } = await runProgram(program);
+      await close(session);
+      await assertCurrent();
+      await assertRetired(session, runtimeResultPath);
+      evidence.runtimeChecks.push(program.check);
+    }
     evidence.stage = "first-probe";
     const before = await probe();
     evidence.before = before.result;
@@ -456,14 +585,7 @@ export async function runMemberWorkerAcceptance(options: {
     await close(after.session);
     await assertCurrent();
     for (const session of [before.session, after.session]) {
-      try {
-        await session.bindings.read({ path: probePath, limit: 1 });
-        fail("scope-not-retired");
-      } catch (error) {
-        if (!(error instanceof ProtectedError) || error.code !== "script_unavailable") {
-          throw error;
-        }
-      }
+      await assertRetired(session, probePath);
     }
     evidence.scopesRetired = true;
     evidence.outcome = "passed";

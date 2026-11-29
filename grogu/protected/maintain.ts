@@ -140,12 +140,18 @@ async function main() {
         !("ownership" in result) ||
         result.ownership !== "operator-synthetic" ||
         !("scope" in result) ||
-        result.scope !== "clock-idle-expiry" ||
+        result.scope !== "ordinary-runtime-clock-idle-expiry" ||
         !("evidence" in result) ||
         !result.evidence ||
         typeof result.evidence !== "object" ||
         !("outcome" in result.evidence) ||
         result.evidence.outcome !== "passed" ||
+        !("runtimeChecks" in result.evidence) ||
+        !Array.isArray(result.evidence.runtimeChecks) ||
+        result.evidence.runtimeChecks.length !== 3 ||
+        result.evidence.runtimeChecks[0] !== "bash" ||
+        result.evidence.runtimeChecks[1] !== "node" ||
+        result.evidence.runtimeChecks[2] !== "python-packages" ||
         !("cleanup" in result.evidence) ||
         result.evidence.cleanup !== "confirmed" ||
         !("scopesRetired" in result.evidence) ||

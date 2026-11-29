@@ -240,15 +240,22 @@ class Job:
         create_attempted = False
         try:
             self.workspace.worker.call({"op": "script-check", "path": self.request["path"]})
+            self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
             self.network.start()
             interpreter, *flags = LANGUAGES[self.request["language"]]
             args = container_args(self.name, self.workspace.name, self.engine.image,
                                   self.engine.seccomp, self.workspace.mount / "work",
                                   self.network.endpoint.path)
-            args += ["--label", LABEL, "--entrypoint", interpreter, self.engine.image,
+            wall = time.time()
+            remaining = max(0, self.started + EXECUTION_SECONDS - time.monotonic())
+            deadline_ms = int((wall + remaining) * 1000)
+            args += ["--env=GROGU_JOB_DEADLINE_UNIX_MS=" + str(deadline_ms),
+                     "--label", LABEL, "--entrypoint", interpreter, self.engine.image,
                      *flags, "/work/" + self.request["path"]]
             create_attempted = True
-            command(args)
+            command(args, deadline=self.started + EXECUTION_SECONDS)
+            if time.monotonic() - self.started >= EXECUTION_SECONDS:
+                raise Refused("not-ready")
             if not self.cancel.is_set():
                 process = subprocess.Popen(docker("start", "--attach", self.name),
                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

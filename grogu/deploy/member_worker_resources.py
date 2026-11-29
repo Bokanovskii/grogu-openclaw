@@ -49,13 +49,22 @@ def verify_aggregate():
         raise RuntimeError("The fixed backing-device I/O limit is unavailable.")
 
 
-def create_leaf(name):
+def job_policy(name, capacity_trial=False):
     if not name.startswith(("grogu-proof-", "grogu-relay-")) or not all(
             c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in name):
         raise ValueError("Invalid supervisor-generated cgroup name.")
+    if capacity_trial:
+        if not name.startswith("grogu-proof-"):
+            raise ValueError("Capacity diagnostics cannot change member resource policy.")
+        return {**LEAF_LIMITS, "pids.max": "128"}, 32
+    return LEAF_LIMITS, 64
+
+
+def create_leaf(name, capacity_trial=False):
+    limits, _ = job_policy(name, capacity_trial)
     group = CGROUP / name
     group.mkdir()
-    for key, value in LEAF_LIMITS.items():
+    for key, value in limits.items():
         (group / key).write_text(value)
     (group / "cgroup.subtree_control").write_text("+cpu +memory +pids +io")
     return group
@@ -65,15 +74,19 @@ def docker(*args):
     return ["docker", "--host", ENGINE_SOCKET, *args]
 
 
-def container_args(name, group_name, image, seccomp, scratch=None, network_socket=None):
+def container_args(name, group_name, image, seccomp, scratch=None, network_socket=None,
+                   capacity_trial=False):
     """Inputs are supervisor-held facts, never fields from a member request."""
+    limits, shm_mib = job_policy(group_name, capacity_trial)
+    if capacity_trial and not name.startswith("grogu-proof-"):
+        raise ValueError("Capacity diagnostics cannot change member container policy.")
     args = docker(
         "create", "--name", name, "--network=none", "--user=10001:10001",
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--security-opt=seccomp=" + str(seccomp),
         f"--cgroup-parent=/grogu-jobs/{group_name}", "--cpus=1", "--memory=512m",
-        "--memory-swap=512m", "--pids-limit=64", "--log-driver=none",
-        "--shm-size=64m", "--env=HOME=/work/home", "--env=TMPDIR=/work",
+        "--memory-swap=512m", "--pids-limit=" + limits["pids.max"], "--log-driver=none",
+        f"--shm-size={shm_mib}m", "--env=HOME=/work/home", "--env=TMPDIR=/work",
         "--workdir=/work", "--pull=never",
     )
     if scratch is None:

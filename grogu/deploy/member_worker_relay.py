@@ -105,8 +105,6 @@ class Relay:
                         result["settled"] = workspace.settled
                     return result
                 if op == "workspace.cancel":
-                    job.network.close()
-                    job.cancel.set()
                     self.begin_close(workspace)
                     return {"cancelRequested": True, "settled": workspace.settled}
                 if op == "workspace.output":
@@ -158,7 +156,7 @@ class Relay:
         packets = job.network.exchange(request["channelId"], request["messages"],
                                        request["maxMessages"], Refused)
         with self.lock:
-            if job.network.closed:
+            if job.cancel.is_set():
                 self.begin_close(workspace)
             if workspace.job is not job:
                 raise Refused("not-ready")
@@ -193,8 +191,8 @@ class Relay:
         if not workspace.closing:
             workspace.closing = True
             if workspace.job is not None:
-                workspace.job.network.close()
                 workspace.job.cancel.set()
+                workspace.job.network.close()
             threading.Thread(target=self.close_workspace, args=(workspace,), daemon=True).start()
 
     def close_workspace(self, workspace):

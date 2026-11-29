@@ -138,6 +138,15 @@ class JobNetwork:
         from member_worker_relay_ipc import JobEndpoint
         self.endpoint = JobEndpoint(self)
 
+    def wait_for_binding(self, deadline, refused):
+        with self.lock:
+            self.condition.wait_for(
+                lambda: self.ready() or self.closed or self.job.cancel.is_set(),
+                timeout=max(0, deadline - time.monotonic()),
+            )
+            if not self.ready() or time.monotonic() >= deadline:
+                raise refused("not-ready")
+
     def close(self):
         with self.lock:
             self.closed = True
@@ -261,6 +270,7 @@ class JobNetwork:
             if self.channel_id is not None and not self.ready():
                 self.revoke()
                 raise refused("not-ready")
+            first_bind = self.channel_id is None
             self.channel_id = channel_id
             self.last_exchange = time.monotonic()
             self.condition.notify_all()
@@ -270,7 +280,7 @@ class JobNetwork:
             try:
                 for packet in messages:
                     self.packet(packet, True, refused)
-                if not messages and not self.to_host:
+                if not first_bind and not messages and not self.to_host:
                     self.condition.wait(timeout=1)
                     if not self.ready():
                         raise refused("not-ready")

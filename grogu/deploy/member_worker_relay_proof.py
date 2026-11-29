@@ -16,6 +16,8 @@ import uuid
 
 from member_worker_relay import Relay, Service
 from member_worker_relay_engine import ROOT, Engine, Workspace
+from member_worker_relay_engine import command, docker
+from member_worker_relay_network import VERSION as NETWORK_VERSION
 from member_worker_resources import CGROUP
 from member_worker_relay_protocol import VERSION, CHUNK_BYTES, send, receive_exact
 
@@ -28,8 +30,22 @@ def require(condition, message):
 class Client:
     def __init__(self, service):
         self.service = service
+        self.pumps = {}
+        self.errors = []
 
-    def call(self, op, **fields):
+    def stop_pump(self, job):
+        pump = self.pumps.pop(job, None)
+        if pump is not None:
+            stop, thread = pump
+            stop.set()
+            thread.join(timeout=6)
+            require(not thread.is_alive(), "Synthetic admission transport did not settle.")
+
+    def stop_all(self):
+        for job in list(self.pumps):
+            self.stop_pump(job)
+
+    def call(self, op, delay_execute_reply=False, **fields):
         request = {"version": VERSION, "requestId": str(uuid.uuid4()), "op": op, **fields}
         guest, host = socket.socketpair()
         self.service.slots.acquire()
@@ -38,6 +54,13 @@ class Client:
         thread.start()
         with host:
             send(host, request)
+            if delay_execute_reply:
+                require(op == "workspace.execute", "Only the fixed execute reply can be delayed.")
+                time.sleep(15)
+                names = command(docker("ps", "--all", "--filter",
+                                       "name=^/grogu-relay-" + fields["jobId"] + "$",
+                                       "--format={{.Names}}"))
+                require(not names.strip(), "Member container started before delayed acceptance/binding.")
             deadline = time.monotonic() + 5
             size = int.from_bytes(receive_exact(host, 4, deadline), "big")
             result = json.loads(receive_exact(host, size, deadline))
@@ -46,6 +69,7 @@ class Client:
         require(all(result.get(key) == request[key] for key in
                     ("version", "requestId", "op", "workspaceId", "jobId") if key in request),
                 "Response binding differs from its request.")
+        self.service.relay.expire(time.monotonic())
         return result
 
     def write(self, workspace, path, data):
@@ -59,13 +83,36 @@ class Client:
             require("error" not in result, "Exact-byte staging failed.")
         require(result["complete"], "Staging never promoted the complete input.")
 
-    def execute(self, workspace, language, code):
+    def execute(self, workspace, language, code, delay_execute_reply=False):
         path = "script." + {"python": "py", "node": "js", "bash": "sh"}[language]
         self.write(workspace, path, code.encode())
         identity = str(uuid.uuid4())
         result = self.call("workspace.execute", workspaceId=workspace, jobId=identity,
-                           language=language, path=path)
+                           language=language, path=path, delay_execute_reply=delay_execute_reply)
         require(result.get("accepted"), "Real execution was not admitted.")
+        channel = str(uuid.uuid4())
+        result = self.call("network.exchange", workspaceId=workspace, jobId=identity,
+                           channelId=channel, networkVersion=NETWORK_VERSION,
+                           messages=[], maxMessages=1)
+        require("error" not in result, "Owned execution admission did not bind before launch.")
+        stop = threading.Event()
+
+        def pump():
+            try:
+                while not stop.is_set():
+                    result = self.call("network.exchange", workspaceId=workspace, jobId=identity,
+                                       channelId=channel, networkVersion=NETWORK_VERSION,
+                                       messages=[], maxMessages=8)
+                    if result.get("error") in ("not-ready", "not-found", "conflict"):
+                        return
+                    require("error" not in result and not result["messages"],
+                            "Unexpected route request or failure in the guest-only admission proof.")
+            except (OSError, ValueError, AssertionError) as error:
+                self.errors.append(str(error))
+
+        thread = threading.Thread(target=pump)
+        self.pumps[identity] = (stop, thread)
+        thread.start()
         return identity
 
     def status(self, workspace, job):
@@ -74,9 +121,11 @@ class Client:
     def wait(self, workspace, job, seconds=70):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
+            require(not self.errors, "Admission fixture failed: " + "; ".join(self.errors))
             result = self.status(workspace, job)
             require("error" not in result, "Execution status became unavailable.")
             if result["settled"]:
+                self.stop_pump(job)
                 return result
             time.sleep(0.05)
         raise AssertionError("Execution did not settle before the proof deadline.")
@@ -113,7 +162,7 @@ def run(engine):
              b"python-real\n"),
             ("node", "console.log('node-real');\n", b"node-real\n"),
         ):
-            job = client.execute(parent, language, code)
+            job = client.execute(parent, language, code, delay_execute_reply=language == "bash")
             status = client.wait(parent, job)
             require(status["exitCode"] == 0 and status["state"] == "exited", "Interpreter failed.")
             require(status["executionSettled"] and not status["workspaceClosed"],
@@ -133,13 +182,13 @@ def run(engine):
             "socket.on('data',chunk=>{data=Buffer.concat([data,chunk]);"
             "if(data.length>=4&&data.length>=4+data.readUInt32BE(0)){"
             "const reply=JSON.parse(data.subarray(4).toString());"
-            "if(reply.error?.code!=='pending')process.exitCode=1;"
-            "console.log(reply.error?.code);socket.end()}});\n"
+            "if(reply.error||!Array.isArray(reply.messages)||reply.messages.length)process.exitCode=1;"
+            "console.log('bound');socket.end()}});\n"
         )
         job = client.execute(parent, "node", ipc_code)
         require(client.wait(parent, job)["exitCode"] == 0
-                and client.text(parent, job) == b"pending\n",
-                "Job IPC/mount/UID binding did not deny the missing host grant.")
+                and client.text(parent, job) == b"bound\n",
+                "Job IPC/mount/UID binding did not acknowledge its owned transport.")
         require(not list((ROOT / "channels").iterdir()), "Settled execution retained its IPC endpoint.")
         binary = bytes(range(256)) * 8192
         group = CGROUP / ("grogu-relay-" + child)
@@ -150,6 +199,26 @@ def run(engine):
         require(int((group / "memory.current").read_text()) <= 512 * 1024**2,
                 "Idle staged workspace exceeded its memory budget.")
         evidence["stagingChargedBytes"] = after - before
+        residency = {}
+        for identity in (parent, child):
+            workspace = relay.workspaces[identity]
+            pid = workspace.worker.process.pid
+            staging = workspace.staging_group
+            require(str(pid) in (staging / "cgroup.procs").read_text().split(),
+                    "Staging worker did not enter its owned child.")
+            membership = Path(f"/proc/{pid}/cgroup").read_text()
+            require(f"0::/grogu-jobs/{workspace.name}/staging" in membership.splitlines(),
+                    "Actual staging PID cgroup membership differs from its child.")
+            require(not (workspace.group / "cgroup.procs").read_text().strip(),
+                    "Controller-enabled workspace parent contains a process.")
+            current = int((workspace.group / "memory.current").read_text())
+            require(current <= 512 * 1024**2, "A resident workspace exceeded its memory budget.")
+            residency[identity] = {"stagingPID": pid, "membership": membership,
+                                  "memoryCurrent": current}
+        aggregate = int((CGROUP / "memory.current").read_text())
+        require(aggregate <= 1024**3, "Both resident workspaces exceeded aggregate memory.")
+        evidence["residentWorkspaces"] = residency
+        evidence["aggregateMemoryCurrent"] = aggregate
         result = client.call("workspace.edit", workspaceId=child, path="input.bin", start=0, end=2,
                              data=base64.b64encode(b"EDIT").decode())
         require(result.get("writtenBytes") == len(binary) + 2, "Atomic byte edit failed.")
@@ -243,4 +312,5 @@ def run(engine):
         evidence["completed"] = True
         return evidence
     finally:
+        client.stop_all()
         require(relay.shutdown(), "Proof retained unsettled custody. Do not remove its disk.")

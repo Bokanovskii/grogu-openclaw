@@ -29,6 +29,8 @@ def load(name):
 health = load("member-worker-health")
 prepare = load("member-worker-prepare")
 media = load("member-worker-media")
+resources = load("member_worker_resources")
+sys.modules["member_worker_resources"] = resources
 control = load("member-worker-guest")
 
 
@@ -71,6 +73,33 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("      print('synthetic')", seed)
         self.assertIn("package_update: false", seed)
         self.assertIn("resize_rootfs: false", seed)
+        control_seed = prepare.seed_user_data("print('synthetic')", "capacity", "a" * 64)
+        self.assertIn("path: /usr/local/lib/member_worker_resources.py", control_seed)
+        self.assertIn("path: /usr/local/lib/member-worker-guest.py", control_seed)
+
+    def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):
+            for name, trial, tasks, shm in (
+                ("grogu-relay-ordinary", False, "64", "64"),
+                ("grogu-proof-default", False, "64", "64"),
+                ("grogu-proof-capacity", True, "128", "32"),
+            ):
+                group = resources.create_leaf(name, capacity_trial=trial)
+                self.assertEqual((group / "pids.max").read_text(), tasks)
+                self.assertEqual((group / "memory.max").read_text(), str(512 * 1024**2))
+                self.assertEqual((group / "memory.swap.max").read_text(), "0")
+                args = resources.container_args(name, name, "fixture-image", Path("/fixture"),
+                                                capacity_trial=trial)
+                for flag in ("--pids-limit=" + tasks, "--shm-size=" + shm + "m",
+                             "--network=none", "--read-only", "--cap-drop=ALL",
+                             "--memory=512m", "--memory-swap=512m"):
+                    self.assertIn(flag, args)
+            with self.assertRaises(ValueError):
+                resources.create_leaf("grogu-relay-forbidden", capacity_trial=True)
+            self.assertFalse((Path(directory) / "grogu-relay-forbidden").exists())
+            with self.assertRaises(ValueError):
+                resources.container_args("grogu-relay-forbidden", "grogu-proof-capacity",
+                                         "fixture-image", Path("/fixture"), capacity_trial=True)
 
     def test_refuse_unsafe_archive(self):
         with tempfile.TemporaryDirectory() as directory:

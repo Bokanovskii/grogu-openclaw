@@ -81,6 +81,14 @@ def seed_user_data(probe, operation=None, manifest_sha=None):
     content: |
 {control}
 """
+        resources = Path(__file__).with_name("member_worker_resources.py").read_text()
+        resources = "\n".join("      " + line for line in resources.splitlines())
+        control += f"""  - path: /usr/local/lib/member_worker_resources.py
+    owner: root:root
+    permissions: '0600'
+    content: |
+{resources}
+"""
         if operation == "capacity":
             probe_source = Path(__file__).with_name("member-worker-capacity.mjs").read_text()
             if len(probe_source.encode()) > 65536:

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -165,6 +166,8 @@ class FramingTest(unittest.TestCase):
             try:
                 self.assertTrue(pending.wait(timeout=2))
                 self.assertEqual(result, [])
+                self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [])
+                thread.join(timeout=2)
                 self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [opened])
             finally:
                 hook.close()
@@ -174,6 +177,114 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(result, [[]])
         hook.revoke()
         self.assertFalse(job.cancel.is_set())
+
+    def test_delayed_execute_reply_cannot_launch_before_owned_host_binding(self):
+        for delay, bind, slow_create in ((15, True, False), (60, True, False),
+                                        (15, False, False), (15, True, True)):
+            with self.subTest(delay=delay, bind=bind, slow_create=slow_create):
+                self.exercise_delayed_execute_reply(delay, bind, slow_create)
+
+    def exercise_delayed_execute_reply(self, delay, bind, slow_create):
+        network = sys.modules["member_worker_relay_network"]
+        engine_module = sys.modules["member_worker_relay_engine"]
+        clock = [100.0]
+        source_clock = SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 1000 + clock[0])
+        held_reply, deliver_reply = threading.Event(), threading.Event()
+        boundary, finish_launch = threading.Event(), threading.Event()
+        launch_bound = []
+        original_send = relay_module.send
+        original_wait = threading.Condition.wait
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory) / ("grogu-relay-" + WORKSPACE_ID)
+            staging = group / "staging"
+            staging.mkdir(parents=True)
+            workspace = SimpleNamespace(
+                identity=WORKSPACE_ID, member_key=REQUEST_ID, name=group.name,
+                group=group, staging_group=staging, used_jobs=set(), file_busy=False,
+                closing=False, settled=False, last_used=0, job=None,
+                mount=Path("/var/lib/grogu-worker/relay/mounts") / WORKSPACE_ID,
+                worker=SimpleNamespace(call=lambda _: {}),
+            )
+            engine = SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture"))
+            relay = relay_module.Relay(engine)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            service = relay_module.Service(relay)
+
+            def hold_send(connection, value):
+                held_reply.set()
+                if not deliver_reply.wait(timeout=2):
+                    raise OSError("Fixture execute reply did not release")
+                original_send(connection, value)
+
+            def observe_wait(condition, timeout=None):
+                if (workspace.job is not None and condition is workspace.job.network.condition
+                        and threading.current_thread() is workspace.job.thread):
+                    boundary.set()
+                return original_wait(condition, timeout)
+
+            def socket_fixture(hook):
+                hook.endpoint = SimpleNamespace(
+                    path=Path("/var/lib/grogu-worker/relay/channels") / hook.job.identity / "network.sock",
+                    close=lambda: None, settle=lambda: None,
+                )
+
+            def engine_boundary(args, **_):
+                if "create" in args:
+                    launch_bound.append(workspace.job.network.channel_id == REQUEST_ID)
+                    self.assertIn("--env=GROGU_JOB_DEADLINE_UNIX_MS=1160000", args)
+                    boundary.set()
+                    finish_launch.wait(timeout=2)
+                    if slow_create:
+                        clock[0] += 45
+                        return b"fixture-container"
+                    raise protocol.Refused("not-ready")
+                return b""
+
+            left, right = socket.socketpair()
+            service.slots.acquire()
+            connection_thread = threading.Thread(target=service.connection, args=(right, (2, 0)))
+            with left, right, patch.object(relay_module, "send", side_effect=hold_send), \
+                    patch.object(relay_module.socket, "VMADDR_CID_HOST", 2, create=True), \
+                    patch.object(engine_module, "time", source_clock), \
+                    patch.object(network, "time", source_clock), \
+                    patch.object(threading.Condition, "wait", new=observe_wait), \
+                    patch.object(network.JobNetwork, "start", new=socket_fixture), \
+                    patch.object(engine_module.subprocess, "Popen") as start_process, \
+                    patch.object(engine_module, "command", side_effect=engine_boundary):
+                try:
+                    connection_thread.start()
+                    protocol.send(left, request("workspace.execute", workspaceId=WORKSPACE_ID,
+                                                jobId=TRANSFER_ID, language="python", path="script.py"))
+                    self.assertTrue(held_reply.wait(timeout=2))
+                    self.assertTrue(boundary.wait(timeout=2))
+                    clock[0] += delay
+                    deliver_reply.set()
+                    deadline = time.monotonic() + 2
+                    count = int.from_bytes(protocol.receive_exact(left, 4, deadline), "big")
+                    accepted = json.loads(protocol.receive_exact(left, count, deadline))
+                    self.assertTrue(accepted["accepted"])
+                    if bind:
+                        bound = relay.dispatch(request(
+                            "network.exchange", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
+                            channelId=REQUEST_ID, networkVersion=network.VERSION,
+                            messages=[], maxMessages=1,
+                        ))
+                        self.assertEqual(bound["messages"], [])
+                    else:
+                        workspace.job.network.revoke()
+                    finish_launch.set()
+                finally:
+                    deliver_reply.set()
+                    finish_launch.set()
+                    connection_thread.join(timeout=2)
+                    if workspace.job is not None:
+                        workspace.job.thread.join(timeout=2)
+                start_process.assert_not_called()
+            self.assertFalse(connection_thread.is_alive())
+            self.assertFalse(workspace.job.thread.is_alive())
+            self.assertEqual(launch_bound, [True] if bind and delay < 60 else [])
+            if not bind:
+                self.assertEqual(workspace.job.status()["state"], "cancelled")
 
     def test_owned_channel_credit_reservation_and_direction_are_bounded(self):
         network = sys.modules["member_worker_relay_network"]

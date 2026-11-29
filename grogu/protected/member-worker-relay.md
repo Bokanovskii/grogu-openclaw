@@ -83,6 +83,9 @@ The relay chooses fixed interpreter paths. It does not execute code on the host.
 ## Execution and temporary custody
 
 The [resource module](../deploy/member_worker_resources.py) owns the fixed guest policy.
+The trusted bootstrap and synthetic executor consume this same owner.
+Only the fixed operator capacity diagnostic selects its 128-task, 32 MiB shared-memory profile.
+Private member requests cannot select that profile. Member executions retain 64 tasks and 64 MiB shared memory.
 The guest bootstrap owns engine package pins, private engine sockets, and aggregate admission.
 The relay consumes admitted facts. It does not launch another engine or import member-selected images.
 The production pin must name the exact image digest and reviewed seccomp bytes.
@@ -108,6 +111,14 @@ The ordinary reviewed seccomp profile denies AF_VSOCK and privileged operations.
 There is no disabled Chromium sandbox, larger task limit, host execution fallback, or direct network.
 
 Each execution has a 60-second deadline independent of workspace lifetime.
+An accepted execution waits for its first authenticated host channel before creating IPC or a container.
+This wait consumes the existing 60-second deadline. Expired admission cannot start code.
+The native reply can take 15 seconds, so execution does not race reply delivery or the helper's three-second barrier.
+Cancellation wakes an unbound execution without launching member code.
+At launch, `GROGU_JOB_DEADLINE_UNIX_MS` carries this Job's deadline as decimal UTC Unix epoch milliseconds.
+The relay derives it from the remaining monotonic execution budget and the guest's trusted bootstrap clock.
+The helper uses `min(Date.now() + 58000, deadline - 2000)` and refuses missing, invalid, or expired facts.
+This environment fact reserves helper cleanup time. It is not authority and cannot change the supervisor's monotonic deadline.
 Combined stdout/stderr retain at most 64 KiB. Excess output ends the execution with `textTruncated: true`.
 `state` is `running`, `exited`, `cancelled`, or `failed`.
 `exitCode` is an integer or null. `settled` stays false until container descendants are gone.
@@ -159,10 +170,13 @@ Hostnames and content types use bounded, NUL-free UTF-8 text.
 Packets cannot carry member identities, credentials, or grants.
 
 The hook belongs to an actual admitted `Job`.
-The broker must admit `policy.openJob` against current owner-held authority before the first exchange.
+The broker uses `createMemberNetworkChannel` to admit policy metadata against current owner-held authority before execution.
+That owner opens each Job once. Ordinary scripts receive no browser or destination grant.
 Every host exchange must recheck that authority after awaited work and immediately before private writes.
 IDs, tokens, expiry values, and packet fields do not replace that host authorization.
 The first authenticated exchange binds one immutable channel to the owned guest Job.
+This exchange returns immediately with its acknowledgment, without the active-channel longpoll.
+An empty bind admits transport only. It does not grant egress.
 A missing channel or expired ten-second transport lease returns explicit `not-ready`.
 An empty active exchange waits at most one second for packets, below the five-second transport phase.
 The helper first sends one empty local exchange as a readiness barrier.
@@ -196,13 +210,19 @@ Run the focused source tests without an engine, VM, service, or native grant:
 
 ```sh
 /usr/bin/python3 -B -I grogu/deploy/member_worker_relay.test.py
+/usr/bin/python3 -B -I grogu/deploy/member-worker-test.py
 git diff --check
 ```
 
 These tests exercise real socket frames and descriptor-backed temporary files.
+The delayed-reply regression exercises the service and execution owner with a controlled clock and unavailable Docker boundary.
+It covers a 15-second reply delay, expired admission, and cancellation before binding.
 They do not prove Docker execution, loop throttling, page-cache charging, or installed readiness.
 The [release-only proof](../deploy/member_worker_relay_proof.py) uses real containers and the same admitted image.
 Its transport fixture uses framed socketpairs with synthetic host CID.
+It maintains empty authenticated exchanges for each Job without granting routes.
+The proof checks delayed launch, staging PID membership, two resident memory budgets, loop I/O, cancellation, and orphan cleanup.
+These physical checks remain unrun until the candidate owner executes the pinned proof.
 Actual virtio authentication and native producer integration remain separate proof.
 Only the trusted bootstrap invokes this proof after an explicit candidate custody handoff.
 Do not copy, rebuild, or reuse another operation's active inputs.

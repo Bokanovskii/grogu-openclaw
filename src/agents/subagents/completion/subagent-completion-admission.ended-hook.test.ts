@@ -35,8 +35,8 @@ it.each(["transition", "complete"] as const)(
       const hookRunner = createHookRunner(registry);
       const hookReached = createDeferred();
       const runtime = vi
-        .spyOn(registryDeps, "loadSubagentRegistryPluginRuntimeHandle")
-        .mockResolvedValue(registry);
+        .spyOn(registryDeps, "acquireSubagentRegistryPluginRuntimeHandle")
+        .mockResolvedValue({ registry, async [Symbol.asyncDispose]() {} });
       const hooks = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockImplementation(() => {
         hookReached.resolve();
         return hookRunner;

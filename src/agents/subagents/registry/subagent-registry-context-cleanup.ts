@@ -14,7 +14,7 @@ import {
   resolveLifecycleOutcomeFromRunOutcome,
 } from "./subagent-registry-completion.js";
 import {
-  loadSubagentRegistryPluginRuntimeHandle,
+  acquireSubagentRegistryPluginRuntimeHandle,
   resolveSubagentRegistryContextEngine,
 } from "./subagent-registry-deps.js";
 import { safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
@@ -48,12 +48,14 @@ export function createSubagentRegistryContextCleanup(config: {
     options?: { isCurrent?: () => boolean; prepareCurrent?: () => Promise<boolean> },
   ): Promise<void> {
     const cfg = getRuntimeConfig();
-    const registry = await loadSubagentRegistryPluginRuntimeHandle({
+    await using runtime = await acquireSubagentRegistryPluginRuntimeHandle({
       config: cfg,
+      childSessionKey: params.childSessionKey,
+      agentDir: params.agentDir,
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
       allowGatewaySubagentBinding: true,
     });
-    await withPluginRuntimeRegistryScope(registry, async () => {
+    await withPluginRuntimeRegistryScope(runtime.registry, async () => {
       const engine = await resolveSubagentRegistryContextEngine(cfg, {
         agentDir: params.agentDir,
         workspaceDir: params.workspaceDir,
@@ -227,12 +229,13 @@ export function createSubagentRegistryContextCleanup(config: {
       };
       assertCurrent();
       const cfg = getRuntimeConfig();
-      const registry = await loadSubagentRegistryPluginRuntimeHandle({
+      await using runtime = await acquireSubagentRegistryPluginRuntimeHandle({
         config: cfg,
+        childSessionKey: params.entry.childSessionKey,
         ...(params.entry.workspaceDir ? { workspaceDir: params.entry.workspaceDir } : {}),
         allowGatewaySubagentBinding: true,
       });
-      await withPluginRuntimeRegistryScope(registry, async () => {
+      await withPluginRuntimeRegistryScope(runtime.registry, async () => {
         if (
           (await params.prepareCurrent?.()) === false ||
           entry.endedHookEmittedAt ||

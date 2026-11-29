@@ -1,7 +1,9 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { normalizeAgentDirRegistryPath } from "./agent-dir-registry.js";
 import { retirePreparedModelRuntimeGeneration } from "./prepared-model-runtime.lifecycle.js";
+import { preparedModelRuntimeConfigsMatch } from "./prepared-model-runtime.owner.js";
 import {
   releasePreparedPluginPublication,
   retainPreparedPluginGeneration,
@@ -110,6 +112,13 @@ export type AgentRuntimeCleanupRegistries = {
   [Symbol.asyncDispose](): Promise<void>;
 };
 
+export type AgentRuntimeCleanupScope = {
+  config: OpenClawConfig;
+  agentId: string;
+  workspaceDir: string;
+  registry?: PluginRegistry;
+};
+
 export async function acquireRetainedAgentRuntimeCleanupRegistries(
   agentDir: string | undefined,
   context: {
@@ -117,15 +126,24 @@ export async function acquireRetainedAgentRuntimeCleanupRegistries(
     retainedGatewayRunOwners: PreparedModelRuntimeOwnerRetention;
     retainedDirectRunOwners: PreparedModelRuntimeOwnerRetention;
   },
+  scope?: AgentRuntimeCleanupScope,
 ): Promise<AgentRuntimeCleanupRegistries> {
   const registries = new Set<PluginRegistry>();
   const releases: Array<() => Promise<void>> = [];
   try {
     for (const [key, owner] of context.owners) {
       const generation = owner.pluginGeneration;
-      const registry = generation?.pluginRegistry;
+      const registry = scope?.registry ?? generation?.pluginRegistry;
       if (
         owner.input.agentDir !== agentDir ||
+        (scope &&
+          (owner.input.agentId !== normalizeAgentId(scope.agentId) ||
+            owner.input.workspaceDir !== scope.workspaceDir ||
+            (scope.registry !== undefined &&
+              scope.registry !== generation?.pluginRegistry &&
+              scope.registry !== generation?.inboundPluginRegistry) ||
+            (owner.input.env !== undefined && owner.input.env !== process.env) ||
+            !preparedModelRuntimeConfigsMatch(owner.input.config, scope.config))) ||
         owner.input.readOnly ||
         owner.provenance === "ephemeral" ||
         !generation ||

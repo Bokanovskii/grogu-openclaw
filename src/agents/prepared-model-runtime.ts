@@ -64,6 +64,7 @@ import {
   PreparedModelRuntimeOwnerRetention,
   retirePreparedModelRuntimeAgentOwners,
   type AgentRuntimeRetirement,
+  type AgentRuntimeCleanupScope,
 } from "./prepared-model-runtime.retention.js";
 import { setPreparedModelRuntimeStartupStatus } from "./prepared-model-runtime.startup-status.js";
 import { PreparedModelRuntimeStartup } from "./prepared-model-runtime.startup.js";
@@ -217,10 +218,14 @@ export async function acquirePublishedPreparedModelRuntime(
 }
 
 /** Retains existing execution owners, including switched-away models, without loading plugins. */
-export async function acquireAgentRuntimeCleanupRegistries(agentDir: string) {
+export async function acquireAgentRuntimeCleanupRegistries(
+  agentDir: string,
+  scope?: AgentRuntimeCleanupScope,
+) {
   return await acquireRetainedAgentRuntimeCleanupRegistries(
     normalizeOptionalDir(agentDir),
     preparedModelRuntimeLeaseContext,
+    scope,
   );
 }
 

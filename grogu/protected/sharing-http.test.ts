@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test, type TestContext } from "node:test";
@@ -1094,6 +1095,25 @@ function measureNativeTurnBroker(
 }
 
 void test("protected managed Research admits one native record and preserves pause across restart", async (t) => {
+  const coverage = new Session();
+  coverage.connect();
+  t.after(async () => {
+    try {
+      await coverage.post("Profiler.stopPreciseCoverage");
+    } finally {
+      coverage.disconnect();
+    }
+  });
+  await coverage.post("Profiler.enable");
+  await coverage.post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
+  const sourceCopyCalls = async () => {
+    const { result } = await coverage.post("Profiler.takePreciseCoverage");
+    return result
+      .filter((script) => script.url.includes("/src/plugins/plugin-source-file.ts"))
+      .flatMap((script) => script.functions)
+      .filter((fn) => fn.functionName === "copySmallPluginSourceFile")
+      .reduce((count, fn) => count + fn.ranges.reduce((sum, range) => sum + range.count, 0), 0);
+  };
   const providerState: { native?: Awaited<ReturnType<typeof canonicalProtectedTurns>> } = {};
   let attribution: ReturnType<typeof measureNativeTurnBroker> | undefined;
   const startedAt = performance.now();
@@ -1468,10 +1488,15 @@ void test("protected managed Research admits one native record and preserves pau
       process.env.OPENCLAW_STATE_DIR = previousState;
     }
   });
+  await sourceCopyCalls();
   const canonical = await awaitPhase("case", "canonical.prepare", () =>
     canonicalProtectedTurns(t, stateDir),
   );
   providerState.native = canonical;
+  assert.ok(
+    (await sourceCopyCalls()) > 0,
+    "Real warm-up must exercise the instrumented guarded source-copy function.",
+  );
   useCanonicalResearchRun(async (turn) => {
     const lane = `${turn.automationContextAccess ?? "member"}:${++nativeTurnSequence}`;
     const state = { lane, turn, sessions: new Set<string>(), runtimeLeasePhase: "unobserved" };
@@ -1553,6 +1578,11 @@ void test("protected managed Research admits one native record and preserves pau
   pass = createDeferredCore<void>();
   await setEnabled("owner", true);
   await awaitPhase("case", "research.first", () => pass.promise);
+  assert.equal(
+    await sourceCopyCalls(),
+    0,
+    "Warmed native subagent completion must reuse admitted plugin source.",
+  );
   assert.ok(attribution);
   await attribution.assertWithinBudget();
   await setEnabled("owner", false);
@@ -1582,6 +1612,7 @@ void test("protected managed Research admits one native record and preserves pau
   pass = createDeferredCore<void>();
   await setEnabled("owner", true);
   await awaitPhase("case", "research.fresh", () => pass.promise);
+  assert.equal(await sourceCopyCalls(), 0, "Fresh warmed passes must not recapture plugin source.");
   await attribution.assertWithinBudget();
   await setEnabled("owner", false);
   assert.equal(modelTurns, completedPasses + 2);

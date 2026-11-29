@@ -617,7 +617,8 @@ def prove_relay(image):
     try:
         engine = Engine(image, ROOT / "seccomp.json", sha(MEDIA / "seccomp.json"))
         EVIDENCE["relaySourceRevision"] = RELAY_SOURCE_REVISION
-        EVIDENCE["relay"] = run(engine)
+        EVIDENCE["relay"] = {}
+        run(engine, EVIDENCE["relay"])
         require(EVIDENCE["relay"].get("completed") is True, "The relay proof did not complete.")
     except (AssertionError, RuntimeError, Refused) as error:
         raise ValueError(f"Fixed relay proof refused: {error}") from error

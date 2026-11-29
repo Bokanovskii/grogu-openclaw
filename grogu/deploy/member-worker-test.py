@@ -188,6 +188,37 @@ class BootstrapTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "64 KiB"):
                 control.send_result(guest, {"output": "x" * 65536})
 
+    def test_producer_retains_harness_failure_in_the_bounded_control_report(self):
+        partial = {"completed": False, "stage": {"name": "synthetic-control"}}
+
+        def refused_harness(engine, evidence=None):
+            target = {} if evidence is None else evidence
+            target.update(partial)
+            raise RuntimeError("not-ready")
+
+        modules = {
+            "member_worker_relay": SimpleNamespace(PRODUCTION_PINS=None),
+            "member_worker_relay_engine": SimpleNamespace(
+                Engine=lambda *_: SimpleNamespace(release=lambda: None)),
+            "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
+            "member_worker_relay_proof": SimpleNamespace(run=refused_harness),
+        }
+        with patch.dict(sys.modules, modules), \
+                patch.object(control, "RELAY_SOURCE_SHA256", {}, create=True), \
+                patch.object(control, "RELAY_SOURCE_REVISION", "a" * 40, create=True), \
+                patch.object(control, "EVIDENCE", {}), \
+                patch.object(control, "sha", return_value="b" * 64):
+            with self.assertRaisesRegex(ValueError, "Fixed relay proof refused: not-ready"):
+                control.prove_relay("synthetic-image")
+            self.assertEqual(control.EVIDENCE["relay"], partial)
+            host, guest = socket.socketpair()
+            control.END = time.monotonic() + 5
+            with host, guest:
+                control.send_result(guest, {"ok": False, "evidence": control.EVIDENCE})
+                count = int.from_bytes(host.recv(4), "big")
+                report = json.loads(host.recv(count))
+                self.assertEqual(report["evidence"]["relay"], partial)
+
     def test_wrong_control_mode_cannot_be_seeded(self):
         with self.assertRaises(ValueError):
             prepare.seed_user_data("", "member-shell", "a" * 64)

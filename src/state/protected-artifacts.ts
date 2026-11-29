@@ -41,6 +41,8 @@ const pendingSchema = Type.Object(
     next: Type.Optional(recordSchema),
     removeLocation: Type.Optional(location),
     stagingBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+    // A rollback restore parked the bytes back at removeLocation for an older release.
+    restored: Type.Optional(Type.Literal(true)),
   },
   { additionalProperties: false },
 );
@@ -131,11 +133,14 @@ export function readProtectedArtifactUsage(database: OpenClawStateDatabase) {
     return {
       id: `artifact:${row.id}`,
       profileId: row.profile_id,
+      // A restored row's bytes are counted in its chat tree. The margin covers reopening it later.
       bytes:
         record.storedBytes +
         (record.current
           ? record.current.payloadBytes + (record.pending?.stagingBytes ?? 0)
-          : (record.pending?.next?.payloadBytes ?? 0)),
+          : record.pending?.restored
+            ? 8192
+            : (record.pending?.next?.payloadBytes ?? 0)),
     };
   });
   const migrations = executeSqliteQuerySync(
@@ -144,9 +149,23 @@ export function readProtectedArtifactUsage(database: OpenClawStateDatabase) {
   ).rows.map((row) => ({ id: "artifact-migration", profileId: row.profile_id, bytes: 4096 }));
   return [...artifacts, ...migrations];
 }
+export function listProtectedArtifactProfiles(database: OpenClawStateDatabase) {
+  ensure({ database, path: database.path });
+  ensureMigration({ database, path: database.path });
+  const profiles = new Set<string>();
+  for (const table of ["protected_artifacts", "protected_artifact_migrations"] as const) {
+    for (const row of executeSqliteQuerySync(
+      database.db,
+      queries(database.db).selectFrom(table).select("profile_id").distinct(),
+    ).rows) {
+      profiles.add(row.profile_id);
+    }
+  }
+  return [...profiles].toSorted();
+}
 export function protectedArtifactMigration(
   database: OpenClawStateDatabase,
-  input: { profileId: string; action: "read" | "complete" },
+  input: { profileId: string; action: "read" | "complete" | "reset" },
 ) {
   ensureMigration({ database, path: database.path });
   const read = (db: DatabaseSync) =>
@@ -162,13 +181,22 @@ export function protectedArtifactMigration(
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      executeSqliteQuerySync(
-        db,
-        queries(db)
-          .insertInto("protected_artifact_migrations")
-          .values({ profile_id: input.profileId })
-          .onConflict((conflict) => conflict.doNothing()),
-      );
+      if (input.action === "reset") {
+        executeSqliteQuerySync(
+          db,
+          queries(db)
+            .deleteFrom("protected_artifact_migrations")
+            .where("profile_id", "=", input.profileId),
+        );
+      } else {
+        executeSqliteQuerySync(
+          db,
+          queries(db)
+            .insertInto("protected_artifact_migrations")
+            .values({ profile_id: input.profileId })
+            .onConflict((conflict) => conflict.doNothing()),
+        );
+      }
       return read(db);
     },
     { path: database.path },

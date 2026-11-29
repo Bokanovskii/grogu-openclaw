@@ -1021,9 +1021,12 @@ export function createStorageAdmission(
       }
       const key = storedDataEntryKey({ profileId, id: `artifact:${id}`, bytes: 0 });
       const previous = ledger.storedEntries.get(key);
+      // A recovered move releases its measured source, so the destination may exceed the row.
       if (
         !previous ||
-        (current && (storedDataEntryKey(current) !== key || current.bytes > previous.bytes))
+        (current &&
+          (storedDataEntryKey(current) !== key ||
+            current.bytes > previous.bytes + (source?.bytes ?? 0)))
       ) {
         throw new Error("Artifact recovery disagrees with measured storage.");
       }

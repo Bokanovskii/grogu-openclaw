@@ -582,9 +582,103 @@ async function main() {
     }
     return;
   }
+  if (
+    action === "restore-legacy-artifacts" &&
+    (arg === undefined || arg === "--dry-run") &&
+    rest.length === 0
+  ) {
+    const dryRun = arg === "--dry-run";
+    const { configureProtectedRuntimeWorkers } = await import("./runtime-workers.js");
+    await configureProtectedRuntimeWorkers(fileURLToPath(new URL("../..", import.meta.url)));
+    const { acquireProtectedStateOwner } = await import("./state-owner.js");
+    const owner = await acquireProtectedStateOwner(stateDir);
+    if (!owner) {
+      throw new MaintenanceRefused("Stop the listener before restoring legacy artifacts.");
+    }
+    try {
+      const encryption = requireProtectedStorageEncryption();
+      try {
+        const assertCurrent = () => owner.assertCurrent();
+        const usersRoot = await root(path.join(stateDir, "users"));
+        const { createAuthorizedUserFiles, verifyAuthorizedUserFiles } =
+          await import("../../src/infra/authorized-user-files.js");
+        // Releases before the artifact registry refuse to start when any member file is over
+        // 2 MiB. This release has no such limit, so run that older startup check first.
+        let olderReleaseStartupBlocked = false;
+        try {
+          await verifyAuthorizedUserFiles({
+            usersRoot,
+            assertCurrent,
+            maxBytes: 2 * 1024 * 1024,
+            encryption,
+          });
+        } catch (error) {
+          if (!(error instanceof FsSafeError && error.code === "too-large")) {
+            throw error;
+          }
+          olderReleaseStartupBlocked = true;
+        }
+        if (olderReleaseStartupBlocked && !dryRun) {
+          throw new MaintenanceRefused(
+            "A member file is larger than 2 MiB, so the older release cannot start. Nothing was restored. Do not roll back; start this release again.",
+          );
+        }
+        const { createProtectedChats } = await import("./chats.js");
+        const { createProtectedAgentCatalog } = await import("./agents.js");
+        const { createProtectedMemberArtifacts, runProtectedArtifacts } =
+          await import("./member-artifacts.js");
+        const chats = createProtectedChats({
+          stateDir,
+          maxChatsPerUser: 100,
+          agentCatalog: createProtectedAgentCatalog(),
+          usersRoot,
+          maxFileBytes: protectedMaxFileBytes,
+        });
+        const artifacts = createProtectedMemberArtifacts({ stateDir, chats });
+        const totals: Record<string, number> = {};
+        const profiles: Record<string, unknown>[] = [];
+        for (const profileId of await runProtectedArtifacts(
+          stateDir,
+          "protectedArtifacts.profiles",
+          undefined,
+          assertCurrent,
+        )) {
+          const files = await createAuthorizedUserFiles({
+            usersRoot,
+            profileId,
+            assertCurrent,
+            maxBytes: protectedMaxFileBytes,
+            encryption,
+          });
+          try {
+            const result = await artifacts.restoreLegacyLayout(
+              { profileId, files, assertCurrent, revalidate: async () => assertCurrent() },
+              dryRun,
+            );
+            profiles.push({ profileId, ...result });
+            const { retained, migrationMarkerCleared: _cleared, ...restored } = result;
+            for (const [key, count] of Object.entries({ ...restored, ...retained })) {
+              totals[key] = (totals[key] ?? 0) + count;
+            }
+          } finally {
+            files.dispose();
+          }
+        }
+        owner.assertCurrent();
+        process.stdout.write(
+          `${JSON.stringify({ dryRun, olderReleaseStartupBlocked, totals, profiles })}\n`,
+        );
+      } finally {
+        encryption.dispose();
+      }
+    } finally {
+      owner.release();
+    }
+    return;
+  }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], restore-legacy-artifacts [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

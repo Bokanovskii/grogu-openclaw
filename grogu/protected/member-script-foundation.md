@@ -303,6 +303,16 @@ This result cannot establish production host policy, private native routing, or 
 Preparation and execution each require separate admission of the complete published proof and network source closure.
 Source changes do not authorize a new candidate, browser run, runtime rebuild, or limit increase.
 
+The fixed MCP proof also arms a parent-side PID census through its held accepted Job before the first network bind.
+Only its existing status-wait loop observes the owned workspace subtree and ancestor PID counters; ordinary proofs do not observe them.
+The first observed positive counter delta freezes one census of at most 64 TGIDs and 16 KiB in the existing bounded control report, including on semantic browser failure.
+It records actual sampling intervals, per-cgroup counts and limits, staging demand, and guarded process command names and thread counts.
+Child counters first discovered after launch are not pre-launch baselines.
+Unsupported, missing, malformed, replaced, truncated, and no-event observations remain explicit; diagnostics never replace primary or cleanup failures.
+This is not a first-kernel-refusal or first-EAGAIN witness: status RPC latency and container removal can race the census.
+An ancestor-only or coalesced event does not identify the process whose fork was rejected.
+No watcher, member output field, policy change, or execution-deadline extension is introduced.
+
 The first single same-image relay run failed before workspace admission.
 It reported `Fixed relay proof refused: not-ready` and native exit 65 after 20.134 seconds.
 All nine source hashes, image import, engine bootstrap, and package inventory passed.

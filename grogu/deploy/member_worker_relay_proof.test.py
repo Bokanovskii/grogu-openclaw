@@ -438,6 +438,193 @@ class OperatorDiagnosticsTest(unittest.TestCase):
 
 
 class FiniteMcpProofTest(unittest.TestCase):
+    def cgroup(self, path, current=1, maximum="64", events=5, procs=""):
+        path.mkdir(parents=True, exist_ok=True)
+        for name, value in (("pids.current", str(current)), ("pids.max", maximum),
+                            ("pids.events", f"max {events}"), ("cgroup.procs", procs)):
+            (path / name).write_text(value + "\n")
+
+    @contextmanager
+    def census_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            aggregate = root / "cgroup/grogu-jobs"
+            proc = root / "proc"
+            proc.mkdir()
+            self.cgroup(aggregate.parent, maximum="max")
+            self.cgroup(aggregate, maximum="max")
+            with patch.object(proof, "CGROUP", aggregate), \
+                    patch.object(proof, "_PROC", proc, create=True):
+                yield aggregate, proc
+
+    def proc_record(self, proc, group, pid, threads, command="node", start="123"):
+        path = proc / str(pid)
+        path.mkdir(exist_ok=True)
+        (path / "stat").write_text(f"{pid} (fixture) " + " ".join(["S"] + ["0"] * 18 + [start]))
+        (path / "status").write_text(f"Tgid:\t{pid}\nThreads:\t{threads}\n")
+        (path / "comm").write_text(command + "\n")
+        (path / "cgroup").write_text("0::/" + str(group.relative_to(proof.CGROUP.parent)) + "\n")
+
+    def census_job(self, aggregate):
+        group = aggregate / ("grogu-relay-" + IDENTITY)
+        self.cgroup(group)
+        self.cgroup(group / "staging", events=0)
+        workspace = SimpleNamespace(identity=IDENTITY, name=group.name, group=group,
+                                    staging_group=group / "staging", closing=False, settled=False,
+                                    job=None)
+        job = engine_module.Job(SimpleNamespace(available=True), workspace, {"jobId": IDENTITY})
+        workspace.job = job
+        evidence = {}
+        return job, proof._PidsCensus(workspace, job, IDENTITY, evidence), evidence
+
+    def test_census_uses_first_discovered_child_not_a_fabricated_zero_and_freezes(self):
+        with self.census_fixture() as (aggregate, proc):
+            job, census, evidence = self.census_job(aggregate)
+            child = job.workspace.group / "container"
+            self.cgroup(child, events=2)
+            census.observe()
+            self.assertEqual(census.result["state"], "armed")
+            discovered = next(row for row in census.result["firstDiscoveredChildren"]
+                              if row["path"] == str(child))
+            self.assertEqual(discovered["events"]["value"], 2)
+            self.cgroup(child, events=5, current=3)
+            census.observe()
+            self.assertEqual(census.result["state"], "captured")
+            self.assertEqual(census.result["changes"], [
+                {"path": str(child), "role": "container", "delta": 3}])
+            self.assertIsNone(census.result["rejectedForkTGID"])
+            self.assertTrue(census.result["coalesced"])
+            self.assertLessEqual(census.result["baselineStartedAt"], census.result["baselineObservedAt"])
+            self.assertLessEqual(census.result["lastUnchangedStartedAt"], census.result["lastUnchangedObservedAt"])
+            self.assertLessEqual(census.result["lastUnchangedObservedAt"], census.result["lastSampleStartedAt"])
+            self.assertLessEqual(census.result["lastSampleStartedAt"], census.result["detectedAt"])
+            self.assertLessEqual(census.result["detectedAt"], census.result["censusEndedAt"])
+            frozen = json.dumps(evidence, sort_keys=True)
+            self.cgroup(child, events=100)
+            job.cancel.set()
+            census.observe()
+            census.finish()
+            self.assertEqual(json.dumps(evidence, sort_keys=True), frozen)
+
+    def test_census_scope_and_no_event_states_do_not_read_another_job(self):
+        for fault in ("replaced", "identity", "cancelled", "closing", "settled", "engine-unavailable",
+                      "deadline", "no-event", "removed", "unsupported", "group-replaced",
+                      "group-path", "malformed", "oversized", "decreased"):
+            with self.subTest(fault=fault), self.census_fixture() as (aggregate, proc):
+                job, census, evidence = self.census_job(aggregate)
+                if fault == "replaced":
+                    job.workspace.job = object()
+                elif fault == "identity":
+                    job.identity = "another-job"
+                elif fault == "cancelled":
+                    job.cancel.set()
+                elif fault == "closing":
+                    job.workspace.closing = True
+                elif fault == "settled":
+                    job.workspace.settled = True
+                elif fault == "engine-unavailable":
+                    job.engine.available = False
+                elif fault == "deadline":
+                    census.deadline = 0
+                elif fault == "removed":
+                    for path in job.workspace.staging_group.iterdir():
+                        path.unlink()
+                    job.workspace.staging_group.rmdir()
+                    for path in job.workspace.group.iterdir():
+                        path.unlink()
+                    job.workspace.group.rmdir()
+                elif fault == "unsupported":
+                    (job.workspace.group / "pids.events").unlink()
+                elif fault == "group-replaced":
+                    job.workspace.group.rename(aggregate / "retired")
+                    self.cgroup(job.workspace.group, events=20)
+                elif fault == "group-path":
+                    job.workspace.group = aggregate
+                elif fault == "malformed":
+                    (job.workspace.group / "pids.events").write_text("max invalid\n")
+                elif fault == "oversized":
+                    (job.workspace.group / "pids.events").write_text("max " + "9" * 4000 + "\n")
+                elif fault == "decreased":
+                    (job.workspace.group / "pids.events").write_text("max 1\n")
+                census.observe()
+                census.finish()
+                self.assertNotEqual(census.result["state"], "captured")
+                self.assertEqual(census.result["processes"], [])
+                if fault in ("replaced", "identity", "group-path"):
+                    self.assertEqual(census.result["scopeState"], "replaced")
+                elif fault == "group-replaced":
+                    self.assertEqual(census.result["scopeState"], "reused")
+                elif fault in ("cancelled", "closing", "settled", "engine-unavailable", "deadline"):
+                    self.assertEqual(census.result["scopeState"], fault)
+                elif fault in ("removed", "unsupported"):
+                    self.assertEqual(census.result["latest"][0]["events"]["state"],
+                                     "removed" if fault == "removed" else "unsupported")
+                elif fault in ("malformed", "oversized", "decreased"):
+                    self.assertEqual(census.result["latest"][0]["events"]["state"],
+                                     "inconsistent" if fault == "decreased" else "malformed")
+                else:
+                    self.assertEqual(census.result["state"], "no-event")
+
+    def test_census_reports_ancestor_only_and_incomplete_process_identity(self):
+        for fault in ("ok", "malformed", "vanished", "reused", "inconsistent", "truncated", "removed"):
+            with self.subTest(fault=fault), self.census_fixture() as (aggregate, proc):
+                job, census, evidence = self.census_job(aggregate)
+                child = job.workspace.group / "container"
+                self.cgroup(child, events=0, procs="222")
+                self.proc_record(proc, child, 222, 2)
+                census.observe()
+                self.cgroup(aggregate, maximum="max", events=7)
+                if fault == "malformed":
+                    (proc / "222/status").write_text("Threads: invalid\n")
+                elif fault == "vanished":
+                    for path in (proc / "222").iterdir():
+                        path.unlink()
+                    (proc / "222").rmdir()
+                elif fault == "inconsistent":
+                    (proc / "222/cgroup").write_text("0::/foreign\n")
+                elif fault == "truncated":
+                    (proc / "222/comm").write_text("x" * 65)
+                elif fault == "removed":
+                    for path in child.iterdir():
+                        path.unlink()
+                    child.rmdir()
+                original, reads = census.read, []
+
+                def read(path, limit=4096):
+                    if fault == "reused" and path == proc / "222/stat":
+                        reads.append(path)
+                        self.proc_record(proc, child, 222, 2, start=str(123 + len(reads)))
+                    return original(path, limit)
+
+                with patch.object(census, "read", side_effect=read):
+                    census.observe()
+                self.assertEqual(census.result["state"], "captured")
+                self.assertTrue(census.result["ancestorOnly"])
+                self.assertIsNone(census.result["rejectedForkTGID"])
+                self.assertEqual(census.result["changes"][0]["delta"], 2)
+                if fault != "removed":
+                    self.assertEqual(census.result["processes"][0]["state"], fault)
+                else:
+                    self.assertEqual(census.result["processes"], [])
+
+    def test_census_caps_processes_and_ordinary_wait_has_no_observer(self):
+        with self.census_fixture() as (aggregate, proc):
+            job, census, evidence = self.census_job(aggregate)
+            group = job.workspace.group
+            self.cgroup(group, events=6, procs="\n".join(str(pid) for pid in range(1000, 1065)))
+            for pid in range(1000, 1065):
+                self.proc_record(proc, group, pid, 1)
+            census.observe()
+            self.assertTrue(census.result["truncated"])
+            self.assertLessEqual(len(census.result["processes"]), 64)
+            self.assertLessEqual(len(json.dumps(census.result).encode()), 16 * 1024)
+            ordinary = proof.Client(SimpleNamespace(), {})
+            with patch.object(ordinary, "status", return_value={"settled": True}) as status, \
+                    patch.object(ordinary, "stop_pump"), \
+                    patch.object(proof, "_PidsCensus", side_effect=AssertionError("Ordinary wait must not observe")):
+                self.assertTrue(ordinary.wait(IDENTITY, IDENTITY)["settled"])
+            status.assert_called_once()
+
     def test_actual_job_network_retirement_does_not_replace_failed_execution_status(self):
         poll_started, cleanup_started, finish_cleanup = (
             threading.Event(), threading.Event(), threading.Event())
@@ -654,21 +841,35 @@ class FiniteMcpProofTest(unittest.TestCase):
         fixture.__exit__.return_value = False
         fixture.open_channel.return_value.prepare.return_value = []
         finished = threading.Event()
+        baseline_at_release = []
         failed_text = json.dumps({
             "status": "unavailable", "reason": "destination_blocked", "network": [],
             "detail": "x" * 8192,
         }).encode()
 
         def workspace(identity, key):
+            group = aggregate / ("grogu-relay-" + identity)
+            self.cgroup(group)
+            self.cgroup(group / "staging", events=0, procs="111")
+            self.proc_record(proc, group / "staging", 111, 1, "python3")
             return SimpleNamespace(
                 identity=identity, member_key=key, closing=False, settled=False, job=None,
                 used_jobs=set(), file_busy=False, last_used=proof.time.monotonic(),
+                name=group.name, group=group, staging_group=group / "staging",
                 worker=SimpleNamespace(call=lambda request: {"complete": True}),
             )
 
         def run(job):
             try:
                 job.network.wait_for_binding(job.started + proof.EXECUTION_SECONDS, proof.Refused)
+                baseline_at_release.append(evidence.get("pidsCensus", {}).get("baseline"))
+                group = job.workspace.group
+                self.cgroup(group, current=64, events=5)
+                child = group / "container"
+                self.cgroup(child, current=63, events=0, procs="222\n223")
+                self.proc_record(proc, child, 222, 40)
+                self.proc_record(proc, child, 223, 23, "chrome")
+                (group / "pids.events").write_text("max 8\n")
                 job.text = bytearray(failed_text)
                 job.state, job.exit_code = "exited", 0
             finally:
@@ -677,7 +878,8 @@ class FiniteMcpProofTest(unittest.TestCase):
                 finished.set()
 
         evidence = {}
-        with patch.object(proof.os, "geteuid", return_value=0), \
+        with self.census_fixture() as (aggregate, proc), \
+                patch.object(proof.os, "geteuid", return_value=0), \
                 patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
                 patch.object(proof, "MCP_WRAPPER_SHA256", hashlib.sha256(wrapper).hexdigest()), \
                 patch.object(engine_module, "browser_profile_custody",
@@ -687,6 +889,8 @@ class FiniteMcpProofTest(unittest.TestCase):
                 patch("member_worker_relay.Workspace", side_effect=workspace), \
                 patch.object(engine_module.Job, "run", run), \
                 patch.object(proof.time, "sleep", side_effect=lambda seconds: finished.wait(timeout=1)), \
+                patch.object(engine_module, "command",
+                             side_effect=AssertionError("Kernel/Docker commands unavailable.")), \
                 patch.object(proof.Relay, "shutdown", return_value=True):
             with self.assertRaisesRegex(AssertionError, "no successful structured result"):
                 proof.run_mcp(SimpleNamespace(image="synthetic-admitted-image", available=True), wrapper, evidence)
@@ -703,6 +907,18 @@ class FiniteMcpProofTest(unittest.TestCase):
         self.assertTrue(evidence["jobOutput"]["prefixTruncated"])
         self.assertFalse(evidence["jobOutput"]["eof"])
         self.assertNotIn("diagnosticRefusal", evidence)
+        census = evidence["pidsCensus"]
+        self.assertEqual(baseline_at_release[0][0]["events"]["value"], 5)
+        self.assertEqual(census["state"], "captured")
+        self.assertEqual(census["changes"][0]["delta"], 3)
+        self.assertTrue(census["coalesced"])
+        self.assertFalse(census["ancestorOnly"])
+        self.assertEqual([(p["command"], p["threads"]) for p in census["processes"]],
+                         [("chrome", 23), ("node", 40), ("python3", 1)])
+        self.assertEqual(census["firstDiscoveredChildren"][0]["events"]["value"], 0)
+        self.assertEqual(census["firstDiscoveredChildren"][0]["baselineKind"], "first-discovered")
+        self.assertLessEqual(len(json.dumps(census).encode()), 16 * 1024)
+        self.assertLessEqual(len(json.dumps(evidence).encode()), 64 * 1024)
         fixture.snapshot.assert_not_called()
 
 

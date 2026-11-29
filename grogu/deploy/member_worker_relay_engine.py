@@ -38,20 +38,30 @@ ENVIRONMENT = {
     "LANG": "C", "HOME": "/var/empty",
 }
 
+class CommandRefused(Refused):
+    """Keep trusted deadline facts without changing the private error code."""
+
+    def __init__(self, args, budget, elapsed):
+        super().__init__("not-ready")
+        self.diagnostic = {"program": Path(args[0]).name[:64], "reason": "deadline",
+                           "budgetSeconds": round(max(0, budget), 3),
+                           "elapsedSeconds": round(elapsed, 3)}
+
 
 def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,)):
     """Only trusted engine/filesystem arguments reach this bounded adapter."""
     process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=True, env=ENVIRONMENT)
     output = bytearray()
-    deadline = min(deadline or float("inf"), time.monotonic() + seconds)
+    started = time.monotonic()
+    deadline = min(deadline or float("inf"), started + seconds)
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while selector.get_map():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise Refused("not-ready")
+                    raise CommandRefused(args, deadline - started, time.monotonic() - started)
                 for key, _ in selector.select(remaining):
                     data = os.read(key.fd, 4096)
                     if not data:
@@ -190,6 +200,8 @@ class Workspace:
             raise Refused("not-ready")
         command(["mount", "-t", "ext4", "-o", "nosuid,nodev,noexec", self.loop, str(self.mount)],
                 deadline=deadline)
+        # The mounted ext4 root replaces the private mountpoint inode.
+        self.mount.chmod(0o700)
         work, stage = self.mount / "work", self.mount / "stage"
         work.mkdir(mode=0o700)
         os.chown(work, UID, GID)

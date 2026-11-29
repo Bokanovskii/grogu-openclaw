@@ -140,6 +140,9 @@ The production pin must name the exact image digest and reviewed seccomp bytes.
 Each workspace has one fixed, allocated 256 MiB ext4 loop filesystem inside the existing 8 GiB guest disk.
 Filesystem metadata consumes part of this budget, so usable file capacity is less than 256 MiB.
 The guest mounts it with `nosuid,nodev,noexec`. Only its derived `work` directory enters the container.
+After mounting, the producer sets the actual filesystem root to mode `0700`.
+The new ext4 root inode replaces the underlying mountpoint inode, so pre-mount permissions do not protect recovery custody.
+Recovery still refuses a mounted root that is not root-owned mode `0700`.
 The root-private staging directory does not enter the container.
 This is guest scratch, not a macOS share, backup, snapshot, cache, or durable store.
 
@@ -260,6 +263,7 @@ Run the focused source tests without an engine, VM, service, or native grant:
 ```sh
 /usr/bin/python3 -B -I grogu/deploy/member_worker_relay.test.py
 /usr/bin/python3 -B -I grogu/deploy/member_worker_bootstrap.test.py
+/usr/bin/python3 -B -I grogu/deploy/member_worker_relay_proof.test.py
 /usr/bin/python3 -B -I grogu/deploy/member-worker-test.py
 git diff --check
 ```
@@ -281,3 +285,21 @@ These physical checks remain unrun until the candidate owner executes the pinned
 Actual virtio authentication and native producer integration remain separate proof.
 Only the trusted bootstrap invokes this proof after an explicit candidate custody handoff.
 Do not copy, rebuild, or reuse another operation's active inputs.
+
+The trusted operator bootstrap must retain a fresh evidence object before calling the proof:
+
+```python
+EVIDENCE["relay"] = {}
+run(engine, EVIDENCE["relay"])
+```
+
+`run(engine)` remains compatible but cannot preserve its local evidence when it raises.
+The shared target retains the current fixed stage, the latest control operation/error,
+the first campaign refusal, and any separate control or cleanup refusal.
+Refusals retain their type, fixed code when present, stage, and elapsed monotonic seconds.
+Command deadline refusals also retain only the executable basename, deadline reason,
+effective budget, and elapsed seconds. They do not retain arguments, paths, stdout, or scripts.
+The private error code remains `not-ready`; these diagnostics are not normal RPC response fields.
+Records replace bounded slots rather than append a log.
+`completed` stays false unless both the campaign and shutdown complete.
+Known exceptions still propagate. Partial diagnostics are not execution, resource, or readiness acceptance.

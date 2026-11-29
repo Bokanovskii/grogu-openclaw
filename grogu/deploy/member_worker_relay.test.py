@@ -546,6 +546,40 @@ class IdleLifecycleTest(unittest.TestCase):
         self.relay.engine.release.assert_called_once_with()
 
 
+class WorkspaceCustodyTest(unittest.TestCase):
+    def test_mounted_root_satisfies_unchanged_recovery_custody_guard(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("images", "mounts"):
+                (root / name).mkdir()
+            group = root / ("grogu-relay-" + WORKSPACE_ID)
+            group.mkdir()
+
+            def unavailable_kernel(args, **_):
+                if args[0] == "losetup":
+                    return b"/dev/loop42\n"
+                if args[0] == "mount":
+                    # mke2fs creates a separate root inode with its own 0755 mode.
+                    Path(args[-1]).chmod(0o755)
+                return b""
+
+            with patch.object(engine, "ROOT", root), \
+                    patch.object(engine, "create_leaf", return_value=group), \
+                    patch.object(engine, "command", side_effect=unavailable_kernel), \
+                    patch.object(engine, "FileWorker"), \
+                    patch.object(engine.os, "posix_fallocate", create=True), \
+                    patch.object(engine.os, "chown"):
+                workspace = engine.Workspace(WORKSPACE_ID, REQUEST_ID)
+            # Only root ownership is synthetic; the inode mode comes from the filesystem.
+            with patch.object(Path, "lstat",
+                              new=lambda path: SimpleNamespace(st_uid=0, st_mode=path.stat().st_mode)):
+                engine.private_directory(workspace.mount)
+                workspace.mount.chmod(0o755)
+                with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+                    engine.private_directory(workspace.mount)
+
+
 class FileBoundaryTest(unittest.TestCase):
     def setUp(self):
         # The independent filesystem boundary needs real descriptors and actual links.

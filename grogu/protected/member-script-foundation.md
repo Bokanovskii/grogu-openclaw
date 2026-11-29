@@ -54,14 +54,14 @@ These are requirements for the next layer, not controls implemented by the prefl
 A cgroup is a Linux group with shared resource limits.
 Both aggregate and per-job controls must exist before the guest accepts a job.
 
-| Boundary | Required limit |
-| --- | --- |
-| VM | Two vCPUs, 2 GiB guest memory, fixed 8 GiB disk with host reservation, no snapshots |
-| Aggregate job cgroup | One CPU, 1 GiB memory |
-| Each job | One CPU, 512 MiB memory, 64 processes, 256 MiB private scratch |
-| Execution and output | 60 seconds, 64 KiB returned text |
-| Admission | One active job per member, two across the worker, at most one browser job |
-| Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec |
+| Boundary               | Required limit                                                                      |
+| ---------------------- | ----------------------------------------------------------------------------------- |
+| VM                     | Two vCPUs, 2 GiB guest memory, fixed 8 GiB disk with host reservation, no snapshots |
+| Aggregate job cgroup   | One CPU, 1 GiB memory                                                               |
+| Each job               | One CPU, 512 MiB memory, 64 processes, 256 MiB private scratch                      |
+| Execution and output   | 60 seconds, 64 KiB returned text                                                    |
+| Admission              | One active job per member, two across the worker, at most one browser job           |
+| Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                            |
 
 Private `/dev/shm` counts toward memory.
 Jobs must run as non-root with a read-only tool image, no new privileges, dropped capabilities, and reviewed seccomp.
@@ -76,6 +76,11 @@ maintained `@playwright/mcp`, and Chromium.
 Record exact compatible versions, the arm64 base digest, and the final image digest after an isolated build.
 This foundation supplies no image pins because no guest build or compatibility run completed.
 Never use a mutable image tag as a release pin.
+
+The separate [member image recipe](../member-runtime/README.md) owns pinned
+source inputs, offline artifact staging and synthetic image-content acceptance.
+It is not a built image or an enabled worker; its guest build and runtime gates
+must complete before those pins become a verified release.
 
 Chromium must retain its own sandbox.
 Prove user, PID, and network namespace support under the actual rootless job and reviewed seccomp profile.

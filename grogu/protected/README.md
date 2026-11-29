@@ -1976,9 +1976,19 @@ cleanup succeeds and the operator admits a new generation.
 
 This source does not install or activate a provider. The installation owner
 must establish trust in the executable and state paths and confirm native
-permissions under the intended service identity. Local connectors still need
-a mutually authenticated loopback transport, a service that enforces generation
-ownership, and host tests. Hosted Gmail needs its own account-bound transport.
+permissions under the intended service identity. `personal-mcp-rpc.ts` pairs
+the broker with the authenticated loopback transport and stdio supervisor for
+one pre-admitted run and one connector generation. The dispatcher takes its
+member binding from the operator, not the request. It rejects mismatched
+connection, generation, or run identifiers, duplicate request IDs within
+that admission, and tool arguments outside the operator's closed contract.
+It checks live authority before dispatch and at the HTTP response write.
+The RPC and broker carry cancellations to the active read.
+
+The pairing is exercised only with synthetic data. Production still needs an
+owner to admit runs to the connection service and manage connector generations,
+plus host validation. No model tools, result persistence, or provider
+installation is enabled. Hosted Gmail needs its own account-bound transport.
 
 ## Protected chat agents
 

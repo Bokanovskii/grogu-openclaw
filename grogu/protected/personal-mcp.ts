@@ -4,14 +4,14 @@ import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { isPlainObject } from "../../src/infra/plain-object.js";
 
-type ReadTool = { name: string; arguments: TObject };
+export type PersonalMcpReadTool = { name: string; arguments: TObject };
 
 type Connector = {
   id: string;
   profileId: string;
   client: Pick<Client, "callTool">;
   revoked: AbortSignal;
-  readTools: readonly ReadTool[];
+  readTools: readonly PersonalMcpReadTool[];
 };
 
 type RunAuthority = {
@@ -31,12 +31,29 @@ const replyBytes = 32 * 1024;
 const unavailable = () => new Error("Personal connection or read tool is unavailable.");
 const ended = () => new Error("The personal connection or chat run has ended.");
 
+export function snapshotPersonalMcpReadTools(tools: readonly PersonalMcpReadTool[]) {
+  const contracts = new Map<string, TObject>();
+  for (const tool of tools) {
+    if (
+      !tool.name ||
+      contracts.has(tool.name) ||
+      !("additionalProperties" in tool.arguments) ||
+      tool.arguments.additionalProperties !== false
+    ) {
+      throw new Error("Invalid personal MCP read tool contract.");
+    }
+    contracts.set(tool.name, structuredClone(tool.arguments));
+  }
+  return contracts;
+}
+
 /** The operator supplies already-connected, account-bound clients and fixed local read contracts. */
 export function createPersonalMcpBroker(connectors: readonly Connector[]) {
-  const members = new Map<string, Map<string, Connector>>();
+  type BoundConnector = Omit<Connector, "readTools"> & { readTools: Map<string, TObject> };
+  const members = new Map<string, Map<string, BoundConnector>>();
   const clientOwners = new Map<Connector["client"], string>();
   for (const connector of connectors) {
-    const connections = members.get(connector.profileId) ?? new Map<string, Connector>();
+    const connections = members.get(connector.profileId) ?? new Map<string, BoundConnector>();
     const clientOwner = clientOwners.get(connector.client);
     if (
       !connector.profileId ||
@@ -47,23 +64,11 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
     ) {
       throw new Error("Invalid personal MCP connection binding.");
     }
-    const names = new Set<string>();
-    for (const tool of connector.readTools) {
-      if (
-        !tool.name ||
-        names.has(tool.name) ||
-        !("additionalProperties" in tool.arguments) ||
-        tool.arguments.additionalProperties !== false
-      ) {
-        throw new Error("Invalid personal MCP read tool contract.");
-      }
-      names.add(tool.name);
-    }
     const { client } = connector;
     connections.set(connector.id, {
       ...connector,
       client: { callTool: client.callTool.bind(client) },
-      readTools: structuredClone([...connector.readTools]),
+      readTools: snapshotPersonalMcpReadTools(connector.readTools),
     });
     clientOwners.set(client, connector.profileId);
     members.set(connector.profileId, connections);
@@ -137,12 +142,12 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
           assertRun();
           return [...connections.values()]
             .filter(({ revoked }) => !revoked.aborted)
-            .map(({ id, readTools }) => ({ id, tools: readTools.map(({ name }) => name) }));
+            .map(({ id, readTools }) => ({ id, tools: [...readTools.keys()] }));
         },
         async read(connectionId, name, input) {
           assertRun();
           const connection = connections.get(connectionId);
-          const tool = connection?.readTools.find((candidate) => candidate.name === name);
+          const tool = connection?.readTools.get(name);
           if (!connection || !tool || connection.revoked.aborted) {
             throw unavailable();
           }
@@ -152,18 +157,17 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
           } catch {
             throw new Error("Invalid personal connection read arguments.");
           }
-          if (!isPlainObject(args) || !Value.Check(tool.arguments, args)) {
+          if (!isPlainObject(args) || !Value.Check(tool, args)) {
             throw new Error("Invalid personal connection read arguments.");
           }
           return withinRun(async (check, signal, deadline) => {
             check();
             let reply: Awaited<ReturnType<Client["callTool"]>>;
             try {
-              reply = await connection.client.callTool(
-                { name: tool.name, arguments: args },
-                undefined,
-                { signal, timeout: Math.max(1, Math.ceil(deadline - performance.now())) },
-              );
+              reply = await connection.client.callTool({ name, arguments: args }, undefined, {
+                signal,
+                timeout: Math.max(1, Math.ceil(deadline - performance.now())),
+              });
             } catch {
               check();
               throw new Error("The personal connection read failed.");

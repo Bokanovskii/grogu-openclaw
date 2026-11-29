@@ -203,7 +203,22 @@ The exported plan's SHA-256 is
 runtime dependency. Operator staging verified all 94 corrected-plan DEB hashes
 against the pinned indexes (75,499,022 bytes), including the package's
 `libatomic.so.1` contents. No binary/package versions or locks changed.
-No completed runtime image, imported final image, Chromium sandbox run,
-MCP load/capacity or resource enforcement is claimed. There is no final image
-digest until a real runtime build completes. Do not merge on parsing or APT
-planning alone.
+
+The repaired recipe subsequently built and imported an actual candidate offline.
+The guest owner reports offline npm and hash-required Python installation passed.
+Read-only inspection independently verified the settled OCI archive SHA-256,
+manifest/config hashes, all 12 layer hashes, and Linux arm64/non-root config:
+
+| Built candidate field | Verified value                                                            |
+| --------------------- | ------------------------------------------------------------------------- |
+| Recipe source         | `a85f34e5f23cb0c19e78deb13f8f4e6eda33d378`                                |
+| OCI manifest          | `sha256:ea7936a0d3566003bd7c6139cf5a9ab15a3568df814c9d02fc6844cd9aa55ba2` |
+| Archive SHA-256       | `b8e4bb4457fd762d51c70cfa7c9be924a73996e951150ace94a9fdd629a76681`        |
+| Archive size          | 421,668,352 bytes                                                         |
+| Image user            | `10001:10001`                                                             |
+
+This is a **built candidate, not an accepted release**. Content smoke,
+Chromium sandbox, actual MCP capacity and resource enforcement remain unproven.
+The guest owner retains the same OCI artifact for proof-only imports, avoiding
+tool-image rebuilds when only job-controller proof changes.
+Do not merge on parsing, APT planning or build/export alone.

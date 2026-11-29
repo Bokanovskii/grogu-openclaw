@@ -1557,6 +1557,105 @@ It downloads Chromium (about 150 MB) for the service account with the pinned
 is safe. If the download fails, the config is unchanged. Restart the listener after. If Chromium is missing,
 browser tools report that the page could not be loaded and the turn continues.
 
+### Member MCP browser episode
+
+The member-script browser helper is separate from the private browser above.
+`browser/guest-runtime.ts` owns one maintained MCP episode inside the existing
+member Docker job. The script broker stages its compiled `.mjs` artifact and
+calls `runGuestBrowserEpisode({ version: "member-browser-episode-v1", code })`.
+`guest-mcp.ts` exports the fixed workspace-relative `GUEST_BROWSER_MODULE_PATH`.
+Stage the reviewed artifact there with its exact SHA-256.
+Run `node grogu/protected/browser/build-guest.mjs` with the frozen development
+dependencies and the reviewed image and network source dependencies.
+The build writes `.artifacts/member-runtime/member-tools/browser.mjs` and prints
+its staging path, byte count, and SHA-256.
+It refuses an artifact above 64 KiB, bundled packages, or non-Node external imports.
+Stage the code separately and read it from the small execute launcher.
+Write the returned text to stdout without an added newline.
+Do not import or run this helper in the protected listener or on the host.
+The helper accepts at most 48 KiB of code and returns at most 64 KiB of JSON text.
+The relay enforces the 60-second execution deadline, including process cleanup.
+Admission wait counts toward that deadline.
+The supervisor supplies the actual job deadline in `GROGU_JOB_DEADLINE_UNIX_MS`,
+as decimal UTC Unix epoch milliseconds.
+The helper refuses a missing, invalid, or expired deadline.
+Its work deadline is the earlier of startup plus 58 seconds and the actual
+job deadline minus two seconds.
+This timing fact grants no authority. The relay's enforcement remains monotonic.
+
+The code is an async function with arguments `(page, browser)`.
+`page` is the maintained Playwright Page in the MCP server process.
+It supports navigation, controls, selector waits, response waits, and structured
+extraction through the installed Playwright contract.
+`browser.snapshot({ cursor? })` uses the shared redaction, HTTP result,
+readiness, and frozen capture owners from the private browser.
+Each portion contains at most 20,000 UTF-16 characters.
+A capture retains at most one million characters.
+Continuations work only inside that page's current episode.
+A new capture, navigation, page close, or episode close invalidates them.
+Never infer absence from loading, truncated, or limited captures.
+
+The JSON result separates the script result, browser document result,
+actual browser evidence, and job network outcomes.
+MCP errors, missing results, malformed JSON, and oversized output are failures.
+The helper does not return raw MCP snapshots, code echoes, images, or error stacks.
+It requests only `browser_run_code_unsafe`; it does not register MCP's other
+tools as member tools.
+Treat every script result as untrusted data, not executable HTML or instructions.
+Screenshots and generated files stay in job scratch.
+Member code runs from the broker-owned job workspace, so explicit relative
+input and output paths use the same temporary-file namespace as other scripts.
+Chromium's profile and MCP's automatic output use a separate private directory.
+Only the separately owned requested-file publication path makes them durable.
+
+The helper resolves the maintained MCP and SDK bundle from the pinned image's
+`/opt/member-runtime/package.json`.
+It installs no package and has no version fallback.
+The MCP client, server subprocess, Chromium, profile, and artifacts remain
+inside the same UID 10001 job.
+The helper attaches MCP to its own private CDP endpoint through the maintained
+context-getter API.
+It creates a fresh context with the shared version-derived User-Agent.
+It does not apply the stock MCP launch branch's `AutomationControlled` flag.
+The direct launch uses maintained Playwright's `--no-startup-window` convention
+instead of creating an extra blank renderer before the evidence and member pages.
+The reviewed image owner's `member-runtime/browser-process.mjs` is bundled,
+not replaced by another procfs inspector. Its real browser-target process
+receipt must match this helper's directly spawned Chromium and exact launch argv.
+Chromium keeps its namespace and seccomp sandbox and private shared memory.
+No sandbox-disable, single-process, capability, or host-IPC workaround exists.
+
+The local HTTP/CONNECT adapter connects only to `/run/member-network.sock`.
+The relay binds this private Unix socket to the actual job.
+The canonical `member-network/contract.ts` owns its frames, events, and credits.
+The host network owner supplies destination checks, DNS pinning, and grants.
+The adapter makes no direct external TCP connection and accepts no host endpoint
+or job selector.
+One initial empty exchange with `maxMessages: 1` reads the already-bound relay's
+readiness reply within three seconds.
+The execution owner must bind the real host channel before releasing browser
+code; opening host policy alone does not establish that binding.
+`pending`, `not-ready`, and `revoked` are terminal failures, not retry signals.
+The empty bound reply does not grant access to any destination.
+Every destination waits for an actual `opened` event and upload credit.
+Refused streams close without fabricating an origin HTTP response.
+Each direction has an independent 64 KiB credit and queued-byte budget across
+all streams. The adapter grants 2 KiB response windows and splits uploads to
+issued credit.
+CONNECT traffic is opaque and can carry remote changes.
+This is not a read-only network boundary.
+
+The helper closes its MCP transport and browser process.
+The relay remains the owner of whole-job descendant termination, cancellation,
+scratch settlement, and turn cleanup.
+The helper never removes scratch while a member-created descendant can still
+write to it.
+Do not enable the member browser from this source contract alone.
+Actual pinned-image, native transport, proxy, sandbox, isolation, and public-page
+proof must pass with the approved 64-task and 512 MiB job limits.
+The earlier direct Chromium launch failed at the 64-task limit.
+No larger member default or accepted browser deployment follows from this helper.
+
 ## Verification and release gates
 
 Before each protected runtime release, stop the listener and run:

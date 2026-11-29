@@ -1458,6 +1458,59 @@ entry with its agent and run ID. Stop and timeout cancel execution, but do not
 remove this failure record. The write still requires current member access
 and the original parent session generation.
 
+### Retry one specialist task
+
+Negotiate `X-Alcove-Capabilities: specialist-retry-v1` and require
+`GET /api/protected/v1/me` to advertise `capabilities.specialistRetry: true`.
+Without that flag or a saved task identity, disable retry with a visible reason.
+Never fall back to sending the whole user turn.
+
+Chat reads include `specialistTasks`. Each attempt has `taskId`, `attemptId`,
+`parentRunId`, `agentId`, `provider`, `model`, and `state` (`running`, `complete`,
+or `failed`). Select a fresh credential for that original provider, never
+for the UI's currently selected provider.
+`runId` is the native child ID, when dispatch occurred. The originating user
+message carries `parentRunId`; saved child messages carry that same parent ID,
+their native `runId`, and `specialistTask`. These identities survive reload.
+The task list remains whole when messages are paged; load the originating
+message's page before attaching a card. Attempt admission is saved before
+dispatch, including selected tasks that never start after an earlier failure.
+
+`POST /api/protected/v1/chats/:id/tasks/:taskId/retry` accepts
+`{requestId, attemptId, credential?}`. Use a new UUID `requestId` for a new
+attempt and retain it across uncertain responses. `attemptId` must name the
+latest failed or no-result attempt. The server restores its original prompt,
+agent selection, model, reasoning, and attachment audience; credentials are
+supplied afresh and never stored in task receipts. Retry runs only that child.
+It appends no user message, runs no main agent, and leaves siblings unchanged.
+The saved result is appended to the canonical transcript with its original
+parent-turn association; past transcript bytes are not rewritten.
+
+The retry stream uses normal `start` and `done` (with `chatVersion`), child
+events, optional usage, and `specialist-task` events. A task event is
+`{type: "specialist-task", task: <attempt>}` and precedes child dispatch.
+Retry attempts include `requestId` and `replacesAttemptId`. Retire the action
+on that older attempt and keep one action for the latest attempt per `taskId`.
+Do not insert provisional user or main-agent messages for a retry stream.
+Keep retry disabled while any reply or mutation in the chat is active.
+
+After an uncertain response, read
+`GET /api/protected/v1/chats/:id/tasks/:taskId/retries/:requestId`.
+It returns `{requestId, state: "not-admitted"}` or
+`{requestId, state: "running" | "complete" | "failed", task}`.
+Only `not-admitted` permits resending the same request. An accepted request
+cannot execute twice: duplicate POSTs return `409 task_already_admitted`.
+An abandoned admission after runtime shutdown reads as failed, not unadmitted.
+A saved child result wins over a lost settlement receipt.
+
+Busy chats return `409 busy`; superseded targets return `409 task_stale`;
+completed tasks return `409 task_not_retryable`; a request identity already
+assigned to other saved work returns `409 request_conflict`. Retired agents and
+unavailable models fail closed. Membership, profile, storage, maintenance,
+and parent-generation checks remain unchanged. Authoring and automation-run
+chats do not support specialist retry. No database schema or migration changes
+are needed; task receipts use the existing transcript owner and chat cleanup.
+
 `POST /api/protected/v1/chats/:id/turns` accepts an optional `mentions` array of
 up to four distinct, selectable agent IDs other than the selected agent. Each
 mention runs as a native child of that turn, using the same profile, admitted

@@ -30,8 +30,8 @@ def require(condition, message):
         raise AssertionError(message)
 
 
-MCP_WRAPPER_BYTES = 29905
-MCP_WRAPPER_SHA256 = "63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70"
+MCP_WRAPPER_BYTES = 30451
+MCP_WRAPPER_SHA256 = "385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087"
 MCP_CODE = """async (page, browser) => {
   await page.goto('http://member-network-fixture.test/finite');
   return {

@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 
 BASE = "https://cloud-images.ubuntu.com/releases/noble/release-20261017/"
@@ -61,9 +62,37 @@ def extract_root(archive_path, destination):
             copy_bounded(source, output, DISK_BYTES)
 
 
-def seed_user_data(probe):
+def seed_user_data(probe, operation=None, manifest_sha=None):
     # NoCloud reads this trusted material from a read-only block device, not a host mount.
     contents = "\n".join("      " + line for line in probe.splitlines())
+    control = ""
+    if operation:
+        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity"):
+            raise ValueError("Unknown trusted control operation.")
+        if len(manifest_sha or "") != 64 or any(c not in "0123456789abcdef" for c in manifest_sha):
+            raise ValueError("The control manifest needs a SHA-256 pin.")
+        source = Path(__file__).with_name("member-worker-guest.py").read_text()
+        source = (f"OPERATION = {operation!r}\nMANIFEST_SHA = {manifest_sha!r}\n"
+                  f"OPERATOR_EPOCH = {int(time.time())!r}\n") + source
+        control = "\n".join("      " + line for line in source.splitlines())
+        control = f"""  - path: /usr/local/lib/member-worker-guest.py
+    owner: root:root
+    permissions: '0600'
+    content: |
+{control}
+"""
+        if operation == "capacity":
+            probe_source = Path(__file__).with_name("member-worker-capacity.mjs").read_text()
+            if len(probe_source.encode()) > 65536:
+                raise ValueError("The fixed operator probe exceeds its code budget.")
+            probe_source = "\n".join("      " + line for line in probe_source.splitlines())
+            control += f"""  - path: /usr/local/lib/member-worker-capacity.mjs
+    owner: root:root
+    permissions: '0600'
+    content: |
+{probe_source}
+"""
+    command = "member-worker-guest.py" if operation else "member-worker-health.py"
     return f"""#cloud-config
 users: []
 disable_root: true
@@ -79,10 +108,31 @@ write_files:
     permissions: '0600'
     content: |
 {contents}
-runcmd:
+{control}runcmd:
   - [modprobe, vmw_vsock_virtio_transport]
-  - [python3, -I, -S, /usr/local/lib/member-worker-health.py]
+  - [python3, -I, -S, /usr/local/lib/{command}]
 """
+
+
+def write_seed(stage, operation=None, manifest_sha=None):
+    seed = stage / "seed"
+    seed.mkdir(mode=0o700)
+    probe = Path(__file__).with_name("member-worker-health.py").read_text()
+    (seed / "user-data").write_text(seed_user_data(probe, operation, manifest_sha))
+    (seed / "meta-data").write_text("instance-id: grogu-native-prototype-v1\n")
+    (seed / "network-config").write_text("version: 2\nethernets: {}\n")
+    # The operator can replace only the settled stage's named seed, never a live run.
+    if (stage / "run").exists():
+        raise ValueError("A live run owns this seed.")
+    (stage / "seed.iso").unlink(missing_ok=True)
+    subprocess.run([
+        "/usr/bin/hdiutil", "makehybrid", "-iso", "-joliet",
+        "-default-volume-name", "cidata", "-o", str(stage / "seed.iso"), str(seed)
+    ], check=True, stdout=subprocess.DEVNULL, timeout=300)
+    (stage / "seed.iso").chmod(0o600)
+    for name in ("user-data", "meta-data", "network-config"):
+        (seed / name).unlink()
+    seed.rmdir()
 
 
 def prepare(stage):
@@ -103,24 +153,12 @@ def prepare(stage):
         with (stage / "kernel").open("xb") as output:
             copy_bounded(source, output, 128 * 1024**2)
     (stage / "download-2").rename(stage / "initrd")
-    seed = stage / "seed"
-    seed.mkdir(mode=0o700)
-    probe = Path(__file__).with_name("member-worker-health.py").read_text()
-    (seed / "user-data").write_text(seed_user_data(probe))
-    (seed / "meta-data").write_text("instance-id: grogu-native-prototype-v1\n")
-    (seed / "network-config").write_text("version: 2\nethernets: {}\n")
-    subprocess.run([
-        "/usr/bin/hdiutil", "makehybrid", "-iso", "-joliet",
-        "-default-volume-name", "cidata", "-o", str(stage / "seed.iso"), str(seed)
-    ], check=True, stdout=subprocess.DEVNULL)
+    write_seed(stage)
     for item in stage.iterdir():
         if item.is_file():
             item.chmod(0o600)
     for name in ("download-0", "download-1"):
         (stage / name).unlink()
-    for name in ("user-data", "meta-data", "network-config"):
-        (seed / name).unlink()
-    seed.rmdir()
     print("Prepared pinned Noble offline boot artifacts. No VM or service started.")
 
 
@@ -130,5 +168,5 @@ if __name__ == "__main__":
         sys.exit("Usage: python3 member-worker-prepare.py /absolute/new/private/stage")
     try:
         prepare(Path(sys.argv[1]))
-    except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"Offline preparation failed: {error}")

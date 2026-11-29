@@ -826,6 +826,80 @@ maintenance helper dispatches to the updated runtime source, so no helper
 reinstallation is needed after `update`; restart the listener after the
 operation.
 
+### Restore legacy artifacts before a rollback
+
+The artifact migration moves chat files and widgets into
+`artifacts/artifact-<uuid>/` and records them in the encrypted
+`protected_artifacts` table. Releases before the migration, such as `46a1c78d`,
+read only the chat paths. After a rollback to such a release, every migrated
+item is hidden. Run this restore before you install an older release.
+
+The restore moves each eligible item back to the chat path where the older
+release reads it. The item keeps its encrypted row as a parked move journal.
+The next start of a release with the migration reopens that row under the same
+artifact ID and imports files that the older release saved. No backup is made.
+
+1. Install a release that includes `restore-legacy-artifacts`. Releases up to
+   `3b56d125` do not include it.
+2. Stop the listener. The command refuses to run while the listener owns state.
+3. Preview the plan. The preview changes nothing.
+
+   ```sh
+   sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run restore-legacy-artifacts --dry-run
+   ```
+
+4. If the preview shows `"olderReleaseStartupBlocked": true`, do not roll
+   back. Start this release again. Releases up to `46a1c78d` refuse to start
+   when a member file is larger than 2 MiB. Newer releases can save larger
+   files, for example the working files of `web_fetch`. Without `--dry-run`,
+   the command refuses in this case and changes nothing.
+5. Run the same command without `--dry-run`. Keep the JSON receipt.
+6. Install the older release and start the listener.
+
+To roll forward, install a release that includes `restore-legacy-artifacts`.
+Release `3b56d125` cannot read the parked rows and stops with
+`Stored artifact metadata is invalid.` No data is lost in that case. Install a
+release with the command and start it.
+
+The receipt has `dryRun`, `olderReleaseStartupBlocked`, a `totals` entry, and
+one entry for each member profile.
+`restoredFiles` and `restoredWidgets` count items that moved in this run.
+`alreadyRestored` counts items that an earlier run moved. `settledJournals`
+counts interrupted artifact writes that the command finished first.
+`migrationMarkerCleared` is `true` when the next release will scan chats again.
+`retained` counts items that have no place in the older layout, by reason:
+
+- `standalone`: the item has no chat reference, for example a standalone note.
+- `linked-to-other-chats`: the item is attached to a chat other than its source chat.
+- `saved-by-new-release`: a member created or replaced the item on the new release.
+- `chat-missing`: the source chat no longer exists.
+- `no-legacy-name`: the item has no older chat filename.
+- `legacy-path-occupied`: another file already uses the older chat path.
+
+The command does not delete retained items. They keep their bytes and encrypted
+rows, and they return after the roll-forward. The older release does not show
+them and does not count them toward member storage.
+
+The restore is idempotent. A second run reports `alreadyRestored` and moves
+nothing. If the command stops with an error, do not roll back. Run it again.
+Each move is journaled before it starts, so a rerun or the next start of the
+new release finishes it. Restored files keep their original names, also after a
+rename on the new release. Changes on the older release follow the files:
+
+- An edited file keeps its artifact ID and gets a new version after the roll-forward.
+- A file that the new release renamed also gets a new version after the first
+  roll-forward, because its old version does not identify its bytes. Its ID,
+  name, and bytes do not change. An open client reads it again once.
+- A deleted file or a deleted chat removes the item on the roll-forward.
+- A new file that the older release saves becomes one new artifact. If a
+  retained item already uses that filename in the same chat, the filename stays
+  with the retained item. The new file keeps its bytes and its storage charge,
+  but it does not become an artifact.
+
+Do not remove a member while the older release runs. The older release does not
+retire the member's parked rows. Storage accounting stays exact through the
+restore and the roll-forward, and the roll-forward charges no item twice.
+
 ### Member memory
 
 Grogu and Travel chats can save and search the signed-in member's memory. Notes

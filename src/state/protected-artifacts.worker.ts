@@ -1,5 +1,6 @@
 import {
   compareAndSwapProtectedArtifact,
+  listProtectedArtifactProfiles,
   listProtectedArtifactRows,
   readProtectedArtifactUsage,
   measureProtectedArtifactMetadata,
@@ -12,6 +13,8 @@ export const protectedArtifactOperations = {
     input: Parameters<typeof protectedArtifactMigration>[1],
     { open },
   ) => protectedArtifactMigration(open(), input),
+  "protectedArtifacts.profiles": (_input: undefined, { open }) =>
+    listProtectedArtifactProfiles(open()),
   "protectedArtifacts.list": (profileId: string, { open }) =>
     listProtectedArtifactRows(open(), profileId),
   "protectedArtifacts.usage": (_input: undefined, { open }) => readProtectedArtifactUsage(open()),

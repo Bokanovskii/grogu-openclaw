@@ -25,9 +25,16 @@ import {
   listProtectedArtifacts,
   listProtectedChatFileCandidates,
   pageProtectedArtifacts,
+  validFilename,
+  validGeneratedFilename,
   type Artifact,
 } from "./artifacts.js";
-import { chatWidgetsDirectory, isChatAttachmentFilename } from "./chat-files.js";
+import {
+  chatArtifactsDirectory,
+  chatGeneratedArtifactsDirectory,
+  chatWidgetsDirectory,
+  isChatAttachmentFilename,
+} from "./chat-files.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
@@ -54,6 +61,14 @@ type ArtifactWriteReceipt = {
   settle(): void;
   rollback(): void;
 };
+/** Why a rollback restore leaves an item in the artifact registry, invisible to older releases. */
+export type LegacyRestoreRetainReason =
+  | "saved-by-new-release"
+  | "standalone"
+  | "linked-to-other-chats"
+  | "chat-missing"
+  | "no-legacy-name"
+  | "legacy-path-occupied";
 
 export async function runProtectedArtifacts<Key extends keyof ProtectedArtifactWorkerOperations>(
   stateDir: string,
@@ -228,6 +243,16 @@ export function createProtectedMemberArtifacts(options: {
       }
     }
   };
+  const lookup = async (scope: Scope, location: string) => {
+    try {
+      return await scope.files.stat(location);
+    } catch (error) {
+      if (error instanceof FsSafeError && error.code === "not-found") {
+        return undefined;
+      }
+      throw error;
+    }
+  };
   async function resume(scope: Scope, row: ProtectedArtifactRow) {
     const pending = row.pending;
     if (!pending) {
@@ -237,28 +262,18 @@ export function createProtectedMemberArtifacts(options: {
       if (!pending.next || !pending.removeLocation) {
         throw new Error("Artifact migration journal is incomplete.");
       }
-      let destinationExists = false;
-      try {
-        await scope.files.stat(pending.next.location);
-        destinationExists = true;
-      } catch (error) {
-        if (!(error instanceof FsSafeError && error.code === "not-found")) {
-          throw error;
-        }
-      }
+      const destinationExists = (await lookup(scope, pending.next.location)) !== undefined;
       if (!destinationExists) {
+        if (!(await lookup(scope, pending.removeLocation))) {
+          // An older release deleted the bytes (for example with their chat); nothing remains to own.
+          await scope.revalidate();
+          return await commit(scope, row.id, row, null, null);
+        }
         await scope.revalidate();
         await scope.files.mkdir(artifactDirectory(row.id));
         await scope.files.move(pending.removeLocation, pending.next.location);
-      } else {
-        try {
-          await scope.files.stat(pending.removeLocation);
-          throw new Error("Artifact migration found two authoritative locations.");
-        } catch (error) {
-          if (!(error instanceof FsSafeError && error.code === "not-found")) {
-            throw error;
-          }
-        }
+      } else if (await lookup(scope, pending.removeLocation)) {
+        throw new Error("Artifact migration found two authoritative locations.");
       }
       // Complete widgets include all assets, not just a copied HTML entrypoint.
       if (pending.next.layout === "widget") {
@@ -281,9 +296,49 @@ export function createProtectedMemberArtifacts(options: {
     }
     return await commit(scope, row.id, row, row.current, null);
   }
+  // Returns the forward journal for bytes that a rollback restore parked in their chat.
+  async function reopen(scope: Scope, row: ProtectedArtifactRow) {
+    const pending = row.pending!;
+    const next = pending.next!;
+    const from = pending.removeLocation!;
+    const info = await lookup(scope, from);
+    if (!info) {
+      return row;
+    }
+    let record: ProtectedArtifactRecord | undefined;
+    if (next.artifact.kind === "file") {
+      if (info.isFile) {
+        // The older release could edit these bytes in place; publish what it left.
+        const version = createHash("sha256")
+          .update(await scope.files.read(from))
+          .digest("hex");
+        record =
+          version === next.artifact.version && info.size === next.artifact.size
+            ? next
+            : {
+                ...next,
+                artifact: { ...next.artifact, version, size: info.size, updatedAt: Date.now() },
+                payloadBytes: scope.files.storedSize(info.size) + 8192,
+              };
+      }
+    } else if (
+      info.isDirectory &&
+      (await lookup(scope, `${from}/manifest.json`)) &&
+      (await lookup(scope, `${from}/index.html`))
+    ) {
+      record = {
+        ...next,
+        payloadBytes: (await measureAuthorizedUserFileTree(scope.files, from, 4096)) + 4096,
+      };
+    }
+    const { restored: _restored, ...forward } = pending;
+    await scope.revalidate();
+    // Bytes the older release replaced with something unreadable stay in the chat, unowned.
+    return await commit(scope, row.id, row, null, record ? { ...forward, next: record } : null);
+  }
   async function recover(scope: Scope) {
     const inventory = await rows(scope);
-    for (const row of inventory) {
+    for (let row of inventory) {
       if (
         scope.isolated &&
         (!scope.runId || (row.pending?.next?.runId ?? row.current?.runId) !== scope.runId)
@@ -295,6 +350,14 @@ export function createProtectedMemberArtifacts(options: {
         !(row.current ?? row.pending?.next)?.artifact.chatIds.includes(scope.readChatId)
       ) {
         continue;
+      }
+      if (row.pending?.restored) {
+        const reopened = await reopen(scope, row);
+        if (!reopened) {
+          options.recovered?.(scope, row.id, undefined);
+          continue;
+        }
+        row = reopened;
       }
       const hasReceipt = writeReceipts.has(row.id) || relocationReceipts.has(row.id);
       let source: { chatId: string; bytes: number } | undefined;
@@ -403,7 +466,13 @@ export function createProtectedMemberArtifacts(options: {
       }
     }
     const existing = await rows(scope);
+    // Rows parked by a rollback restore still own their legacy alias.
     const aliases = new Set(existing.flatMap((row) => row.current?.aliases ?? []));
+    for (const row of existing) {
+      for (const alias of row.pending?.kind === "move" ? (row.pending.next?.aliases ?? []) : []) {
+        aliases.add(alias);
+      }
+    }
     for (const chat of await options.chats.list({
       profileId: scope.profileId,
       assertCurrent: scope.assertCurrent,
@@ -537,6 +606,154 @@ export function createProtectedMemberArtifacts(options: {
       migrationReceipts.delete(scope.profileId);
       migratedProfiles.add(scope.profileId);
     }
+  }
+  /** Where a release without the artifact registry reads this item, or why it has no such place. */
+  async function legacyLocation(
+    scope: Scope,
+    record: ProtectedArtifactRecord,
+    chats: ReadonlySet<string>,
+  ): Promise<{ location: string } | { reason: LegacyRestoreRetainReason }> {
+    const chatId = record.artifact.source?.chatId;
+    if (record.artifact.chatIds.length === 0) {
+      return { reason: "standalone" };
+    }
+    if (!chatId || record.artifact.chatIds.length !== 1 || record.artifact.chatIds[0] !== chatId) {
+      return { reason: "linked-to-other-chats" };
+    }
+    if (record.layout === "chunks") {
+      return { reason: "saved-by-new-release" };
+    }
+    if (!chats.has(chatId)) {
+      return { reason: "chat-missing" };
+    }
+    let location: string | undefined;
+    if (record.artifact.kind === "widget") {
+      location = `${chatWidgetsDirectory(chatId)}/${record.artifact.widgetId}`;
+    }
+    for (const alias of location ? [] : record.aliases) {
+      const generated = `generated~${chatId}~`;
+      const name = alias.slice((alias.startsWith(generated) ? generated : `${chatId}~`).length);
+      if (alias.startsWith(generated) && validGeneratedFilename(name)) {
+        location = `${chatGeneratedArtifactsDirectory(chatId)}/${name}`;
+      } else if (alias.startsWith(`${chatId}~`) && validFilename(name)) {
+        location = `${chatArtifactsDirectory(chatId)}/${name}`;
+      }
+      if (location) {
+        break;
+      }
+    }
+    if (!location) {
+      return { reason: "no-legacy-name" };
+    }
+    return (await lookup(scope, location)) ? { reason: "legacy-path-occupied" } : { location };
+  }
+  /**
+   * Put migrated chat files and widgets back where an older release reads them. Each item keeps
+   * its row as a parked move journal, so the next migrate() reopens it under the same identity.
+   */
+  async function restoreLegacyLayout(scope: Scope, dryRun: boolean) {
+    const receipt = {
+      restoredFiles: 0,
+      restoredWidgets: 0,
+      alreadyRestored: 0,
+      settledJournals: 0,
+      retained: {} as Partial<Record<LegacyRestoreRetainReason, number>>,
+      migrationMarkerCleared: false,
+    };
+    const restored = (record: ProtectedArtifactRecord) => {
+      if (record.artifact.kind === "widget") {
+        receipt.restoredWidgets++;
+      } else {
+        receipt.restoredFiles++;
+      }
+    };
+    const removeEmpty = async (location: string) => {
+      await scope.revalidate();
+      try {
+        await scope.files.removeEmptyDirectory(location);
+      } catch (error) {
+        if (!(error instanceof FsSafeError && error.code === "not-found")) {
+          throw error;
+        }
+      }
+    };
+    if (!dryRun) {
+      // The next release rescans chats so files the older release saved become artifacts too.
+      await scope.revalidate();
+      await runProtectedArtifacts(
+        options.stateDir,
+        "protectedArtifacts.migration",
+        { profileId: scope.profileId, action: "reset" },
+        scope.assertCurrent,
+      );
+      migratedProfiles.delete(scope.profileId);
+      receipt.migrationMarkerCleared = true;
+    }
+    const chats = new Set(
+      (
+        await options.chats.list({ profileId: scope.profileId, assertCurrent: scope.assertCurrent })
+      ).map((chat) => chat.id),
+    );
+    for (const listed of await rows(scope)) {
+      let row: ProtectedArtifactRow | null = listed;
+      const pending = listed.pending;
+      if (pending?.restored) {
+        receipt.alreadyRestored++;
+        if (!dryRun) {
+          await removeEmpty(artifactDirectory(listed.id));
+        }
+        continue;
+      }
+      if (
+        pending?.kind === "move" &&
+        pending.next &&
+        pending.removeLocation &&
+        (await lookup(scope, pending.removeLocation)) &&
+        !(await lookup(scope, pending.next.location))
+      ) {
+        // An unfinished forward move never left the chat.
+        restored(pending.next);
+        if (!dryRun) {
+          await scope.revalidate();
+          await commit(scope, listed.id, listed, null, { ...pending, restored: true });
+        }
+        continue;
+      }
+      if (pending) {
+        receipt.settledJournals++;
+        if (dryRun) {
+          continue;
+        }
+        row = await resume(scope, listed);
+      }
+      const record = row?.current;
+      if (!row || !record) {
+        continue;
+      }
+      const destination = await legacyLocation(scope, record, chats);
+      if ("reason" in destination) {
+        receipt.retained[destination.reason] = (receipt.retained[destination.reason] ?? 0) + 1;
+        continue;
+      }
+      restored(record);
+      if (dryRun) {
+        continue;
+      }
+      // Journal first: a crash at any step below resumes forward or reruns this restore.
+      const back = { kind: "move" as const, next: record, removeLocation: destination.location };
+      await scope.revalidate();
+      const journal = await commit(scope, row.id, row, null, back);
+      if (!journal) {
+        throw new Error("Artifact restore journal was not saved.");
+      }
+      await scope.revalidate();
+      await scope.files.mkdir(destination.location.slice(0, destination.location.lastIndexOf("/")));
+      await scope.files.move(record.location, destination.location);
+      await scope.revalidate();
+      await commit(scope, row.id, journal, null, { ...back, restored: true });
+      await removeEmpty(artifactDirectory(row.id));
+    }
+    return receipt;
   }
   function legacyAlias(record: ProtectedArtifactRecord, chatId: string) {
     return record.artifact.kind === "widget"
@@ -845,6 +1062,8 @@ export function createProtectedMemberArtifacts(options: {
       };
     },
     migrate: (scope: Scope) => exclusive(scope, () => migrate(scope)),
+    restoreLegacyLayout: (scope: Scope, dryRun: boolean) =>
+      exclusive(scope, () => restoreLegacyLayout(scope, dryRun)),
     importWidget: (scope: Scope, chatId: string, widgetId: string) =>
       exclusive(scope, () => migrate(scope, chatId, widgetId)),
     removeMember: (scope: Scope) =>

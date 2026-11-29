@@ -5,8 +5,10 @@ It does not install or control the protected listener, tunnel, or personal Gatew
 It does not grant membership, execute member scripts, or provide a broker.
 
 Installation and start are currently disabled.
-The native producer source exists, but both source-owned qualification gates remain unset:
-`productionDistribution` in the native producer and `PRODUCTION_PINS` in the installer.
+The native `productionDistribution` marker is frozen as
+`member-worker-source-qualified-candidate-v1`, identifying reviewed candidate source only.
+It is not a worker hash, accepted signer, final artifact pin, or installed-acceptance receipt.
+Installer `PRODUCTION_PINS` remains unset.
 `bootstrap`, `verify`, and `start` refuse before locks, account creation, storage reservation, or launchd operations.
 An operator digest, native approval, prototype binary, or installation receipt cannot satisfy the missing source pin.
 
@@ -296,7 +298,8 @@ It must not replay a write or execution.
 
 ## Source build and remaining gates
 
-Use a new private source-output directory for a source build:
+Only after separate construction approval, use a new private source-output
+directory for a source build:
 
 ```sh
 bash grogu/deploy/member-worker-build.sh /absolute/private/source-output --service
@@ -304,29 +307,33 @@ bash grogu/deploy/member-worker-build.sh /absolute/private/source-output --servi
 
 This builds an arm64 native `worker` with no arguments and the public virtualization entitlement.
 Its ad-hoc signature is local source evidence, not production distribution acceptance.
-The native `productionDistribution` gate is unset.
-The entrypoint refuses before opening installed paths, accepting sockets, or booting a VM.
-Arguments also refuse.
+The native source-qualified candidate marker is fixed before final worker-byte measurement.
+It does not authorize candidate construction, signing, installation, or member execution.
+An operator-built candidate outside the fixed installed path and UID/GID 498
+still refuses before opening custody, accepting sockets, or booting a VM.
+Arguments also refuse; installed custody and protected-peer guards remain unchanged.
 The installer still refuses `bootstrap`, `verify`, and `start` before host writes.
 
 Production needs the reviewed guest relay, offline engine and image closure, workspace resource charging, expiry, and complete settlement proof.
 Finite synthetic guest jobs do not prove persistent workspace custody or readiness.
 Chromium capacity, host load/admission, signed distribution, exact six input pins, and installed native boot remain unready.
 No source test supplies these gates.
-Do not set either source gate from an operator digest, candidate image, prototype handshake, or passing parser test.
+Do not treat the source marker as artifact acceptance or populate installer pins
+from an operator digest, candidate image, prototype handshake, or passing parser test.
 Native installation, account creation, socket activation, and service lifecycle still need separate administrator approval.
 
 ## First qualification and installed acceptance
 
 Installed proof is not a prerequisite for the first artifact pins. Use this order:
 
-1. Review and qualify the native/guest candidate and its image, resource, and private-wire contracts. Candidate or source evidence is not installed acceptance.
-2. Admit the final six artifacts in a separate reviewed source change. The proposed `productionDistribution` marker must already be part of the reviewed candidate Swift source used to produce the final worker; changing that source afterward changes its hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Promote that exact candidate source and its six pins only after separate artifact admission. Both canonical gates remain unset until then.
+1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.
+2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Pins remain unset until separate byte admission. Candidate/source evidence is not installed acceptance.
 3. Obtain separate administrator approval for the exact pinned source and artifacts. Run the fixed `bootstrap` below; it creates custody and the receipt but leaves launchd unloaded. Neither the receipt nor a source test enables member execution.
 4. Under separate lifecycle and acceptance authority, use the fixed helper to verify and start the installed service. A protected-service-owned acceptance driver must exercise the actual installed producer and guest, not substitute the prototype or relax identity, socket, path, allocation, or pin guards.
 5. Require complete bounded installed evidence before separately enabling member use. A loaded label, `verify`, or `status` is not acceptance. Failure retains evidence and disk custody; it does not start, install, reset, retry execution, or enable anything.
 
-The native marker is currently an optional source constant checked for presence.
+The native marker is an optional source constant checked for presence, now fixed
+to the source-qualified candidate identity above.
 It does not contain or calculate the worker's own hash.
 The native build compiles only the Swift producer files, not the Python installer.
 After the final worker is produced, the installer can pin its hash without
@@ -361,13 +368,20 @@ The maintained source entrypoint is
 [`runMemberWorkerAcceptance`](member-worker-acceptance.ts). It takes the
 protected service's already-ready `ProtectedScriptBroker`, a dedicated current
 `ScriptInvocation` with no parent, inputs, or file-publication capability, and
-an evidence-retention callback owned by the existing artifact store.
+an evidence-retention callback with separately approved protected-service ownership.
 The caller must obtain approved synthetic authority from its actual service
 owner; arbitrary member/session/run strings and an operator CLI process cannot
 replace that authority. The runner revalidates it at awaited boundaries and
 honors cancellation. There is no standalone root/operator acceptance command.
 Actual composition must use the final reviewed published broker/client revision,
 not a source-preview archive.
+
+The acceptance-only ready phase, live dedicated synthetic invocation admission
+and retirement, and private service evidence sink have not been admitted.
+This source utility is not an approved real caller; installed acceptance remains
+blocked on that authority decision and the administrator gates.
+The candidate marker supplies no authority to add a route, store, or fabricated
+member/session/run identity.
 
 The runner uses only fixed ordinary Python jobs. It validates bounded output,
 the probe nonce, exact clock fields, positive Int64 nanoseconds, and guest wall

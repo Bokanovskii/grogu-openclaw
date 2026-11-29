@@ -17,10 +17,10 @@ let frameLimit = 96 * 1024
 let chunkLimit = 48 * 1024
 let workspaceLimit = 256 * 1024 * 1024
 
-// Distribution acceptance is a source-owned gate, never a flag or caller digest.
-// Qualify the native/guest candidate before pinning its final artifacts.
-// Installed acceptance follows stopped installation and still precedes member enablement.
-let productionDistribution: String? = nil
+// Source-qualified candidate only, never a flag, caller digest, or worker self-hash.
+// Freeze this marker before measuring final worker bytes; signer, payload pins, and
+// installed acceptance remain separate gates before member enablement.
+let productionDistribution: String? = "member-worker-source-qualified-candidate-v1"
 
 struct PeerIdentity {
   let uid: uid_t
@@ -637,7 +637,7 @@ final class WorkerService: VMOwner {
       do {
         try require(
           productionDistribution != nil,
-          "Production distribution and guest relay acceptance are absent. Worker boot is disabled.")
+          "Native candidate source qualification is absent. Worker boot is disabled.")
         try require(
           CommandLine.arguments[0] == workerBase + "/payload/worker"
             && getuid() == workerUID && geteuid() == workerUID && getgid() == workerUID

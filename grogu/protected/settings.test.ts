@@ -43,6 +43,11 @@ test("the Sparky model Alcove resolves streams its answer live after reasoning",
   assert.ok(resolved.model, resolved.error ?? "the Sparky model did not resolve");
   const { model } = resolved;
   assert.equal(model.params?.structuredReasoningStreaming, true);
+  // The picker and the runtime must agree, or the runtime compacts at a different size than shown.
+  assert.equal(model.contextWindow, sparky.contextWindow);
+  // Long uncached prompts need more than the 120-second cloud first-event default to prefill.
+  const requestTimeoutMs = (model as { requestTimeoutMs?: number }).requestTimeoutMs ?? 0;
+  assert.ok(requestTimeoutMs > 120_000);
 
   const output: AssistantMessage = {
     role: "assistant",

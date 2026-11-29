@@ -1581,6 +1581,13 @@ If Alcove and personal Grogu share a Sparky key, they also share its provider-si
 scheduling and quotas. A busy Grogu does not by itself mean that Alcove requests
 will fail. Alcove reports `provider_busy` when the provider rejects admission.
 
+Sparky's context window is 262,144 tokens, the limit its server enforces. The
+model picker and the runtime use the same value, so compaction starts near the
+full window. Each reply is still limited to 8,192 tokens. A long prompt that is
+not in Sparky's cache can need several minutes before the first streamed event,
+so Sparky requests wait up to 300 seconds for each event instead of the default
+120 seconds.
+
 After admission, a turn continues if the browser disconnects or the phone sleeps.
 The runtime saves the reply without an attached reader. Request credentials stay
 in memory for that turn, never in the saved chat. Redaction protects request

@@ -7,11 +7,15 @@ import type { SecretRef } from "../../src/config/types.secrets.js";
 import type { StorageLimits } from "./capacity.js";
 import type { ProtectedModel } from "./turns.js";
 
+// Sparky's server rejects prompts above this many tokens ("maximum context length is 262144").
+// The picker and the runtime catalog share it so compaction starts where members expect.
+const sparkyContextWindow = 262_144;
+
 export const sparky: ProtectedModel = {
   provider: "sparky",
   id: "qwen3.8-flash-next",
   label: "Sparky",
-  contextWindow: 128_000,
+  contextWindow: sparkyContextWindow,
   attachments: { inputs: ["text", "image"], maxImages: 2 },
 };
 export const sparkyRef = {
@@ -173,6 +177,9 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         sparky: {
           baseUrl: "https://agents.ratnakaram.com/v1",
           api: "openai-completions",
+          // An uncached prompt near the full window needs minutes of prefill before its first
+          // streamed event; the 120-second cloud default would fail it before compaction can run.
+          timeoutSeconds: 300,
           models: [
             {
               id: sparky.id,
@@ -180,7 +187,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
               reasoning: true,
               input: ["text", "image"],
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128_000,
+              contextWindow: sparkyContextWindow,
               maxTokens: 8192,
               // Sparky sends reasoning on a separate field, so the answer after it can stream live;
               // without this opt-in the transport withholds the whole answer until the model ends.

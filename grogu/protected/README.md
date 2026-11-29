@@ -367,6 +367,32 @@ foreign or missing chat, and also returns 404 for a side chat when the client
 did not negotiate `side-chats-v1`. `GET /shared/chats/:owner/:chat/artifacts`
 returns entries with `version` too, under the existing shared-chat checks.
 
+### First message in a new chat
+
+Send `X-Alcove-Capabilities: first-turn-v1`. If `/me` returns
+`capabilities.firstTurn: true`, send the first message to `POST /first-turns`
+with the current `X-Grogu-Profile`. Use the usual turn fields, a required
+UUID v4 `requestId`, and optional `title` and `selectedAgentId`. Attachments
+also require `chat-attachments-v1`.
+
+Do not call `POST /chats` first. The server saves the chat and its first
+message in one transaction. A rejection before that transaction leaves no
+saved chat. The `start` event includes `chatId`, `runId`, and `requestId`.
+Use the existing chat routes for later messages. `POST /chats` still creates
+an explicitly requested empty chat.
+
+Keep the draft, its attachments, and its request ID until the server confirms
+the first message. If the connection drops, read `GET /first-turns/:requestId`
+with the same profile and capability. HTTP 200 returns the normal chat
+response. HTTP 409 `busy` means that creation is in progress. Read again.
+After HTTP 404, retry the same draft with the same request ID. If a repeat
+send returns `turn_already_admitted`, read the chat instead of sending again.
+A later model error does not remove the chat or the accepted message.
+
+The server marks each first upload until the transaction settles. If the
+server stops, it checks those marks before it accepts requests again.
+It removes files only for marked uploads without a saved chat.
+
 ### Independent files and retained artifacts
 
 Clients negotiate `files-v1` and `artifacts-retention-v1` through the existing

@@ -158,6 +158,10 @@ python3 -B -I -S grogu/deploy/member-worker-media.py /absolute/private/member-pr
 Exit zero reports completed bootstrap, not an enabled worker.
 `control-report.json` records engine versions and actual cgroup/device settings.
 The controller runs as root only inside the private guest.
+The controller and private relay use [one resource owner](../deploy/member_worker_resources.py) for aggregate and container limits.
+The seed packages this root-owned module beside the controller.
+Only the fixed operator browser capacity diagnostic uses 128 tasks and 32 MiB shared memory.
+Default synthetic and member executions keep 64 tasks and 64 MiB shared memory.
 Docker, containerd, and BuildKit expose private guest Unix sockets only.
 The guest has no bridge, iptables mutation, forwarding, or external interface.
 The launcher's device check still requires two CPUs, 2 GiB, zero NICs, and zero shares.

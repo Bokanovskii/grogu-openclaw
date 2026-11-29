@@ -1,0 +1,284 @@
+"""Synthetic bootstrap transport proof, not clock, Engine, or native admission."""
+
+import json
+from pathlib import Path
+import socket
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import member_worker_relay as service_module
+import member_worker_relay_protocol as protocol
+
+
+BOOT_ID = "11111111-1111-4111-8111-111111111111"
+GUEST_ID = "22222222-2222-4222-8222-222222222222"
+SAMPLE = 1795997760000000000
+
+
+def boot_request(op, **fields):
+    return {"version": protocol.BOOT_VERSION, "op": op, "bootId": BOOT_ID, **fields}
+
+
+def member_request():
+    return {"version": protocol.VERSION, "op": "readiness", "requestId": BOOT_ID}
+
+
+class BootstrapTransportTest(unittest.TestCase):
+    def adapter(self, ready=True):
+        # The external initializer supplies facts; this suite proves only their transport.
+        relay = service_module.Relay(SimpleNamespace(available=True, release=MagicMock()))
+        relay.dispatch = MagicMock(wraps=relay.dispatch)
+
+        def reply(request):
+            if request["op"] == "hello":
+                return {**request, "guestBootId": GUEST_ID}
+            if request["op"] == "clock":
+                return {**request, "readbackUnixTimeNs": request["sampledUnixTimeNs"]}
+            return {**request, "ready": ready, "sampledUnixTimeNs": SAMPLE,
+                    "readbackUnixTimeNs": SAMPLE + 1}
+
+        return SimpleNamespace(reply=MagicMock(side_effect=reply), reply_sent=MagicMock(),
+                               relay=relay, live=MagicMock(return_value=True),
+                               shutdown=MagicMock(return_value=True))
+
+    def exchange(self, adapter, *packets, peer=2, on_sent=None):
+        client, server = socket.socketpair()
+        self.addCleanup(client.close)
+        client.settimeout(2)
+        service = service_module.Service(None, bootstrap=adapter)
+        if on_sent is not None:
+            adapter.reply_sent.side_effect = lambda request: on_sent(client, request)
+        for packet in packets:
+            protocol.send(client, packet)
+        service.slots.acquire()
+        with patch.object(service_module.socket, "VMADDR_CID_HOST", 2, create=True):
+            service.connection(server, (peer, 0))
+        for _ in range(4):
+            self.assertTrue(service.slots.acquire(blocking=False))
+        self.assertFalse(service.slots.acquire(blocking=False))
+        for _ in range(4):
+            service.slots.release()
+        return client
+
+    def read(self, connection):
+        return protocol.receive(connection, validator=lambda value: value)
+
+    def assert_closed(self, connection):
+        with self.assertRaises((protocol.Refused, OSError)):
+            self.read(connection)
+
+    def test_clock_ack_is_written_before_initializer_callback_and_failed_write_never_starts_it(self):
+        request = boot_request("clock", guestBootId=GUEST_ID, sampledUnixTimeNs=SAMPLE)
+        adapter = self.adapter()
+
+        def ack_written(client, received):
+            pending = client.recv(protocol.BOOT_FRAME_BYTES + 4, socket.MSG_PEEK)
+            size = int.from_bytes(pending[:4], "big")
+            self.assertEqual(len(pending), size + 4)
+            self.assertEqual(json.loads(pending[4:]), {**received, "readbackUnixTimeNs": SAMPLE})
+
+        client = self.exchange(adapter, request, on_sent=ack_written)
+        self.assertEqual(self.read(client), {**request, "readbackUnixTimeNs": SAMPLE})
+        adapter.reply_sent.assert_called_once_with(request)
+        self.assert_closed(client)
+        adapter = self.adapter()
+        with patch.object(service_module, "send", side_effect=OSError("synthetic failed write")), \
+                self.assertLogs(service_module.LOG, level="WARNING"):
+            client = self.exchange(adapter, request)
+        adapter.reply_sent.assert_not_called()
+        self.assert_closed(client)
+        for after_ack in (False, True):
+            with self.subTest(after_ack=after_ack):
+                adapter = self.adapter()
+                clock = [100]
+                receive = service_module.receive
+                send = service_module.send
+
+                def expire_receive(connection, **kwargs):
+                    result = receive(connection, **kwargs)
+                    if not after_ack:
+                        clock[0] = 106
+                    return result
+
+                def expire_send(connection, value, **kwargs):
+                    send(connection, value, **kwargs)
+                    clock[0] = 106
+
+                controlled_time = SimpleNamespace(monotonic=lambda: clock[0])
+                with patch.object(service_module, "receive", side_effect=expire_receive), \
+                        patch.object(service_module, "send", side_effect=expire_send), \
+                        patch.object(service_module, "time", controlled_time), \
+                        patch.object(protocol, "time", controlled_time), \
+                        self.assertLogs(service_module.LOG, level="WARNING"):
+                    client = self.exchange(adapter, request)
+                adapter.reply_sent.assert_not_called()
+                if after_ack:
+                    self.assertEqual(self.read(client)["readbackUnixTimeNs"], SAMPLE)
+                else:
+                    adapter.reply.assert_not_called()
+                self.assert_closed(client)
+
+    def test_ready_proof_allows_one_private_exchange_and_no_extra_frame(self):
+        adapter = self.adapter()
+        hello = boot_request("hello")
+        client = self.exchange(adapter, hello)
+        self.assertEqual(self.read(client), {**hello, "guestBootId": GUEST_ID})
+        self.assert_closed(client)
+        request = boot_request("ready", guestBootId=GUEST_ID, control=True)
+        member = member_request()
+        client = self.exchange(adapter, request, member, member)
+        self.assertEqual(self.read(client), {**request, "ready": True,
+                                            "sampledUnixTimeNs": SAMPLE,
+                                            "readbackUnixTimeNs": SAMPLE + 1})
+        self.assertEqual(self.read(client), {**member, "ready": True})
+        adapter.relay.dispatch.assert_called_once_with(member)
+        self.assert_closed(client)
+        for ready, control in ((False, True), (True, False)):
+            with self.subTest(ready=ready, control=control):
+                adapter = self.adapter(ready)
+                request = boot_request("ready", guestBootId=GUEST_ID, control=control)
+                client = self.exchange(adapter, request, member)
+                self.assertEqual(self.read(client)["ready"], ready)
+                adapter.relay.dispatch.assert_not_called()
+                self.assert_closed(client)
+
+    def test_invalid_boot_input_and_non_host_peer_never_reach_adapter(self):
+        invalid = (
+            member_request(),
+            {**boot_request("hello"), "extra": 1},
+            boot_request("hello", bootId="00000000-0000-0000-0000-000000000000"),
+            boot_request("clock", guestBootId=GUEST_ID, sampledUnixTimeNs=True),
+            boot_request("clock", guestBootId=GUEST_ID, sampledUnixTimeNs=1.0),
+            boot_request("clock", guestBootId=GUEST_ID, sampledUnixTimeNs=2**63),
+            boot_request("ready", guestBootId=GUEST_ID, control=1),
+        )
+        for request in invalid:
+            with self.subTest(request=request), self.assertLogs(service_module.LOG, level="WARNING"):
+                adapter = self.adapter()
+                client = self.exchange(adapter, request)
+                adapter.reply.assert_not_called()
+                adapter.reply_sent.assert_not_called()
+                self.assert_closed(client)
+        adapter = self.adapter()
+        client = self.exchange(adapter, boot_request("hello"), peer=3)
+        adapter.reply.assert_not_called()
+        self.assert_closed(client)
+        for invalid_reply in (
+            {**boot_request("hello"), "guestBootId": GUEST_ID, "error": "not-ready"},
+            {**boot_request("ready", guestBootId=GUEST_ID, control=True), "ready": 1,
+             "sampledUnixTimeNs": SAMPLE, "readbackUnixTimeNs": SAMPLE},
+        ):
+            with self.subTest(reply=invalid_reply), self.assertLogs(service_module.LOG, level="WARNING"):
+                adapter = self.adapter()
+                adapter.reply.side_effect = None
+                adapter.reply.return_value = invalid_reply
+                request = {key: value for key, value in invalid_reply.items()
+                           if key in {"version", "op", "bootId", "guestBootId", "control"}}
+                if request["op"] == "hello":
+                    request.pop("guestBootId")
+                client = self.exchange(adapter, request)
+                adapter.reply_sent.assert_not_called()
+                self.assert_closed(client)
+
+    def test_live_scope_relay_and_deadline_are_rechecked_after_frame_and_before_write(self):
+        for failure in ("revoked", "replaced", "expired", "after-dispatch"):
+            with self.subTest(failure=failure):
+                adapter = self.adapter()
+                admitted = adapter.relay
+                original_receive = service_module.receive
+                original_dispatch = admitted.dispatch
+                clock = [100]
+
+                def receive(connection, **kwargs):
+                    value = original_receive(connection, **kwargs)
+                    if value["version"] == protocol.VERSION:
+                        if failure == "revoked":
+                            adapter.live.return_value = False
+                        elif failure == "replaced":
+                            adapter.relay = self.adapter().relay
+                        elif failure == "expired":
+                            clock[0] = 106
+                    return value
+
+                def dispatch(request):
+                    result = original_dispatch(request)
+                    adapter.live.return_value = False
+                    return result
+
+                if failure == "after-dispatch":
+                    admitted.dispatch = MagicMock(side_effect=dispatch)
+                controlled_time = SimpleNamespace(monotonic=lambda: clock[0])
+                with patch.object(service_module, "receive", side_effect=receive), \
+                        patch.object(service_module, "time", controlled_time), \
+                        patch.object(protocol, "time", controlled_time), \
+                        self.assertLogs(service_module.LOG, level="WARNING"):
+                    client = self.exchange(adapter, boot_request("ready", guestBootId=GUEST_ID,
+                                                                  control=True), member_request())
+                self.assertTrue(self.read(client)["ready"])
+                self.assert_closed(client)
+                self.assertEqual(admitted.dispatch.call_count, int(failure == "after-dispatch"))
+
+    def test_bootstrap_shutdown_owns_custody_and_legacy_main_stays_disabled(self):
+        for settled in (True, False):
+            with self.subTest(settled=settled):
+                adapter = self.adapter()
+                adapter.relay = None
+                adapter.shutdown.return_value = settled
+                service = service_module.Service(None, bootstrap=adapter)
+                service.stop.set()
+                listener = MagicMock()
+                listener.__enter__.return_value = listener
+                with patch.object(service_module.socket, "socket", return_value=listener), \
+                        patch.object(service_module.socket, "AF_VSOCK", 40, create=True), \
+                        patch.object(service_module.socket, "VMADDR_CID_ANY", -1, create=True):
+                    if settled:
+                        service.run()
+                    else:
+                        with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+                            service.run()
+                adapter.shutdown.assert_called_once_with()
+        adapter = self.adapter()
+        admitted = adapter.relay
+        admitted.expire = MagicMock(wraps=admitted.expire)
+        admitted.shutdown = MagicMock(wraps=admitted.shutdown)
+        adapter.relay = None
+        service = service_module.Service(None, bootstrap=adapter)
+        listener = MagicMock()
+        listener.__enter__.return_value = listener
+        accepts = 0
+
+        def accept():
+            nonlocal accepts
+            accepts += 1
+            if accepts == 1:
+                admitted.expire.assert_not_called()
+                adapter.relay = admitted
+            else:
+                service.stop.set()
+            raise socket.timeout()
+
+        listener.accept.side_effect = accept
+        with patch.object(service_module.socket, "socket", return_value=listener), \
+                patch.object(service_module.socket, "AF_VSOCK", 40, create=True), \
+                patch.object(service_module.socket, "VMADDR_CID_ANY", -1, create=True):
+            service.run()
+        admitted.expire.assert_called_once()
+        admitted.shutdown.assert_not_called()
+        admitted.engine.release.assert_not_called()
+        adapter.shutdown.assert_called_once_with()
+        with patch.object(service_module.os, "geteuid", return_value=0), \
+                patch.object(service_module.sys, "argv", ["member_worker_relay.py"]), \
+                patch.object(service_module, "PRODUCTION_PINS",
+                             {"image": "synthetic", "seccomp": "/synthetic/seccomp.json",
+                              "seccompSha256": "0" * 64}), \
+                patch.object(service_module, "Engine", create=True,
+                             side_effect=AssertionError("Clockless Engine admission attempted")):
+            with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+                service_module.main()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { test } from "node:test";
+import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
+import { root } from "../../src/infra/fs-safe.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { migrateProtectedSubjects } from "./admission-store.js";
+import { attachmentPath } from "./attachments.js";
+import { measureStorageLimits } from "./capacity.js";
+import { chatArtifactsDirectory } from "./chat-files.js";
+import { firstTurnChatId } from "./chats.js";
+import { ProtectedError } from "./errors.js";
+import { createProtectedHttp } from "./http.js";
+import { protectedMaxFileBytes } from "./settings.js";
+import { prepareProtectedSharedState } from "./state-worker-context.js";
+import { useTestStorageKey } from "./storage-key.test-support.js";
+import { projectToolResult } from "./tool-events.js";
+
+void test("first turn admission at the member storage limit", async (t) => {
+  t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
+  const stateDir = path.resolve(".artifacts", `first-turn-${randomUUID()}`);
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  const scope = await useTestStorageKey(t, stateDir);
+  scope.defer(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+  const origin = "https://first-turn.example";
+  await migrateProtectedSubjects(stateDir, { issuer: origin, subjects: ["alice", "bob"] });
+  const storageLimits = measureStorageLimits(stateDir);
+  const expiresAt = Date.now() + 120_000;
+  let dispatches = 0;
+  const entered = createDeferred();
+  const resume = createDeferred();
+  const detachedReply = createDeferred();
+  const detachedSaved = createDeferred();
+  const spendRemainder = createDeferred();
+  const draftFile = Buffer.from("Retry these same bytes.");
+  const requestedFile = "Requested first-turn result.";
+  let expireAfterUpload: string | undefined;
+  const availableAfterHold = 68 * 1024;
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: origin,
+    directory: { issuer: origin, allowedSubjects: ["alice", "bob"] },
+    stateDir,
+    usersRoot: await root(usersDir),
+    maxChatsPerUser: 100,
+    maxFileBytes: protectedMaxFileBytes,
+    storageLimits,
+    verifyIdentity: async (request) => {
+      const subject = request.headers.get("cookie")!;
+      const upload = expireAfterUpload;
+      let expired = false;
+      const assertCurrent = () => {
+        if (expired) {
+          throw new ProtectedError(401, "unauthorized", "Sign in again to continue.");
+        }
+      };
+      return {
+        issuer: origin,
+        subject,
+        kind: "human",
+        sessionId: `synthetic-${subject}`,
+        expiresAt,
+        assertCurrent,
+        async revalidate() {
+          if (upload && existsSync(upload) && (await readdir(upload)).length) {
+            expired = true;
+          }
+          assertCurrent();
+        },
+      };
+    },
+    turns: {
+      models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+      async run(turn) {
+        if (turn.input.text === "Hold reservation") {
+          await spendRemainder.promise;
+          const file = `chats/${turn.id}/quota-proof`;
+          const bytes = availableAfterHold - 3 * 4096 - turn.files.storedSize(0);
+          const contents = Buffer.alloc(bytes);
+          await turn.files.create(file, contents);
+          assert.ok(
+            await turn.memoryFiles!.removeFileIfBytesMatch(file, contents, turn.revalidate),
+          );
+          await turn.saveUserMessage();
+          await turn.saveChildResult({
+            runId: randomUUID(),
+            agentId: "travel",
+            text: "Saved",
+            timestamp: Date.now(),
+          });
+          return;
+        }
+        dispatches++;
+        if (turn.input.text === "Model failure") {
+          throw new Error("Synthetic model failure.");
+        }
+        if (turn.input.text === "Detached") {
+          await detachedReply.promise;
+          await turn.saveChildResult({
+            runId: randomUUID(),
+            agentId: "travel",
+            text: "Still saved",
+            timestamp: Date.now(),
+          });
+          detachedSaved.resolve();
+          return;
+        }
+        assert.ok(turn.userTurnTranscriptRecorder);
+        assert.ok(turn.userTurnTranscriptRecorder.hasPersisted());
+        assert.ok(turn.userTurnTranscriptRecorder.getAdmissionReceipt());
+        await turn.saveUserMessage();
+        const [attachment, ...others] = turn.availableAttachments ?? [];
+        assert.ok(attachment);
+        assert.equal(others.length, 0);
+        assert.deepEqual(await turn.files.read(attachmentPath(attachment)), draftFile);
+        entered.resolve();
+        await resume.promise;
+        assert.ok(turn.fileActions && turn.file);
+        const committed = await turn.fileActions.execute({
+          action: "create",
+          filename: "result.txt",
+          encoding: "utf8",
+          content: requestedFile,
+        });
+        const [file] = projectToolResult("file", committed).files ?? [];
+        assert.ok(file);
+        await turn.file(file);
+        await turn.saveChildResult({
+          runId: randomUUID(),
+          agentId: "travel",
+          text: "Synthetic answer",
+          timestamp: Date.now(),
+        });
+      },
+      async steer() {
+        assert.fail("No steering in this fixture.");
+      },
+    },
+  });
+  scope.defer(() => app.shutdown());
+  scope.defer(() => resume.resolve());
+  scope.defer(() => detachedReply.resolve());
+  scope.defer(() => spendRemainder.resolve());
+  const call = (subject: string, route: string, profile?: string, data?: object) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        method: data ? "POST" : "GET",
+        headers: {
+          origin,
+          cookie: subject,
+          "content-type": "application/json",
+          "x-alcove-capabilities":
+            "chat-attachments-v1,first-turn-v1,files-v1,artifacts-retention-v1,specialist-retry-v1",
+          ...(profile ? { "x-grogu-profile": profile } : {}),
+        },
+        ...(data ? { body: JSON.stringify(data) } : {}),
+      }),
+    );
+  const me = await call("alice", "/me");
+  assert.equal(me.status, 200, await me.clone().text());
+  const aliceMe = await me.json();
+  assert.equal(aliceMe.capabilities.firstTurn, true);
+  const alice = aliceMe.user.id;
+  const bob = (await (await call("bob", "/me")).json()).user.id;
+  assert.deepEqual((await (await call("alice", "/artifacts", alice)).json()).artifacts, []);
+  const bobsChatId = (await (await call("bob", "/chats", bob, { title: "Bob's chat" })).json()).chat
+    .id;
+  const readBobsChat = async () =>
+    (await (await call("bob", `/chats/${bobsChatId}`, bob)).json()).chat;
+  const bobsChat = await readBobsChat();
+  const explicit = await call("alice", "/chats", alice, { title: "Keep" });
+  assert.equal(explicit.status, 200, await explicit.clone().text());
+  const retained = (await explicit.json()).chat;
+  // Use a sparse file to exercise the initialized member limit without allocating that much disk.
+  const dir = path.join(usersDir, authorizedUserFilesDirectory(alice), "chats", retained.id);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const fill = path.join(dir, "synthetic-fill");
+  await writeFile(fill, Buffer.alloc(128), { mode: 0o600 });
+  const measured = await call("alice", "/storage/chats", alice);
+  assert.equal(measured.status, 200, await measured.clone().text());
+  const storage = await measured.json();
+  assert.equal(storage.limitBytes, storageLimits.userBytes);
+  await truncate(fill, 128 + storage.limitBytes - storage.usedBytes - 40 * 1024);
+  const request = { provider: "sparky", text: "First message", requestId: randomUUID() };
+  const draft = {
+    ...request,
+    title: "Trip",
+    selectedAgentId: "travel",
+    attachments: [
+      { name: "draft.txt", mimeType: "text/plain", data: draftFile.toString("base64") },
+    ],
+  };
+  const recovery = `/first-turns/${request.requestId}`;
+  const rejected = await call("alice", "/first-turns", alice, draft);
+  assert.equal(rejected.status, 413, await rejected.clone().text());
+  assert.equal((await rejected.json()).error.code, "quota_exceeded");
+  assert.equal((await call("alice", recovery, alice)).status, 404);
+  assert.deepEqual(
+    (await (await call("alice", "/chats")).json()).chats.map((c: { id: string }) => c.id),
+    [retained.id],
+  );
+  // An explicit create is still authoritative, even if its later first turn fails.
+  const created = await call("alice", "/chats", alice, {});
+  assert.equal(created.status, 200, await created.clone().text());
+  const { chat } = await created.json();
+  const rejection = await call("alice", `/chats/${chat.id}/turns`, alice, request);
+  assert.equal(rejection.status, 413, await rejection.clone().text());
+  assert.equal((await rejection.json()).error.code, "quota_exceeded");
+  const listed = (await (await call("alice", "/chats")).json()).chats;
+  assert.equal(listed.length, 2);
+  const reloaded = (await (await call("alice", `/chats/${chat.id}`)).json()).chat;
+  assert.equal(reloaded.title, "New chat");
+  assert.deepEqual(reloaded.messages, []);
+  assert.equal(dispatches, 0);
+  assert.deepEqual(await readBobsChat(), bobsChat);
+  // The attachment fits, but the transcript does not. No unowned file can survive rollback.
+  await truncate(fill, 128);
+  const usage = await (await call("alice", "/storage/chats", alice)).json();
+  await truncate(fill, 128 + usage.limitBytes - usage.usedBytes - availableAfterHold - 16 * 1024);
+  const held = await call("alice", `/chats/${retained.id}/turns`, alice, {
+    provider: "sparky",
+    text: "Hold reservation",
+  });
+  assert.equal(held.status, 200);
+  const directories = await readdir(path.dirname(dir));
+  const invalidAttachment = await call("alice", "/first-turns", alice, {
+    ...draft,
+    attachments: [{ ...draft.attachments[0], data: "not base64" }],
+  });
+  assert.equal((await invalidAttachment.json()).error.code, "attachment_invalid");
+  const rollback = await call("alice", "/first-turns", alice, {
+    ...draft,
+    text: "x".repeat(12 * 1024),
+  });
+  assert.equal(rollback.status, 413, await rollback.clone().text());
+  assert.equal((await rollback.json()).error.code, "quota_exceeded");
+  assert.equal((await call("alice", recovery, alice)).status, 404);
+  assert.deepEqual(await readdir(path.dirname(dir)), directories);
+  const memberDirectory = authorizedUserFilesDirectory(alice);
+  const target = firstTurnChatId(memberDirectory, draft.requestId);
+  const actualFiles = path.join(usersDir, memberDirectory, chatArtifactsDirectory(target));
+  expireAfterUpload = actualFiles;
+  const revoked = await call("alice", "/first-turns", alice, draft);
+  expireAfterUpload = undefined;
+  assert.equal(revoked.status, 401, await revoked.clone().text());
+  assert.equal((await revoked.json()).error.code, "unauthorized");
+  assert.equal((await call("alice", recovery, alice)).status, 404);
+  assert.deepEqual(await readdir(path.dirname(dir)), directories);
+  // The other active turn can immediately reserve every byte available before all three rejections.
+  spendRemainder.resolve();
+  assert.match(await held.text(), /"type":"done"/u);
+  await rm(fill);
+  const competing = await Promise.all([
+    call("alice", "/first-turns", alice, draft),
+    call("alice", "/first-turns", alice, draft),
+  ]);
+  const accepted = competing.find((r) => r.status === 200);
+  if (!accepted) {
+    assert.fail((await Promise.all(competing.map((r) => r.text()))).join("\n"));
+  }
+  assert.equal(competing.filter((r) => r.status === 409).length, 1);
+  const reader = accepted.body!.getReader();
+  const start = JSON.parse(new TextDecoder().decode((await reader.read()).value));
+  assert.equal(start.type, "start");
+  assert.equal(start.requestId, request.requestId);
+  const finished = reader.read();
+  await Promise.race([
+    entered.promise,
+    finished.then((event) => assert.fail(new TextDecoder().decode(event.value))),
+  ]);
+  const running = await (await call("alice", recovery, alice)).json();
+  assert.equal(running.activeRun.id, start.runId);
+  assert.equal(running.chat.id, start.chatId);
+  assert.equal(running.chat.selectedAgentId, "travel");
+  assert.equal(running.chat.messages.length, 1);
+  assert.equal(running.chat.messages[0].requestId, draft.requestId);
+  assert.equal((await readdir(actualFiles)).length, 1);
+  assert.equal((await call("bob", recovery, bob)).status, 404);
+  assert.equal((await call("bob", `/chats/${start.chatId}`, bob)).status, 404);
+  resume.resolve();
+  const event = JSON.parse(new TextDecoder().decode((await finished).value));
+  assert.equal(event.type, "file");
+  assert.equal(event.file.name, "result.txt");
+  assert.equal(JSON.parse(new TextDecoder().decode((await reader.read()).value)).type, "done");
+  assert.equal((await reader.read()).done, true);
+  const artifactRoute = `/artifacts/${event.file.id}`;
+  const { artifact } = await (await call("alice", artifactRoute, alice)).json();
+  assert.deepEqual(artifact.chatIds, [start.chatId]);
+  assert.equal(artifact.source.runId, start.runId);
+  assert.equal(
+    await (await call("alice", `${artifactRoute}/download`, alice)).text(),
+    requestedFile,
+  );
+  assert.equal((await call("bob", `${artifactRoute}/download`, bob)).status, 404);
+  const recovered = (await (await call("alice", recovery, alice)).json()).chat;
+  assert.deepEqual(
+    recovered.messages.map((m: { text: string }) => m.text),
+    [request.text, "Synthetic answer"],
+  );
+  const replay = await call("alice", "/first-turns", alice, draft);
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json()).error.code, "turn_already_admitted");
+  assert.equal(dispatches, 1);
+  // A different member can use the same nonce without reading or adopting Alice's chat.
+  const failed = await call("bob", "/first-turns", bob, { ...request, text: "Model failure" });
+  assert.equal(failed.status, 200);
+  assert.match(await failed.text(), /"type":"error"/u);
+  const saved = (await (await call("bob", recovery, bob)).json()).chat;
+  assert.notEqual(saved.id, start.chatId);
+  assert.equal(saved.messages.length, 1);
+  assert.equal(saved.messages[0].text, "Model failure");
+  assert.equal((await call("bob", "/first-turns", bob, request)).status, 409);
+  assert.equal(dispatches, 2);
+  const lost = { ...request, requestId: randomUUID(), text: "Detached" };
+  const lostResponse = await call("alice", "/first-turns", alice, lost);
+  assert.equal(lostResponse.status, 200);
+  await lostResponse.body!.cancel();
+  assert.equal((await call("alice", "/first-turns", alice, lost)).status, 409);
+  detachedReply.resolve();
+  await detachedSaved.promise;
+  const afterDisconnect = (
+    await (await call("alice", `/first-turns/${lost.requestId}`, alice)).json()
+  ).chat;
+  assert.deepEqual(
+    afterDisconnect.messages.map((m: { text: string }) => m.text),
+    ["Detached", "Still saved"],
+  );
+  assert.equal(dispatches, 3);
+  // Before the next listener opens, an interrupted upload is either accepted or unowned.
+  // Recreate both directory states and leave an unrelated file directory with no upload marker.
+  const member = path.join(usersDir, memberDirectory);
+  const interruptedNonce = randomUUID();
+  const interrupted = path.join(
+    member,
+    "chats",
+    firstTurnChatId(memberDirectory, interruptedNonce),
+  );
+  const untouched = path.join(member, "chats", randomUUID());
+  await mkdir(interrupted, { mode: 0o700 });
+  await writeFile(path.join(interrupted, "unfinished"), "unaccepted fixture", { mode: 0o600 });
+  await mkdir(untouched, { mode: 0o700 });
+  const markers = path.join(member, "first-turn-files");
+  await mkdir(path.join(markers, interruptedNonce), { mode: 0o700 });
+  await mkdir(path.join(markers, draft.requestId), { mode: 0o700 });
+  const [filename] = await readdir(actualFiles);
+  const ciphertext = await readFile(path.join(actualFiles, filename!));
+  assert.equal(ciphertext.includes(draftFile), false);
+  await app.recoverFirstTurnFiles(() => {});
+  assert.deepEqual(await readdir(markers), []);
+  assert.equal(existsSync(interrupted), false);
+  assert.equal(existsSync(untouched), true);
+  assert.deepEqual(await readFile(path.join(actualFiles, filename!)), ciphertext);
+});

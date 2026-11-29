@@ -1,0 +1,333 @@
+"""Private networkless guest service. Boot adoption remains source-pinned and disabled."""
+
+import base64
+from collections import OrderedDict
+import logging
+import os
+from pathlib import Path
+import socket
+import sys
+import threading
+import time
+
+if __name__ == "__main__":
+    library = Path(__file__).resolve().parent
+    if (os.geteuid() != 0 or library.stat().st_uid != 0 or library.stat().st_mode & 0o022):
+        sys.exit("Private member relay unavailable. Source custody is not admitted.")
+    sys.path.insert(0, str(library))
+
+from member_worker_relay_engine import Job, Workspace
+from member_worker_relay_protocol import (
+    BOOT_FRAME_BYTES, ERROR_CODES, FRAME_SECONDS, IDLE_SECONDS, PORT, Refused,
+    receive, response, send, validate_boot_request, validate_boot_response, validate_request,
+)
+
+
+# Legacy startup stays disabled. The trusted bootstrap adapter owns production admission.
+PRODUCTION_PINS = None
+LOG = logging.getLogger("member-relay")
+
+
+def external_error(error):
+    if error.code in ERROR_CODES:
+        return error.code
+    if error.code in ("transfer_busy", "invalid_offset"):
+        return "conflict"
+    if error.code in ("scratch_full",):
+        return "capacity"
+    return "invalid-request"
+
+
+class Relay:
+    def __init__(self, engine):
+        self.engine = engine
+        self.workspaces = {}
+        self.closed = OrderedDict()
+        self.opening = set()
+        self.lock = threading.RLock()
+        self.stopping = False
+
+    def dispatch(self, request):
+        validate_request(request)
+        try:
+            return response(request, **self.operation(request))
+        except Refused as error:
+            return response(request, error=external_error(error))
+        except FileNotFoundError:
+            return response(request, error="not-found")
+        except (OSError, ValueError):
+            LOG.error("Private relay operation failed: %s", request["op"])
+            return response(request, error="internal-error")
+
+    def operation(self, request):
+        op = request["op"]
+        if op == "workspace.open":
+            return self.open_workspace(request)
+        if op == "network.exchange":
+            return self.network_exchange(request)
+        with self.lock:
+            cleanup_op = op in ("workspace.close", "workspace.cancel", "workspace.status",
+                                "workspace.output", "network.exchange")
+            if (self.stopping or not self.engine.available) and not cleanup_op:
+                raise Refused("not-ready")
+            if op == "readiness":
+                return {"ready": True}
+            identity = request["workspaceId"]
+            if identity in self.closed:
+                if op == "workspace.close":
+                    return {"closing": True, "settled": True}
+                old_job, old_status = self.closed[identity]
+                if request.get("jobId") == old_job:
+                    if op == "workspace.status":
+                        return old_status
+                    if op == "workspace.cancel":
+                        return {"cancelRequested": True, "settled": True}
+                raise Refused("not-found")
+            workspace = self.workspaces.get(identity)
+            if workspace is None:
+                raise Refused("not-found")
+            if op == "workspace.close":
+                self.begin_close(workspace)
+                settled = workspace.settled
+                return {"closing": True, "settled": settled}
+            if workspace.closing and op not in ("workspace.status", "workspace.cancel"):
+                raise Refused("conflict")
+            workspace.last_used = time.monotonic()
+            job = workspace.job
+            if "jobId" in request and op != "workspace.execute":
+                if job is None or job.identity != request["jobId"]:
+                    raise Refused("not-found")
+                if op == "workspace.status":
+                    result = job.status()
+                    result["executionSettled"] = result["settled"]
+                    result["workspaceClosed"] = workspace.settled
+                    if workspace.closing:
+                        result["settled"] = workspace.settled
+                    return result
+                if op == "workspace.cancel":
+                    self.begin_close(workspace)
+                    return {"cancelRequested": True, "settled": workspace.settled}
+                if op == "workspace.output":
+                    with job.lock:
+                        if request["offset"] > len(job.text):
+                            raise Refused("invalid_offset")
+                        end = request["offset"] + request["limit"]
+                        data = bytes(job.text[request["offset"]:end])
+                        return {"data": base64.b64encode(data).decode("ascii"),
+                                "totalBytes": len(job.text),
+                                "eof": job.settled and request["offset"] + len(data) == len(job.text)}
+            if job is not None and not job.status()["settled"]:
+                raise Refused("conflict")
+            if workspace.file_busy:
+                raise Refused("conflict")
+            if op == "workspace.execute":
+                if request["jobId"] in workspace.used_jobs:
+                    raise Refused("conflict")
+                if len(workspace.used_jobs) >= 256:
+                    raise Refused("capacity")
+                for other in self.workspaces.values():
+                    if (other.member_key == workspace.member_key and other.job is not None
+                            and not other.job.status()["settled"]):
+                        raise Refused("capacity")
+                workspace.used_jobs.add(request["jobId"])
+                workspace.job = Job(self.engine, workspace, request)
+                workspace.job.thread.start()
+                return {"accepted": True}
+            # File helper and execution admission are serialized per workspace.
+            workspace.file_busy = True
+        try:
+            result = workspace.worker.call(request)
+            with self.lock:
+                if workspace.closing:
+                    raise Refused("conflict")
+                return result
+        finally:
+            with self.lock:
+                workspace.file_busy = False
+
+    def network_exchange(self, request):
+        with self.lock:
+            workspace = self.workspaces.get(request["workspaceId"])
+            if workspace is None or workspace.closing or self.stopping:
+                raise Refused("not-ready")
+            job = workspace.job
+            if job is None or job.identity != request["jobId"]:
+                raise Refused("not-found")
+        packets = job.network.exchange(request["channelId"], request["messages"],
+                                       request["maxMessages"], Refused)
+        with self.lock:
+            if job.cancel.is_set():
+                self.begin_close(workspace)
+            if workspace.job is not job:
+                raise Refused("not-ready")
+        return {"messages": packets}
+
+    def open_workspace(self, request):
+        identity = request["workspaceId"]
+        with self.lock:
+            if self.stopping or not self.engine.available:
+                raise Refused("not-ready")
+            if identity in self.workspaces or identity in self.closed or identity in self.opening:
+                raise Refused("conflict")
+            if len(self.workspaces) + len(self.opening) >= 2:
+                raise Refused("capacity")
+            self.opening.add(identity)
+        try:
+            workspace = Workspace(identity, request["memberKey"])
+            with self.lock:
+                self.workspaces[identity] = workspace
+                if self.stopping:
+                    self.begin_close(workspace)
+                    raise Refused("not-ready")
+            return {"opened": True}
+        except (OSError, ValueError, Refused):
+            self.engine.available = False
+            raise Refused("not-ready") from None
+        finally:
+            with self.lock:
+                self.opening.remove(identity)
+
+    def begin_close(self, workspace):
+        if not workspace.closing:
+            workspace.closing = True
+            if workspace.job is not None:
+                workspace.job.cancel.set()
+                workspace.job.network.close()
+            threading.Thread(target=self.close_workspace, args=(workspace,), daemon=True).start()
+
+    def close_workspace(self, workspace):
+        try:
+            if workspace.job is not None:
+                workspace.job.thread.join(timeout=10)
+                if not workspace.job.status()["settled"]:
+                    raise Refused("not-ready")
+            workspace.close()
+            with self.lock:
+                job = workspace.job
+                status = job.status() if job is not None else None
+                if status is not None:
+                    status["executionSettled"] = status["settled"]
+                    status["workspaceClosed"] = True
+                self.closed[workspace.identity] = (job.identity if job is not None else None, status)
+                if len(self.closed) > 256:
+                    self.closed.popitem(last=False)
+                self.workspaces.pop(workspace.identity, None)
+        except (OSError, ValueError, Refused):
+            LOG.error("Workspace cleanup did not settle")
+            self.engine.available = False
+
+    def expire(self, now):
+        with self.lock:
+            for identity, workspace in list(self.workspaces.items()):
+                if (not workspace.closing and workspace.job is not None
+                        and workspace.job.cancel.is_set()):
+                    self.begin_close(workspace)
+                elif (not workspace.closing and now - workspace.last_used >= IDLE_SECONDS
+                      and (workspace.job is None or workspace.job.status()["settled"])):
+                    self.begin_close(workspace)
+
+    def shutdown(self):
+        with self.lock:
+            self.stopping = True
+            workspaces = list(self.workspaces.values())
+            for workspace in workspaces:
+                workspace.closing = True
+                if workspace.job is not None:
+                    workspace.job.network.close()
+                    workspace.job.cancel.set()
+        for workspace in workspaces:
+            self.close_workspace(workspace)
+        return not self.opening and all(workspace.settled for workspace in workspaces)
+
+
+class Service:
+    def __init__(self, relay, bootstrap=None):
+        if (relay is None) == (bootstrap is None):
+            raise Refused("not-ready")
+        self.relay = relay
+        self.bootstrap = bootstrap
+        self.slots = threading.BoundedSemaphore(4)
+        self.stop = threading.Event()
+
+    def connection(self, connection, peer):
+        try:
+            with connection:
+                if peer[0] != socket.VMADDR_CID_HOST:
+                    return
+                if self.bootstrap is None:
+                    send(connection, self.relay.dispatch(receive(connection)))
+                else:
+                    self.bootstrap_connection(connection)
+        except (OSError, ValueError, Refused):
+            LOG.warning("Private control connection refused")
+        finally:
+            self.slots.release()
+
+    def bootstrap_connection(self, connection):
+        deadline = time.monotonic() + FRAME_SECONDS
+        request = receive(connection, deadline=deadline, limit=BOOT_FRAME_BYTES,
+                          validator=validate_boot_request)
+        if time.monotonic() >= deadline:
+            raise Refused("transport_timeout")
+        result = validate_boot_response(request, self.bootstrap.reply(request))
+        relay = None
+        if request["op"] == "ready" and result["ready"]:
+            relay = self.bootstrap.relay
+            if (relay is None
+                    or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
+                raise Refused("not-ready")
+        send(connection, result, deadline=deadline, limit=BOOT_FRAME_BYTES)
+        if time.monotonic() >= deadline:
+            raise Refused("transport_timeout")
+        self.bootstrap.reply_sent(request)
+        if request["op"] != "ready" or not request["control"] or not result["ready"]:
+            return
+        member_request = receive(connection, deadline=deadline)
+        if (time.monotonic() >= deadline or self.bootstrap.relay is not relay
+                or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
+            raise Refused("not-ready")
+        member_result = relay.dispatch(member_request)
+        if (self.bootstrap.relay is not relay
+                or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
+            raise Refused("not-ready")
+        send(connection, member_result, deadline=deadline)
+
+    def run(self):
+        try:
+            with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
+                listener.bind((socket.VMADDR_CID_ANY, PORT))
+                listener.listen(4)
+                listener.settimeout(1)
+                while not self.stop.is_set():
+                    relay = self.relay if self.bootstrap is None else self.bootstrap.relay
+                    if relay is not None:
+                        relay.expire(time.monotonic())
+                    try:
+                        connection, peer = listener.accept()
+                    except socket.timeout:
+                        continue
+                    if not self.slots.acquire(blocking=False):
+                        connection.close()
+                        continue
+                    threading.Thread(target=self.connection, args=(connection, peer), daemon=True).start()
+        finally:
+            if self.bootstrap is not None and self.bootstrap.shutdown() is not True:
+                raise Refused("not-ready")
+        if self.bootstrap is None:
+            if not self.relay.shutdown():
+                raise Refused("not-ready")
+            self.relay.engine.release()
+
+
+def main():
+    # Only the trusted per-boot initializer can admit a production listener.
+    raise Refused("not-ready")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    logging.basicConfig(level=logging.WARNING)
+    try:
+        main()
+    except (OSError, ValueError, Refused):
+        sys.exit("Private member relay unavailable. Retain unsettled guest custody.")

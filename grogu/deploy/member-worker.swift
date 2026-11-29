@@ -67,7 +67,8 @@ func reserveDisk(stage: URL) throws -> URL {
   return url
 }
 
-func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: Bool = false) throws
+func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: Bool = false)
+  throws
 {
   try require(
     configuration.cpuCount == 2 && configuration.memorySize == 2 * 1024 * 1024 * 1024
@@ -96,15 +97,22 @@ func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: 
   try configuration.validate()
 }
 
-func makeConfiguration(stage: URL, disk: URL, console: Pipe, control: Bool = false) throws
+func makeConfiguration(
+  stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false
+) throws
   -> VZVirtualMachineConfiguration
 {
+  try require(!production || control, "Production boot requires read-only control media.")
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))
   boot.initialRamdiskURL = stage.appendingPathComponent("initrd")
   // Noble's cloud image waits for an online interface unless this networkless boot masks the waiter.
   boot.commandLine =
     "console=hvc0 root=/dev/vda rw rootwait ds=nocloud net.ifnames=0 systemd.mask=systemd-networkd-wait-online.service"
+  if production {
+    boot.commandLine +=
+      " systemd.mask=dpkg-db-backup.service systemd.mask=dpkg-db-backup.timer"
+  }
   configuration.bootLoader = boot
   configuration.cpuCount = 2
   configuration.memorySize = 2 * 1024 * 1024 * 1024
@@ -134,31 +142,92 @@ func makeConfiguration(stage: URL, disk: URL, console: Pipe, control: Bool = fal
   return configuration
 }
 
-// All VM operations and state changes belong to the main queue.
-final class Prototype: NSObject, VZVirtualMachineDelegate {
+// All VM operations and stop settlement belong to this main-queue owner.
+class VMOwner: NSObject, VZVirtualMachineDelegate {
   let vm: VZVirtualMachine
+  var finishing = false
+  var vmStartPending = true
+  var starting: Bool { vmStartPending }
+  var exitCode: Int32 = 1
+  var message = "Worker failed."
+
+  init(configuration: VZVirtualMachineConfiguration) {
+    vm = VZVirtualMachine(configuration: configuration)
+    super.init()
+    vm.delegate = self
+  }
+
+  func startVM() {
+    vm.start { result in
+      self.vmStartPending = false
+      switch result {
+      case .success:
+        if self.finishing { self.stop() } else { self.started() }
+      case .failure(let error):
+        self.finish(code: 69, message: "VM start failed: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  func started() {}
+  func interruptIO() {}
+  func settle() { exit(exitCode) }
+
+  func finish(code: Int32, message: String) {
+    guard !finishing else { return }
+    finishing = true
+    exitCode = code
+    self.message = message
+    interruptIO()
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
+      FileHandle.standardError.write(
+        Data("VM stop unconfirmed. Retain disk custody for inspection.\n".utf8))
+      exit(70)
+    }
+    if !vmStartPending { stop() }
+  }
+
+  func stop() {
+    if vm.state == .stopped || vm.state == .error {
+      settle()
+      return
+    }
+    guard vm.canStop else { return }
+    vm.stop { error in
+      guard error == nil else {
+        FileHandle.standardError.write(Data("VM stop failed. Retain disk custody.\n".utf8))
+        exit(70)
+      }
+      self.settle()
+    }
+  }
+
+  func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+    finish(code: 69, message: "Guest stopped.")
+  }
+
+  func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
+    finish(code: 69, message: "Guest failed: \(error.localizedDescription)")
+  }
+}
+
+final class Prototype: VMOwner {
   let stage: URL
   let deadline: Int
   let console: Pipe
   let operation: String?
   var consoleTail = Data()
-  var finishing = false
-  var starting = true
-  var exitCode: Int32 = 1
-  var message = "Prototype failed."
   var connection: VZVirtioSocketConnection?
 
   init(
     configuration: VZVirtualMachineConfiguration, stage: URL, deadline: Int, console: Pipe,
     operation: String? = nil
   ) {
-    self.vm = VZVirtualMachine(configuration: configuration)
     self.stage = stage
     self.deadline = deadline
     self.console = console
     self.operation = operation
-    super.init()
-    vm.delegate = self
+    super.init(configuration: configuration)
   }
 
   func run() {
@@ -176,16 +245,13 @@ final class Prototype: NSObject, VZVirtualMachineDelegate {
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(deadline)) {
       self.finish(code: 124, message: "Prototype boot/handshake deadline expired.")
     }
-    vm.start { result in
-      self.starting = false
-      switch result {
-      case .success:
-        if self.finishing { self.stop() } else { self.connect() }
-      case .failure(let error):
-        self.finish(code: 69, message: "VM start failed: \(error.localizedDescription)")
-        self.settle()
-      }
-    }
+    startVM()
+  }
+
+  override func started() { connect() }
+
+  override func interruptIO() {
+    if let connection { shutdown(connection.fileDescriptor, SHUT_RDWR) }
   }
 
   func connect() {
@@ -220,6 +286,37 @@ final class Prototype: NSObject, VZVirtualMachineDelegate {
         }
       }
     }
+  }
+
+  override func settle() {
+    connection?.close()
+    console.fileHandleForReading.readabilityHandler = nil
+    if exitCode != 0 && !consoleTail.isEmpty {
+      FileHandle.standardError.write(Data("Guest console tail (at most 16 KiB):\n".utf8))
+      FileHandle.standardError.write(consoleTail)
+    }
+    do {
+      for name in ["control-report.json", "runtime.oci.tar"] {
+        let source = stage.appendingPathComponent("run/\(name)")
+        if FileManager.default.fileExists(atPath: source.path) {
+          if operation != nil && (name == "control-report.json" || operation == "runtime")
+            && (exitCode == 0 || (name == "control-report.json" && exitCode == 65))
+          {
+            try FileManager.default.moveItem(at: source, to: stage.appendingPathComponent(name))
+          } else {
+            try FileManager.default.removeItem(at: source)
+          }
+        }
+      }
+      try FileManager.default.removeItem(at: stage.appendingPathComponent("run/disk.img"))
+      try FileManager.default.removeItem(at: stage.appendingPathComponent("run"))
+    } catch {
+      FileHandle.standardError.write(Data("VM stopped, but prototype disk cleanup failed.\n".utf8))
+      exit(74)
+    }
+    let output = exitCode == 0 ? FileHandle.standardOutput : FileHandle.standardError
+    output.write(Data("\(message) VM stopped; reserved disk removed; featureReady=false.\n".utf8))
+    exit(exitCode)
   }
 
 }
@@ -345,79 +442,7 @@ func exchangeHealth(fd: Int32) -> Bool {
   }
 }
 
-extension Prototype {
-  func finish(code: Int32, message: String) {
-    guard !finishing else { return }
-    finishing = true
-    exitCode = code
-    self.message = message
-    if let connection { shutdown(connection.fileDescriptor, SHUT_RDWR) }
-    // Process exit also destroys this process-owned VM. Preserve disk custody if stop is unconfirmed.
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
-      FileHandle.standardError.write(
-        Data("VM stop unconfirmed. Inspect the retained run directory.\n".utf8))
-      exit(70)
-    }
-    if !starting { stop() }
-  }
-
-  func stop() {
-    if vm.state == .stopped || vm.state == .error {
-      settle()
-      return
-    }
-    guard vm.canStop else { return }
-    vm.stop { error in
-      guard error == nil else {
-        FileHandle.standardError.write(
-          Data("VM stop failed. Inspect the retained run directory.\n".utf8))
-        exit(70)
-      }
-      self.settle()
-    }
-  }
-
-  func settle() {
-    connection?.close()
-    console.fileHandleForReading.readabilityHandler = nil
-    if exitCode != 0 && !consoleTail.isEmpty {
-      FileHandle.standardError.write(Data("Guest console tail (at most 16 KiB):\n".utf8))
-      FileHandle.standardError.write(consoleTail)
-    }
-    do {
-      for name in ["control-report.json", "runtime.oci.tar"] {
-        let source = stage.appendingPathComponent("run/\(name)")
-        if FileManager.default.fileExists(atPath: source.path) {
-          if operation != nil && (name == "control-report.json" || operation == "runtime")
-            && (exitCode == 0 || (name == "control-report.json" && exitCode == 65))
-          {
-            try FileManager.default.moveItem(at: source, to: stage.appendingPathComponent(name))
-          } else {
-            try FileManager.default.removeItem(at: source)
-          }
-        }
-      }
-      try FileManager.default.removeItem(at: stage.appendingPathComponent("run/disk.img"))
-      try FileManager.default.removeItem(at: stage.appendingPathComponent("run"))
-    } catch {
-      FileHandle.standardError.write(Data("VM stopped, but prototype disk cleanup failed.\n".utf8))
-      exit(74)
-    }
-    let output = exitCode == 0 ? FileHandle.standardOutput : FileHandle.standardError
-    output.write(Data("\(message) VM stopped; reserved disk removed; featureReady=false.\n".utf8))
-    exit(exitCode)
-  }
-
-  func guestDidStop(_ virtualMachine: VZVirtualMachine) {
-    finish(code: 69, message: "Guest stopped before the handshake.")
-  }
-
-  func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
-    finish(code: 69, message: "Guest failed: \(error.localizedDescription)")
-  }
-}
-
-#if !MEMBER_WORKER_TEST
+#if !MEMBER_WORKER_TEST && !MEMBER_WORKER_SERVICE
   @main
   enum MemberWorker {
     static func main() {

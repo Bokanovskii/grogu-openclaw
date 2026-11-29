@@ -115,6 +115,46 @@ class BootstrapTests(unittest.TestCase):
                 prepare.extract_root(archive, Path(directory) / "root.img")
             self.assertFalse((Path(directory) / "root.img").exists())
 
+    def test_aggregate_admission_checks_semantic_kernel_io_limits(self):
+        original_read = Path.read_text
+
+        def read_device(path, *args, **kwargs):
+            if path == Path("/sys/class/block/vda/dev"):
+                return "253:0\n"
+            return original_read(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(resources, "CGROUP", Path(directory)), \
+                patch.object(Path, "read_text", new=read_device):
+            group = Path(directory)
+            for name, value in (("cpu.max", "100000 100000"),
+                                ("memory.max", "1073741824"), ("memory.swap.max", "0")):
+                (group / name).write_text(value)
+            for record in (
+                "253:0 rbps=10485760 wbps=10485760 riops=max wiops=max\n",
+                "253:0 wiops=max wbps=10485760 riops=max rbps=10485760\n",
+                "253:0 rbps=10485760 wbps=10485760\n",
+            ):
+                with self.subTest(record=record):
+                    (group / "io.max").write_text(record)
+                    resources.verify_aggregate()
+            for record in (
+                "",
+                "253:0 rbps=max wbps=10485760",
+                "253:0 rbps=10485760 wbps=20971520",
+                "253:1 rbps=10485760 wbps=10485760",
+                "253:0 rbps=10485760",
+                "253:0 rbps=10485760 wbps=10485760 rbps=10485760",
+                "253:0 rbps=10485760 wbps=10485760 riops=10 wiops=max",
+                "253:0 rbps=10485760 wbps=10485760 unknown=max",
+                "253:0 rbps=10485760 wbps=10485760 malformed",
+                "253:0 rbps=10485760 wbps=10485760\n253:1 rbps=max wbps=max",
+            ):
+                with self.subTest(record=record):
+                    (group / "io.max").write_text(record)
+                    with self.assertRaisesRegex(RuntimeError, "backing-device I/O"):
+                        resources.verify_aggregate()
+
     def test_bootstrap_materializes_admitted_seccomp_in_private_guest_custody(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

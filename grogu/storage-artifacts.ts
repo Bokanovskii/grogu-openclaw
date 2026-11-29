@@ -286,7 +286,10 @@ export async function cleanupGroguArtifacts(
         result.protected.push({ path: candidate, reason: "no-completed-artifact-receipt" });
         continue;
       }
-      const raw = await root.readJson(path.join(name, receiptName), { maxBytes: 64 * 1024 });
+      const raw = await root.readJson(path.join(name, receiptName), {
+        // Older failed-build receipts also contain captured build diagnostics.
+        maxBytes: failedRelease ? 64 * 1024 * 1024 : 64 * 1024,
+      });
       let payload: string;
       let allowed: (file: string) => boolean;
       if (maintenance) {

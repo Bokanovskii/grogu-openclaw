@@ -2154,7 +2154,14 @@ export function createProtectedHttp(options: {
                       send({ type: "reasoning", text: value });
                     },
                     activity: async (item) => {
-                      send({ type: "activity", ...item });
+                      const { script, ...legacy } = item;
+                      send({
+                        type: "activity",
+                        ...legacy,
+                        ...(hasClientCapability(request.headers, "member-scripts-v1") && script
+                          ? { script }
+                          : {}),
+                      });
                     },
                     sources: async (sources) => {
                       send({ type: "sources", sources });
@@ -4324,6 +4331,13 @@ export function createProtectedHttp(options: {
             delete message.requestId;
           }
         }
+        if (!hasClientCapability(request.headers, "member-scripts-v1")) {
+          for (const message of chat.messages) {
+            for (const activity of message.activity ?? []) {
+              delete activity.script;
+            }
+          }
+        }
         if (
           !hasClientCapability(request.headers, "specialist-stream-v1") &&
           !hasClientCapability(request.headers, "specialist-retry-v1")
@@ -4657,6 +4671,14 @@ export function createProtectedHttp(options: {
               : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
+              : {}),
+            ...(hasClientCapability(request.headers, "member-scripts-v1")
+              ? {
+                  scripts: options.turns.scriptAvailability?.() ?? {
+                    available: false,
+                    reason: "disabled",
+                  },
+                }
               : {}),
             ...(memoryV2 || hasClientCapability(request.headers, "memory-v1")
               ? {
@@ -7455,6 +7477,15 @@ export function createProtectedHttp(options: {
         return notFound();
       }
       if (control[2] === "stop" && !control[3] && method === "POST") {
+        await revalidate();
+        if (runs.get(id) !== run) {
+          return notFound();
+        }
+        await options.turns.stopScripts?.({ memberId: profile.id, runId: run.id });
+        await revalidate();
+        if (runs.get(id) !== run) {
+          return notFound();
+        }
         run.controller.abort();
         return json({ stopped: true });
       }

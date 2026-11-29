@@ -23,6 +23,24 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   exit 1
 fi
 
+node --input-type=module -e '
+  const protocol = await import("@openclaw/gateway-protocol/protected");
+  const required = {
+    ProtectedFileActionSchema: "object",
+    ProtectedFileMutationResponseSchema: "object",
+    ProtectedScriptActivitySchema: "object",
+    isProtectedScriptActivity: "function",
+  };
+  const missing = Object.entries(required)
+    .filter(([name, type]) => typeof protocol[name] !== type)
+    .map(([name]) => name);
+  if (missing.length) {
+    console.error(`Stale protected HTTP test protocol artifact: ${missing.join(", ")}`);
+    console.error("Run pnpm --dir packages/gateway-protocol build before this fixture.");
+    process.exitCode = 1;
+  }
+'
+
 mkdir -p .artifacts
 proof="$(mktemp -d "$PWD/.artifacts/protected-proof-XXXXXXXX")"
 trap 'rm -rf "$proof"' EXIT
@@ -36,6 +54,7 @@ exec_command=(
   OPENCLAW_STATE_DIR="$proof/state"
   OPENCLAW_CONFIG_PATH="$proof/state/openclaw.json"
   OPENCLAW_PROTECTED_ISOLATED_TEST=1
+  OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR="${OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
   "$@"
   grogu/protected/http.test.ts

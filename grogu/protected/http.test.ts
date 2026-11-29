@@ -18,15 +18,20 @@ import {
   ProtectedAutomationDraftValidationSchema,
   ProtectedAutomationListResponseSchema,
   ProtectedAutomationResponseSchema,
+  ProtectedChatSchema,
   ProtectedChatResponseSchema,
   ProtectedMeSchema,
   ProtectedMemberArtifactsSchema,
   type ProtectedMemberArtifact,
+  type ProtectedActivity,
+  type ProtectedFileReference,
   type ProtectedAutomationDraft,
   ProtectedMemoryListResponseSchema,
   ProtectedMemoryReadResponseSchema,
   type ProtectedModel,
+  type ProtectedMessage,
   type ProtectedPeople,
+  ProtectedTurnEventSchema,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
@@ -89,9 +94,12 @@ import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import type { ProtectedIdentityVerifier } from "./identity.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
+import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-contract.js";
 import { createProtectedMemoryReview } from "./memory-review.js";
 import { withThinking } from "./models.js";
 import { createProviderRelay } from "./provider-relay.js";
+import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { closeProtectedServer } from "./server-close.js";
 import { createProtectedServer } from "./server.js";
 import { protectedOpenClawConfig } from "./settings.js";
@@ -262,6 +270,35 @@ void test("Protected turns load skills on request and retain credentials during 
       const lastUser = body.messages.findLastIndex(
         (message: { role: string }) => message.role === "user",
       );
+      const scriptSteps = [
+        { name: "temporary_file_write", arguments: '{"path":"calc.py","text":"print(6 * 7)"}' },
+        { name: "script_execute", arguments: '{"language":"python","path":"calc.py"}' },
+        { name: "script_status", arguments: "{}" },
+        { name: "script_output", arguments: "{}" },
+        ...(JSON.stringify(body.messages[lastUser]?.content).includes("requested binary output")
+          ? [
+              {
+                name: "script_publish",
+                arguments: '{"path":"requested.bin","filename":"requested-script.bin"}',
+              },
+            ]
+          : []),
+      ];
+      const completedScriptSteps = new Set(
+        body.messages
+          .slice(lastUser + 1)
+          .flatMap(
+            (message: { tool_calls?: Array<{ function: { name: string } }> }) =>
+              message.tool_calls?.map((call) => call.function.name) ?? [],
+          ),
+      );
+      const scriptStep =
+        !summary &&
+        JSON.stringify(body.messages[lastUser]?.content ?? "").includes(
+          "Prove temporary script delivery",
+        )
+          ? scriptSteps.find((step) => !completedScriptSteps.has(step.name))
+          : undefined;
       const attachmentId = body.messages
         .map((message: { content?: unknown }) =>
           typeof message.content === "string" ? message.content : "",
@@ -305,8 +342,19 @@ void test("Protected turns load skills on request and retain credentials during 
       if (proposeCheck) {
         proposedNextCheck = true;
       }
-      const delta =
-        readSkill || proposeCheck || decideNotification || saveFile || readAttachment
+      const delta = scriptStep
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: `script-${scriptStep.name}`,
+                type: "function",
+                function: scriptStep,
+              },
+            ],
+          }
+        : readSkill || proposeCheck || decideNotification || saveFile || readAttachment
           ? {
               role: "assistant",
               tool_calls: [
@@ -372,7 +420,12 @@ void test("Protected turns load skills on request and retain credentials during 
               index: 0,
               delta: {},
               finish_reason:
-                readSkill || proposeCheck || decideNotification || saveFile || readAttachment
+                scriptStep ||
+                readSkill ||
+                proposeCheck ||
+                decideNotification ||
+                saveFile ||
+                readAttachment
                   ? "tool_calls"
                   : "stop",
             },
@@ -479,9 +532,105 @@ void test("Protected turns load skills on request and retain credentials during 
     },
     async shutdown() {},
   };
+  const scriptOutput = '<script>alert("inert")</script>\n';
+  const scriptFileBytes = Buffer.from([0, 255, 0x89, 0x50, 0x4e, 0x47, 13, 10]);
+  const scripts = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        let fields: object;
+        switch (request.op) {
+          case "readiness":
+            fields = { ready: true };
+            break;
+          case "workspace.open":
+            fields = { opened: true };
+            break;
+          case "workspace.write":
+            fields = { nextOffset: request.totalBytes, complete: true };
+            break;
+          case "workspace.execute":
+            fields = { accepted: true };
+            break;
+          case "workspace.status":
+            fields = {
+              state: "exited",
+              settled: true,
+              executionSettled: true,
+              workspaceClosed: false,
+              exitCode: 0,
+              textBytes: Buffer.byteLength(scriptOutput),
+              textTruncated: false,
+            };
+            break;
+          case "workspace.output":
+            fields = {
+              data: Buffer.from(scriptOutput).toString("base64"),
+              eof: true,
+              totalBytes: Buffer.byteLength(scriptOutput),
+            };
+            break;
+          case "workspace.read": {
+            assert.equal(request.path, "requested.bin");
+            const end = Math.min(scriptFileBytes.length, request.offset + request.limit);
+            fields = {
+              data: scriptFileBytes.subarray(request.offset, end).toString("base64"),
+              eof: end === scriptFileBytes.length,
+              totalBytes: scriptFileBytes.length,
+            };
+            break;
+          }
+          case "workspace.close":
+            fields = { closing: true, settled: true };
+            break;
+          case "network.exchange":
+            fields = { messages: [] };
+            break;
+          default:
+            assert.fail("Unexpected synthetic script worker operation.");
+        }
+        assertCurrent();
+        return {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+          ...("jobId" in request ? { jobId: request.jobId } : {}),
+          ...(request.op === "network.exchange"
+            ? { channelId: request.channelId, networkVersion: request.networkVersion }
+            : {}),
+          ...fields,
+        };
+      },
+    },
+  });
+  t.after(() => scripts.shutdown());
+  await scripts.start();
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");
   await publishConfiguredModelRuntimeSnapshots({ cfg: config, workspaceDir });
+  const canonicalTurnOptions = {
+    config,
+    workspaceDir,
+    agentDir,
+    browser,
+    models: [
+      withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" }),
+      withThinking({ provider: "sparky", id: "synthetic-text", label: "Synthetic text" }),
+      withThinking({ provider: "anthropic", id: "synthetic-images", label: "Synthetic images" }),
+    ],
+    resolveSparkyKey: async () => {
+      const blocked = blockedAttachmentKey;
+      blockedAttachmentKey = undefined;
+      if (blocked) {
+        blocked.entered();
+        await blocked.wait;
+      }
+      return "synthetic-request-only-key";
+    },
+  } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
   const appOptions = {
     origin,
     accessIssuer: "https://synthetic.example",
@@ -509,24 +658,8 @@ void test("Protected turns load skills on request and retain credentials during 
       };
     },
     turns: createCanonicalProtectedTurns({
-      config,
-      workspaceDir,
-      agentDir,
-      browser,
-      models: [
-        withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" }),
-        withThinking({ provider: "sparky", id: "synthetic-text", label: "Synthetic text" }),
-        withThinking({ provider: "anthropic", id: "synthetic-images", label: "Synthetic images" }),
-      ],
-      resolveSparkyKey: async () => {
-        const blocked = blockedAttachmentKey;
-        blockedAttachmentKey = undefined;
-        if (blocked) {
-          blocked.entered();
-          await blocked.wait;
-        }
-        return "synthetic-request-only-key";
-      },
+      ...canonicalTurnOptions,
+      scripts,
     }),
   } satisfies Parameters<typeof createProtectedHttp>[0];
   let app = createProtectedHttp(appOptions);
@@ -593,11 +726,11 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.ok(toolNames.includes("skills_read"));
   assert.ok(toolNames.includes("file"));
   assert.ok(!toolNames.includes("create_artifact"));
-  assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => toolNames.includes(name)));
+  assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => !toolNames.includes(name)));
   const allowedTools = new Set<string>([
     "route_to_agent",
     ...protectedAgentTools,
-    ...ALCOVE_BROWSER_TOOL_NAMES,
+    ...SCRIPT_TOOL_NAMES,
   ]);
   assert.ok(toolNames.every((name) => allowedTools.has(name)));
 
@@ -1036,7 +1169,9 @@ void test("Protected turns load skills on request and retain credentials during 
     method: "POST",
   });
   assert.equal(pausedRunNow.status, 202, await pausedRunNow.clone().text());
+  t.diagnostic("Paused manual automation admitted; waiting for actual delivery.");
   const firstManualRun = await pausedDelivery;
+  t.diagnostic("Paused manual automation delivery verified.");
   assert.equal(firstManualRun.status, "succeeded");
   const stillPaused = (await (await automationCall(`/automations/${automation.id}`)).json())
     .automation;
@@ -1195,14 +1330,21 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.match(JSON.stringify(automationRequest?.messages), /Summarize synthetic public news/u);
   assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "web_search"));
   assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "web_fetch"));
-  // Automation runs get the same fresh, disposable browser as interactive turns.
-  assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "browser_open"));
+  assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "script_execute"));
+  assert.equal(
+    automationRequest?.tools?.some((tool) => tool.function.name === "browser_open"),
+    false,
+  );
   const isolatedRequest = requests
     .slice(automationRequestStart)
     .find((request) => JSON.stringify(request.messages).includes(isolatedDraft.instructions));
-  assert.ok(isolatedRequest?.tools?.some((tool) => tool.function.name === "browser_open"));
+  assert.equal(
+    isolatedRequest?.tools?.some((tool) => tool.function.name === "browser_open"),
+    false,
+  );
   assert.ok(isolatedRequest?.tools?.some((tool) => tool.function.name === "file"));
-  assert.equal(browserSessions.opened, browsersBeforeAutomation + 2);
+  assert.ok(isolatedRequest?.tools?.some((tool) => tool.function.name === "script_execute"));
+  assert.equal(browserSessions.opened, browsersBeforeAutomation);
   const accepted = (await (await automationCall(`/automations/${automation.id}`)).json())
     .automation;
   assert.equal(accepted.nextCheckReason, "model");
@@ -1357,6 +1499,8 @@ void test("Protected turns load skills on request and retain credentials during 
     );
   }
   notifyAutomation = true;
+  await scripts.shutdown();
+  const unavailableRequestStart = requests.length;
   const foreignHeaders = { "x-synthetic-subject": "synthetic-other" };
   assert.equal((await call("/me", { headers: foreignHeaders })).status, 200);
   assert.equal(
@@ -1421,6 +1565,18 @@ void test("Protected turns load skills on request and retain credentials during 
     body: JSON.stringify({ enabled: true }),
   });
   assert.equal(memberEnabled.status, 200, await memberEnabled.clone().text());
+  const unavailableRequests = requests.slice(unavailableRequestStart);
+  assert.ok(unavailableRequests.length > 0);
+  assert.ok(
+    unavailableRequests.every(
+      (request) =>
+        !request.tools?.some(
+          (tool) =>
+            tool.function.name === "browser_open" || tool.function.name === "script_execute",
+        ),
+    ),
+  );
+  assert.equal(browserSessions.opened, 0, "Unavailable scripts do not fall back to host browsing.");
   await close(server);
   await app.shutdown();
   assert.ok(pushDeliveries.length > 0, "eligible HTTP runs start owner push delivery");
@@ -1434,8 +1590,14 @@ void test("Protected turns load skills on request and retain credentials during 
     });
   }
   t.mock.timers.tick(5 * 60_000);
+  const disabledScripts = createProtectedScriptBroker({
+    enabled: false,
+    onCleanupError: (error) => assert.fail(String(error)),
+  });
+  t.after(() => disabledScripts.shutdown());
   app = createProtectedHttp({
     ...appOptions,
+    turns: createCanonicalProtectedTurns({ ...canonicalTurnOptions, scripts: disabledScripts }),
     storageLimits: { ...appOptions.storageLimits, userBytes: 280_000 },
   });
   server = createProtectedServer(origin, app.fetch);
@@ -1445,6 +1607,7 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.equal(beforeStart.enabled, true);
   assert.equal(beforeStart.nextCheckAt, null);
   const overdueDelivery = waitForDelivery("scheduled", [scheduledRun.id]);
+  const disabledRequestStart = requests.length;
   const quotaRefusal = (async () => {
     for await (const event of watch(stateDir, { recursive: true })) {
       void event;
@@ -1467,6 +1630,18 @@ void test("Protected turns load skills on request and retain credentials during 
   await app.startAutomations(() => {});
   t.mock.timers.tick(0);
   const overdue = await overdueDelivery;
+  const disabledRequests = requests.slice(disabledRequestStart);
+  assert.ok(
+    disabledRequests.some((request) =>
+      request.tools?.some((tool) => tool.function.name === "browser_open"),
+    ),
+    "Default-disabled scripts preserve the existing disposable browser.",
+  );
+  assert.ok(
+    disabledRequests.every(
+      (request) => !request.tools?.some((tool) => tool.function.name === "script_execute"),
+    ),
+  );
   assert.equal((await quotaRefusal).errorCode, "quota_exceeded");
   assert.notEqual(overdue.id, scheduledRun.id);
   t.mock.timers.tick(0);
@@ -1519,6 +1694,606 @@ void test("Protected turns load skills on request and retain credentials during 
   t.mock.timers.reset();
 });
 
+const scriptHttpCleanup: Array<() => Promise<void>> = [];
+let scriptHttpFixture: ReturnType<typeof createScriptHttpFixture> | undefined;
+
+function getScriptHttpFixture() {
+  return (scriptHttpFixture ??= createScriptHttpFixture((cleanup) => {
+    scriptHttpCleanup.push(cleanup);
+  }));
+}
+
+async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<void>) => void) {
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  assert.ok(stateDir);
+  protectedTestStateDirs.add(stateDir);
+  const usersDir = path.join(stateDir, "script-users");
+  const workspaceDir = path.join(stateDir, "script-workspace");
+  const agentDir = path.join(stateDir, "agents", "protected", "agent");
+  await Promise.all(
+    [usersDir, workspaceDir, agentDir].map((directory) =>
+      mkdir(directory, { recursive: true, mode: 0o700 }),
+    ),
+  );
+  const requests: Array<{
+    messages: Array<{ role: string; content?: unknown }>;
+    tools?: Array<{ function: { name: string } }>;
+  }> = [];
+  const scriptOutput = '<script>alert("inert")</script>\n';
+  const scriptFileBytes = Buffer.from([0, 255, 0x89, 0x50, 0x4e, 0x47, 13, 10]);
+  const provider = createServer((request, response) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) {
+        chunks.push(Buffer.from(chunk));
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      requests.push(body);
+      const messages = body.messages as Array<{ role: string; content?: unknown }>;
+      const userIndex = messages.findLastIndex((message) => message.role === "user");
+      const currentMessages = messages.slice(userIndex);
+      const script = JSON.stringify(currentMessages[0]?.content).includes(
+        "Prove temporary script delivery",
+      );
+      const toolResults = currentMessages.filter((message) => message.role === "tool");
+      const steps = [
+        { name: "temporary_file_write", input: { path: "proof.py", text: "print(6 * 7)" } },
+        { name: "script_execute", input: { language: "python", path: "proof.py" } },
+        { name: "script_status", input: {} },
+        { name: "script_output", input: {} },
+        {
+          name: "script_publish",
+          input: {
+            path: "requested.bin",
+            filename: "requested-script.bin",
+            attachToChat: true,
+          },
+        },
+      ];
+      const step = script ? steps[toolResults.length] : undefined;
+      const toolCalls = script
+        ? step
+          ? [{ id: `script-${step.name}`, name: step.name, input: step.input }]
+          : []
+        : toolResults.length === 0
+          ? [
+              {
+                id: "script-exposure-write",
+                name: "temporary_file_write",
+                input: { path: "proof.py", text: "print(42)" },
+              },
+              {
+                id: "script-exposure-notification",
+                name: "notification_decision",
+                input: { notify: false },
+              },
+            ]
+          : [];
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        `data: ${JSON.stringify({
+          id: "synthetic-script-exposure",
+          object: "chat.completion.chunk",
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              delta: toolCalls.length
+                ? {
+                    role: "assistant",
+                    tool_calls: toolCalls.map((tool, index) => ({
+                      index,
+                      id: tool.id,
+                      type: "function",
+                      function: {
+                        name: tool.name,
+                        arguments: JSON.stringify(tool.input),
+                      },
+                    })),
+                  }
+                : {
+                    role: "assistant",
+                    content: script ? "Synthetic answer." : "Temporary file staged.",
+                  },
+              finish_reason: null,
+            },
+          ],
+        })}\n\ndata: ${JSON.stringify({
+          id: "synthetic-script-exposure",
+          object: "chat.completion.chunk",
+          model: body.model,
+          choices: [
+            { index: 0, delta: {}, finish_reason: toolCalls.length ? "tool_calls" : "stop" },
+          ],
+        })}\n\ndata: [DONE]\n\n`,
+      );
+    })().catch(() => response.destroy());
+  });
+  const providerOrigin = await listen(provider);
+  registerCleanup(() => close(provider));
+  const serviceConfig = protectedOpenClawConfig(
+    stateDir,
+    fileURLToPath(new URL("../..", import.meta.url)),
+  );
+  const config: OpenClawConfig = {
+    ...serviceConfig,
+    agents: {
+      ...serviceConfig.agents,
+      entries: { protected: { workspace: workspaceDir, agentDir } },
+    },
+    models: {
+      mode: "replace",
+      providers: {
+        sparky: {
+          baseUrl: `${providerOrigin}/v1`,
+          api: "openai-completions",
+          request: { allowPrivateNetwork: true },
+          models: [
+            {
+              id: "synthetic",
+              name: "Synthetic",
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 32_000,
+              maxTokens: 1024,
+            },
+          ],
+        },
+      },
+    },
+  };
+  await prepareProtectedSharedState(stateDir, () => {});
+  const issuer = "https://script-automation.example";
+  await addProtectedSubject(stateDir, { issuer, subject: "script-member" });
+  const workerCalls: MemberWorkerRequest[] = [];
+  const scripts = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        workerCalls.push(request);
+        let fields: object;
+        switch (request.op) {
+          case "readiness":
+            fields = { ready: true };
+            break;
+          case "workspace.open":
+            fields = { opened: true };
+            break;
+          case "workspace.write":
+            fields = { nextOffset: request.totalBytes, complete: true };
+            break;
+          case "workspace.execute":
+            fields = { accepted: true };
+            break;
+          case "workspace.status":
+            fields = {
+              state: "exited",
+              settled: true,
+              executionSettled: true,
+              workspaceClosed: false,
+              exitCode: 0,
+              textBytes: Buffer.byteLength(scriptOutput),
+              textTruncated: false,
+            };
+            break;
+          case "workspace.output":
+            fields = {
+              data: Buffer.from(scriptOutput).toString("base64"),
+              eof: true,
+              totalBytes: Buffer.byteLength(scriptOutput),
+            };
+            break;
+          case "workspace.read": {
+            assert.equal(request.path, "requested.bin");
+            const end = Math.min(scriptFileBytes.length, request.offset + request.limit);
+            fields = {
+              data: scriptFileBytes.subarray(request.offset, end).toString("base64"),
+              eof: end === scriptFileBytes.length,
+              totalBytes: scriptFileBytes.length,
+            };
+            break;
+          }
+          case "network.exchange":
+            fields = { messages: [] };
+            break;
+          case "workspace.close":
+            fields = { closing: true, settled: true };
+            break;
+          default:
+            assert.fail("Unexpected script fixture control operation.");
+        }
+        assertCurrent();
+        return {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+          ...("jobId" in request ? { jobId: request.jobId } : {}),
+          ...(request.op === "network.exchange"
+            ? { channelId: request.channelId, networkVersion: request.networkVersion }
+            : {}),
+          ...fields,
+        };
+      },
+    },
+  });
+  await scripts.start();
+  registerCleanup(() => scripts.shutdown());
+  const { publishConfiguredModelRuntimeSnapshots } =
+    await import("../../src/gateway/server-startup-model-runtime.js");
+  await publishConfiguredModelRuntimeSnapshots({ cfg: config, workspaceDir });
+  const browserSessions = { opened: 0 };
+  const browser: ProtectedBrowserBroker = {
+    openSession() {
+      browserSessions.opened++;
+      assert.fail("Enabled scripts must not bind the legacy host browser.");
+    },
+    async shutdown() {},
+  };
+  const turns = createCanonicalProtectedTurns({
+    config,
+    workspaceDir,
+    agentDir,
+    models: [withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" })],
+    resolveSparkyKey: async () => "synthetic-script-key",
+    browser,
+    scripts,
+  });
+  const completed = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const origin = "https://client.example";
+  const expiresAt = Date.now() + 3_600_000;
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: issuer,
+    ownerSubject: "script-member",
+    stateDir,
+    usersRoot: await root(usersDir),
+    maxChatsPerUser: 3,
+    maxFileBytes: 64_000,
+    storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
+    directory: { issuer, allowedSubjects: ["script-member"] },
+    verifyIdentity: async () => ({
+      issuer,
+      subject: "script-member",
+      kind: "human",
+      sessionId: "synthetic-script-member",
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    turns: {
+      ...turns,
+      async run(turn) {
+        if (turn.automationContextAccess === undefined) {
+          return turns.run(turn);
+        }
+        const completion = completed.get(turn.automationContextAccess ?? "");
+        assert.ok(completion, "Only server-admitted automation runs enter this fixture.");
+        try {
+          await turns.run(turn);
+          completion.resolve();
+        } catch (error) {
+          completion.reject(error);
+          throw error;
+        }
+      },
+    },
+  });
+  const server = createProtectedServer(origin, app.fetch);
+  const url = await listen(server);
+  registerCleanup(async () => {
+    await closeProtectedServer(server, app, stateDir);
+  });
+  const capabilities = "automation-runs-v1,automation-results-v1,automations-context-v1";
+  const call = (route: string, init?: RequestInit) =>
+    fetch(`${url}/api/protected/v1${route}`, {
+      ...init,
+      headers: {
+        origin,
+        "content-type": "application/json",
+        "x-alcove-capabilities": capabilities,
+        ...init?.headers,
+      },
+    });
+  const me = await call("/me");
+  assert.equal(me.status, 200);
+  const { user } = await me.json();
+  return {
+    app,
+    call,
+    completed,
+    requests,
+    workerCalls,
+    user,
+    scriptOutput,
+    scriptFileBytes,
+    browserSessions,
+  };
+}
+
+let ordinaryScriptProof: ReturnType<typeof proveOrdinaryScriptOutput> | undefined;
+
+function getOrdinaryScriptProof() {
+  return (ordinaryScriptProof ??= proveOrdinaryScriptOutput());
+}
+
+async function proveOrdinaryScriptOutput() {
+  const { call, requests, workerCalls, user, scriptOutput, scriptFileBytes, browserSessions } =
+    await getScriptHttpFixture();
+  const created = await call("/chats", { method: "POST", body: "{}" });
+  assert.equal(created.status, 200, await created.clone().text());
+  const { chat } = await created.json();
+  const selectedTravel = await call(`/chats/${chat.id}/agent`, {
+    method: "PATCH",
+    headers: { "if-match": chat.version },
+    body: '{"selectedAgentId":"travel"}',
+  });
+  assert.equal(selectedTravel.status, 200, await selectedTravel.clone().text());
+  const scriptRequestStart = requests.length;
+  const scriptRun = await call(`/chats/${chat.id}/turns`, {
+    method: "POST",
+    headers: {
+      "x-grogu-profile": user.id,
+      "x-alcove-capabilities": "member-scripts-v1,files-v1",
+    },
+    body: '{"provider":"sparky","text":"Prove temporary script delivery and save the requested binary output"}',
+  });
+  assert.equal(scriptRun.status, 200, scriptRun.status === 200 ? "" : await scriptRun.text());
+  const scriptEvents = (await scriptRun.text())
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  await captureScriptFixture("ordinary-script-attempt", {
+    stream: scriptEvents.filter((event) => event.type !== "reasoning"),
+  });
+  assert.ok(scriptEvents.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+  const outputEvent = scriptEvents.find(
+    (event) => event.type === "activity" && event.script?.kind === "output",
+  );
+  assert.ok(outputEvent?.type === "activity", JSON.stringify(scriptEvents));
+  assert.deepEqual(outputEvent.script, {
+    kind: "output",
+    text: scriptOutput,
+    offset: 0,
+    totalBytes: Buffer.byteLength(scriptOutput),
+  });
+  assert.equal(scriptEvents.at(-1)?.type, "done");
+  const published = scriptEvents.find((event) => event.type === "file");
+  assert.ok(published?.type === "file", "The script file must use canonical file presentation.");
+  const download = await call(`/artifacts/${published.file.id}/download`, {
+    headers: {
+      "x-grogu-profile": user.id,
+      "x-alcove-capabilities": "files-v1",
+      "if-match": published.file.version,
+    },
+  });
+  assert.equal(download.status, 200);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), scriptFileBytes);
+  const scriptRequest = requests[scriptRequestStart];
+  assert.ok(scriptRequest?.tools?.some((tool) => tool.function.name === "script_execute"));
+  assert.match(
+    JSON.stringify(scriptRequest?.messages),
+    /VM with no network interface or host shares/u,
+  );
+  const stagedScript = workerCalls.find((request) => request.op === "workspace.write");
+  assert.ok(stagedScript?.op === "workspace.write");
+  assert.equal(Buffer.from(stagedScript.data, "base64").toString(), "print(6 * 7)");
+  const savedScript = await call(`/chats/${chat.id}`, {
+    headers: { "x-alcove-capabilities": "member-scripts-v1,files-v1" },
+  });
+  const savedScriptChat = (await savedScript.json()).chat;
+  assert.equal(Value.Check(ProtectedChatSchema, savedScriptChat), true);
+  assert.ok(
+    savedScriptChat.messages.some((message: ProtectedMessage) =>
+      message.files?.some((file) => file.id === published.file.id),
+    ),
+  );
+  assert.ok(
+    savedScriptChat.messages.some((message: ProtectedMessage) =>
+      message.activity?.some(
+        (item) => item.script?.kind === "output" && item.script.text === scriptOutput,
+      ),
+    ),
+  );
+  const legacyScriptChat = (
+    await (
+      await call(`/chats/${chat.id}`, {
+        headers: { "x-alcove-capabilities": "chat-attachments-v1" },
+      })
+    ).json()
+  ).chat;
+  assert.ok(
+    legacyScriptChat.messages.every(
+      (message: ProtectedMessage) =>
+        message.activity?.every((item) => item.script === undefined) ?? true,
+    ),
+  );
+  await captureScriptFixture("stream-history", {
+    stream: scriptEvents.filter((event) => event.type !== "reasoning"),
+    history: savedScriptChat,
+    legacyHistory: legacyScriptChat,
+  });
+  assert.equal(browserSessions.opened, 0, "Enabled scripts never bind the legacy host browser.");
+  return { chat, savedScriptChat, outputEvent };
+}
+
+void test("protected script files preserve ordinary output", async () => {
+  await getOrdinaryScriptProof();
+});
+
+void test("protected script files preserve selected-child output", async () => {
+  const { call, user, browserSessions } = await getScriptHttpFixture();
+  const { chat, savedScriptChat, outputEvent } = await getOrdinaryScriptProof();
+  const selectedGrogu = await call(`/chats/${chat.id}/agent`, {
+    method: "PATCH",
+    headers: { "if-match": savedScriptChat.version },
+    body: '{"selectedAgentId":"grogu"}',
+  });
+  assert.equal(selectedGrogu.status, 200, await selectedGrogu.clone().text());
+  const specialistRun = await call(`/chats/${chat.id}/turns`, {
+    method: "POST",
+    headers: {
+      "x-grogu-profile": user.id,
+      "x-alcove-capabilities": "member-scripts-v1,specialist-stream-v1,files-v1",
+    },
+    body: JSON.stringify({
+      provider: "sparky",
+      text: "Prove temporary script delivery and save the requested binary output",
+      mentions: [{ agentId: "travel" }],
+    }),
+  });
+  assert.equal(
+    specialistRun.status,
+    200,
+    specialistRun.status === 200 ? "" : await specialistRun.text(),
+  );
+  const specialistEvents = (await specialistRun.text())
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  await captureScriptFixture("specialist-script-attempt", {
+    stream: specialistEvents.filter((event) => event.type !== "reasoning"),
+  });
+  assert.ok(specialistEvents.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+  const childStart = specialistEvents.find((event) => event.type === "child-start");
+  const childOutput = specialistEvents.find(
+    (event) => event.type === "activity" && event.script?.kind === "output",
+  );
+  assert.ok(childStart);
+  assert.ok(childOutput?.type === "activity");
+  assert.ok(childOutput.id.startsWith(`${childStart.runId}:`));
+  assert.notEqual(childOutput.id, outputEvent.id);
+  const childFile = specialistEvents.find((event) => event.type === "child-file");
+  assert.ok(childFile?.type === "child-file");
+  assert.equal(childFile.runId, childStart.runId);
+  const selectedHistory = (
+    await (
+      await call(`/chats/${chat.id}`, {
+        headers: { "x-alcove-capabilities": "member-scripts-v1,specialist-stream-v1,files-v1" },
+      })
+    ).json()
+  ).chat;
+  const selected = selectedHistory.messages.find(
+    (message: ProtectedMessage) => message.runId === childStart.runId,
+  );
+  assert.equal(selected?.text, "Synthetic answer.");
+  assert.ok(selected.files?.some((file: ProtectedFileReference) => file.id === childFile.file.id));
+  assert.deepEqual(
+    selected.activity?.find((item: ProtectedActivity) => item.id === childOutput.id)?.script,
+    childOutput.script,
+    "The selected child keeps its current run's projected script output after reload.",
+  );
+  assert.ok(
+    selected.activity?.every((item: ProtectedActivity) =>
+      item.id.startsWith(`${childStart.runId}:`),
+    ),
+    "Other runs' script work must not enter the selected child result.",
+  );
+  assert.equal(browserSessions.opened, 0, "Enabled scripts never bind the legacy host browser.");
+  await captureScriptFixture("specialist-history", {
+    stream: specialistEvents.filter((event) => event.type !== "reasoning"),
+    selectedHistory,
+  });
+});
+
+void test("protected manual and isolated scheduled runs materialize script tools", async (t) => {
+  const { app, call, completed, requests, workerCalls, user } = await getScriptHttpFixture();
+  t.after(() => t.mock.timers.reset());
+  const writtenStart = workerCalls.filter((request) => request.op === "workspace.write").length;
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  assert.ok(stateDir);
+  await app.startAutomations(() => {});
+  for (const [trigger, contextAccess] of [
+    ["manual", "member"],
+    ["scheduled", "isolated"],
+  ] as const) {
+    if (trigger === "scheduled") {
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    }
+    const completion = Promise.withResolvers<void>();
+    completed.set(contextAccess, completion);
+    const created = await call("/automations", {
+      method: "POST",
+      body: JSON.stringify({
+        name: `${trigger} script tools`,
+        instructions: `Stage a temporary script for this ${trigger} tool-exposure check.`,
+        whenToNotify: "After the check.",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        contextAccess,
+        schedule: { kind: "every", everyMs: 60_000 },
+      }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    const automation = (await created.json()).automation;
+    const requestStart = requests.length;
+    const watchAbort = new AbortController();
+    t.after(() => watchAbort.abort());
+    const delivered = (async () => {
+      for await (const event of watch(path.join(stateDir, "state"), {
+        signal: watchAbort.signal,
+      })) {
+        void event;
+        const runs = await listProtectedAutomationLifecycleRuns(stateDir, automation.id, {
+          profileId: user.id,
+          assertCurrent() {},
+          async revalidate() {},
+        });
+        assert.ok(runs);
+        const run = runs.find((entry) => entry.trigger === trigger);
+        assert.notEqual(run?.status, "failed", run?.errorCode ?? "Automation failed.");
+        if (run?.delivery === "delivered") {
+          assert.equal(run.status, "succeeded");
+          return run;
+        }
+      }
+      assert.fail("Automation watcher stopped before delivery.");
+    })();
+    if (trigger === "manual") {
+      const run = await call(`/automations/${automation.id}/run`, { method: "POST" });
+      assert.equal(run.status, 202, await run.clone().text());
+    } else {
+      const enabled = await call(`/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": automation.version },
+        body: '{"enabled":true}',
+      });
+      assert.equal(enabled.status, 200, await enabled.clone().text());
+      t.mock.timers.tick(60_000);
+    }
+    const [, deliveredRun] = await Promise.all([completion.promise, delivered]);
+    const runRequests = requests.slice(requestStart);
+    const names = runRequests[0]?.tools?.map((tool) => tool.function.name);
+    assert.ok(names && SCRIPT_TOOL_NAMES.every((name) => names.includes(name)));
+    assert.equal(names.includes("browser_open"), false);
+    const written = workerCalls
+      .filter((request) => request.op === "workspace.write")
+      .slice(writtenStart);
+    assert.equal(written.length, completed.size);
+    const last = written.at(-1);
+    assert.ok(last?.op === "workspace.write");
+    assert.equal(Buffer.from(last.data, "base64").toString("utf8"), "print(42)");
+    assert.ok(
+      workerCalls.some(
+        (request) => request.op === "workspace.close" && request.workspaceId === last.workspaceId,
+      ),
+      "The actual materialized tool's scratch closes before the run returns.",
+    );
+    assert.equal(deliveredRun.trigger, trigger);
+    await captureScriptFixture(`${trigger}-script-exposure`, {
+      contextAccess,
+      run: deliveredRun,
+      tools: names,
+      requests: runRequests.map(({ messages }) => ({ messages })),
+    });
+  }
+});
+
 beforeTests(async () => {
   const command = "~/.local/bin/heavy -- bash grogu/protected/test-http-isolated.sh";
   assert.equal(
@@ -1557,6 +2332,9 @@ beforeTests(async () => {
   process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = sqliteEncryptionKeyFile;
 });
 after(async () => {
+  for (const cleanup of scriptHttpCleanup) {
+    await cleanup();
+  }
   await Promise.all(
     [...protectedTestStateDirs].map(async (stateDir) => {
       await rm(stateDir, { recursive: true, force: true });
@@ -1582,6 +2360,19 @@ function providerSse(events: Array<{ type: string; [field: string]: unknown }>, 
       .map((event) => `${named ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`)
       .join(""),
     { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+async function captureScriptFixture(name: string, value: unknown) {
+  const directory = process.env.OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR;
+  if (!directory) {
+    return;
+  }
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeFile(
+    path.join(directory, `${name}.json`),
+    JSON.stringify(value, (key, entry) => (key === "reasoning" ? undefined : entry), 2),
+    { flag: "wx", mode: 0o600 },
   );
 }
 
@@ -1680,6 +2471,209 @@ function close(server: Server) {
     server.closeAllConnections();
   });
 }
+
+void test("protected script Stop confirms owned native cleanup before acknowledgment", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-script-stop-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const cleanupEntered = Promise.withResolvers<void>();
+  const releaseCleanup = Promise.withResolvers<void>();
+  const executionStarted = Promise.withResolvers<void>();
+  let turnSignal: AbortSignal | undefined;
+  let closes = 0;
+  const control: MemberWorkerControl = {
+    async exchange(request, assertCurrent) {
+      assertCurrent();
+      let fields: object;
+      switch (request.op) {
+        case "readiness":
+          fields = { ready: true };
+          break;
+        case "workspace.open":
+          fields = { opened: true };
+          break;
+        case "workspace.write":
+          fields = { nextOffset: request.totalBytes, complete: true };
+          break;
+        case "workspace.execute":
+          fields = { accepted: true };
+          break;
+        case "workspace.status":
+          fields = {
+            state: "running",
+            settled: false,
+            executionSettled: false,
+            workspaceClosed: false,
+            exitCode: null,
+            textBytes: 0,
+            textTruncated: false,
+          };
+          break;
+        case "workspace.close":
+          closes++;
+          cleanupEntered.resolve();
+          await releaseCleanup.promise;
+          fields = { closing: true, settled: true };
+          break;
+        case "network.exchange":
+          fields = { messages: [] };
+          break;
+        default:
+          assert.fail("Unexpected script control.");
+      }
+      assertCurrent();
+      return {
+        version: request.version,
+        requestId: request.requestId,
+        op: request.op,
+        ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+        ...("jobId" in request ? { jobId: request.jobId } : {}),
+        ...(request.op === "network.exchange"
+          ? { channelId: request.channelId, networkVersion: request.networkVersion }
+          : {}),
+        ...fields,
+      };
+    },
+  };
+  const broker = createProtectedScriptBroker({
+    enabled: true,
+    control,
+    onCleanupError: (error) => assert.fail(String(error)),
+  });
+  await broker.start();
+  t.after(() => broker.shutdown());
+  t.after(() => releaseCleanup.resolve());
+  const origin = "https://client.example";
+  const issuer = "https://script-stop.example";
+  const expiresAt = Date.now() + 120000;
+  const app = createProtectedHttp({
+    origin,
+    stateDir,
+    accessIssuer: issuer,
+    directory: { issuer, allowedSubjects: ["script-a", "script-b"] },
+    usersRoot: await root(stateDir),
+    verifyIdentity: async (request) => ({
+      issuer,
+      subject: request.headers.get("x-synthetic-subject") ?? "script-a",
+      kind: "human",
+      sessionId: request.headers.get("x-synthetic-subject") ?? "script-a",
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    maxChatsPerUser: 2,
+    maxFileBytes: 64000,
+    turns: {
+      models: [{ provider: "sparky", id: "synthetic-script", label: "Synthetic" }],
+      scriptAvailability: broker.availability,
+      stopScripts: broker.closeTurn,
+      async run(turn) {
+        turnSignal = turn.signal;
+        const session = broker.openSession({
+          memberId: turn.profileId,
+          sessionId: turn.target.nativeSessionId,
+          runId: turn.runId,
+          signal: turn.signal,
+          assertCurrent: turn.assertCurrent,
+          revalidate: turn.revalidate,
+          inputs: [],
+        });
+        try {
+          await session.bindings.write({ path: "main.py", text: "print(1)" });
+          await session.bindings.execute({ language: "python", path: "main.py" });
+          executionStarted.resolve();
+          await new Promise<void>((resolve) => {
+            turn.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        } finally {
+          await session.close();
+          broker.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
+        }
+      },
+      async steer() {
+        assert.fail("No steering in script Stop fixture.");
+      },
+    },
+  });
+  const server = createProtectedServer(origin, app.fetch);
+  const url = await listen(server);
+  t.after(async () => {
+    await closeProtectedServer(server, app, stateDir);
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  const call = (subject: string, route: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("origin", origin);
+    headers.set("content-type", "application/json");
+    headers.set("x-synthetic-subject", subject);
+    return fetch(`${url}/api/protected/v1${route}`, { ...init, headers });
+  };
+  const responseA = await call("script-a", "/me");
+  assert.equal(responseA.status, 200, await responseA.clone().text());
+  const a = (await responseA.json()).user;
+  const responseB = await call("script-b", "/me");
+  assert.equal(responseB.status, 200, await responseB.clone().text());
+  const b = (await responseB.json()).user;
+  const negotiated = await call("script-a", "/me", {
+    headers: { "x-alcove-capabilities": "profile-v1,member-scripts-v1" },
+  });
+  assert.equal(negotiated.status, 200, await negotiated.clone().text());
+  const me = await negotiated.json();
+  assert.equal(
+    Value.Check(ProtectedMeSchema, me),
+    true,
+    JSON.stringify(
+      [...Value.Errors(ProtectedMeSchema, me)].map(({ instancePath, keyword }) => ({
+        instancePath,
+        keyword,
+      })),
+    ),
+  );
+  assert.deepEqual(me.capabilities.scripts, { available: true, reason: "ready" });
+  assert.equal((await (await call("script-a", "/me")).json()).capabilities.scripts, undefined);
+  const created = await call("script-a", "/chats", {
+    method: "POST",
+    headers: { "x-grogu-profile": a.id },
+    body: "{}",
+  });
+  assert.equal(created.status, 200, await created.clone().text());
+  const chat = (await created.json()).chat;
+  const running = await call("script-a", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    headers: { "x-grogu-profile": a.id },
+    body: '{"provider":"sparky","text":"Run a calculation"}',
+  });
+  assert.equal(running.status, 200, running.status === 200 ? "" : await running.text());
+  const reader = running.body!.getReader();
+  const start = await reader.read();
+  const { runId } = JSON.parse(new TextDecoder().decode(start.value));
+  await executionStarted.promise;
+  const route = `/chats/${chat.id}/runs/${runId}/stop`;
+  const forged = await call("script-b", route, {
+    method: "POST",
+    headers: { "x-grogu-profile": b.id },
+  });
+  assert.equal(forged.status, 404);
+  assert.equal(closes, 0);
+  const stopping = call("script-a", route, {
+    method: "POST",
+    headers: { "x-grogu-profile": a.id },
+  });
+  await cleanupEntered.promise;
+  assert.equal(turnSignal?.aborted, false, "Abort alone must not supply a cleanup receipt.");
+  releaseCleanup.resolve();
+  const stopped = await stopping;
+  assert.equal(stopped.status, 200, await stopped.clone().text());
+  const stopResult = await stopped.json();
+  assert.deepEqual(stopResult, { stopped: true });
+  assert.equal(turnSignal?.aborted, true);
+  await captureScriptFixture("me-stop", {
+    me,
+    start: JSON.parse(new TextDecoder().decode(start.value)),
+    stop: { method: "POST", route, status: stopped.status, body: stopResult },
+    deniedStop: { status: forged.status, body: await forged.json() },
+  });
+  await reader.cancel();
+});
 
 void test("protected responses use neutral service wording", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-copy-${randomUUID()}`);

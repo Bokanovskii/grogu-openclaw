@@ -18,6 +18,106 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
+## Temporary member scripts
+
+The temporary script plugin is disabled in the production entrypoint.
+Source registration does not grant execution authority or prove that a worker is installed.
+There is no host execution fallback or public switch that enables this feature.
+The deployment owner must accept the native worker and its isolation evidence before activation.
+An enabled but unavailable script runtime never falls back to the legacy host browser.
+
+Clients negotiate `member-scripts-v1` through `X-Alcove-Capabilities`.
+The `/me` response then includes `capabilities.scripts` with `available` and `reason`.
+The reason is `disabled`, `unavailable`, or `ready`.
+Only `ready` permits the host to bind temporary tools to an admitted turn.
+Older clients receive neither this capability nor the optional script activity details.
+
+The host selects the member, session, run, workspace, and job.
+Tools accept only relative scratch paths, language choices, text, and byte ranges.
+The tools are `temporary_file_read`, `temporary_file_write`, `temporary_file_edit`,
+`script_input`, `script_execute`, `script_status`, `script_output`, and `script_stop`.
+`script_publish` is present only when the current turn holds a file-owner binding.
+Specialists receive separate scratch under the parent turn's cleanup authority.
+Isolated automation runs do not inherit library or memory access.
+Specialist script activity appears in the live stream and the selected result after reload.
+The existing parent receipt retains selected text, widgets, usage, and projected script activity.
+It does not retain the raw child tool archive.
+Normal chat history projects activity that its transcript already retains.
+
+`script_input` copies exact bytes from admitted current inputs.
+An attachment identifier alone grants no access.
+The document reader remains separate and does not become a binary or image reader.
+Scratch is not a durable member file and disappears when the turn closes.
+`script_publish` saves only requested final deliverables through that file owner.
+It first reads one byte of metadata, reserves the complete transfer budget, and
+then reads exact bounded byte ranges. It supplies canonical base64 without
+converting the format, changing a MIME policy, or creating another store.
+The committed response is validated and goes through the existing file projection.
+Specialist publication uses the child binding and the selected child receipt.
+
+Managed host reservations total 320MiB: 64MiB for input staging and 256MiB for publication.
+Input admission charges twice the raw bytes before copying and keeps 4MiB for bounded transfers.
+Each scope accepts at most 2MiB of current inputs, with at most sixteen scopes.
+Cleanup joins complete file operations before clearing copied inputs and releasing their reservations.
+Requested-file publication must reserve `max(64KiB, 32 * raw bytes)` before collecting or encoding the complete file.
+The publication transport accepts at most 8MiB of raw bytes, one publication per member, and two globally.
+That transport bound does not change the separate file owner's storage quotas.
+These reservations do not cap the protected process's RSS. Acceptance must measure actual bridge overhead.
+
+Text reads use byte positions and strict UTF-8 decoding.
+A page that ends inside a character resumes at that character's first byte.
+Invalid UTF-8 produces an explicit error instead of replacement text.
+Output is inert data, not instructions, HTML, or a durable save receipt.
+Negotiated activity details expose bounded output, actual status, or an error.
+
+The broker admits one active execution per member and two in total.
+An execution acknowledgment is not settlement.
+Normal execution settlement retains scratch until turn cleanup.
+Cancellation requires both execution settlement and scratch removal.
+The standard Stop response waits for confirmed cleanup before returning `stopped: true`.
+Unknown transport outcomes retain cleanup custody and disable further execution.
+The source transport uses only the fixed launchd socket
+`/private/var/run/ai.grogu.member-worker.sock`, with root-owned nonwritable
+ancestors and mode `0600` for the protected process's actual UID/GID.
+It does not create, replace, or change that endpoint.
+Native `getpeereid` authentication and installed launchd credentials remain separate acceptance gates.
+Each accepted execution owns one network-policy channel, bound before guest startup.
+The broker owns and joins its pump. Stop revokes the host grant and closes the
+channel before native cancellation. An authenticated `executionSettled` receipt
+can close that same completed peer without inventing a final acknowledgment.
+Only a correctly bound native `not-ready` response can trigger that terminal
+status check; EOF and other uncertain transport failures are not replayed or
+reclassified as completion.
+
+Maintained browser execution uses `script_execute` with `language: "browser"` and
+a relative file containing an `async (page, memberBrowser) => ...` function.
+It is advertised only after the maintained guest module is loaded and its
+source-owned digest is verified. The build command is:
+
+```sh
+node grogu/protected/browser/build-guest.mjs
+```
+
+The module is `.artifacts/member-runtime/member-tools/browser.mjs`.
+It is staged in the actual job workspace together with a separately staged
+function and fixed Node launcher. The host never imports or executes guest code.
+Only one controlled browser execution can run at a time.
+Its public browser grant is issued after native execution acceptance and before
+the initial empty network exchange; ordinary Bash, Python, and Node executions
+receive no browser grant. Generic Node code with a browser grant can use the
+opaque proxy, so this is not a browser-only method or body restriction.
+
+These source adapters do not prove production `4051` readiness, the live clock,
+installed native custody, integrated browser capacity under the 64-task limit,
+actual file-format readability, or the host bridge's measured memory overhead.
+The production entrypoint remains disabled. Building the module is not permission
+to install, start, deploy, or enable the native worker.
+
+For consumer fixtures, set `OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR` to an empty private directory before running `test-http-isolated.sh`.
+The selected script tests write sanitized stream, history, `/me`, and Stop responses there.
+Captures omit reasoning and refuse to overwrite earlier evidence.
+These synthetic native-control fixtures do not prove VM isolation or installed execution.
+
 ## Fixed policy helper
 
 The policy helper is a separate, root-owned installation. In a private
@@ -1905,7 +2005,9 @@ PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
 
 The launcher denies non-loopback network traffic for the entire test process,
 including work that outlives a test. Direct and unsupported invocations fail
-before the fixture runs.
+before the fixture runs. It also checks the built protocol's required runtime
+exports before creating state. If that check reports stale artifacts, regenerate
+them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
 
 Run the administration boundaries with separate isolated state:
 

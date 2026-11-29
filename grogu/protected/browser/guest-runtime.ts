@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { truncateUtf8Prefix, truncateUtf8Suffix } from "../../../src/utils/utf8-truncate.js";
 import { readBrowserProcessEvidence } from "../../member-runtime/browser-process.mjs";
 import {
   callGuestMcpEpisode,
@@ -99,7 +100,113 @@ async function privateEndpoint(profile: string, child: ChildProcess, deadline: n
   throw new Error("Chromium did not start within the browser episode deadline.");
 }
 
-async function browserEvidence(browser: Browser, child: ChildProcess, launchArgs: string[]) {
+const sandboxLabels = ["PID namespaces", "Network namespaces", "Seccomp-BPF sandbox"];
+type SandboxRows = {
+  limited: boolean;
+  required: Array<{
+    label: string;
+    value: string | null;
+    matches: number;
+    malformed: boolean;
+    limited: boolean;
+    predicateMatch: boolean;
+  }>;
+};
+
+async function sandboxFailure(
+  page: Page | undefined,
+  rows: SandboxRows | undefined,
+  signal: AbortSignal,
+) {
+  const required = sandboxLabels.map((label) => {
+    const row = rows?.required.find((item) => item.label === label);
+    const value =
+      row?.value === null || row?.value === undefined ? null : truncateUtf8Prefix(row.value, 256);
+    return {
+      label,
+      value,
+      predicateMatch: row?.predicateMatch ?? null,
+      matches: row?.matches ?? null,
+      malformed: row?.malformed ?? null,
+      truncated: Boolean(row?.limited || (row?.value !== undefined && row.value !== value)),
+      unavailable: value === null,
+    };
+  });
+  const tableText = required
+    .map((row) => `${row.label}\t${row.value ?? "[unavailable]"}`)
+    .join("\n");
+  const receipt = {
+    stage: "sandbox-validation" as const,
+    url: null as string | null,
+    readyState: null as string | null,
+    bodyText: null as string | null,
+    bodyBytes: 0,
+    bodyTruncated: false,
+    tableText,
+    tableBytes: Buffer.byteLength(tableText),
+    required,
+    captureLimited: Boolean(rows?.limited || rows?.required.some((row) => row.limited)),
+    truncated: required.some((row) => row.truncated),
+    unavailable: true,
+    readError: false,
+  };
+  let interrupted: (() => void) | undefined;
+  try {
+    if (!page) {
+      return receipt;
+    }
+    receipt.url = truncateUtf8Prefix(page.url(), 256);
+    if (signal.aborted || !/^chrome:\/\/sandbox\/?$/.test(receipt.url)) {
+      return receipt;
+    }
+    const aborted = new Promise<undefined>((resolve) => {
+      interrupted = () => resolve(undefined);
+      signal.addEventListener("abort", interrupted, { once: true });
+    });
+    const captured = await Promise.race([
+      page.evaluate(() => {
+        if (!/^chrome:\/\/sandbox\/?$/.test(location.href)) {
+          return undefined;
+        }
+        const text = document.body?.textContent;
+        return {
+          url: location.href,
+          readyState: document.readyState,
+          text: text?.slice(0, 4_097) ?? null,
+          limited: text !== null && text !== undefined && text.length > 4_097,
+        };
+      }),
+      aborted,
+    ]);
+    if (!captured) {
+      return receipt;
+    }
+    receipt.url = truncateUtf8Prefix(captured.url, 256);
+    receipt.readyState = captured.readyState;
+    receipt.bodyText = captured.text === null ? null : truncateUtf8Prefix(captured.text, 4_096);
+    receipt.bodyBytes = Buffer.byteLength(receipt.bodyText ?? "");
+    receipt.bodyTruncated = captured.limited || captured.text !== receipt.bodyText;
+    receipt.captureLimited ||= captured.limited;
+    receipt.truncated ||= receipt.bodyTruncated;
+    receipt.unavailable = receipt.bodyText === null;
+  } catch {
+    // Diagnostic reads must not replace the primary sandbox refusal.
+    receipt.readError = true;
+  } finally {
+    if (interrupted) {
+      signal.removeEventListener("abort", interrupted);
+    }
+  }
+  return receipt;
+}
+
+async function browserEvidence(
+  browser: Browser,
+  child: ChildProcess,
+  launchArgs: string[],
+  signal: AbortSignal,
+  failure: { sandbox?: Awaited<ReturnType<typeof sandboxFailure>> },
+) {
   const cdp = await browser.newBrowserCDPSession();
   let rawUserAgent: string;
   let product: string;
@@ -136,21 +243,38 @@ async function browserEvidence(browser: Browser, child: ChildProcess, launchArgs
     throw new Error("The running browser does not match the pinned Playwright Chromium metadata.");
   }
   const context = await browser.newContext();
+  let page: Page | undefined;
+  let rows: SandboxRows | undefined;
   try {
-    const page = await context.newPage();
+    page = await context.newPage();
     await page.goto("chrome://sandbox", { timeout: 5_000 });
-    const sandboxText = await page.locator("body").textContent();
-    if (sandboxText === null) {
-      throw new Error("Chromium returned no sandbox evidence.");
-    }
-    const status = sandboxText.replace(/\s+/g, " ");
-    if (
-      !["PID namespaces Yes", "Network namespaces Yes", "Seccomp-BPF sandbox Yes"].every(
-        (expected) => status.includes(expected),
-      )
-    ) {
+    rows = await page.evaluate((labels) => {
+      const all = Array.from(document.querySelectorAll<HTMLTableRowElement>("#sandbox-status tr"));
+      const limited = all.length > 64;
+      return {
+        limited,
+        required: labels.map((label) => {
+          const matches = all.slice(0, 64).filter((row) => row.cells[0]?.textContent === label);
+          const row = matches[0];
+          const value = row?.cells[1]?.textContent ?? null;
+          const malformed = matches.some((item) => item.cells.length !== 2);
+          return {
+            label,
+            value: value?.slice(0, 1_025) ?? null,
+            matches: matches.length,
+            malformed,
+            limited: value !== null && value.length > 1_025,
+            predicateMatch: !limited && matches.length === 1 && !malformed && value === "Yes",
+          };
+        }),
+      };
+    }, sandboxLabels);
+    if (!rows.required.every((row) => row.predicateMatch)) {
       throw new Error("Chromium did not prove its namespace and seccomp sandbox.");
     }
+  } catch (error) {
+    failure.sandbox = await sandboxFailure(page, rows, signal);
+    throw error;
   } finally {
     await context.close();
   }
@@ -196,7 +320,8 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
   let client: InstanceType<InstalledSdk["Client"]> | undefined;
   let transport: InstanceType<InstalledSdk["StdioClientTransport"]> | undefined;
   let proxy: Awaited<ReturnType<typeof startGuestBrowserProxy>> | undefined;
-  let endpointReady = false;
+  let evidenceReady = false;
+  const failure: { sandbox?: Awaited<ReturnType<typeof sandboxFailure>> } = {};
   let chromiumStderr = Buffer.alloc(0);
   let chromiumStderrBytes = 0;
   let chromiumStderrComplete = false;
@@ -236,7 +361,7 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
       signal: controller.signal,
     });
     browserProcess.stderr!.on("data", (chunk: Buffer) => {
-      if (endpointReady) {
+      if (evidenceReady) {
         return;
       }
       chromiumStderrBytes += chunk.length;
@@ -263,11 +388,17 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
       browserProcess,
       Math.min(deadline, Date.now() + 15_000),
     );
-    endpointReady = true;
     browser = await chromium.connectOverCDP(endpoint, {
       timeout: Math.max(1, deadline - Date.now()),
     });
-    const evidence = await browserEvidence(browser, browserProcess, args);
+    const evidence = await browserEvidence(
+      browser,
+      browserProcess,
+      args,
+      controller.signal,
+      failure,
+    );
+    evidenceReady = true;
     transport = new sdk.StdioClientTransport({
       command: nodeExecutable,
       args: [fileURLToPath(import.meta.url), "--member-mcp-server"],
@@ -303,6 +434,8 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
   } catch (error) {
     const network = proxy?.outcomes ?? [];
     const denied = network.some((outcome) => outcome.status === "policy_denied");
+    const decodedStderr = chromiumStderr.toString("utf8");
+    const stderrTail = truncateUtf8Suffix(decodedStderr, 4_096);
     output = JSON.stringify({
       status: denied ? "blocked" : controller.signal.aborted ? "unavailable" : "failed",
       reason: denied
@@ -311,19 +444,27 @@ export async function runGuestBrowserEpisode(request: GuestBrowserEpisodeRequest
           ? error.message.slice(0, 1_000)
           : "The browser episode failed.",
       network,
-      ...(browserProcess && !endpointReady
+      ...(browserProcess && !evidenceReady
         ? {
             diagnostics: {
               chromium: {
                 // Snapshot before cleanup so forced termination is not reported as the cause.
                 exitCode: browserProcess.exitCode,
                 signalCode: browserProcess.signalCode,
-                stderrTail: chromiumStderr.toString("utf8"),
+                state:
+                  browserProcess.exitCode !== null || browserProcess.signalCode !== null
+                    ? "exited"
+                    : browserProcess.pid
+                      ? "running"
+                      : "unavailable",
+                stderrTail,
                 stderrObservedBytes: chromiumStderrBytes,
-                stderrTruncated: chromiumStderrBytes > chromiumStderr.length,
+                stderrTruncated:
+                  chromiumStderrBytes > chromiumStderr.length || stderrTail !== decodedStderr,
                 stderrComplete: chromiumStderrComplete,
                 stderrReadFailed: chromiumStderrReadFailed,
               },
+              ...(failure.sandbox ? { sandbox: failure.sandbox } : {}),
             },
           }
         : {}),

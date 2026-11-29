@@ -80,6 +80,17 @@ removes all three with its definition. These additive first-use tables do not
 change the shared database's numeric schema version. Older builds ignore them,
 but list only private automations, so unpublish before rolling back.
 
+### Protected member artifacts
+
+The shared-state database lazily creates `protected_artifacts` and
+`protected_artifact_migrations` for saved Alcove files and widgets. An artifact
+row holds the encrypted metadata of one member artifact and any unsettled write.
+The bytes stay in the member's protected file storage. A migration row records
+that a member's legacy chat files and widgets moved into artifact storage. These
+additive first-use tables do not change the shared database's numeric schema
+version, so a release with saved artifacts starts on state from an older
+release. Older builds ignore the tables and read only legacy chat file paths.
+
 The shared-state database retains `task_runs`, `task_delivery_state`, and `flow_runs`, including their existing columns and indexes. The Tasks and TaskFlow runtime, tools, and UI are removed; their non-Cron rows remain untouched and unused by the runtime. Cron owns only the `runtime = 'cron'` rows in `task_runs` through its history store. It does not move history to another table. Native execution and completion remain with the subagent registry and harness-binding owners; native Codex pending assignments use metadata in the existing parent binding, not a new table. Runtime trajectory events live with their sessions in the per-agent database or a configured shared session SQLite store.
 
 In agent schema 23, `transcript_events` retains original event JSON as either

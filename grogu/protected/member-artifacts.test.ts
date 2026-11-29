@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { ProtectedChatSummary } from "@openclaw/gateway-protocol/protected";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
@@ -645,4 +648,51 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
       await assert.rejects(migratedFiles.stat(retained.location));
     },
   );
+});
+
+void test("startup admits pre-artifact state before creating artifact storage", async (t) => {
+  const stateDir = path.resolve(".artifacts", `member-artifacts-upgrade-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
+  t.after(async () => {
+    await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  await useTestStorageKey(t, stateDir);
+  await prepareProtectedSharedState(stateDir, () => {});
+  await closeOpenClawStateDatabaseByPathAsync(databasePath);
+  const artifactSchema = () => {
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      return db
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE name LIKE '%protected_artifact%' AND sql IS NOT NULL ORDER BY name",
+        )
+        .all()
+        .map((row) => row.name);
+    } finally {
+      db.close();
+    }
+  };
+  assert.deepEqual(artifactSchema(), []);
+  const prior = new DatabaseSync(databasePath);
+  try {
+    // Releases before saved artifacts use the same schema version without these tables.
+    prior.exec(`
+      DROP TABLE IF EXISTS protected_artifact_migrations;
+      DROP TABLE IF EXISTS protected_artifacts;
+    `);
+  } finally {
+    prior.close();
+  }
+
+  await prepareProtectedSharedState(stateDir, () => {});
+  await runProtectedArtifacts(stateDir, "protectedArtifacts.usage", undefined, () => {});
+  await closeOpenClawStateDatabaseByPathAsync(databasePath);
+  assert.deepEqual(artifactSchema(), [
+    "idx_protected_artifact_migrations_profile",
+    "idx_protected_artifacts_profile",
+    "protected_artifact_migrations",
+    "protected_artifacts",
+  ]);
 });

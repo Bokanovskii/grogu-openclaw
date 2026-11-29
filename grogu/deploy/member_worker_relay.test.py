@@ -15,7 +15,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 HERE = Path(__file__).parent
@@ -405,6 +405,122 @@ class FramingTest(unittest.TestCase):
                     else:
                         hook.local([{"type": "data", "streamId": TRANSFER_ID,
                                      "base64": "YWJj"}], 8, protocol.Refused)
+
+
+class IdleLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        group = root / ("grogu-relay-" + WORKSPACE_ID)
+        staging = group / "staging"
+        staging.mkdir(parents=True)
+        self.scratch = root / "scratch"
+        self.scratch.write_bytes(b"synthetic turn files")
+        self.cleaned = threading.Event()
+        self.workspace = SimpleNamespace(
+            identity=WORKSPACE_ID, last_used=100, job=None, closing=False, settled=False,
+            group=group, staging_group=staging,
+        )
+
+        def teardown_boundary():
+            self.scratch.unlink()
+            staging.rmdir()
+            group.rmdir()
+            self.workspace.settled = True
+
+        self.workspace.close = teardown_boundary
+        self.relay = relay_module.Relay(SimpleNamespace(available=True, release=MagicMock()))
+        self.relay.workspaces[WORKSPACE_ID] = self.workspace
+        close_workspace = self.relay.close_workspace
+
+        def observe_cleanup(workspace):
+            try:
+                close_workspace(workspace)
+            finally:
+                self.cleaned.set()
+
+        self.relay.close_workspace = observe_cleanup
+        self.addCleanup(self.relay.shutdown)
+
+    def assert_retained(self):
+        self.assertFalse(self.workspace.closing)
+        self.assertFalse(self.cleaned.is_set())
+        self.assertTrue(self.scratch.exists())
+        self.assertIn(WORKSPACE_ID, self.relay.workspaces)
+
+    def assert_cleaned(self):
+        self.assertTrue(self.cleaned.wait(timeout=2))
+        self.assertTrue(self.workspace.settled)
+        self.assertFalse(self.scratch.exists())
+        self.assertNotIn(WORKSPACE_ID, self.relay.workspaces)
+
+    def test_idle_workspace_retains_files_below_600_and_closes_at_600(self):
+        self.relay.expire(699.999)
+        self.assert_retained()
+        self.relay.expire(700)
+        self.assert_cleaned()
+
+    def test_unsettled_execution_is_retained_and_settlement_restarts_idle_budget(self):
+        engine_module = sys.modules["member_worker_relay_engine"]
+        entered, finish = threading.Event(), threading.Event()
+        self.addCleanup(finish.set)
+
+        def script_boundary(_):
+            entered.set()
+            if not finish.wait(timeout=2):
+                raise OSError("Synthetic script check did not settle")
+            raise protocol.Refused("execution-failed")
+
+        self.workspace.worker = SimpleNamespace(call=script_boundary)
+        with patch.object(engine_module, "time", SimpleNamespace(monotonic=lambda: 700)):
+            job = engine_module.Job(self.relay.engine, self.workspace,
+                                    request("workspace.execute", jobId=TRANSFER_ID,
+                                            language="python", path="script.py"))
+            self.workspace.job = job
+            job.thread.start()
+            try:
+                self.assertTrue(entered.wait(timeout=2))
+                self.relay.expire(700)
+                self.assert_retained()
+                self.assertFalse(job.cancel.is_set())
+                self.assertFalse(job.status()["settled"])
+            finally:
+                finish.set()
+                job.thread.join(timeout=2)
+            self.assertFalse(job.thread.is_alive())
+            self.assertTrue(job.status()["settled"])
+            self.assertEqual(self.workspace.last_used, 700)
+            self.relay.expire(1299.999)
+            self.assert_retained()
+            self.relay.expire(1300)
+            self.assert_cleaned()
+
+    def test_accept_timeouts_drive_idle_cleanup_before_service_shutdown(self):
+        service = relay_module.Service(self.relay)
+        listener = MagicMock()
+        listener.__enter__.return_value = listener
+        attempts = []
+
+        def accept_timeout():
+            attempts.append(None)
+            self.assertEqual(listener.settimeout.call_args.args, (1,))
+            if len(attempts) == 1:
+                self.assert_retained()
+            else:
+                service.stop.set()
+                self.assert_cleaned()
+            raise socket.timeout()
+
+        listener.accept.side_effect = accept_timeout
+        clock = iter((699.999, 700))
+        with patch.object(relay_module.socket, "socket", return_value=listener), \
+                patch.object(relay_module.socket, "AF_VSOCK", 40, create=True), \
+                patch.object(relay_module.socket, "VMADDR_CID_ANY", -1, create=True), \
+                patch.object(relay_module, "time", SimpleNamespace(monotonic=lambda: next(clock))):
+            service.run()
+        self.assertEqual(len(attempts), 2)
+        self.relay.engine.release.assert_called_once_with()
 
 
 class FileBoundaryTest(unittest.TestCase):

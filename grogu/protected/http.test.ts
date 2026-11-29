@@ -1473,6 +1473,14 @@ void test("member memory follows the authenticated member across protected chats
   await exerciseMemberMemoryBoundary(t, "cross-chat");
 });
 
+void test("side chats answer with small and overflowing inherited member history", async (t) => {
+  await exerciseMemberMemoryBoundary(t, "side-history");
+});
+
+void test("side chats reject a failed final memory excerpt and recover on retry", async (t) => {
+  await exerciseMemberMemoryBoundary(t, "side-history-failure");
+});
+
 void test("a failed member memory flush stops overflow compaction", async (t) => {
   await exerciseMemberMemoryBoundary(t, "overflow-failure");
 });
@@ -1487,8 +1495,15 @@ void test("isolated automation requests exclude member context", async (t) => {
 
 async function exerciseMemberMemoryBoundary(
   t: TestContext,
-  scenario: "cross-chat" | "overflow-failure" | "threshold" | "automation-isolation",
+  scenario:
+    | "cross-chat"
+    | "overflow-failure"
+    | "threshold"
+    | "automation-isolation"
+    | "side-history"
+    | "side-history-failure",
 ) {
+  const sideHistory = scenario === "side-history" || scenario === "side-history-failure";
   const stateRoot = process.env.OPENCLAW_STATE_DIR;
   assert.ok(
     stateRoot &&
@@ -1540,6 +1555,23 @@ async function exerciseMemberMemoryBoundary(
           typeof message.content === "string" &&
           message.content.includes("context summarization assistant"),
       );
+      const syntheticInputTokens = Math.ceil(
+        messages.reduce((bytes, message) => bytes + Buffer.byteLength(JSON.stringify(message)), 0) /
+          2,
+      );
+      if (sideHistory && isFlush && !isSummary && syntheticInputTokens > 32_000) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            error: {
+              message: `This model's maximum context length is 32000 tokens. However, your messages resulted in ${syntheticInputTokens} tokens.`,
+              type: "invalid_request_error",
+              code: "context_length_exceeded",
+            },
+          }),
+        );
+        return;
+      }
       if (
         overflowThresholdFlush &&
         isFlush &&
@@ -1584,7 +1616,9 @@ async function exerciseMemberMemoryBoundary(
             name: "memory_store",
             arguments: JSON.stringify({
               content:
-                failFlush ||
+                (failFlush &&
+                  (!sideHistory ||
+                    JSON.stringify(messages).includes("Synthetic inherited end sentinel"))) ||
                 (failOverflowFlush &&
                   JSON.stringify(messages).includes("Trigger overflow failure")) ||
                 (failThresholdFlush &&
@@ -1874,6 +1908,7 @@ async function exerciseMemberMemoryBoundary(
       method: "POST",
       headers: {
         "x-grogu-profile": profileId,
+        ...(sideHistory ? { "x-alcove-capabilities": "side-chats-v1,specialist-stream-v1" } : {}),
         ...(automationsChat ? { "x-alcove-capabilities": "automations-chat-v1" } : {}),
       },
       body: JSON.stringify({ provider: "sparky", text }),
@@ -1888,6 +1923,115 @@ async function exerciseMemberMemoryBoundary(
     return events;
   };
   const aliceGrogu = await chat("alice", "grogu");
+  if (sideHistory) {
+    const seeder = createProtectedChats({
+      stateDir,
+      maxChatsPerUser: 4,
+      agentCatalog: createProtectedAgentCatalog(),
+      usersRoot: await root(usersDir),
+      maxFileBytes: 64_000,
+    });
+    const authority = { profileId: alice.id, assertCurrent() {} };
+    const parentScope = { ...seeder.scope(authority, aliceGrogu), sessionId: aliceGrogu };
+    const seed = (content: string) =>
+      appendTranscriptMessages(parentScope, {
+        messages: [
+          { message: { role: "user", content, timestamp: Date.now() } },
+          {
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Synthetic parent reply." }],
+              api: "openai-completions",
+              provider: "sparky",
+              model: "synthetic",
+              usage: makeZeroUsageSnapshot(),
+              stopReason: "stop",
+              timestamp: Date.now(),
+            },
+          },
+        ],
+      });
+    const fork = async () => {
+      const response = await call("alice", `/chats/${aliceGrogu}/side`, {
+        method: "POST",
+        headers: { "x-grogu-profile": alice.id, "x-alcove-capabilities": "side-chats-v1" },
+        body: JSON.stringify({ requestId: randomUUID() }),
+      });
+      assert.equal(response.status, 201, await response.clone().text());
+      return (await response.json()).chat.id as string;
+    };
+    const largeHistory = `Synthetic inherited start sentinel. ${"history ".repeat(8_000)}Synthetic inherited end sentinel.`;
+    if (scenario === "side-history") {
+      await seed("Synthetic inherited small-parent sentinel.");
+      const smallSide = await fork();
+      const smallStart = requests.length;
+      await turn("alice", alice.id, smallSide, "Recall my preference in the small side chat");
+      assert.match(JSON.stringify(requests.slice(smallStart)), /small-parent sentinel/u);
+      await seed(largeHistory);
+      const largeSide = await fork();
+      const largeStart = requests.length;
+      await turn("alice", alice.id, largeSide, "Recall my preference in the large side chat");
+      const captured = requests.slice(largeStart);
+      const flushes = captured.filter((request) =>
+        JSON.stringify(request.messages).includes("Pre-compaction memory flush"),
+      );
+      assert.ok(flushes.length > 0, "the inherited conversation must reach real memory execution");
+      assert.match(JSON.stringify(flushes), /inherited start sentinel/u);
+      assert.match(JSON.stringify(flushes), /inherited end sentinel/u);
+      const excerpts = flushes
+        .filter((request) => request.messages.at(-1)?.role === "user")
+        .flatMap((request) =>
+          request.messages.flatMap((message) => {
+            const parts =
+              typeof message.content === "string"
+                ? [message.content]
+                : Array.isArray(message.content)
+                  ? message.content.flatMap((part) =>
+                      isRecord(part) && part.type === "text" && typeof part.text === "string"
+                        ? [part.text]
+                        : [],
+                    )
+                  : [];
+            return parts
+              .filter((text) => text.includes("<conversation-data>\n"))
+              .map((text) =>
+                text.slice(
+                  text.indexOf("<conversation-data>\n") + "<conversation-data>\n".length,
+                  text.indexOf("\n</conversation-data>"),
+                ),
+              );
+          }),
+        );
+      assert.ok(excerpts.length > 1, "oversized memory inference must use bounded excerpts");
+      assert.ok(
+        excerpts.join("").includes(largeHistory),
+        "memory inference must retain all parent text",
+      );
+      for (const request of captured) {
+        assert.equal(request.authorization, "Bearer synthetic-request-only-key");
+      }
+      const parent = await seeder.read(authority, aliceGrogu);
+      assert.ok(parent.messages.some((message) => message.text === largeHistory));
+      return;
+    }
+    await seed(largeHistory);
+    const failureSide = await fork();
+    failFlush = true;
+    const failureStart = requests.length;
+    await turn("alice", alice.id, failureSide, "Recall with a failing final memory excerpt", true);
+    const failedRequests = requests.slice(failureStart);
+    assert.match(JSON.stringify(failedRequests), /inherited start sentinel/u);
+    assert.match(JSON.stringify(failedRequests), /inherited end sentinel/u);
+    assert.ok(
+      failedRequests.every(
+        (request) => !JSON.stringify(request.messages).includes("context summarization assistant"),
+      ),
+      "a later failed excerpt must prevent compaction despite earlier successful excerpts",
+    );
+    failFlush = false;
+    await turn("alice", alice.id, failureSide, "Recall after the memory tool recovers");
+    return;
+  }
   if (scenario === "automation-isolation") {
     await turn(
       "alice",

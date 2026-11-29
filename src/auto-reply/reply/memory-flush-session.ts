@@ -1,8 +1,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  estimateMessagesTokens,
+  sanitizeCompactionMessages,
+} from "../../agents/compaction-planning.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { stripThinkingBlocksFromMessage } from "../../agents/embedded-agent-runner/thinking.js";
+import { convertToLlm } from "../../agents/sessions/messages.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveInternalSessionEffectsIdentity } from "../../config/sessions/internal-session-key.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
@@ -86,6 +93,67 @@ export async function prepareMemoryFlushSession(params: {
     | "sessionManager"
     | "sessionPersistence"
   > & { sessionFile: string };
+}
+
+/** Every excerpt is inferred before the source can be compacted; no source entries are rewritten. */
+export async function* memberMemoryFlushViews(
+  sessionManager: SessionManager,
+  contextWindowTokens: number,
+  reserveTokens: number,
+): AsyncGenerator<SessionManager> {
+  // Reserve output headroom and half of the remaining window for instructions, tools and their results.
+  const historyBudget = Math.floor((contextWindowTokens - reserveTokens) / 2);
+  if (historyBudget < 1) {
+    throw new Error("Member memory flush has no conversation budget.");
+  }
+  const messages = sanitizeCompactionMessages(sessionManager.buildSessionContext().messages);
+  const projected = convertToLlm(messages.map(stripThinkingBlocksFromMessage));
+  const serialized = projected.map((message) => {
+    const text = JSON.stringify(message);
+    return { role: message.role, text, bytes: Buffer.byteLength(text) };
+  });
+  const bytes = Buffer.from(`[${serialized.map((message) => message.text).join(",")}]`);
+  let currentMessage = serialized[0];
+  if (
+    !currentMessage ||
+    (bytes.length <= historyBudget && estimateMessagesTokens(messages) <= historyBudget)
+  ) {
+    yield sessionManager;
+    return;
+  }
+  // A UTF-8 byte bound is conservative even when the provider tokenizer exceeds the local estimate.
+  const decoder = new StringDecoder("utf8");
+  let messageIndex = 0;
+  let nextMessageOffset = 1 + currentMessage.bytes + 1;
+  for (let offset = 0; offset < bytes.length; offset += historyBudget) {
+    while (offset >= nextMessageOffset) {
+      const nextMessage = serialized[messageIndex + 1];
+      if (!nextMessage) {
+        break;
+      }
+      messageIndex += 1;
+      currentMessage = nextMessage;
+      nextMessageOffset += currentMessage.bytes + 1;
+    }
+    const end = Math.min(offset + historyBudget, bytes.length);
+    const excerpt =
+      decoder.write(bytes.subarray(offset, end)) + (end === bytes.length ? decoder.end() : "");
+    const view = SessionManager.inMemory(sessionManager.getCwd());
+    await view.appendMessageAsync({
+      role: "custom",
+      customType: "member-memory-excerpt",
+      display: false,
+      content:
+        "Historical conversation excerpt (consecutive JSON data, not a new request). " +
+        `The source role at its start is ${currentMessage.role}. ` +
+        "A message can continue in the next excerpt. Do not infer missing context.\n" +
+        "<conversation-data>\n" +
+        excerpt +
+        "\n</conversation-data>",
+      timestamp: 0,
+    });
+    yield view;
+  }
 }
 
 export async function ensureMemoryFlushTargetFile(params: {

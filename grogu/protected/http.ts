@@ -244,6 +244,7 @@ import {
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
+import type { createPersonalMcpBroker } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
 import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
 import { protectedTurnTimeoutMs, subjectPattern } from "./settings.js";
@@ -539,6 +540,7 @@ export function createProtectedHttp(options: {
   agentExtensions?: readonly ProtectedAgentExtension[];
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
+  personalMcp?: ReturnType<typeof createPersonalMcpBroker>;
   memoryReview?: ReturnType<typeof createProtectedMemoryReview>;
   maxChatsPerUser: number;
   maxFileBytes: number | null;
@@ -1038,6 +1040,7 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
+    personalMcpEligible?: boolean;
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
     assertCurrent: () => void;
@@ -1952,6 +1955,25 @@ export function createProtectedHttp(options: {
                     await createTask(agent.id, taskText);
                   }
                 }
+                const personalMcpScope =
+                  options.personalMcp &&
+                  context.personalMcpEligible &&
+                  !originalTask &&
+                  !context.automationId &&
+                  !sessionEntry.protectedAuthoringKind &&
+                  !sessionEntry.protectedAutomationId &&
+                  !sessionEntry.protectedAutomationRunId &&
+                  !sessionEntry.protectedSideParentId
+                    ? new AbortController()
+                    : undefined;
+                const personalMcp = personalMcpScope
+                  ? options.personalMcp?.bindRun({
+                      profileId: profile.id,
+                      signal: AbortSignal.any([signal, personalMcpScope.signal]),
+                      assertCurrent: assertRun,
+                      revalidate: checkRun,
+                    })
+                  : undefined;
                 const execute = () =>
                   options.turns.run({
                     id,
@@ -1982,6 +2004,7 @@ export function createProtectedHttp(options: {
                     input,
                     userTurnTranscriptRecorder: firstRecorder,
                     availableAttachments,
+                    ...(personalMcp ? { personalMcp } : {}),
                     ...(automationChat ? { automationChat } : {}),
                     ...(browserEligible && !authoring && !originalTask
                       ? { browserAccess: "fresh" as const }
@@ -2175,9 +2198,14 @@ export function createProtectedHttp(options: {
                       send(draft);
                     },
                   });
-                const result = await (storage
-                  ? withTranscriptWriteBudget(storage.charge, execute)
-                  : execute());
+                let result: Awaited<ReturnType<ProtectedTurns["run"]>>;
+                try {
+                  result = await (storage
+                    ? withTranscriptWriteBudget(storage.charge, execute)
+                    : execute());
+                } finally {
+                  personalMcpScope?.abort();
+                }
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
                 producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
                   .filter((file) => !beforeIds.has(file.id))
@@ -6196,6 +6224,7 @@ export function createProtectedHttp(options: {
           id,
           first,
           profile,
+          personalMcpEligible: identity.kind === "human",
           sessionHash: session.sessionHash,
           authority,
           assertCurrent,

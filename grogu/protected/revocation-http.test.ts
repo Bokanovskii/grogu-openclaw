@@ -154,17 +154,19 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       profileId,
       negotiated = true,
       read = app.fetch,
-      remove = false,
+      method = "GET",
+      data,
     }: {
       profileId?: string;
       negotiated?: boolean;
       read?: typeof app.fetch;
-      remove?: boolean;
+      method?: "GET" | "POST" | "PUT";
+      data?: object;
     } = {},
   ) =>
     read(
       new Request(`${origin}/api/protected/v1${pathname}`, {
-        method: remove ? "POST" : "GET",
+        method,
         headers: {
           origin,
           "x-test-subject": subject,
@@ -172,14 +174,31 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
             ? `profile-v1, ${PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY}`
             : "profile-v1",
           ...(profileId ? { "x-grogu-profile": profileId } : {}),
+          ...(data ? { "content-type": "application/json" } : {}),
         },
+        ...(data ? { body: JSON.stringify(data) } : {}),
       }),
     );
+  const completeSetup = async (subject: string, displayName: string) => {
+    const initial = await call(subject, "/me");
+    assert.equal(initial.status, 200);
+    const { user }: ProtectedMe = await initial.json();
+    const named = await call(subject, "/account/name", {
+      method: "PUT",
+      profileId: user.id,
+      data: { displayName },
+    });
+    assert.equal(named.status, 200, await named.text());
+  };
+  await completeSetup(member, "Synthetic member");
+  await completeSetup(owner, "Synthetic owner");
+
   const statusPath = "/personal-connections/status";
   const me = await capture(await call(member, "/me"));
   const memberMe = me.body as ProtectedMe;
   assert.equal(me.status, 200);
   assert.equal(memberMe.capabilities.personalConnectionsStatus, true);
+  assert.equal(memberMe.user.setupRequired, false);
   assert.equal(me.headers.vary, "X-Alcove-Capabilities");
   memberProfile = memberMe.user.id;
 
@@ -187,6 +206,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   const ownerMe = otherMe.body as ProtectedMe;
   assert.equal(otherMe.status, 200);
   assert.equal(ownerMe.capabilities.personalConnectionsStatus, true);
+  assert.equal(ownerMe.user.setupRequired, false);
   const status = await capture(await call(member, statusPath, { profileId: memberProfile }));
   assert.equal(status.status, 200, JSON.stringify(status.body));
   assert.equal(status.headers.vary, "X-Alcove-Capabilities");
@@ -249,7 +269,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
     started.promise,
     pending.then(() => assert.fail("Status returned before the deferred read started.")),
   ]);
-  const removal = await call(owner, `/admin/people/${person.id}/remove`, { remove: true });
+  const removal = await call(owner, `/admin/people/${person.id}/remove`, { method: "POST" });
   assert.equal(removal.status, 200, await removal.text());
   lateRead.resolve(rows);
   const removedDuringRead = await capture(await pending);

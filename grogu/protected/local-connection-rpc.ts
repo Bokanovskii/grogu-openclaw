@@ -23,7 +23,12 @@ type OperatorConfig = {
   key: string | Buffer;
 };
 
-type RequestContext = { requestId: string; deadlineMs: number; signal: AbortSignal };
+type RequestContext = {
+  requestId: string;
+  deadlineMs: number;
+  signal: AbortSignal;
+  guardRelease: (check: () => void) => void;
+};
 type Handler = (payload: unknown, context: RequestContext) => unknown | Promise<unknown>;
 
 function tlsOptions({ port, ca, cert, key }: OperatorConfig) {
@@ -236,15 +241,24 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   const signal = AbortSignal.any([disconnect.signal, deadline]);
   const onClose = () => disconnect.abort();
   const onDeadline = () => rejectRequest(response, 504);
+  let releaseCheck: (() => void) | undefined;
   response.once("close", onClose);
   deadline.addEventListener("abort", onDeadline, { once: true });
   try {
-    const result = await handler(payload, { requestId, deadlineMs, signal });
+    const result = await handler(payload, {
+      requestId,
+      deadlineMs,
+      signal,
+      guardRelease: (check) => {
+        releaseCheck = check;
+      },
+    });
     if (!signal.aborted) {
       const body = encodeEnvelope({ requestId }, "result", result);
       if (Date.now() >= deadlineMs) {
         onDeadline();
       } else {
+        releaseCheck?.();
         response.writeHead(200, jsonHeaders(body)).end(body);
       }
     }

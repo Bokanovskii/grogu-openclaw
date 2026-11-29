@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import { on, once } from "node:events";
+import { readFileSync, watch, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
 import { createServer as createTcpServer, type Server } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { connect } from "node:tls";
+import { Type } from "typebox";
 import { resolveSystemBin } from "../../src/infra/resolve-system-bin.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
@@ -16,6 +17,8 @@ import {
   createLocalConnectionRpcClient,
   listenLocalConnectionRpc,
 } from "./local-connection-rpc.js";
+import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
+import { bindLocalPersonalMcpRun, createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
@@ -114,6 +117,40 @@ async function bind(server: Server) {
 
 const deadline = () => Date.now() + 10_000;
 
+function postEnvelope(
+  port: number,
+  ca: Buffer,
+  body: string,
+  credentials: Partial<ReturnType<typeof certificates>["client"]>,
+) {
+  return new Promise<number | undefined>((resolve, reject) => {
+    const req = request(
+      {
+        ca,
+        ...credentials,
+        agent: false,
+        host: HOST,
+        port,
+        servername: SERVICE,
+        method: "POST",
+        path: "/rpc/v1",
+        signal: AbortSignal.timeout(5_000),
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        res.resume();
+        res.once("end", () => resolve(res.statusCode));
+        res.once("error", reject);
+      },
+    );
+    req.once("error", reject);
+    req.end(body);
+  });
+}
+
 void test("local connection RPC authenticates both peers and bounds calls over loopback", async (t) => {
   await withTestDir({ prefix: "local-rpc-" }, async (dir) => {
     const tls = certificates(dir);
@@ -142,34 +179,8 @@ void test("local connection RPC authenticates both peers and bounds calls over l
     t.after(() => server[Symbol.asyncDispose]());
     const client = createLocalConnectionRpcClient({ ...tls.client, port });
 
-    function raw(body: string, credentials: Partial<typeof tls.client> = tls.client) {
-      return new Promise<number | undefined>((resolve, reject) => {
-        const req = request(
-          {
-            ca: tls.client.ca,
-            ...credentials,
-            agent: false,
-            host: HOST,
-            port,
-            servername: SERVICE,
-            method: "POST",
-            path: "/rpc/v1",
-            signal: AbortSignal.timeout(5_000),
-            headers: {
-              "content-type": "application/json",
-              "content-length": Buffer.byteLength(body),
-            },
-          },
-          (res) => {
-            res.resume();
-            res.once("end", () => resolve(res.statusCode));
-            res.once("error", reject);
-          },
-        );
-        req.once("error", reject);
-        req.end(body);
-      });
-    }
+    const raw = (body: string, credentials: Partial<typeof tls.client> = tls.client) =>
+      postEnvelope(port, tls.client.ca, body, credentials);
 
     await t.test(
       "round trips on the configured address with a fresh ID for each call",
@@ -179,6 +190,7 @@ void test("local connection RPC authenticates both peers and bounds calls over l
           echo: { text: "hello" },
           deadlineMs,
         });
+
         assert.deepEqual(await client(null, { deadlineMs }), { echo: null, deadlineMs });
         assert.equal(calls.length, 2);
         assert.notEqual(calls[0], calls[1]);
@@ -308,3 +320,201 @@ void test("local connection RPC authenticates both peers and bounds calls over l
     );
   });
 });
+
+const syntheticProvider = String.raw`
+  const fs = require("node:fs");
+  const input = require("node:readline").createInterface({ input: process.stdin });
+  const reply = (id, result) =>
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+  let pending;
+  input.on("line", (line) => {
+    const { method, id, params } = JSON.parse(line);
+    if (method === "initialize") {
+      reply(id, {
+        protocolVersion: params.protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: "synthetic-personal-connection", version: "1" },
+      });
+    } else if (method === "tools/list") {
+      reply(id, { tools: [{ name: "read_record", inputSchema: { type: "object" } }] });
+    } else if (method === "tools/call") {
+      fs.appendFileSync("calls", params.arguments.value + "\n");
+      if (params.arguments.value === "hold") {
+        pending = id;
+        fs.writeFileSync("entered", "");
+        return;
+      }
+      reply(id, {
+        content: [{ type: "text", text: "synthetic " + params.arguments.value }],
+        structuredContent: { hidden: "not returned by the broker" },
+      });
+    }
+  }).on("close", () => {
+    if (pending !== undefined) reply(pending, { content: [{ type: "text", text: "late" }] });
+    fs.writeFileSync("stopped", pending === undefined ? "closed" : "late reply attempted");
+  });
+`;
+
+for (const end of ["cancel", "revoke", "release"] as const) {
+  void test(
+    end === "release"
+      ? "the RPC write rejects a result if service admission ends after dispatch"
+      : `a private broker read uses its bound stdio generation and retires it on ${end}`,
+    { timeout: 5000 },
+    async (t) => {
+      await withTestDir({ prefix: "personal-mcp-rpc-" }, async (dir) => {
+        const tls = certificates(dir);
+        const reservation = createTcpServer();
+        const port = await bind(reservation);
+        await reservation[Symbol.asyncDispose]();
+
+        const run = new AbortController();
+        const serviceRun = new AbortController();
+        const revoked = new AbortController();
+        const binding = {
+          profileId: "member-a",
+          connectionId: "synthetic",
+          generation: randomUUID(),
+          runId: randomUUID(),
+        };
+        const admission = {
+          profileId: binding.profileId,
+          signal: serviceRun.signal,
+          assertCurrent() {},
+          async revalidate() {},
+        };
+        const readTools = [
+          {
+            name: "read_record",
+            arguments: Type.Object({ value: Type.String() }, { additionalProperties: false }),
+          },
+        ];
+        await using connector = {
+          ...createLocalPersonalMcpConnector(
+            {
+              command: process.execPath,
+              args: ["-e", syntheticProvider],
+              env: {},
+              stateDir: dir,
+              tools: ["read_record"],
+            },
+            revoked.signal,
+          ),
+          async [Symbol.asyncDispose]() {
+            await this.stop();
+          },
+        };
+        await connector.start();
+        const dispatch = createLocalPersonalMcpRpcDispatch(binding, admission, {
+          connector,
+          readTools,
+          revoked: revoked.signal,
+        });
+        const ended = Promise.withResolvers<AbortSignal>();
+        await using server = await listenLocalConnectionRpc(
+          { ...tls.server, port },
+          async (payload, context) => {
+            try {
+              const result = await dispatch(payload, context);
+              if (end === "release") {
+                serviceRun.abort();
+              }
+              return result;
+            } catch (error) {
+              if (end === "cancel" ? context.signal.aborted : revoked.signal.aborted) {
+                ended.resolve(context.signal);
+              }
+              throw error;
+            }
+          },
+        );
+        assert.ok(server.listening);
+        const call = createLocalConnectionRpcClient({ ...tls.client, port });
+        const connection = {
+          call,
+          revoked: revoked.signal,
+          readTools,
+        };
+        const authority = { ...admission, signal: run.signal };
+        assert.throws(
+          () =>
+            bindLocalPersonalMcpRun(binding, { ...authority, profileId: "member-b" }, connection),
+          /binding is unavailable/,
+        );
+        const handle = bindLocalPersonalMcpRun(binding, authority, connection);
+        assert.ok(handle);
+
+        if (end === "release") {
+          await assert.rejects(
+            handle.read(binding.connectionId, "read_record", { value: "stale" }),
+            /read failed/,
+          );
+          assert.equal(readFileSync(join(dir, "calls"), "utf8"), "stale\n");
+          return;
+        }
+
+        if (end === "cancel") {
+          assert.equal(
+            await handle.read(binding.connectionId, "read_record", { value: "record" }),
+            "synthetic record",
+          );
+          const { connectionId, generation, runId } = binding;
+          const payload = {
+            connectionId,
+            generation,
+            runId,
+            tool: "read_record",
+            arguments: { value: "raw" },
+          };
+          for (const mismatch of [
+            { connectionId: "other" },
+            { generation: randomUUID() },
+            { runId: randomUUID() },
+            { arguments: { value: "not dispatched", extra: true } },
+          ]) {
+            await assert.rejects(
+              call({ ...payload, ...mismatch }, { deadlineMs: deadline() }),
+              /HTTP 500/,
+            );
+          }
+          const requestId = randomUUID();
+          const body = JSON.stringify({ requestId, deadlineMs: deadline(), payload });
+          assert.equal(await postEnvelope(port, tls.client.ca, body, tls.client), 200);
+          assert.equal(await postEnvelope(port, tls.client.ca, body, tls.client), 500);
+          assert.equal(readFileSync(join(dir, "calls"), "utf8"), "record\nraw\n");
+        }
+
+        const watcher = watch(dir, { signal: t.signal });
+        try {
+          const entered = (async () => {
+            for await (const [, file] of on(watcher, "change", { signal: t.signal })) {
+              if (file === "entered") {
+                return;
+              }
+            }
+          })();
+          const pending = handle.read(binding.connectionId, "read_record", {
+            value: "hold",
+          });
+          await Promise.race([
+            entered,
+            pending.then(() => assert.fail("The call returned before cancellation or revocation.")),
+          ]);
+          const rejected = assert.rejects(pending, /has ended/);
+          (end === "cancel" ? run : revoked).abort();
+          await rejected;
+          const signal = await ended.promise;
+          if (end === "cancel") {
+            assert.ok(signal.aborted, "The service saw the client disconnect over loopback.");
+          }
+          await assert.rejects(connector.call("read_record", '{"value":"reuse"}'), /not available/);
+          await connector.stop();
+          assert.equal(readFileSync(join(dir, "stopped"), "utf8"), "late reply attempted");
+          await assert.rejects(connector.start(), /generation cannot start/);
+        } finally {
+          watcher.close();
+        }
+      });
+    },
+  );
+}

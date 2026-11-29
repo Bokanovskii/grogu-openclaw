@@ -20,6 +20,8 @@ import {
   ProtectedAutomationResponseSchema,
   ProtectedChatResponseSchema,
   ProtectedMeSchema,
+  ProtectedMemberArtifactsSchema,
+  type ProtectedMemberArtifact,
   type ProtectedAutomationDraft,
   ProtectedMemoryListResponseSchema,
   ProtectedMemoryReadResponseSchema,
@@ -153,6 +155,7 @@ void test("Protected turns load skills on request and retain credentials during 
     tools?: Array<{ function: { name: string } }>;
   }> = [];
   let overflow = false;
+  let blockedAttachmentKey: { entered: () => void; wait: Promise<void> } | undefined;
   let blockedAutomation: { entered: () => void; wait: Promise<void> } | undefined;
   let proposedNextCheck = false;
   let notifyAutomation: boolean | undefined = true;
@@ -190,6 +193,43 @@ void test("Protected turns load skills on request and retain credentials during 
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       requests.push({ ...body, authorization: request.headers.authorization });
+      if (request.url === "/v1/messages") {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        const event = (type: string, data: unknown) =>
+          response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+        event("message_start", {
+          type: "message_start",
+          message: {
+            id: "synthetic-anthropic",
+            type: "message",
+            role: "assistant",
+            content: [],
+            model: body.model,
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 0 },
+          },
+        });
+        event("content_block_start", {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        });
+        event("content_block_delta", {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "Synthetic image answer" },
+        });
+        event("content_block_stop", { type: "content_block_stop", index: 0 });
+        event("message_delta", {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn", stop_sequence: null },
+          usage: { output_tokens: 1 },
+        });
+        event("message_stop", { type: "message_stop" });
+        response.end();
+        return;
+      }
       const messages = JSON.stringify(body.messages);
       if (blockedAutomation && messages.includes("Summarize synthetic public news.")) {
         blockedAutomation.entered();
@@ -222,6 +262,17 @@ void test("Protected turns load skills on request and retain credentials during 
       const lastUser = body.messages.findLastIndex(
         (message: { role: string }) => message.role === "user",
       );
+      const attachmentId = body.messages
+        .map((message: { content?: unknown }) =>
+          typeof message.content === "string" ? message.content : "",
+        )
+        .join("\n")
+        .match(/"id":"([^"]+)","name":"synthetic-contract.txt"/u)?.[1];
+      const readAttachment =
+        attachmentId &&
+        !body.messages
+          .slice(lastUser + 1)
+          .some((message: { role: string }) => message.role === "tool");
       const decideNotification =
         notifyAutomation !== undefined &&
         body.tools?.some(
@@ -255,7 +306,7 @@ void test("Protected turns load skills on request and retain credentials during 
         proposedNextCheck = true;
       }
       const delta =
-        readSkill || proposeCheck || decideNotification || saveFile
+        readSkill || proposeCheck || decideNotification || saveFile || readAttachment
           ? {
               role: "assistant",
               tool_calls: [
@@ -286,14 +337,16 @@ void test("Protected turns load skills on request and retain credentials during 
                                 },
                         ),
                       }
-                    : proposeCheck
-                      ? { name: "next_check", arguments: '{"in":"4m"}' }
-                      : decideNotification
-                        ? {
-                            name: "notification_decision",
-                            arguments: JSON.stringify({ notify: notifyAutomation }),
-                          }
-                        : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
+                    : readAttachment
+                      ? { name: "attachment_read", arguments: JSON.stringify({ id: attachmentId }) }
+                      : proposeCheck
+                        ? { name: "next_check", arguments: '{"in":"4m"}' }
+                        : decideNotification
+                          ? {
+                              name: "notification_decision",
+                              arguments: JSON.stringify({ notify: notifyAutomation }),
+                            }
+                          : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
                 },
               ],
             }
@@ -319,7 +372,9 @@ void test("Protected turns load skills on request and retain credentials during 
               index: 0,
               delta: {},
               finish_reason:
-                readSkill || proposeCheck || decideNotification || saveFile ? "tool_calls" : "stop",
+                readSkill || proposeCheck || decideNotification || saveFile || readAttachment
+                  ? "tool_calls"
+                  : "stop",
             },
           ],
         })}\n\n`,
@@ -355,7 +410,32 @@ void test("Protected turns load skills on request and retain credentials during 
               id: "synthetic",
               name: "Synthetic",
               reasoning: false,
+              input: ["text", "image"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 32_000,
+              maxTokens: 1024,
+            },
+            {
+              id: "synthetic-text",
+              name: "Synthetic text",
+              reasoning: false,
               input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 32_000,
+              maxTokens: 1024,
+            },
+          ],
+        },
+        anthropic: {
+          baseUrl: providerOrigin,
+          api: "anthropic-messages",
+          request: { allowPrivateNetwork: true },
+          models: [
+            {
+              id: "synthetic-images",
+              name: "Synthetic images",
+              reasoning: false,
+              input: ["text", "image"],
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               contextWindow: 32_000,
               maxTokens: 1024,
@@ -433,8 +513,20 @@ void test("Protected turns load skills on request and retain credentials during 
       workspaceDir,
       agentDir,
       browser,
-      models: [withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" })],
-      resolveSparkyKey: async () => "synthetic-request-only-key",
+      models: [
+        withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" }),
+        withThinking({ provider: "sparky", id: "synthetic-text", label: "Synthetic text" }),
+        withThinking({ provider: "anthropic", id: "synthetic-images", label: "Synthetic images" }),
+      ],
+      resolveSparkyKey: async () => {
+        const blocked = blockedAttachmentKey;
+        blockedAttachmentKey = undefined;
+        if (blocked) {
+          blocked.entered();
+          await blocked.wait;
+        }
+        return "synthetic-request-only-key";
+      },
     }),
   } satisfies Parameters<typeof createProtectedHttp>[0];
   let app = createProtectedHttp(appOptions);
@@ -462,9 +554,10 @@ void test("Protected turns load skills on request and retain credentials during 
   const created = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(created.status, 200, await created.clone().text());
   const { chat } = await created.json();
+  const historicalRequestId = randomUUID();
   const sibling = await call(`/chats/${chat.id}/turns`, {
     method: "POST",
-    body: '{"provider":"sparky","text":"Hello"}',
+    body: JSON.stringify({ provider: "sparky", text: "Hello", requestId: historicalRequestId }),
     headers: { "x-grogu-profile": user.id },
   });
   assert.match(await sibling.text(), /"type":"done"/u);
@@ -534,6 +627,280 @@ void test("Protected turns load skills on request and retain credentials during 
       (message: { files?: unknown }) => message.files === undefined,
     ),
   );
+  const attachmentHeaders = {
+    "x-grogu-profile": user.id,
+    "x-alcove-capabilities": "chat-attachments-v1,side-chats-v1,sharing-v1",
+  };
+  const attachmentCall = (route: string, init?: RequestInit) =>
+    call(route, {
+      ...init,
+      headers: { ...attachmentHeaders, ...init?.headers },
+    });
+  const attachmentMe = await (await attachmentCall("/me")).json();
+  assert.equal(attachmentMe.capabilities.attachments.maxTotalBytes, 64_000);
+  assert.equal(
+    attachmentMe.models.find((model: ProtectedModel) => model.id === "synthetic").attachments
+      .maxImages,
+    2,
+  );
+  const attachmentCreated = await attachmentCall("/chats", { method: "POST", body: "{}" });
+  assert.equal(attachmentCreated.status, 200);
+  const attachmentChat = (await attachmentCreated.json()).chat.id;
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
+  const image = { name: "synthetic.png", mimeType: "image/png", data: png };
+  const sendAttachments = (
+    attachments: unknown[],
+    extra: Record<string, unknown> = {},
+    headers: Record<string, string> = {},
+  ) =>
+    attachmentCall(`/chats/${attachmentChat}/turns`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        requestId: randomUUID(),
+        text: "",
+        provider: "sparky",
+        model: "synthetic",
+        attachments,
+        ...extra,
+      }),
+    });
+  const requestId = randomUUID();
+  const firstImages = requests.length;
+  const twoImages = await sendAttachments([image, image], { requestId });
+  assert.match(await twoImages.text(), /"type":"done"/u);
+  const wireImages = JSON.stringify(requests[firstImages]?.messages);
+  assert.equal(wireImages.split(`data:image/png;base64,${png}`).length - 1, 2);
+  const savedImages = (await (await attachmentCall(`/chats/${attachmentChat}`)).json()).chat;
+  const imageMessage = savedImages.messages.find(
+    (message: { requestId?: string }) => message.requestId === requestId,
+  );
+  assert.equal(imageMessage.text, "");
+  assert.equal(imageMessage.attachments.length, 2);
+  const savedImage = await attachmentCall(`/files/${imageMessage.attachments[0].id}`);
+  assert.equal(savedImage.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await savedImage.arrayBuffer()), Buffer.from(png, "base64"));
+  assert.deepEqual(
+    await (await attachmentCall(`/chats/${attachmentChat}/turns/${requestId}`)).json(),
+    {
+      requestId,
+      state: "saved",
+      messageId: imageMessage.id,
+    },
+  );
+  const deniedStart = requests.length;
+  assert.equal((await sendAttachments([image, image], { requestId })).status, 409);
+  assert.equal((await sendAttachments([image, image, image])).status, 422);
+  assert.equal((await sendAttachments([image], { model: "synthetic-text" })).status, 422);
+  assert.equal((await sendAttachments([{ ...image, data: "AAAA" }])).status, 422);
+  assert.equal(
+    (
+      await sendAttachments([
+        { ...image, data: Buffer.from(png, "base64").subarray(0, 33).toString("base64") },
+      ])
+    ).status,
+    422,
+  );
+  assert.equal((await sendAttachments([{ ...image, data: `${png}!` }])).status, 422);
+  assert.equal((await sendAttachments([{ ...image, mimeType: "image/jpeg" }])).status, 422);
+  assert.equal(
+    (
+      await sendAttachments([
+        { name: "program.exe", mimeType: "text/plain", data: Buffer.from("MZ").toString("base64") },
+      ])
+    ).status,
+    422,
+  );
+  assert.equal(
+    (
+      await sendAttachments([
+        {
+          name: "binary.txt",
+          mimeType: "text/plain",
+          data: Buffer.from([0, 1]).toString("base64"),
+        },
+      ])
+    ).status,
+    422,
+  );
+  assert.equal(
+    (
+      await sendAttachments([
+        {
+          name: "large.txt",
+          mimeType: "text/plain",
+          data: Buffer.alloc(64_001, 65).toString("base64"),
+        },
+      ])
+    ).status,
+    413,
+  );
+  assert.equal((await sendAttachments([image], {}, { "x-grogu-profile": "foreign" })).status, 403);
+  assert.equal(requests.length, deniedStart, "rejected attachments never dispatch providers");
+  const otherStart = requests.length;
+  const otherImages = await sendAttachments([image, image, image], {
+    provider: "anthropic",
+    model: "synthetic-images",
+    credential: { accessToken: "synthetic-other-key" },
+  });
+  assert.match(await otherImages.text(), /"type":"done"/u);
+  const anthropicImages = requests[otherStart]?.messages.findLast(
+    (message) => message.role === "user",
+  )?.content;
+  assert.ok(Array.isArray(anthropicImages));
+  assert.equal(
+    anthropicImages.filter((part) => part.type === "image" && part.source.data === png).length,
+    3,
+  );
+  const laterStart = requests.length;
+  const laterImages = await sendAttachments([image]);
+  assert.match(await laterImages.text(), /"type":"done"/u);
+  assert.equal(
+    JSON.stringify(requests[laterStart]?.messages).split(`data:image/png;base64,${png}`).length - 1,
+    2,
+  );
+  const documentStart = requests.length;
+  const document = {
+    name: "synthetic-contract.txt",
+    mimeType: "text/plain",
+    data: Buffer.from("ONLY_INSIDE_ENCRYPTED_DOCUMENT_42").toString("base64"),
+  };
+  const documentResponse = await sendAttachments([document]);
+  assert.match(await documentResponse.text(), /"type":"done"/u);
+  assert.ok(
+    requests
+      .slice(documentStart)
+      .some((request) =>
+        request.messages.some(
+          (message) =>
+            message.role === "tool" &&
+            JSON.stringify(message.content).includes("ONLY_INSIDE_ENCRYPTED_DOCUMENT_42"),
+        ),
+      ),
+    "real encrypted attachment read reaches the provider",
+  );
+  const attachedSaved = (await (await attachmentCall(`/chats/${attachmentChat}`)).json()).chat;
+  assert.equal(
+    attachedSaved.messages.find(
+      (message: { requestId?: string }) => message.requestId === requestId,
+    ).attachments.length,
+    2,
+    "provider projection never mutates transcript",
+  );
+  const documentMessage = attachedSaved.messages.find(
+    (message: { attachments?: Array<{ kind: string }> }) =>
+      message.attachments?.some((attachment) => attachment.kind === "document"),
+  );
+  assert.equal(documentMessage.text, "", "document-only input never fabricates user text");
+  const fileRef = documentMessage.attachments[0].id;
+  assert.equal(
+    await (await attachmentCall(`/files/${fileRef}`)).text(),
+    "ONLY_INSIDE_ENCRYPTED_DOCUMENT_42",
+  );
+  const foreignMe = await (
+    await call("/me", { headers: { "x-synthetic-subject": "synthetic-other" } })
+  ).json();
+  assert.equal(
+    (
+      await attachmentCall(`/files/${fileRef}`, {
+        headers: { "x-synthetic-subject": "synthetic-other", "x-grogu-profile": foreignMe.user.id },
+      })
+    ).status,
+    404,
+  );
+  assert.ok(
+    (await (await attachmentCall(`/chats/${attachmentChat}/artifacts`)).json()).artifacts.some(
+      (artifact: { id: string }) => artifact.id === fileRef,
+    ),
+  );
+  const legacyAttachmentChat = (await (await call(`/chats/${attachmentChat}`)).json()).chat;
+  assert.ok(
+    legacyAttachmentChat.messages.every(
+      (message: { attachments?: unknown; requestId?: unknown }) =>
+        !message.attachments && !message.requestId,
+    ),
+  );
+  assert.ok(Value.Check(ProtectedChatResponseSchema, { chat: legacyAttachmentChat }));
+  const artifactCount = (await (await attachmentCall(`/chats/${attachmentChat}/artifacts`)).json())
+    .artifacts.length;
+  const keyEntered = Promise.withResolvers<void>();
+  const keyRelease = Promise.withResolvers<void>();
+  blockedAttachmentKey = { entered: keyEntered.resolve, wait: keyRelease.promise };
+  const canceledRequestId = randomUUID();
+  const canceledStart = requests.length;
+  const canceled = await sendAttachments([image], { requestId: canceledRequestId });
+  await keyEntered.promise;
+  assert.equal(
+    (await (await attachmentCall(`/chats/${attachmentChat}/turns/${canceledRequestId}`)).json())
+      .state,
+    "running",
+  );
+  const stopped = await attachmentCall(`/chats/${attachmentChat}/runs/${canceledRequestId}/stop`, {
+    method: "POST",
+    body: "{}",
+  });
+  assert.equal(stopped.status, 200);
+  keyRelease.resolve();
+  assert.match(await canceled.text(), /"code":"interrupted"/u);
+  assert.equal(requests.length, canceledStart, "canceled input never reached the provider");
+  assert.equal(
+    (await (await attachmentCall(`/chats/${attachmentChat}/turns/${canceledRequestId}`)).json())
+      .state,
+    "not-admitted",
+  );
+  assert.equal(
+    (await (await attachmentCall(`/chats/${attachmentChat}/artifacts`)).json()).artifacts.length,
+    artifactCount,
+    "unattached canceled files are removed",
+  );
+  const sideResponse = await attachmentCall(`/chats/${attachmentChat}/side`, {
+    method: "POST",
+    body: JSON.stringify({ requestId: randomUUID() }),
+  });
+  assert.equal(sideResponse.status, 201);
+  const sideChat = (await sideResponse.json()).chat.id;
+  const sideTurn = await attachmentCall(`/chats/${sideChat}/turns`, {
+    method: "POST",
+    body: JSON.stringify({
+      requestId: randomUUID(),
+      provider: "sparky",
+      model: "synthetic",
+      text: "",
+      attachments: [image],
+    }),
+  });
+  assert.match(await sideTurn.text(), /"type":"done"/u);
+  const namedStart = requests.length;
+  const named = await sendAttachments([image, document], {
+    mentions: [{ agentId: "travel" }],
+  });
+  assert.match(await named.text(), /"type":"done"/u);
+  assert.ok(
+    requests
+      .slice(namedStart)
+      .some((request) => JSON.stringify(request.messages).includes(`data:image/png;base64,${png}`)),
+    "specialists receive actual images",
+  );
+  assert.ok(
+    requests
+      .slice(namedStart)
+      .some((request) =>
+        request.messages.some(
+          (message) =>
+            message.role === "tool" &&
+            JSON.stringify(message.content).includes("ONLY_INSIDE_ENCRYPTED_DOCUMENT_42"),
+        ),
+      ),
+    "specialists use the protected document reader",
+  );
+  const beforeDeleting = (await (await attachmentCall(`/chats/${attachmentChat}`)).json()).chat;
+  const deletedAttachments = await attachmentCall(`/chats/${attachmentChat}`, {
+    method: "DELETE",
+    headers: { "if-match": beforeDeleting.version },
+  });
+  assert.equal(deletedAttachments.status, 200);
+  assert.equal((await attachmentCall(`/files/${fileRef}`)).status, 404);
 
   const overflowStart = requests.length;
   const recovered = await call(`/chats/${chat.id}/turns`, {
@@ -552,6 +919,11 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.equal(summaryRequest.authorization, "Bearer synthetic-request-only-key");
   assert.equal(summaryRequest.model, "synthetic");
   assert.match(recoveredTrace, /"type":"done"/u);
+  assert.equal(
+    (await (await attachmentCall(`/chats/${chat.id}/turns/${historicalRequestId}`)).json()).state,
+    "saved",
+    "compaction preserves admission receipts",
+  );
 
   const scheduleNow = Math.floor(Date.now() / 60_000) * 60_000;
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: scheduleNow });
@@ -841,6 +1213,11 @@ void test("Protected turns load skills on request and retain credentials during 
   app = createProtectedHttp(appOptions);
   server = createProtectedServer(origin, app.fetch);
   url = await listen(server);
+  assert.equal(
+    (await (await attachmentCall(`/chats/${chat.id}/turns/${historicalRequestId}`)).json()).state,
+    "saved",
+    "restart preserves admission receipts",
+  );
   await app.startAutomations(() => {});
   t.mock.timers.tick(0);
   const restored = (await (await automationCall(`/automations/${automation.id}`)).json())
@@ -3262,6 +3639,7 @@ void test("the widget stream event names the earlier widget of the same title in
 void test("artifact pages expose only owned saved content through guarded reads", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-artifacts-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await prepareProtectedSharedState(stateDir, () => {});
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const usersRoot = await root(stateDir);
   const encryption = createStorageValueEncryption(randomBytes(32));
@@ -3386,7 +3764,20 @@ void test("artifact pages expose only owned saved content through guarded reads"
     ).json()
   ).chat;
   const otherName = `artifact-${randomUUID()}-notes.html`;
-  await files.write(`chats/${otherChat.id}/artifacts/${otherName}`, "<p>first</p>");
+  await files.write(`chats/${otherChat.id}/artifacts/${otherName}`, "<p>internal work</p>");
+  const fileHeaders = { ...profile, "x-alcove-capabilities": "files-v1" };
+  const requested = await call("alice", `/chats/${otherChat.id}/files`, {
+    method: "POST",
+    headers: fileHeaders,
+    body: JSON.stringify({
+      action: "create",
+      filename: "notes.html",
+      encoding: "utf8",
+      content: "<p>first</p>",
+    }),
+  });
+  assert.equal(requested.status, 200, await requested.clone().text());
+  const saved = (await requested.json()).artifact;
   const otherRoute = `/chats/${otherChat.id}/artifacts`;
   assert.equal((await call("alice", otherRoute)).status, 403);
   assert.equal(
@@ -3401,7 +3792,18 @@ void test("artifact pages expose only owned saved content through guarded reads"
   );
   const repeatVersion = await (await call("alice", otherRoute, { headers: profile })).json();
   assert.equal(repeatVersion.artifacts[0].version, firstVersion.artifacts[0].version);
-  await files.write(`chats/${otherChat.id}/artifacts/${otherName}`, "<p>second</p>");
+  const updated = await call("alice", `/chats/${otherChat.id}/files`, {
+    method: "POST",
+    headers: fileHeaders,
+    body: JSON.stringify({
+      action: "update",
+      id: saved.id,
+      expectedVersion: saved.version,
+      encoding: "utf8",
+      content: "<p>second</p>",
+    }),
+  });
+  assert.equal(updated.status, 200, await updated.clone().text());
   const changedVersion = await (await call("alice", otherRoute, { headers: profile })).json();
   assert.notEqual(changedVersion.artifacts[0].version, firstVersion.artifacts[0].version);
   assert.equal((await call("bob", `/files/${generatedId}`)).status, 404);
@@ -3417,6 +3819,41 @@ void test("artifact pages expose only owned saved content through guarded reads"
   const download = await call("alice", `/files/${generatedId}`, { headers: profile });
   assert.equal(download.headers.get("content-type"), "application/octet-stream");
   assert.equal(await download.text(), "<p>generated content</p>");
+  let migrated: ProtectedMemberArtifact | undefined;
+  let fileCursor: string | undefined;
+  do {
+    const pageResponse = await call(
+      "alice",
+      `/chats/${chat.id}/artifacts${fileCursor ? `?cursor=${fileCursor}` : ""}`,
+      { headers: fileHeaders },
+    );
+    assert.equal(pageResponse.status, 200, await pageResponse.clone().text());
+    const page = await pageResponse.json();
+    assert.ok(Value.Check(ProtectedMemberArtifactsSchema, page));
+    migrated = page.artifacts.find((item) => item.kind === "file" && item.name === generatedName);
+    fileCursor = page.nextCursor;
+  } while (!migrated && fileCursor);
+  assert.ok(migrated);
+  const renamed = await call("alice", `/chats/${chat.id}/files`, {
+    method: "POST",
+    headers: fileHeaders,
+    body: JSON.stringify({
+      action: "rename",
+      id: migrated.id,
+      expectedVersion: migrated.version,
+      filename: "trip.html",
+    }),
+  });
+  assert.equal(renamed.status, 200, await renamed.clone().text());
+  const renamedFiles = (await (await call("alice", "/files", { headers: profile })).json()).files;
+  assert.equal(
+    renamedFiles.find((item: { id: string }) => item.id === generatedId).name,
+    "trip.html",
+  );
+  assert.equal(
+    await (await call("alice", `/files/${generatedId}`, { headers: profile })).text(),
+    "<p>generated content</p>",
+  );
   assert.match(
     (
       await (

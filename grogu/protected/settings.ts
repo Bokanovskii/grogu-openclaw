@@ -12,6 +12,7 @@ export const sparky: ProtectedModel = {
   id: "qwen3.8-flash-next",
   label: "Sparky",
   contextWindow: 128_000,
+  attachments: { inputs: ["text", "image"], maxImages: 2 },
 };
 export const sparkyRef = {
   source: "env",
@@ -130,6 +131,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
     },
     plugins: {
       allow: [
+        "alcove-attachments",
         "alcove-automations-chat",
         "alcove-browser",
         "alcove-files",
@@ -141,6 +143,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
       ],
       load: {
         paths: [
+          fileURLToPath(new URL("./attachment-tools", import.meta.url)),
           path.join(serviceRoot, "extensions", "duckduckgo"),
           automationsChatPluginPath,
           browserPluginPath,
@@ -149,6 +152,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         ],
       },
       entries: {
+        "alcove-attachments": { enabled: true },
         "alcove-automations-chat": { enabled: true },
         "alcove-browser": { enabled: true },
         "alcove-files": { enabled: true },
@@ -171,7 +175,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
               id: sparky.id,
               name: sparky.label,
               reasoning: true,
-              input: ["text"],
+              input: ["text", "image"],
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               contextWindow: 128_000,
               maxTokens: 8192,

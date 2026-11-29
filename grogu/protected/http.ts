@@ -57,6 +57,7 @@ import {
   type ProtectedSharedChatSummary,
   type ProtectedSharedChatsResponse,
 } from "@openclaw/gateway-protocol/protected-sharing";
+import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
@@ -114,6 +115,15 @@ import {
   validGeneratedFilename,
 } from "./artifacts.js";
 import {
+  attachmentsCapability,
+  attachmentRequestMaxBytes,
+  attachmentPath,
+  prepareProtectedAttachments,
+  protectedAttachmentPolicy,
+  protectedModelAttachments,
+  removeUnattachedFiles,
+} from "./attachments.js";
+import {
   canReadProtectedIsolatedAutomationRunChat,
   listProtectedAutomationLifecycleRuns,
   listProtectedAutomationOwnerInbox,
@@ -158,7 +168,12 @@ import {
   type StorageAdmission,
   type StorageLimits,
 } from "./capacity.js";
-import { chatWidgetsDirectory, removeChatFilesDirectory } from "./chat-files.js";
+import {
+  chatArtifactsDirectory,
+  chatWidgetsDirectory,
+  isChatAttachmentFilename,
+  removeChatFilesDirectory,
+} from "./chat-files.js";
 import {
   chatPagesCapability,
   pageChatMessages,
@@ -265,6 +280,7 @@ function assertRunChatWritable(
 const authoringAgentId = "grogu";
 type Run = {
   id: string;
+  requestId?: string;
   profileId: string;
   sessionHash?: string;
   controller: AbortController;
@@ -397,7 +413,7 @@ function replayFeedbackReport(responseId: string, prior: { id: string; createdAt
     feedback: { responseId, rating: "down", reportId: prior.id },
   });
 }
-async function body(request: Request, optional = false) {
+async function body(request: Request, optional = false, maxBytes = maxBodyBytes) {
   const isJson = request.headers.get("content-type")?.split(";")[0]?.trim() === "application/json";
   if (!request.body) {
     return optional ? {} : invalid();
@@ -418,7 +434,7 @@ async function body(request: Request, optional = false) {
         return invalid();
       }
       bytes += value.byteLength;
-      if (bytes > maxBodyBytes) {
+      if (bytes > maxBytes) {
         throw new ProtectedError(413, "request_too_large", "The request is too large.");
       }
       chunks.push(value);
@@ -644,7 +660,7 @@ export function createProtectedHttp(options: {
     protectedStorageLimitFor(options, profile, assertCurrent);
   const baseAutomationCatalog = createProtectedAutomationCatalog({
     agents: { defaultAgentId: agentCatalog.defaultAgentId, agents: agentCatalog.list() },
-    models: options.turns.models,
+    models: options.turns.models.map(({ attachments: _attachments, ...model }) => model),
     calendarDraftValidationAvailable: true,
     persistenceAvailable: Boolean(admitStorage),
   });
@@ -1035,7 +1051,12 @@ export function createProtectedHttp(options: {
       textLimit = 16_000,
     } = context;
     const automationCatalog = catalogFor(request);
-    const requestBody = await body(request);
+    const attachmentClient = hasClientCapability(request.headers, attachmentsCapability);
+    const requestBody = await body(
+      request,
+      false,
+      attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes,
+    );
     timing.at("bodyParsed");
     let data: ProtectedTurnRequest;
     let authoringInput: ProtectedAuthoringTurnRequest["authoring"] | undefined;
@@ -1046,6 +1067,12 @@ export function createProtectedHttp(options: {
     } else if (isProtectedTurnRequest(requestBody)) {
       data = requestBody;
     } else {
+      return invalid();
+    }
+    if (
+      (data.attachments && (!attachmentClient || !data.requestId)) ||
+      (!data.text.trim() && !data.attachments?.length)
+    ) {
       return invalid();
     }
     const fixedModel = options.turns.models.find(
@@ -1111,7 +1138,8 @@ export function createProtectedHttp(options: {
     const input: TurnInput = {
       provider: model.provider,
       model: model.id,
-      text: text(data.text, textLimit),
+      text: data.text.trim() ? text(data.text, textLimit) : "",
+      ...(data.requestId ? { requestId: data.requestId } : {}),
       ...(data.mentions ? { mentions: data.mentions } : {}),
       thinking: data.thinking ?? model.thinking?.default,
       ...(data.contextSize === undefined ? {} : { contextSize: data.contextSize }),
@@ -1229,6 +1257,37 @@ export function createProtectedHttp(options: {
         }
         const currentEntry = await chats.readEntry(authority, id);
         assertRunChatWritable(currentEntry, context.automationId);
+        if (
+          data.requestId &&
+          (await chats.read(authority, id)).messages.some(
+            (message) => message.requestId === data.requestId,
+          )
+        ) {
+          throw new ProtectedError(
+            409,
+            "turn_already_admitted",
+            "This message was already admitted. Read its turn receipt.",
+          );
+        }
+        if (data.attachments) {
+          if (
+            currentEntry.protectedAuthoringKind ||
+            currentEntry.protectedAutomationRunId ||
+            context.automationId
+          ) {
+            throw new ProtectedError(
+              422,
+              "attachments_unavailable",
+              "Attachments are available only in ordinary and side chats.",
+            );
+          }
+          input.attachments = await prepareProtectedAttachments(
+            id,
+            data.attachments,
+            protectedAttachmentPolicy(options.maxFileBytes),
+            model.attachments ?? protectedModelAttachments(model.provider),
+          );
+        }
         const authoring = await admitAuthoringTurn(currentEntry);
         timing.at("turnEntryRead");
         // Fresh, disposable browsing for interactive turns and automation runs, isolated included. A
@@ -1286,7 +1345,8 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }
         const run: Run = {
-          id: randomUUID(),
+          id: data.requestId ?? randomUUID(),
+          ...(data.requestId ? { requestId: data.requestId } : {}),
           profileId: profile.id,
           ...(sessionHash === undefined ? {} : { sessionHash }),
           controller: new AbortController(),
@@ -1438,6 +1498,8 @@ export function createProtectedHttp(options: {
         chats.saveUserMessage(runAuthority, id, {
           runId: run.id,
           text: input.text,
+          requestId: input.requestId,
+          attachments: input.attachments,
           timestamp: Date.now(),
           parentLifecycleRevision,
         });
@@ -1566,9 +1628,14 @@ export function createProtectedHttp(options: {
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: TerminalModelRequestMetadata[] = [];
+          const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           try {
             assertRun();
-            send({ type: "start", runId: run.id });
+            send({
+              type: "start",
+              runId: run.id,
+              ...(attachmentClient && run.requestId ? { requestId: run.requestId } : {}),
+            });
             const before = await chats.read(runAuthority, id);
             timing.at("historyRead");
             // Returned side replies point at another chat's widgets; they never join this chat's chain.
@@ -1599,6 +1666,22 @@ export function createProtectedHttp(options: {
                 timing.at("artifactsListed");
                 const storageFiles = storage?.files(owned);
                 const requestedFiles = new Map<string, ProtectedProducedFile>();
+                const storedAttachments = [];
+                try {
+                  for (const attachment of input.attachments ?? []) {
+                    await checkRun();
+                    await (storageFiles ?? owned).create(
+                      attachmentPath(attachment.metadata),
+                      attachment.bytes,
+                    );
+                    storedAttachments.push(attachment);
+                    createdAttachments.push(attachment);
+                  }
+                } catch (error) {
+                  await removeUnattachedFiles(storageFiles ?? owned, storedAttachments);
+                  createdAttachments.length = 0;
+                  throw error;
+                }
                 const execute = () =>
                   options.turns.run({
                     id,
@@ -1627,6 +1710,10 @@ export function createProtectedHttp(options: {
                       lifecycleRevision: parentLifecycleRevision,
                     },
                     input,
+                    availableAttachments: [
+                      ...before.messages.flatMap((message) => message.attachments ?? []),
+                      ...(input.attachments ?? []).map(({ metadata }) => metadata),
+                    ],
                     ...(automationChat ? { automationChat } : {}),
                     ...(browserEligible && !authoring ? { browserAccess: "fresh" as const } : {}),
                     mentionedAgents,
@@ -1918,6 +2005,31 @@ export function createProtectedHttp(options: {
             errorCode = issue.code;
             send({ type: "error", code: issue.code, message: issue.message });
           } finally {
+            if (createdAttachments.length) {
+              const cleanupAuthority = {
+                profileId: profile.id,
+                assertCurrent: () => {
+                  assertGrant();
+                  profileAuthority.assertCurrent();
+                },
+              };
+              try {
+                await checkGrant(cleanupAuthority.assertCurrent);
+                const saved = await chats.read(cleanupAuthority, id);
+                if (!saved.messages.some((message) => message.requestId === input.requestId)) {
+                  await files(
+                    (owned) =>
+                      removeUnattachedFiles(storage?.files(owned) ?? owned, createdAttachments),
+                    cleanupAuthority.assertCurrent,
+                    new AbortController().signal,
+                  );
+                }
+              } catch (cleanupError) {
+                process.stderr.write(
+                  `Protected unattached file cleanup failed (${publicError(cleanupError).code}); membership removal or chat deletion owns remaining files.\n`,
+                );
+              }
+            }
             timing.modelRequests(modelRequests);
             const timingMetrics = timing.finish(outcome);
             const telemetryRequests = modelRequests.map((record) => ({
@@ -3884,6 +3996,12 @@ export function createProtectedHttp(options: {
         if (paged) {
           chat.messages = paged.messages;
         }
+        if (!hasClientCapability(request.headers, attachmentsCapability)) {
+          for (const message of chat.messages) {
+            delete message.attachments;
+            delete message.requestId;
+          }
+        }
         if (!hasClientCapability(request.headers, "specialist-stream-v1")) {
           for (const message of chat.messages) {
             delete message.runId;
@@ -4041,19 +4159,51 @@ export function createProtectedHttp(options: {
           },
         });
       };
-      const fileResponse = (
+      const fileResponse = async (
         chatId: string,
         filename: string,
         generated: boolean,
         owner = authority,
         check = revalidate,
-      ) =>
-        artifactDownload(
-          generated ? `generated~${chatId}~${filename}` : `${chatId}~${filename}`,
-          owner,
-          check,
-          owner.profileId === authority.profileId ? undefined : chatId,
+      ) => {
+        if (generated || !isChatAttachmentFilename(filename)) {
+          return await artifactDownload(
+            generated ? `generated~${chatId}~${filename}` : `${chatId}~${filename}`,
+            owner,
+            check,
+            owner.profileId === authority.profileId ? undefined : chatId,
+          );
+        }
+        return await files(
+          async (owned) => {
+            await chats.readEntry(owner, chatId);
+            const directory = chatArtifactsDirectory(chatId);
+            const bytes = await owned.read(`${directory}/${filename}`);
+            let contentType = "application/octet-stream";
+            if (/\.(?:png|jpg|webp|gif)$/u.test(filename)) {
+              const mime = await detectMime({ buffer: bytes });
+              if (
+                !mime ||
+                !protectedAttachmentPolicy(options.maxFileBytes).imageMimeTypes.includes(mime)
+              ) {
+                throw new ProtectedError(409, "attachment_changed", "The saved image changed.");
+              }
+              contentType = mime;
+            }
+            await check();
+            return new Response(new Uint8Array(bytes), {
+              headers: {
+                ...commonHeaders,
+                "content-disposition": `attachment; filename="${filename}"`,
+                "content-type": contentType,
+              },
+            });
+          },
+          owner.assertCurrent,
+          request.signal,
+          owner.profileId,
         );
+      };
       const widgetResponse = (
         chatId: string,
         widgetId: string,
@@ -4128,7 +4278,17 @@ export function createProtectedHttp(options: {
           disclosure: feedbackCapability
             ? `${disclosure} If you submit a feedback report, it includes the prompt and response, their sources and widgets, files created during that turn, and request metadata by reference.${reportChatCapability ? " If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads." : ""} Report descriptions${reportChatCapability ? " and full-chat references" : ""} are encrypted at rest. Reports and detailed per-turn metadata are kept for 90 days. Deleting a chat or removing a member removes ratings and makes report evidence unavailable; the report description remains visible to the admin until expiry.`
             : disclosure,
-          models: options.turns.models.map((model) => withThinking(model)),
+          models: options.turns.models.map((model) => {
+            const value = withThinking(model);
+            if (hasClientCapability(request.headers, attachmentsCapability)) {
+              return {
+                ...value,
+                attachments: value.attachments ?? protectedModelAttachments(value.provider),
+              };
+            }
+            const { attachments: _attachments, ...legacy } = value;
+            return legacy;
+          }),
           capabilities: {
             copilotConnect: options.providerRelay !== undefined,
             openaiConnect: options.providerRelay !== undefined,
@@ -4142,6 +4302,9 @@ export function createProtectedHttp(options: {
               : {}),
             ...(hasClientCapability(request.headers, PROTECTED_ARTIFACT_RETENTION_CAPABILITY)
               ? { artifactRetention: true }
+              : {}),
+            ...(hasClientCapability(request.headers, attachmentsCapability)
+              ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),
             ...(memoryV2 || hasClientCapability(request.headers, "memory-v1")
               ? {
@@ -5544,7 +5707,15 @@ export function createProtectedHttp(options: {
             includeContextSizes: hasClientCapability(request.headers, "model-context-v1"),
           },
         );
-        return profileJson({ models: models.map(({ model }) => model) });
+        return profileJson({
+          models: models.map(({ model }) => {
+            if (hasClientCapability(request.headers, attachmentsCapability)) {
+              return model;
+            }
+            const { attachments: _attachments, ...legacy } = model;
+            return legacy;
+          }),
+        });
       }
       if (connection && (method === "POST" || method === "DELETE")) {
         requireProfile();
@@ -5715,6 +5886,26 @@ export function createProtectedHttp(options: {
       }
       const independentArtifact =
         /^\/artifacts\/(artifact-[a-f0-9-]+)(?:\/(download|widget))?$/u.exec(pathname);
+      if (independentArtifact && !independentArtifact[2] && method === "DELETE") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          return notFound();
+        }
+        const expected = request.headers.get("if-match");
+        if (!expected) {
+          throw new ProtectedError(428, "version_required", "Reload the artifact before deleting.");
+        }
+        await revalidate();
+        return await files(async (owned) => {
+          const result = await memberArtifacts.execute(artifactScope(owned), {
+            action: "delete",
+            id: independentArtifact[1],
+            expectedVersion: expected.replace(/^"(.+)"$/u, "$1"),
+          });
+          await revalidate();
+          return json(result);
+        });
+      }
       if (independentArtifact && method === "GET") {
         requireProfile();
         if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
@@ -5995,7 +6186,7 @@ export function createProtectedHttp(options: {
         if (request.headers.has("x-grogu-profile")) {
           requireProfile();
         }
-        return widgetResponse(privateWidget[1], privateWidget[2]);
+        return await widgetResponse(privateWidget[1], privateWidget[2]);
       }
       const match = /^\/chats\/([^/]+)(?:\/(.*))?$/u.exec(pathname);
       if (!match?.[1]) {
@@ -6762,6 +6953,41 @@ export function createProtectedHttp(options: {
           timing,
         });
         return turn.response;
+      }
+      const receipt =
+        /^turns\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/u.exec(
+          rest ?? "",
+        );
+      if (
+        receipt &&
+        method === "GET" &&
+        hasClientCapability(request.headers, attachmentsCapability)
+      ) {
+        requireProfile();
+        const requestId = receipt[1]!;
+        if (mutations.has(id)) {
+          throw new ProtectedError(
+            409,
+            "busy",
+            "Admission is in progress. Read the receipt again.",
+          );
+        }
+        const active = runs.get(id);
+        if (active?.requestId === requestId && active.profileId === profile.id) {
+          await revalidate();
+          return json({ requestId, state: "running", runId: active.id });
+        }
+        const chat = await chats.read(authority, id);
+        await revalidate();
+        if (mutations.has(id) || runs.get(id)?.requestId === requestId) {
+          throw new ProtectedError(409, "busy", "Admission changed. Read the receipt again.");
+        }
+        const message = chat.messages.find((item) => item.requestId === requestId);
+        return json(
+          message
+            ? { requestId, state: "saved", messageId: message.id }
+            : { requestId, state: "not-admitted" },
+        );
       }
       const control = /^runs\/([^/]+)\/(steer|stop)(?:\/([^/]+))?$/u.exec(rest ?? "");
       const run = runs.get(id);

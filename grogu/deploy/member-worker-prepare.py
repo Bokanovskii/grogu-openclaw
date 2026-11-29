@@ -1,0 +1,134 @@
+"""Prepare pinned offline boot artifacts in a new private operator directory."""
+
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import urllib.request
+
+BASE = "https://cloud-images.ubuntu.com/releases/noble/release-20261017/"
+PINS = {
+    "ubuntu-24.04-server-cloudimg-arm64.tar.gz":
+        "8f9178835f6535cbc2e65eb7a8e7f705d4a145df2fa67d8da3896b40c1304097",
+    "unpacked/ubuntu-24.04-server-cloudimg-arm64-vmlinuz-generic":
+        "353bab8eeaad9caf931dd85fd7a7bf8800d2669d759c0369ffaba7abc03a7aff",
+    "unpacked/ubuntu-24.04-server-cloudimg-arm64-initrd-generic":
+        "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
+}
+DISK_BYTES = 8 * 1024**3
+
+
+def copy_bounded(source, destination, limit):
+    total = 0
+    while chunk := source.read(1024 * 1024):
+        total += len(chunk)
+        if total > limit:
+            raise ValueError("The boot artifact exceeds its size limit.")
+        destination.write(chunk)
+
+
+def download(name, destination):
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(BASE + name, timeout=60) as source:
+        with destination.open("xb") as output:
+            total = 0
+            while chunk := source.read(1024 * 1024):
+                total += len(chunk)
+                if total > 1024**3:
+                    raise ValueError("The download exceeds 1 GiB.")
+                digest.update(chunk)
+                output.write(chunk)
+    if digest.hexdigest() != PINS[name]:
+        raise ValueError("The official artifact does not match its source pin.")
+
+
+def extract_root(archive_path, destination):
+    with tarfile.open(archive_path, "r:gz") as archive:
+        entries = archive.getmembers()
+        if len(entries) != 2 or {entry.name for entry in entries} != {
+            "README", "noble-server-cloudimg-arm64.img"
+        }:
+            raise ValueError("The official archive has unexpected entries.")
+        if any(not entry.isfile() for entry in entries):
+            raise ValueError("The official archive contains a link or special file.")
+        entry = archive.getmember("noble-server-cloudimg-arm64.img")
+        if not 0 < entry.size <= DISK_BYTES:
+            raise ValueError("The root filesystem exceeds the fixed disk.")
+        with archive.extractfile(entry) as source, destination.open("xb") as output:
+            copy_bounded(source, output, DISK_BYTES)
+
+
+def seed_user_data(probe):
+    # NoCloud reads this trusted material from a read-only block device, not a host mount.
+    contents = "\n".join("      " + line for line in probe.splitlines())
+    return f"""#cloud-config
+users: []
+disable_root: true
+ssh_pwauth: false
+growpart:
+  mode: off
+resize_rootfs: false
+package_update: false
+package_upgrade: false
+write_files:
+  - path: /usr/local/lib/member-worker-health.py
+    owner: root:root
+    permissions: '0600'
+    content: |
+{contents}
+runcmd:
+  - [modprobe, vmw_vsock_virtio_transport]
+  - [python3, -I, -S, /usr/local/lib/member-worker-health.py]
+"""
+
+
+def prepare(stage):
+    if sys.platform != "darwin" or os.uname().machine != "arm64" or os.getuid() == 0:
+        raise ValueError("Prepare as the operator on an arm64 Mac, without sudo.")
+    if not stage.is_absolute() or stage.exists() or stage.is_symlink():
+        raise ValueError("Supply a new absolute staging directory.")
+    parent = stage.parent
+    info = parent.stat()
+    if parent.resolve() != parent or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise ValueError("The parent must be operator-owned and not writable by others.")
+    stage.mkdir(mode=0o700)
+    # Failed preparation retains its named private directory for inspection, never a backup.
+    for index, name in enumerate(PINS):
+        download(name, stage / f"download-{index}")
+    extract_root(stage / "download-0", stage / "root.img")
+    with gzip.open(stage / "download-1", "rb") as source:
+        with (stage / "kernel").open("xb") as output:
+            copy_bounded(source, output, 128 * 1024**2)
+    (stage / "download-2").rename(stage / "initrd")
+    seed = stage / "seed"
+    seed.mkdir(mode=0o700)
+    probe = Path(__file__).with_name("member-worker-health.py").read_text()
+    (seed / "user-data").write_text(seed_user_data(probe))
+    (seed / "meta-data").write_text("instance-id: grogu-native-prototype-v1\n")
+    (seed / "network-config").write_text("version: 2\nethernets: {}\n")
+    subprocess.run([
+        "/usr/bin/hdiutil", "makehybrid", "-iso", "-joliet",
+        "-default-volume-name", "cidata", "-o", str(stage / "seed.iso"), str(seed)
+    ], check=True, stdout=subprocess.DEVNULL)
+    for item in stage.iterdir():
+        if item.is_file():
+            item.chmod(0o600)
+    for name in ("download-0", "download-1"):
+        (stage / name).unlink()
+    for name in ("user-data", "meta-data", "network-config"):
+        (seed / name).unlink()
+    seed.rmdir()
+    print("Prepared pinned Noble offline boot artifacts. No VM or service started.")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python3 member-worker-prepare.py /absolute/new/private/stage")
+    try:
+        prepare(Path(sys.argv[1]))
+    except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Offline preparation failed: {error}")

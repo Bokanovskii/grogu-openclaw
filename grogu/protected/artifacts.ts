@@ -67,6 +67,11 @@ export function validGeneratedFilename(name: string) {
   return generatedSlug(name) !== undefined;
 }
 
+export function generatedFileDisplayName(name: string) {
+  const slug = generatedSlug(name);
+  return slug === undefined ? undefined : `${slug.replaceAll("-", " ")}.html`;
+}
+
 function validFileId(chatId: string, id: string) {
   const generatedPrefix = `generated~${chatId}~`;
   if (id.startsWith(generatedPrefix)) {
@@ -148,14 +153,14 @@ export async function listProtectedChatFileCandidates(files: AuthorizedUserFiles
       directory: fileDirectory,
     })),
     ...(await listDirectory(files, generatedDirectory)).flatMap((name) => {
-      const slug = generatedSlug(name);
-      return slug
+      const displayName = generatedFileDisplayName(name);
+      return displayName
         ? [
             {
               kind: "file" as const,
               id: `generated~${chatId}~${name}`,
               name,
-              displayName: `${slug.replaceAll("-", " ")}.html`,
+              displayName,
               directory: generatedDirectory,
             },
           ]

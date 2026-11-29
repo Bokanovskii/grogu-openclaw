@@ -547,6 +547,9 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
       const source = await freshScope();
       const migratedFiles = source.files;
       await migratedFiles.create(`chats/${secondId}/web-fetch/legacy.txt`, "legacy\r\n");
+      const inputName = "attachment-00000000-0000-0000-0000-000000000000.txt";
+      const inputPath = `chats/${secondId}/web-fetch/${inputName}`;
+      await migratedFiles.create(inputPath, "Chat input");
       const widget = await createCanvasDocument(
         { html: "<p>Retained widget</p>", title: "Retained" },
         {
@@ -566,6 +569,27 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
         Buffer.from([0, 255, 1]),
       );
       await restarted.migrate(source);
+      const library = await restarted.execute(source, { action: "list", scope: "library" });
+      assert.ok("artifacts" in library);
+      assert.equal(
+        library.artifacts.some((item) => item.kind === "file" && item.name === inputName),
+        false,
+      );
+      assert.equal(await migratedFiles.readText(inputPath), "Chat input");
+      await assert.rejects(restarted.resolve(source, `${secondId}~${inputName}`));
+      const legacyPage = await restarted.legacyPage(source, chats, null);
+      assert.ok(
+        legacyPage.artifacts.some((item) => item.kind === "file" && item.name === inputName),
+      );
+      const sameName = await restarted.execute(source, {
+        action: "create",
+        filename: inputName,
+        encoding: "utf8",
+        content: "Requested deliverable",
+        attachToChat: false,
+      });
+      assert.ok("artifact" in sameName);
+      assert.equal(sameName.artifact.kind, "file");
       const legacy = await restarted.resolve(source, `${secondId}~legacy.txt`);
       const retained = await restarted.resolve(source, `${secondId}~${widget.id}`);
       assert.equal(legacy.artifact.kind, "file");

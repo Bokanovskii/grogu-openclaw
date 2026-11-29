@@ -170,8 +170,11 @@ async function createSharingFixture(t: TestContext, maxFileBytes: number | null 
         },
       ],
       async run(turn) {
+        if (turn.input.requestId) {
+          await turn.saveUserMessage();
+        }
         for (const message of [
-          { role: "user" as const, content: turn.input.text },
+          ...(turn.input.requestId ? [] : [{ role: "user" as const, content: turn.input.text }]),
           {
             role: "assistant" as const,
             content: `Synthetic reply to ${turn.input.text}`,
@@ -294,6 +297,8 @@ void test("requested files negotiate independent ownership, exact downloads, and
   const me = await ok(await request("/me"));
   assert.equal(me.capabilities.files, true);
   assert.equal(me.capabilities.artifactRetention, true);
+  const inputMe = await ok(await call("owner", "/me", {}, "chat-attachments-v1"));
+  assert.equal(inputMe.capabilities.attachments.maxFileBytes, 2 * 1024 * 1024);
   const legacyMe = await ok(await call("owner", "/me"));
   assert.equal(legacyMe.capabilities.files, undefined);
   const { chat: first } = await ok(await request("/chats", { method: "POST", body: {} }));
@@ -494,6 +499,31 @@ void test("requested files negotiate independent ownership, exact downloads, and
     Buffer.from(await (await request(`/artifacts/${standalone.id}/download`)).arrayBuffer()),
     Buffer.from("standalone\r\n"),
   );
+  const retainedWidgetRecord = await ok(await request(`/artifacts/${widgetArtifact.id}`));
+  for (const artifact of [retained.artifact, retainedWidgetRecord.artifact]) {
+    const route = `/artifacts/${artifact.id}`;
+    assert.equal((await request(route, { method: "DELETE" })).status, 428);
+    assert.equal(
+      (await request(route, { method: "DELETE", headers: { "if-match": "stale" } })).status,
+      412,
+    );
+    assert.equal(
+      (
+        await request(
+          route,
+          { method: "DELETE", headers: { "if-match": artifact.version } },
+          "recipient",
+        )
+      ).status,
+      404,
+    );
+    const deletedArtifact = await ok(
+      await request(route, { method: "DELETE", headers: { "if-match": `"${artifact.version}"` } }),
+    );
+    assert.deepEqual(deletedArtifact, { deletedId: artifact.id, writeApplied: true });
+    assert.equal((await request(route)).status, 404);
+  }
+  assert.equal((await call("owner", `/chats/${second.id}/widgets/${widget.id}`)).status, 404);
   await removeMember("owner");
   assert.equal((await request(`/artifacts/${saved.id}`)).status, 401);
 });
@@ -583,6 +613,53 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     ownerFiles.dispose();
   }
   await turn("First synthetic question");
+  const attachmentCaps = "sharing-v1,chat-attachments-v1";
+  const attached = await call(
+    "owner",
+    `/chats/${chat.id}/turns`,
+    {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        requestId: randomUUID(),
+        text: "",
+        attachments: [
+          {
+            name: "private.txt",
+            mimeType: "text/plain",
+            data: Buffer.from("Synthetic protected document").toString("base64"),
+          },
+        ],
+      },
+    },
+    attachmentCaps,
+  );
+  assert.match(await attached.text(), /"type":"done"/u);
+  const attachmentView = await ok(await call("owner", `/chats/${chat.id}`, {}, attachmentCaps));
+  const attachment = attachmentView.chat.messages.find(
+    (message: { attachments?: unknown }) => message.attachments,
+  ).attachments[0];
+  const previousLimit = storageLimits.userBytes;
+  storageLimits.userBytes = 1;
+  const quotaDenied = await call(
+    "owner",
+    `/chats/${chat.id}/turns`,
+    {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        requestId: randomUUID(),
+        text: "",
+        attachments: [{ name: "quota.txt", mimeType: "text/plain", data: "SGVsbG8=" }],
+      },
+    },
+    attachmentCaps,
+  );
+  assert.equal(quotaDenied.status, 413);
+  assert.equal(await errorCode(quotaDenied), "quota_exceeded");
+  storageLimits.userBytes = previousLimit;
 
   // Old clients keep the current contract: every sharing route is absent.
   for (const [member, pathname, method] of [
@@ -614,6 +691,10 @@ void test("chat links grant live read-only access until revoked", async (t) => {
 
   const shared = `/shared/chats/${id("owner")}/${chat.id}`;
   assert.equal((await call("recipient", shared)).status, 404);
+  assert.equal(
+    (await call("recipient", `${shared}/files/${attachment.id}`, {}, attachmentCaps)).status,
+    404,
+  );
   const claim = (member: Member, shareId: string) =>
     call(member, `/shares/${shareId}/claim`, { method: "POST" });
   const claimed = await ok(await claim("recipient", share.id));
@@ -634,6 +715,25 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   assert.ok(Value.Check(ProtectedSharedChatResponseSchema, read));
   assert.deepEqual(read.owner, { personId: id("owner"), displayName: "Synthetic Owner" });
   assert.match(JSON.stringify(read.chat.messages), /Synthetic reply to First synthetic question/u);
+  const sharedAttachments = await ok(await call("recipient", shared, {}, attachmentCaps));
+  assert.deepEqual(
+    sharedAttachments.chat.messages.find(
+      (message: { attachments?: unknown }) => message.attachments,
+    ).attachments,
+    [attachment],
+  );
+  assert.equal(
+    await (await call("recipient", `${shared}/files/${attachment.id}`, {}, attachmentCaps)).text(),
+    "Synthetic protected document",
+  );
+  assert.equal(
+    (await call("outsider", `${shared}/files/${attachment.id}`, {}, attachmentCaps)).status,
+    404,
+  );
+  assert.equal(
+    (await call("recipient", `/files/${attachment.id}`, {}, attachmentCaps)).status,
+    404,
+  );
   await turn("Second synthetic question");
   assert.match(
     JSON.stringify((await ok(await call("recipient", shared))).chat.messages),
@@ -699,7 +799,10 @@ void test("chat links grant live read-only access until revoked", async (t) => {
       artifact.kind,
       artifact.id,
     ]),
-    [["file", `${chat.id}~notes.txt`]],
+    [
+      ["file", attachment.id],
+      ["file", `${chat.id}~notes.txt`],
+    ],
   );
   const download = await call("recipient", `${shared}/files/${chat.id}~notes.txt`);
   assert.equal(download.status, 200);
@@ -793,6 +896,10 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   );
   assert.equal((await call("recipient", shared)).status, 404);
   const reclaim = await claim("recipient", share.id);
+  assert.equal(
+    (await call("recipient", `${shared}/files/${attachment.id}`, {}, attachmentCaps)).status,
+    404,
+  );
   assert.equal(reclaim.status, 404);
   assert.equal(await errorCode(reclaim), "share_not_found");
   assert.equal((await call("recipient", shared)).status, 404);
@@ -801,6 +908,10 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   // Disabling the link revokes everyone.
   await ok(await call("owner", `/chats/${chat.id}/share`, { method: "DELETE" }), 204);
   assert.equal((await call("second", shared)).status, 404);
+  assert.equal(
+    (await call("second", `${shared}/files/${attachment.id}`, {}, attachmentCaps)).status,
+    404,
+  );
   assert.deepEqual((await ok(await call("second", "/shared/chats"))).chats, []);
   assert.equal((await claim("second", rotated.share.id)).status, 404);
 
@@ -816,6 +927,7 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     204,
   );
   assert.equal((await call("second", shared)).status, 404);
+  assert.equal((await call("owner", `/files/${attachment.id}`, {}, attachmentCaps)).status, 404);
   assert.equal((await claim("second", reshared.share.id)).status, 404);
   const countRows = () => {
     const db = new DatabaseSync(databasePath, { readOnly: true });

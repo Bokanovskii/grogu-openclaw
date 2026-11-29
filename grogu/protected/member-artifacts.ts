@@ -21,12 +21,13 @@ import type {
 } from "../../src/state/protected-artifacts.js";
 import type { ProtectedArtifactWorkerOperations } from "../../src/state/protected-artifacts.worker.js";
 import {
+  generatedFileDisplayName,
   listProtectedArtifacts,
   listProtectedChatFileCandidates,
   pageProtectedArtifacts,
   type Artifact,
 } from "./artifacts.js";
-import { chatWidgetsDirectory } from "./chat-files.js";
+import { chatWidgetsDirectory, isChatAttachmentFilename } from "./chat-files.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
@@ -426,6 +427,9 @@ export function createProtectedMemberArtifacts(options: {
         });
         const candidates = await listProtectedChatFileCandidates(scope.files, chat.id);
         for (const item of found.artifacts) {
+          if (item.kind === "file" && isChatAttachmentFilename(item.name)) {
+            continue;
+          }
           if (widgetId && (item.kind !== "widget" || item.id !== widgetId)) {
             continue;
           }
@@ -898,12 +902,30 @@ export function createProtectedMemberArtifacts(options: {
                     ...common,
                     kind: "file",
                     id: alias,
-                    name: record.artifact.name,
+                    name:
+                      alias === `generated~${chatId}~${record.artifact.name}`
+                        ? (generatedFileDisplayName(record.artifact.name) ?? record.artifact.name)
+                        : record.artifact.name,
                     size: record.artifact.size,
                   },
             );
           }
         }
+        let inputCursor: string | null = null;
+        do {
+          const inputs = await listProtectedArtifacts({
+            files: scope.files,
+            chats: chats.filter((chat) => !scope.readChatId || chat.id === scope.readChatId),
+            cursor: inputCursor,
+            maxFileBytes: Number.MAX_SAFE_INTEGER,
+          });
+          artifacts.push(
+            ...inputs.artifacts.filter(
+              (item) => item.kind === "file" && isChatAttachmentFilename(item.name),
+            ),
+          );
+          inputCursor = inputs.nextCursor ?? null;
+        } while (inputCursor);
         return pageProtectedArtifacts(artifacts, cursor);
       }),
     resolve: (scope: Scope, id: string) =>

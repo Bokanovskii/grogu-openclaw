@@ -39,6 +39,7 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createNullWriter } from "../../shared/null-writer.js";
 import { formatCliCommand } from "../command-format.js";
+import { parseDurationMs } from "../parse-duration.js";
 import {
   isTerminalInteractive,
   NON_INTERACTIVE_GATEWAY_STOP_MESSAGE,
@@ -76,7 +77,14 @@ import { verifyGatewayStartReadiness } from "./start-health.js";
 import { repairLoadedGatewayServiceForStart } from "./start-repair.js";
 import type { DaemonLifecycleOptions } from "./types.js";
 
-function postRestartHealthAttempts(): number {
+function postRestartHealthAttempts(opts?: DaemonLifecycleOptions): number {
+  if (opts?.readinessTimeout !== undefined) {
+    const timeoutMs = parseDurationMs(opts.readinessTimeout);
+    if (timeoutMs <= 0) {
+      throw new Error("--readiness-timeout must be a positive duration");
+    }
+    return Math.ceil(timeoutMs / DEFAULT_RESTART_HEALTH_DELAY_MS);
+  }
   return process.platform === "win32"
     ? Math.ceil(resolveGatewayStartupTiming().deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS)
     : DEFAULT_RESTART_HEALTH_ATTEMPTS;
@@ -172,10 +180,13 @@ async function stopGatewayWithoutServiceManager(
   };
 }
 
-function resolveRestartListenerHealthWait(restartIntent: GatewayRestartIntent | undefined) {
+function resolveRestartListenerHealthWait(
+  restartIntent: GatewayRestartIntent | undefined,
+  opts?: DaemonLifecycleOptions,
+) {
   const drainTimeoutMs = resolveGatewayRestartDrainTimeoutMs(restartIntent);
   const attempts =
-    postRestartHealthAttempts() +
+    postRestartHealthAttempts(opts) +
     Math.ceil((drainTimeoutMs ?? 0) / DEFAULT_RESTART_HEALTH_DELAY_MS);
   return {
     attempts,
@@ -241,7 +252,7 @@ async function runExternalSupervisorRestart(opts: DaemonLifecycleOptions): Promi
     return false;
   }
 
-  const healthWait = resolveRestartListenerHealthWait(restartIntent);
+  const healthWait = resolveRestartListenerHealthWait(restartIntent, opts);
   const health = await waitForGatewayHealthyListener({
     port: lockIdentity.port,
     attempts: healthWait.attempts,
@@ -419,7 +430,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   // health proof or a valid CLI/env override looks like a failed restart.
   let unmanagedPort =
     (await readActiveGatewayLockPort().catch(() => undefined)) ?? managedRestartPort;
-  const restartHealthAttempts = postRestartHealthAttempts();
+  const restartHealthAttempts = postRestartHealthAttempts(opts);
   const restartWaitMs = restartHealthAttempts * DEFAULT_RESTART_HEALTH_DELAY_MS;
   const restartWaitSeconds = Math.round(restartWaitMs / 1000);
   let unmanagedRestartWait: ReturnType<typeof resolveRestartListenerHealthWait> | undefined;
@@ -475,7 +486,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
           }
           restartedWithoutServiceManager = true;
           unmanagedPreviousLockIdentity = handled.previousLockIdentity;
-          unmanagedRestartWait = resolveRestartListenerHealthWait(restartIntent);
+          unmanagedRestartWait = resolveRestartListenerHealthWait(restartIntent, opts);
           return handled;
         },
     repairLoadedService: preserveDefinition
@@ -518,7 +529,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
         restartedWithoutServiceManager = true;
         if (isGatewaySignalRestartResult(handled) && handled.previousLockIdentity) {
           unmanagedPreviousLockIdentity = handled.previousLockIdentity;
-          unmanagedRestartWait = resolveRestartListenerHealthWait(restartIntent);
+          unmanagedRestartWait = resolveRestartListenerHealthWait(restartIntent, opts);
         }
         return handled;
       }

@@ -1,0 +1,8 @@
+{
+  "id": "alcove-attachments",
+  "name": "Alcove attachments",
+  "description": "Authorized encrypted chat document reads.",
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+  "contracts": { "tools": ["attachment_read"] },
+  "toolMetadata": { "attachment_read": { "optional": true } }
+}

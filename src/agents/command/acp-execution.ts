@@ -12,9 +12,13 @@ import {
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
 } from "../../infra/installation-target-context.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { beginGatewayUserTurnDrain } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isAutomaticInputProvenance,
+  isSubagentCoordinationInputProvenance,
+} from "../../sessions/input-provenance.js";
 import {
   getAdmittedRunDelegatedAuthority,
   type PreparedAgentRunAdmission,
@@ -44,7 +48,20 @@ type AcpReadyResolution = Extract<
   { kind: "ready" }
 >;
 
-export async function runAcpAgentCommand(params: {
+export async function runAcpAgentCommand(params: Parameters<typeof runAcpAgentCommandInternal>[0]) {
+  const release =
+    !params.suppressVisibleSessionEffects &&
+    !isAutomaticInputProvenance(params.opts.inputProvenance)
+      ? beginGatewayUserTurnDrain()
+      : undefined;
+  try {
+    return await runAcpAgentCommandInternal(params);
+  } finally {
+    release?.();
+  }
+}
+
+async function runAcpAgentCommandInternal(params: {
   preparedRunAdmission: PreparedAgentRunAdmission;
   cfg: OpenClawConfig;
   deps: CliDeps;
@@ -71,6 +88,7 @@ export async function runAcpAgentCommand(params: {
   if (getInstallationTarget()) {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
+
   const attemptExecutionRuntime = await loadAttemptExecutionRuntime();
   const acpToolTracker = attemptExecutionRuntime.createAcpToolLifecycleTracker();
   const startedAt = Date.now();

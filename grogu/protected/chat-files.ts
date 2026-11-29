@@ -23,6 +23,10 @@ export function chatArtifactsDirectory(chatId: string) {
   return `${chatFilesDirectory(chatId)}/web-fetch`;
 }
 
+export function isChatAttachmentFilename(name: string) {
+  return /^attachment-[a-f0-9-]{36}\.(?:png|jpg|webp|gif|txt|md|csv|json)$/u.test(name);
+}
+
 export function chatGeneratedArtifactsDirectory(chatId: string) {
   return `${chatFilesDirectory(chatId)}/artifacts`;
 }

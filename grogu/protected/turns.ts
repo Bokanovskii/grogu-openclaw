@@ -6,6 +6,7 @@ import type {
   ProtectedTurnEvent,
   ProtectedTurnRequest,
   ProtectedFileReference,
+  ProtectedAttachment,
 } from "@openclaw/gateway-protocol/protected";
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -67,6 +68,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../src/plugins/runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "../../src/plugins/runtime/generation-scope.js";
+import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
 import {
   OPENCLAW_DELIVERY_MIRROR_MODEL,
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
@@ -75,6 +77,15 @@ import {
 import { readWidgetDraftMetadata, WIDGET_DRAFT_MAX_CHARS } from "../../src/shared/widget-draft.js";
 import type { ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
+import { ATTACHMENT_PLUGIN_ID, ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
+import {
+  protectedAttachmentImages,
+  protectedUserMessage,
+  protectedModelAttachments,
+  createAttachmentBindings,
+  attachmentGuidance,
+  type PreparedAttachment,
+} from "./attachments.js";
 import {
   AUTOMATIONS_AUTHORING_TOOL_NAMES,
   AUTOMATIONS_CHAT_PLUGIN_ID,
@@ -128,6 +139,8 @@ const memberMemoryGuidance =
   "Use memory_search before answering questions about the member's prior preferences or decisions. Use memory_get to read relevant excerpts. Usually save nothing. Use memory_store only for a short explicit or well-supported durable personal preference that helps future conversations. Search first and do not duplicate existing memories. Do not save chat summaries, itineraries, automation instructions, or run details. This memory belongs only to the current member.";
 export type TurnInput = {
   text: string;
+  requestId?: string;
+  attachments?: PreparedAttachment[];
   mentions?: ProtectedAgentMention[];
   provider: ProtectedModel["provider"];
   model: string;
@@ -149,6 +162,7 @@ export type ProtectedTurn = {
     lifecycleRevision: string | null;
   };
   input: TurnInput;
+  availableAttachments?: readonly ProtectedAttachment[];
   automationChat?: AutomationsChatBindings | AutomationsAuthoringBindings;
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
@@ -292,7 +306,8 @@ async function runMentionedAgent(
   credential: ReturnType<typeof createRequestModelCredential>,
   recordUsage: (usage: NormalizedUsage | undefined) => void,
   memberMemory: ProtectedMemberMemoryLease | undefined,
-  task = turn.input.text,
+  task = turn.input.text ||
+    JSON.stringify({ attachments: turn.input.attachments?.map(({ metadata }) => metadata) }),
 ) {
   const children = new Map<
     string,
@@ -366,6 +381,7 @@ async function runMentionedAgent(
           recordUsage(usage);
         },
         requestModelCredential: credential.handle,
+        images: protectedAttachmentImages(turn.input.attachments ?? []),
         ...(turn.input.thinking === undefined ? {} : { thinkLevel: turn.input.thinking }),
         memoryAudience: child.memoryGrant?.audience,
         ...(turn.automationContextAccess === "isolated"
@@ -385,6 +401,15 @@ async function runMentionedAgent(
                 }),
               }
             : {}),
+          ...(turn.availableAttachments?.length
+            ? {
+                [ATTACHMENT_PLUGIN_ID]: createAttachmentBindings(
+                  child.files,
+                  turn.availableAttachments,
+                  turn.revalidate,
+                ),
+              }
+            : {}),
         },
         assertInvocationCurrent: turn.assertCurrent,
         userFileScope: {
@@ -396,10 +421,16 @@ async function runMentionedAgent(
         },
         toolsAllow: [
           ...turnAgentTools(turn, agent),
+          ...(turn.availableAttachments?.some((item) => item.kind === "document")
+            ? [ATTACHMENT_TOOL_NAME]
+            : []),
           ...(child.memoryGrant ? memberMemoryToolNames : []),
         ],
         toolExecutionAllow: [
           ...turnAgentTools(turn, agent),
+          ...(turn.availableAttachments?.some((item) => item.kind === "document")
+            ? [ATTACHMENT_TOOL_NAME]
+            : []),
           ...(child.memoryGrant ? memberMemoryToolNames : []),
         ],
         extraSystemPrompt: [
@@ -410,7 +441,10 @@ async function runMentionedAgent(
                 "The file tool in this specialist invocation reaches only artifacts from the current parent run. It cannot read the member library or unrelated files. Requested files save under the member's visible parent chat, not this temporary specialist chat.",
               ]
             : []),
-        ].join("\n\n"),
+          attachmentGuidance(turn.availableAttachments ?? []),
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         skillsSnapshot: agent.skillsSnapshot,
         clientCaps: ["inline-widgets"],
       };
@@ -853,7 +887,15 @@ export function createCanonicalProtectedTurns(options: {
   browser?: ProtectedBrowserBroker;
 }) {
   return {
-    models: options.models,
+    models: options.models.map<ProtectedModel>((model) => ({
+      ...model,
+      attachments: protectedModelAttachments(
+        model.provider,
+        options.config.models?.providers?.[model.provider]?.models.find(
+          (item) => item.id === model.id,
+        )?.input,
+      ),
+    })),
     async run(turn: ProtectedTurn) {
       const { provider, model } = turn.input;
       const accessToken =
@@ -1070,17 +1112,25 @@ export function createCanonicalProtectedTurns(options: {
           turn.markStep("childrenFinished");
           return;
         }
+        const runChatFiles =
+          turn.automationContextAccess === "isolated"
+            ? restrictChatFiles(turn.files, new Set([turn.id]))
+            : turn.files;
         const userFileScope = {
-          files: chatWorkingFiles(
-            turn.automationContextAccess === "isolated"
-              ? restrictChatFiles(turn.files, new Set([turn.id]))
-              : turn.files,
-          ),
+          files: chatWorkingFiles(runChatFiles),
           directory: chatFilesDirectory(turn.id),
           cacheKey: createHash("sha256")
             .update(`${turn.profileId}:${turn.id}:${turn.runId}`)
             .digest("hex"),
         };
+        const attachmentBindings = turn.availableAttachments?.some(
+          (item) => item.kind === "document",
+        )
+          ? createAttachmentBindings(runChatFiles, turn.availableAttachments, turn.revalidate)
+          : undefined;
+        if (attachmentBindings) {
+          allowedTools.push(ATTACHMENT_TOOL_NAME);
+        }
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
           ...(turn.automationChat
@@ -1088,6 +1138,7 @@ export function createCanonicalProtectedTurns(options: {
             : []),
           ...(memberMemory ? [memberMemoryGuidance] : []),
           ...(browserSession ? [browserGuidance] : []),
+          attachmentGuidance(turn.availableAttachments ?? []),
         ].join("\n\n");
         let beforeCompaction: (() => Promise<void>) | undefined;
         if (memberMemory && turn.sessionEntry) {
@@ -1237,11 +1288,35 @@ export function createCanonicalProtectedTurns(options: {
                   agentDir: options.agentDir,
                   prompt: turn.input.text,
                   transcriptPrompt: turn.input.text,
+                  images: protectedAttachmentImages(turn.input.attachments ?? []),
+                  ...(turn.input.requestId || turn.input.attachments?.length
+                    ? {
+                        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+                          message: protectedUserMessage({
+                            text: turn.input.text,
+                            runId: turn.runId,
+                            requestId: turn.input.requestId,
+                            attachments: turn.input.attachments,
+                          }),
+                          target: {
+                            sessionId: turn.id,
+                            expectedSessionId: turn.target.nativeSessionId,
+                            sessionKey: turn.target.sessionKey,
+                            sessionEntry: turn.sessionEntry,
+                            storePath: turn.target.storePath,
+                            agentId: turn.target.agentId,
+                            config,
+                          },
+                          assertOriginalInputCommit: turn.assertCurrent,
+                        }),
+                      }
+                    : {}),
                   extraSystemPrompt: systemPrompt,
                   skillsSnapshot: turn.agent.skillsSnapshot,
                   trigger: "user",
                   provider,
                   model,
+                  ...(turn.input.attachments?.length ? { modelSelectionLocked: true } : {}),
                   ...(turn.input.contextSize === undefined
                     ? {}
                     : { contextTokenBudget: turn.input.contextSize, modelSelectionLocked: true }),
@@ -1255,7 +1330,8 @@ export function createCanonicalProtectedTurns(options: {
                     ? { contextIsolation: "isolated" as const }
                     : {}),
                   beforeCompaction,
-                  ...(memberMemory ||
+                  ...(attachmentBindings ||
+                  memberMemory ||
                   turn.fileActions ||
                   turn.proposeNextCheck ||
                   turn.decideNotification
@@ -1289,9 +1365,16 @@ export function createCanonicalProtectedTurns(options: {
                         },
                       }
                     : {}),
-                  ...(automationTools || memberMemory || browserSession || turn.fileActions
+                  ...(attachmentBindings ||
+                  automationTools ||
+                  memberMemory ||
+                  browserSession ||
+                  turn.fileActions
                     ? {
                         toolRuntimeBindings: {
+                          ...(attachmentBindings
+                            ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings }
+                            : {}),
                           ...(automationTools
                             ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings }
                             : {}),

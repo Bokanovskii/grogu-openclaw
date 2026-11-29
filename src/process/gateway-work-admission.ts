@@ -29,6 +29,7 @@ export class GatewayDrainingError extends Error {
 
 type GatewayRootWorkAdmission = {
   origin: string;
+  userStarted?: true;
   references: number;
   released: boolean;
   retiredByReset?: true;
@@ -117,6 +118,7 @@ const GATEWAY_ROOT_WORK_ORIGIN_MAX_CHARS = 80;
 function createGatewayRootWorkAdmission(
   origin: string,
   detachedWork = false,
+  userStarted = false,
 ): GatewayRootWorkAdmissionLease {
   const normalizedOrigin = origin
     .trim()
@@ -124,6 +126,7 @@ function createGatewayRootWorkAdmission(
     .slice(0, GATEWAY_ROOT_WORK_ORIGIN_MAX_CHARS);
   const admission: GatewayRootWorkAdmission = {
     origin: normalizedOrigin || "gateway",
+    ...(userStarted ? { userStarted: true as const } : {}),
     references: 1,
     released: false,
   };
@@ -389,9 +392,13 @@ export function beginGatewayRestartSignalAdmission(): GatewayRestartSignalAdmiss
 /** Root RPC/timer admission. Nested work in the same async chain counts once. */
 export function tryBeginGatewayRootWorkAdmission(
   origin = "gateway",
+  options: { userStarted?: boolean } = {},
 ): GatewayRootWorkAdmissionLease | null {
   const current = GATEWAY_WORK_ADMISSION_STATE.currentRootWork.getStore();
   if (current && !current.released) {
+    if (options.userStarted) {
+      current.userStarted = true;
+    }
     return {
       ownsRoot: false,
       release: () => {},
@@ -400,7 +407,7 @@ export function tryBeginGatewayRootWorkAdmission(
   }
   // Existing request chains use the ALS path above; new roots stop for either
   // restart drain or host suspension.
-  return tryBeginGatewayIndependentRootWorkAdmission(origin);
+  return tryBeginGatewayIndependentRootWorkAdmission(origin, options);
 }
 
 /**
@@ -432,12 +439,12 @@ export function tryBeginGatewayPreparedRestartRootWorkAdmission(): GatewayRootWo
 /** Independent roots count separately even when launched by an admitted parent. */
 export function tryBeginGatewayIndependentRootWorkAdmission(
   origin = "independent",
-  options: { detachedWork?: boolean } = {},
+  options: { detachedWork?: boolean; userStarted?: boolean } = {},
 ): GatewayRootWorkAdmissionLease | null {
   if (isGatewayWorkAdmissionClosed()) {
     return null;
   }
-  return createGatewayRootWorkAdmission(origin, options.detachedWork === true);
+  return createGatewayRootWorkAdmission(origin, options.detachedWork === true, options.userStarted);
 }
 
 async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
@@ -650,7 +657,31 @@ export function getActiveGatewayRootWorkCount(opts?: { excludeCurrent?: boolean 
   ) {
     count -= 1;
   }
+
   return Math.max(0, count);
+}
+
+/** Accepted user turns retain this lease through retries and terminal cleanup. */
+export function beginGatewayUserTurnDrain(): () => void {
+  const current = GATEWAY_WORK_ADMISSION_STATE.currentRootWork.getStore();
+  const continuation = retainGatewayRootWorkAdmissionContinuationScope();
+  if (current && continuation) {
+    current.userStarted = true;
+    return continuation.release;
+  }
+  const admission = tryBeginGatewayIndependentRootWorkAdmission("user-turn", {
+    userStarted: true,
+  });
+  if (!admission) {
+    throw new GatewayDrainingError();
+  }
+  return admission.release;
+}
+
+export function getActiveGatewayUserTurnCount(): number {
+  return [...GATEWAY_WORK_ADMISSION_STATE.activeRootWork].filter(
+    (admission) => admission.userStarted && !admission.released,
+  ).length;
 }
 
 /** Bounded, deterministic root-owner inventory for shutdown diagnostics. */

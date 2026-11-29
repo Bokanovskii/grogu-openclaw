@@ -32,5 +32,6 @@ export type DaemonLifecycleOptions = {
   skipDeferral?: boolean;
   preserveDefinition?: boolean;
   wait?: string;
+  readinessTimeout?: string;
   disable?: boolean;
 };

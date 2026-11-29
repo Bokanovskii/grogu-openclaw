@@ -4,6 +4,7 @@ import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/a
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { clearAgentRunTerminalWriteContext } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isAutomaticInputProvenance } from "../../sessions/input-provenance.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -253,6 +254,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       });
   assertTrajectoryCurrent();
   const deferredLifecycle = createDeferredEmbeddedRunLifecycleManager({
+    userStarted:
+      !requestChild &&
+      params.opts.sessionEffects !== "internal" &&
+      !isAutomaticInputProvenance(params.opts.inputProvenance),
     runId,
     agentId: sessionAgentId,
     sessionId,

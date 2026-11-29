@@ -169,6 +169,18 @@ The installer prepares the entry and copies the installed client while runtime
 still runs. It drains user requests, then stops runtime through its fixed control
 helper. It retires legacy receive, install, update, dependencies, and toolchain
 provisioning commands. Native state maintenance and runtime control remain available.
+Service commands run with a clean environment and the isolated service account's
+home, never the operator's inherited `HOME`. Only this initial root installation
+requires native authentication. Ordinary releases use the fixed `sudo -n` helper
+below without a password prompt or unrestricted root access.
+
+If adoption fails before runtime stops, inspect the installed helpers, listeners,
+deployment lock, and any newly created `entry/` and `client/` staging. The deployment
+owner may remove verified, settled staging from that failed attempt while leaving
+the running runtime and member state untouched. Do not blindly repeat the installer:
+it refuses preexisting paths, and artifacts from an active or completed adoption
+must remain with their owner.
+
 The runtime moves to loopback port 19791. The new entry keeps port 19789.
 It starts both listeners and waits up to ten minutes for runtime readiness.
 This startup wait is separate from the 120-second user drain.
@@ -381,6 +393,9 @@ Read returns exact base64 bytes, the file version, and an explicit continuation.
 Its 256 KiB read limit is a transport bound, not a stored-file ceiling.
 Raw file actions cannot edit widget content.
 The client can use the same actions at `POST /chats/:id/files`.
+Owner `DELETE /artifacts/:id` deletes a file or widget and all its references.
+It requires `files-v1` and `If-Match` with the current artifact metadata version.
+The immutable widget viewer version does not authorize deletion.
 HTTP requests retain the existing 48,000-byte JSON transport limit.
 Larger requests fail explicitly. The artifact owner has no per-file storage ceiling.
 
@@ -416,6 +431,8 @@ Later fetched working files do not become artifacts through another migration.
 Native tools place new fetched content under the chat's `working/web-fetch`
 directory. This keeps isolated work out of legacy artifact discovery even before
 the member's first migration. Widgets keep their existing publication path.
+Input attachments remain chat-owned. Migration does not promote them into
+independent artifacts. Their existing input limits and guarded download routes remain.
 The completion marker contains no file or transcript content. It remains with
 the canonical profile after member removal, so readmission does not promote
 internal working files. Its metadata overhead remains in storage accounting.
@@ -427,6 +444,84 @@ grants reach only current-run artifacts, including their own standalone creation
 Specialists save into the visible parent destination, not their temporary chat.
 Existing chats receive the shared file guidance on their next turn without a
 transcript rewrite or model change.
+
+### Chat attachments
+
+Negotiate `X-Alcove-Capabilities: chat-attachments-v1`. `/me` then includes
+`capabilities.attachments`: `maxAttachments`, `maxTotalBytes`, `maxFileBytes`,
+`maxImageBytes`, `maxRequestBytes`, `imageMimeTypes`, and `documentMimeTypes`.
+Limits are decoded bytes except `maxRequestBytes`, which bounds the complete
+JSON request. The protected default is ten items, 2 MiB total and per file,
+and 2,844,204 request bytes. Smaller configured file budgets reduce decoded
+limits. These budgets preserve the existing encrypted-file and per-operation
+storage limits; personal Gateway media storage is never used.
+
+The negotiated fixed and account-discovered model lists include
+`attachments: {inputs, maxImages}`. Input support comes from the configured
+or account-reported model definition. Sparky accepts at most two current
+images; other image-capable models accept up to the ten-item protected ceiling.
+Text-only models report zero images but can use the protected document reader.
+Sparky's provider projection removes older images when necessary to stay within
+two images. It never rewrites saved messages or removes their attachments.
+
+Keep drafts in the client tab until sending. There is no public upload or
+durable staging route. Send an ordered batch on the existing
+`POST /chats/:chatId/turns`, with the current `X-Grogu-Profile`:
+
+```json
+{
+  "requestId": "00000000-0000-4000-8000-000000000001",
+  "provider": "sparky",
+  "text": "",
+  "attachments": [{ "name": "note.txt", "mimeType": "text/plain", "data": "SGVsbG8=" }]
+}
+```
+
+`requestId` is a canonical UUID v4 and is required for attachments. `data`
+is canonical base64, without a data-URL prefix. An empty `text` is valid only
+with attachments; the server does not fabricate user text. Ordinary and side
+chats use the same turn route. Shared chats and automation run records remain
+read-only, and automation authoring and scheduled turns cannot attach files.
+A busy chat returns `409 busy`; queue the batch in the tab for the next turn,
+never convert it to steering.
+
+Accepted types are inspected PNG, JPEG, WebP and GIF images, plus UTF-8
+`.txt`, `.md`/`.markdown`, `.csv` and valid `.json` documents with matching MIME
+types. SVG, PDF, office archives, audio, video and executable/binary documents
+are unsupported. The backend rejects invalid bytes, unsupported models,
+excessive image counts and quota failures before provider dispatch. Errors
+include `attachment_invalid`, `attachment_images_unavailable`,
+`attachment_too_large`, `attachments_unavailable`, and the existing
+`request_too_large`, `quota_exceeded` and access errors.
+
+The `start` event echoes `requestId`. After an uncertain response, read
+`GET /chats/:chatId/turns/:requestId` with the negotiated capability and current
+profile. Its `ProtectedTurnReceiptResponse` contains `requestId` and
+`state: "running" | "saved" | "not-admitted"`, with `runId` while running or
+`messageId` when saved. `409 busy` means admission changed or is still pending;
+it is not a definite rejection. Reusing an already saved request ID returns
+`409 turn_already_admitted`, without another provider request. Retry an
+unadmitted batch with the same ID, not a new ID. A saved user message is input
+custody, not proof that its assistant finished; use the saved reply status.
+
+Saved negotiated user messages carry `requestId` and ordered
+`attachments: [{id, name, mimeType, size, kind}]`. Older clients receive the
+original text shape without these fields. Files and metadata are encrypted
+under the existing member owners and charged to their existing storage budget.
+Images reach the provider as actual image parts. Documents are read by the
+optional `attachment_read` tool, which accepts only server-bound document
+references from this chat, including its inherited side-chat context.
+Specialists inherit the current images and the same allowed document references,
+not arbitrary paths or another member's files.
+
+Read saved bytes through `/files/:id`; these are downloads, never executable
+pages. Shared readers use the existing `/shared/chats/:owner/:chat/files/:id`
+route. Sharing revocation, member removal, chat deletion and artifact indexing
+retain their existing owners. Rejected/canceled input files with no saved user
+message are removed at settlement; no server drafts or backups are retained.
+After restart, saved request IDs reconcile from the canonical transcript.
+Deleting a chat also deletes its input custody and files; do not retry a request
+against a deleted chat.
 
 A widget in a message and in the `widget` stream event may carry `replaces`, the
 id of the newest earlier widget with the same title in that chat. The runtime
@@ -971,6 +1066,20 @@ automation turns the Research Topics tool. Automation IDs are canonical
 lowercase UUID v4 values; the protocol's `ProtectedAutomationIdSchema` defines
 the accepted form.
 
+For each queued automation push, runtime stderr records one JSON
+`automation-alert-push` event with its `runId` and a fixed `outcome`.
+Skipped sends name the gate: `owner-not-configured`, `no-bound-subscriptions`,
+`owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`, or
+`inbox-ineligible`. A completed transport records `attempted`, `accepted`,
+`expired`, `failed`, and distinct numeric `statusCodes`.
+Its outcome is `accepted`, `rejected`, or `expired`; preparation or authority
+errors record `failed`. An accepted push means the provider accepted it, not
+that a phone displayed it. These private logs contain no endpoints, credentials,
+member IDs, automation names, report text, or provider error messages.
+Quiet runs can record `inbox-ineligible` because they commit delivery without an
+inbox entry. Inspect the encrypted decision and retained run before interpreting
+that outcome as a defect. Logs do not change retention or authorize a replay.
+
 Unsaved automation chats appear in the member's `GET /chats` list with
 `authoring.kind: "automation"` and no `authoring.automationId`. Clients that send
 `automations-chat-v1, automations-authoring-v1, automations-draft-recovery-v1`
@@ -1459,6 +1568,42 @@ give interactive member turns and automation runs, isolated ones included, four 
 `browser_snapshot`, `browser_follow_link`, and `browser_back`. Each turn gets a new,
 empty headless Chromium context that the turn closes when it ends. No cookies,
 storage, or history survive the turn or are shared between members or chats.
+The broker reads Chromium's browser identifier once per browser lifetime.
+It replaces only `HeadlessChrome/` with `Chrome/` for each context's User-Agent.
+The actual browser version and platform stay unchanged. Other browser signals
+stay unchanged. This does not guarantee access to sites that restrict automation.
+
+Results include the final main-document HTTP status and URL. HTTP 401 and 403
+report a site access refusal. HTTP 429 reports `rate_limited`. Other HTTP errors
+report `failed`. Proxy refusals identify the local network policy separately.
+Later snapshots keep the current document's HTTP result, including after a
+same-document history change. A new document response replaces that result.
+An error page never becomes a successful snapshot merely because it rendered.
+
+Navigation and fresh snapshots wait at most five seconds for observed loading
+to settle. The check observes current finite network requests, document loading,
+page changes, and busy or progress indicators. It does not wait a fixed delay
+or guarantee that the site will make no future updates.
+Open event streams and sockets do not count as unfinished document loads.
+If the budget expires, the result includes readable text with
+`readiness: "loading"`. An empty snapshot also reports loading.
+Request `browser_snapshot` without a cursor later to capture current content.
+Navigation operations stop within 20 seconds. Fresh snapshot operations stop
+within ten seconds. A hard deadline closes that browser session.
+Stopping the turn closes its context and discards captured content.
+
+Each result contains at most 20,000 snapshot characters. If more captured text
+exists, `nextCursor` identifies the next portion. Pass it as `cursor` to
+`browser_snapshot` until no cursor remains. These portions use one redacted
+capture, not live page updates. `snapshotOffset` and `snapshotTotalChars`
+describe the portion and retained length. A fresh capture or navigation
+invalidates every cursor from the previous capture, including same-document
+navigation. A cursor works only in its original member and turn session.
+Invalid or expired cursors report `invalid` and request a fresh capture.
+The broker retains at most one million redacted characters per session.
+`captureLimited: true` reports that additional page text is unavailable.
+Never infer that an item is absent from loading or truncated content,
+or from a capture that reached its memory limit.
 
 Authoring turns, follow-ups in stored automation run chats, and delegated
 children never get the tools. The browser holds no profile, memory, or session data, so isolated runs

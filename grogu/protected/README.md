@@ -1996,8 +1996,8 @@ listener again only after maintenance succeeds.
 
 The protected HTTP owner can pass a private broker handle to an admitted
 ordinary human chat run. Production does not configure a broker or register
-any model tools. There is no client capability, status route, credential
-flow, or worker network access. Development identities, automation authoring
+any model tools. There is no credential flow or worker network access.
+Development identities, automation authoring
 and run chats, side chats, and specialist retries do not receive a handle.
 
 A future operator integration must supply an already-connected client bound
@@ -2034,6 +2034,30 @@ must establish trust in the executable and state paths and confirm native
 permissions under the intended service identity. Local connectors still need
 a mutually authenticated loopback transport, a service that enforces generation
 ownership, and host tests. Hosted Gmail needs its own account-bound transport.
+
+### Personal connection status
+
+When an authoritative status reader is installed, an admitted human account
+that sends `X-Alcove-Capabilities: personal-connections-status-v1` sees
+`capabilities.personalConnectionsStatus: true` on `GET /api/protected/v1/me`.
+Send the same capability and the current `x-grogu-profile` on
+`GET /api/protected/v1/personal-connections/status`. The route checks the
+admitted account again after reading and never selects an account from the URL
+or request body, even for an admin.
+
+The no-store response is `{ connections: [{ id, kind, state }] }`. IDs are
+opaque. Kinds are `seaglass`, `calendar`, and `gmail`; states are `connected`,
+`unavailable`, and `reauthorization_required`. These states, including
+`connected`, come only from the reader, not configuration. An authorized member
+with no rows gets `{ connections: [] }`. Missing negotiation or a missing
+reader returns `404`; an admitted profile mismatch returns `403`, a lost
+admission returns `401`, and a reader failure returns a generic `503`.
+Production does not install a status reader yet.
+
+To export fixture responses from the isolated HTTP harness, set
+`OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE` to a new absolute file path and run
+`bash grogu/protected/test-http-isolated.sh --test-name-pattern='personal connection status'`
+with the prerequisites in [isolated verification](#isolated-verification).
 
 ## Protected chat agents
 

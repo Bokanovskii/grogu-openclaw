@@ -21,8 +21,10 @@ import {
   isProtectedTurnRequest,
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
+  isProtectedPersonalConnectionsStatus,
   PROTECTED_FILES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
@@ -40,6 +42,7 @@ import {
   type ProtectedDeleteChatResponse,
   type ProtectedFirstTurnRequest,
   type ProtectedMessage,
+  type ProtectedPersonalConnectionsStatus,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
   type ProtectedSpecialistRetryRequest,
@@ -547,6 +550,10 @@ export function createProtectedHttp(options: {
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   personalMcp?: ReturnType<typeof createPersonalMcpBroker>;
+  readPersonalConnectionsStatus?: (
+    profileId: string,
+    signal: AbortSignal,
+  ) => Promise<ReadonlyArray<ProtectedPersonalConnectionsStatus["connections"][number]>>;
   memoryReview?: ReturnType<typeof createProtectedMemoryReview>;
   maxChatsPerUser: number;
   maxFileBytes: number | null;
@@ -4685,6 +4692,11 @@ export function createProtectedHttp(options: {
       };
       const profileCapability = hasClientCapability(request.headers, "profile-v1");
       const memoryV2 = hasClientCapability(request.headers, "memory-v2");
+      const readPersonalConnectionsStatus =
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY)
+          ? options.readPersonalConnectionsStatus
+          : undefined;
       // Setup completes only through a saved canonical name, never a rendered fallback.
       const accountUser = (displayName: string | null, icon: unknown) => {
         const name = displayName?.trim() ?? "";
@@ -4731,6 +4743,7 @@ export function createProtectedHttp(options: {
             ...(hasClientCapability(request.headers, "specialist-retry-v1")
               ? { specialistRetry: true }
               : {}),
+            ...(readPersonalConnectionsStatus ? { personalConnectionsStatus: true } : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),
@@ -4758,6 +4771,36 @@ export function createProtectedHttp(options: {
               : {}),
           },
         });
+      }
+      if (pathname === "/personal-connections/status" && method === "GET") {
+        if (!readPersonalConnectionsStatus) {
+          return notFound();
+        }
+        requireProfile("Reload before viewing the current account's personal connections.");
+        await revalidate();
+        let status: ProtectedPersonalConnectionsStatus;
+        try {
+          const rows = await readPersonalConnectionsStatus(profile.id, request.signal);
+          status = { connections: rows.map(({ id, kind, state }) => ({ id, kind, state })) };
+        } catch {
+          // Reader failures may contain connector diagnostics; they are not public HTTP errors.
+          throw new ProtectedError(
+            503,
+            "unavailable",
+            "Personal connection status is unavailable.",
+          );
+        } finally {
+          await revalidate();
+        }
+        assertCurrent();
+        if (!isProtectedPersonalConnectionsStatus(status)) {
+          throw new ProtectedError(
+            503,
+            "unavailable",
+            "Personal connection status is unavailable.",
+          );
+        }
+        return profileJson(status);
       }
       const memoryReference = pathname.match(/^\/memory\/([A-Za-z0-9_-]{43})$/u);
       if (

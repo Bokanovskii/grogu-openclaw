@@ -3,7 +3,6 @@ import { Value } from "typebox/value";
 import {
   ProtectedAttachmentInputSchema,
   ProtectedAttachmentSchema,
-  ProtectedAttachmentPolicySchema,
   ProtectedModelAttachmentsSchema,
 } from "./protected-attachments.js";
 import {
@@ -11,6 +10,7 @@ import {
   ProtectedAutomationIdSchema,
   ProtectedAutomationScheduleCatalogSchema,
 } from "./protected-automation.js";
+import { protectedMeCapabilities } from "./protected-capabilities.js";
 import {
   id,
   node,
@@ -41,6 +41,12 @@ export {
   ProtectedCredentialSchema,
 } from "./protected-fields.js";
 export * from "./protected-specialists.js";
+export {
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  ProtectedPersonalConnectionsStatusSchema,
+  isProtectedPersonalConnectionsStatus,
+  type ProtectedPersonalConnectionsStatus,
+} from "./protected-capabilities.js";
 
 export const ProtectedServiceStatusSchema = node({
   status: Type.Union([
@@ -300,32 +306,7 @@ export const ProtectedMeSchema = node({
   user: node({ id, displayName: Type.String(), ...profileSetupFields }),
   disclosure: Type.String(),
   models: Type.Array(ProtectedModelSchema),
-  capabilities: node({
-    copilotConnect: Type.Boolean(),
-    openaiConnect: Type.Boolean(),
-    admin: Type.Boolean(),
-    feedback: Type.Optional(Type.Boolean()),
-    telemetry: Type.Optional(Type.Boolean()),
-    reportChat: Type.Optional(Type.Boolean()),
-    memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
-    sharing: Type.Optional(Type.Boolean()),
-    sideChats: Type.Optional(Type.Boolean()),
-    firstTurn: Type.Optional(Type.Boolean()),
-    files: Type.Optional(Type.Boolean()),
-    artifactRetention: Type.Optional(Type.Boolean()),
-    specialistRetry: Type.Optional(Type.Boolean()),
-    attachments: Type.Optional(ProtectedAttachmentPolicySchema),
-    scripts: Type.Optional(
-      node({
-        available: Type.Boolean(),
-        reason: Type.Union([
-          Type.Literal("disabled"),
-          Type.Literal("unavailable"),
-          Type.Literal("ready"),
-        ]),
-      }),
-    ),
-  }),
+  capabilities: protectedMeCapabilities,
 });
 const protectedAutomationCatalogFields = {
   capabilities: node({

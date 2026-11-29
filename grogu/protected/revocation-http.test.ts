@@ -4,6 +4,11 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
+import {
+  isProtectedPersonalConnectionsStatus,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  type ProtectedMe,
+} from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { root } from "../../src/infra/fs-safe.js";
@@ -41,6 +46,259 @@ after(async () => {
     delete process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
   } else {
     process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = originalStorageKeyFile;
+  }
+});
+
+void test("personal connection status is negotiated, member-scoped, and fenced by removal", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-connections-test-${randomUUID()}`);
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  await prepareProtectedSharedState(stateDir, () => {});
+  const issuer = "https://access.example";
+  const origin = "https://alcove.example";
+  const member = "00000000-0000-4000-8000-000000000001";
+  const owner = "00000000-0000-4000-8000-000000000002";
+  const development = "00000000-0000-4000-8000-000000000003";
+  const allowed = new Set([member, owner, development]);
+  const expiresAt = Date.now() + 60_000;
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [...allowed] });
+  const rows = [
+    { id: "c_P4xA", kind: "seaglass", state: "connected" },
+    { id: "c_H3sW", kind: "calendar", state: "unavailable" },
+    { id: "c_V7nB", kind: "gmail", state: "reauthorization_required" },
+  ] as const;
+  const started = Promise.withResolvers<void>();
+  const lateRead = Promise.withResolvers<typeof rows>();
+  let reader: "ready" | "held" | "failed" = "ready";
+  let memberProfile = "";
+  const options = {
+    origin,
+    accessIssuer: issuer,
+    directory: {
+      issuer,
+      get allowedSubjects() {
+        return [...allowed];
+      },
+    },
+    ownerSubject: owner,
+    onRemoveSubject: (subject) => allowed.delete(subject),
+    stateDir,
+    usersRoot: await root(usersDir),
+    verifyIdentity: async (request): Promise<VerifiedProtectedIdentity> => {
+      const subject = request.headers.get("x-test-subject") ?? "";
+      if (!allowed.has(subject)) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return {
+        issuer,
+        subject,
+        kind: subject === development ? "development" : "human",
+        sessionId: `session-${subject}`,
+        expiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      };
+    },
+    maxChatsPerUser: 3,
+    maxFileBytes: 1024,
+    turns: {
+      models: [],
+      async run() {
+        assert.fail("Status cannot run a turn.");
+      },
+      async steer() {
+        assert.fail("Status cannot steer a turn.");
+      },
+    },
+  } satisfies Parameters<typeof createProtectedHttp>[0];
+  const noReader = createProtectedHttp(options);
+  const app = createProtectedHttp({
+    ...options,
+    async readPersonalConnectionsStatus(profileId) {
+      if (profileId !== memberProfile) {
+        return [];
+      }
+      if (reader === "held") {
+        started.resolve();
+        return lateRead.promise;
+      }
+      if (reader === "failed") {
+        throw new ProtectedError(502, "private_diagnostic", "Synthetic connector diagnostic.");
+      }
+      return rows.map((row) => ({ ...row, privateMetadata: "must not reach the wire" }));
+    },
+  });
+  t.after(async () => {
+    lateRead.resolve(rows);
+    await app.shutdown();
+    await noReader.shutdown();
+    await closeOpenClawStateDatabaseByPathAsync(
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
+    );
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  const capture = async (
+    response: Response,
+  ): Promise<{ status: number; headers: Record<string, string>; body: unknown }> => {
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    return {
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      body: await response.json(),
+    };
+  };
+  const call = (
+    subject: string,
+    pathname: string,
+    {
+      profileId,
+      negotiated = true,
+      read = app.fetch,
+      method = "GET",
+      data,
+    }: {
+      profileId?: string;
+      negotiated?: boolean;
+      read?: typeof app.fetch;
+      method?: "GET" | "POST" | "PUT";
+      data?: object;
+    } = {},
+  ) =>
+    read(
+      new Request(`${origin}/api/protected/v1${pathname}`, {
+        method,
+        headers: {
+          origin,
+          "x-test-subject": subject,
+          "x-alcove-capabilities": negotiated
+            ? `profile-v1, ${PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY}`
+            : "profile-v1",
+          ...(profileId ? { "x-grogu-profile": profileId } : {}),
+          ...(data ? { "content-type": "application/json" } : {}),
+        },
+        ...(data ? { body: JSON.stringify(data) } : {}),
+      }),
+    );
+  const completeSetup = async (subject: string, displayName: string) => {
+    const initial = await call(subject, "/me");
+    assert.equal(initial.status, 200);
+    const { user }: ProtectedMe = await initial.json();
+    const named = await call(subject, "/account/name", {
+      method: "PUT",
+      profileId: user.id,
+      data: { displayName },
+    });
+    assert.equal(named.status, 200, await named.text());
+  };
+  await completeSetup(member, "Synthetic member");
+  await completeSetup(owner, "Synthetic owner");
+
+  const statusPath = "/personal-connections/status";
+  const me = await capture(await call(member, "/me"));
+  const memberMe = me.body as ProtectedMe;
+  assert.equal(me.status, 200);
+  assert.equal(memberMe.capabilities.personalConnectionsStatus, true);
+  assert.equal(memberMe.user.setupRequired, false);
+  assert.equal(me.headers.vary, "X-Alcove-Capabilities");
+  memberProfile = memberMe.user.id;
+
+  const otherMe = await capture(await call(owner, "/me"));
+  const ownerMe = otherMe.body as ProtectedMe;
+  assert.equal(otherMe.status, 200);
+  assert.equal(ownerMe.capabilities.personalConnectionsStatus, true);
+  assert.equal(ownerMe.user.setupRequired, false);
+  const status = await capture(await call(member, statusPath, { profileId: memberProfile }));
+  assert.equal(status.status, 200, JSON.stringify(status.body));
+  assert.equal(status.headers.vary, "X-Alcove-Capabilities");
+  assert.ok(isProtectedPersonalConnectionsStatus(status.body));
+  assert.deepEqual(status.body, { connections: rows });
+  const empty = await capture(
+    await call(owner, `${statusPath}?profileId=${memberProfile}`, { profileId: ownerMe.user.id }),
+  );
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body, { connections: [] });
+
+  const legacyMe = await capture(await call(member, "/me", { negotiated: false }));
+  const missingReaderMe = await capture(await call(member, "/me", { read: noReader.fetch }));
+  const developmentMe = await capture(await call(development, "/me"));
+  for (const result of [legacyMe, missingReaderMe, developmentMe]) {
+    assert.equal(result.status, 200);
+    assert.equal("personalConnectionsStatus" in (result.body as ProtectedMe).capabilities, false);
+  }
+  const legacyStatus = await capture(
+    await call(member, statusPath, { profileId: memberProfile, negotiated: false }),
+  );
+  const missingReaderStatus = await capture(
+    await call(member, statusPath, { profileId: memberProfile, read: noReader.fetch }),
+  );
+  const developmentStatus = await capture(
+    await call(development, statusPath, { profileId: (developmentMe.body as ProtectedMe).user.id }),
+  );
+  for (const result of [legacyStatus, missingReaderStatus, developmentStatus]) {
+    assert.equal(result.status, 404);
+    assert.deepEqual(result.body, { error: { code: "not_found", message: "Not found." } });
+  }
+  const wrongMember = await capture(await call(owner, statusPath, { profileId: memberProfile }));
+  assert.equal(wrongMember.status, 403);
+  assert.deepEqual(wrongMember.body, {
+    error: {
+      code: "profile_mismatch",
+      message: "Reload before viewing the current account's personal connections.",
+    },
+  });
+  const denied = await capture(
+    await call("not-admitted", statusPath, { profileId: memberProfile }),
+  );
+  assert.equal(denied.status, 401);
+  assert.deepEqual(denied.body, { error: { code: "unauthorized", message: "Sign in." } });
+  reader = "failed";
+  const unavailable = await capture(await call(member, statusPath, { profileId: memberProfile }));
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(unavailable.body, {
+    error: { code: "unavailable", message: "Personal connection status is unavailable." },
+  });
+
+  const directory: { people: { id: string; subject: string }[] } = await (
+    await call(owner, "/admin/people")
+  ).json();
+  const person = directory.people.find(({ subject }) => subject === member);
+  assert.ok(person);
+  reader = "held";
+  const pending = call(member, statusPath, { profileId: memberProfile });
+  await Promise.race([
+    started.promise,
+    pending.then(() => assert.fail("Status returned before the deferred read started.")),
+  ]);
+  const removal = await call(owner, `/admin/people/${person.id}/remove`, { method: "POST" });
+  assert.equal(removal.status, 200, await removal.text());
+  lateRead.resolve(rows);
+  const removedDuringRead = await capture(await pending);
+  assert.equal(removedDuringRead.status, 401);
+  assert.equal((removedDuringRead.body as { error: { code: string } }).error.code, "unauthorized");
+
+  const fixture = process.env.OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE;
+  if (fixture) {
+    await writeFile(
+      fixture,
+      JSON.stringify(
+        {
+          me,
+          otherMe,
+          populated: status,
+          empty,
+          legacyMe,
+          notFound: legacyStatus,
+          missingReaderMe,
+          missingReaderStatus,
+          mismatch: wrongMember,
+          denied,
+          revoked: removedDuringRead,
+        },
+        null,
+        2,
+      ) + "\n",
+      { flag: "wx", mode: 0o600 },
+    );
   }
 });
 

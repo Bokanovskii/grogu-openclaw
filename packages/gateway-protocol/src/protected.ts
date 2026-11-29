@@ -17,6 +17,17 @@ export * from "./protected-automation.js";
 export * from "./protected-attachments.js";
 export { ProtectedThinkLevelSchema } from "./protected-fields.js";
 
+export const ProtectedServiceStatusSchema = node({
+  status: Type.Union([
+    Type.Literal("ready"),
+    Type.Literal("maintenance"),
+    Type.Literal("unavailable"),
+  ]),
+});
+export type ProtectedServiceStatus = Static<typeof ProtectedServiceStatusSchema>;
+export const isProtectedServiceStatus = (value: unknown): value is ProtectedServiceStatus =>
+  Value.Check(ProtectedServiceStatusSchema, value);
+
 export {
   ProtectedMemoryNoteSchema,
   ProtectedMemoryListResponseSchema,

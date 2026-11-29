@@ -212,6 +212,30 @@ export async function cleanupGroguArtifacts(
       hardlinks: "reject",
       assertBeforeMutation: options.assertCurrent,
     });
+    let previousPersonalRelease: string | undefined;
+    if (
+      kind === "release" &&
+      profile.runtime.cli.endsWith("/runtime/node_modules/openclaw/openclaw.mjs")
+    ) {
+      const selected = path.resolve(path.dirname(profile.runtime.cli), "../../..");
+      const relative = path.relative(directory, selected);
+      if (artifactDirectory.test(relative)) {
+        const selectedFiles = await root.list(relative);
+        const receipt = selectedFiles.includes("personal-release-complete.json")
+          ? "personal-release-complete.json"
+          : "personal-release-before.json";
+        if (selectedFiles.includes(receipt)) {
+          const retained = z
+            .object({ previousCli: z.string() })
+            .passthrough()
+            .parse(await root.readJson(path.join(relative, receipt), { maxBytes: 64 * 1024 }));
+          const previous = path.resolve(path.dirname(retained.previousCli), "../../..");
+          if (artifactDirectory.test(path.relative(directory, previous))) {
+            previousPersonalRelease = previous;
+          }
+        }
+      }
+    }
     for (const name of await root.list(".")) {
       if (!artifactDirectory.test(name)) {
         continue;
@@ -228,6 +252,7 @@ export async function cleanupGroguArtifacts(
       ];
       if (
         protectedPaths.some((file) => isPathInside(candidate, file)) ||
+        candidate === previousPersonalRelease ||
         isPathInside(profile.stateDir, candidate)
       ) {
         result.protected.push({ path: candidate, reason: "live-installation-or-state" });
@@ -239,6 +264,12 @@ export async function cleanupGroguArtifacts(
         continue;
       }
       const files = await root.list(name);
+      const completedPersonal =
+        kind === "release" &&
+        files.includes("runtime") &&
+        files.includes("personal-release-prepared.json") &&
+        (files.includes("personal-release-complete.json") ||
+          files.includes("personal-release-recovered.json"));
       const maintenance = kind === "backup" && files.includes("storage-maintenance.json");
       const failedRelease =
         kind === "release" &&
@@ -280,10 +311,35 @@ export async function cleanupGroguArtifacts(
         allowed = (file) =>
           [receiptName, "release-build-output.json"].includes(file) || packageName.test(file);
       } else {
-        payload = releaseReceipt.parse(raw).filename;
+        const release = releaseReceipt.parse(raw);
+        payload = release.filename;
+        if (completedPersonal) {
+          const preparation = z
+            .object({ sourceCommit: z.string(), cli: z.string() })
+            .passthrough()
+            .parse(
+              await root.readJson(path.join(name, "personal-release-prepared.json"), {
+                maxBytes: 64 * 1024,
+              }),
+            );
+          if (
+            preparation.sourceCommit !== release.sourceCommit ||
+            preparation.cli !== path.join(candidate, "runtime/node_modules/openclaw/openclaw.mjs")
+          ) {
+            throw new Error(`Personal release preparation does not own its runtime: ${candidate}`);
+          }
+        }
         allowed = (file) =>
           [payload, receiptName, "release-build-output.json"].includes(file) ||
-          /^native-[a-f0-9-]+\.json$/.test(file);
+          /^native-(?:(?:failure|output-invalid)-)?[a-f0-9-]+\.json$/.test(file) ||
+          (completedPersonal &&
+            [
+              "runtime",
+              "personal-release-prepared.json",
+              "personal-release-before.json",
+              "personal-release-complete.json",
+              "personal-release-recovered.json",
+            ].includes(file));
       }
       if (files.some((file) => !allowed(file))) {
         result.protected.push({ path: candidate, reason: "unrecognized-artifact-content" });
@@ -292,19 +348,31 @@ export async function cleanupGroguArtifacts(
       let lastWrite = entry.mtimeMs;
       for (const file of files) {
         const stat = await root.stat(path.join(name, file));
+        if (completedPersonal && file === "runtime" && stat.isDirectory) {
+          continue;
+        }
         if (!stat.isFile || stat.nlink !== 1) {
           throw new Error(`Artifact contains an aliased or nonregular file: ${candidate}`);
         }
         lastWrite = Math.max(lastWrite, stat.mtimeMs);
       }
-      if (kind === "release" && !failedRelease && now - lastWrite < RELEASE_CANDIDATE_LIFETIME_MS) {
+      if (
+        kind === "release" &&
+        !failedRelease &&
+        !completedPersonal &&
+        now - lastWrite < RELEASE_CANDIDATE_LIFETIME_MS
+      ) {
         result.protected.push({ path: candidate, reason: "release-candidate-within-24-hours" });
         continue;
       }
       options.assertCurrent();
       result.eligible.push(candidate);
       if (options.apply) {
-        await root.remove(name, { recursive: true, maxDepth: 1, maxEntries: 1000 });
+        await root.remove(name, {
+          recursive: true,
+          maxDepth: completedPersonal ? 64 : 1,
+          maxEntries: completedPersonal ? 200_000 : 1000,
+        });
         result.removed.push(candidate);
       }
     }

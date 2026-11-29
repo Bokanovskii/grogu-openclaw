@@ -554,4 +554,33 @@ void test("protected chunks publish without remote access work and stop at local
     /synthetic|smooth|chunk-|draft|authorization|subject|profile|session|credential/iu,
   );
   assert.equal(streamingChecks, 0, "Chunks must not trigger identity requests or SQLite checks.");
+  await t.test("maintenance closes new writes but lets an accepted user turn settle", async () => {
+    const active = await setup("maintenance");
+    const accepted = Promise.withResolvers<void>();
+    const hold = Promise.withResolvers<void>();
+    releaseHeld = hold.resolve;
+    run = async (turn) => {
+      await turn.saveUserMessage();
+      accepted.resolve();
+      await hold.promise;
+      await turn.delta("accepted response");
+    };
+    const acceptedResponse = await start("maintenance", active.profileId, active.route);
+    await accepted.promise;
+    const deadline = new AbortController();
+    const drain = app.drainUserRequests(deadline.signal);
+    assert.deepEqual(await (await call("maintenance", "/service-status")).json(), {
+      status: "maintenance",
+    });
+    const rejected = await start("maintenance", active.profileId, active.route);
+    assert.equal(rejected.status, 503);
+    assert.equal(rejected.headers.get("retry-after"), "3");
+    assert.equal((await rejected.json()).error.code, "service_maintenance");
+    assert.equal((await call("maintenance", active.route)).status, 200);
+    deadline.abort();
+    assert.equal((await drain).drained, false);
+    hold.resolve();
+    assert.match(await acceptedResponse.text(), /accepted response/u);
+    assert.deepEqual(await app.drainUserRequests(), { drained: true, remainingUserRequests: 0 });
+  });
 });

@@ -4,6 +4,7 @@ import {
   composeSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { isPlainObject } from "../infra/plain-object.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import {
@@ -15,6 +16,10 @@ import {
   tryBeginGatewayPreparedRestartRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import {
+  isAutomaticInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "./control-plane-audit.js";
@@ -167,7 +172,16 @@ export async function runWithGatewayRequestEnvelope<T>(
   const rootWorkAdmission =
     options.admission === "continuation"
       ? null
-      : (tryBeginGatewayRootWorkAdmission(`ws:${method}`) ??
+      : (tryBeginGatewayRootWorkAdmission(`ws:${method}`, {
+          userStarted:
+            method === "chat.send" ||
+            (method === "agent" &&
+              (!isPlainObject(options.requestParams) ||
+                (options.requestParams.sessionEffects !== "internal" &&
+                  !isAutomaticInputProvenance(
+                    normalizeInputProvenance(options.requestParams.inputProvenance),
+                  )))),
+        }) ??
         (method === "gateway.restart.request" &&
         isTargetedNonSafeGatewayRestartRequest(options.requestParams)
           ? tryBeginGatewayPreparedRestartRootWorkAdmission()

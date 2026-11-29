@@ -2020,6 +2020,13 @@ async function receiptFixture(
 
 void test("quiet decisions retain results without owner or follower notifications", async (t) => {
   const sends: Array<{ subscription: unknown; payload: string }> = [];
+  const diagnostics: string[] = [];
+  const stderr = mock.method(process.stderr, "write", (chunk: unknown) => {
+    diagnostics.push(String(chunk));
+    return true;
+  });
+  t.after(() => stderr.mock.restore());
+  let rejection: number | undefined;
   const mocked = mock.module("web-push", {
     exports: {
       default: {
@@ -2030,6 +2037,11 @@ void test("quiet decisions retain results without owner or follower notification
         setVapidDetails() {},
         async sendNotification(subscription: unknown, payload: string) {
           sends.push({ subscription, payload });
+          if (rejection !== undefined) {
+            throw Object.assign(new Error("Private provider error with endpoint and credentials"), {
+              statusCode: rejection,
+            });
+          }
           return { statusCode: 201 };
         },
       },
@@ -2073,6 +2085,13 @@ void test("quiet decisions retain results without owner or follower notification
   const quiet = await r.run({ notify: false, text: "Dry and calm all morning. No alert needed." });
   assert.deepEqual(await r.deliver(quiet), { status: "committed" });
   await push(quiet.runId);
+  const outcomes = () =>
+    diagnostics
+      .filter((line) => line.startsWith('{"event":"automation-alert-push"'))
+      .map((line) => JSON.parse(line));
+  assert.deepEqual(outcomes(), [
+    { event: "automation-alert-push", runId: quiet.runId, outcome: "inbox-ineligible" },
+  ]);
   assert.equal(sends.length, 0);
   assert.deepEqual(await r.inbox(r.f.ownerId), []);
   assert.deepEqual(await r.inbox(follower.id), []);
@@ -2092,6 +2111,16 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(await r.inbox(r.f.ownerId), [alert.runId]);
   assert.deepEqual(await r.inbox(follower.id), [alert.runId]);
   await push(alert.runId);
+  assert.deepEqual(outcomes().at(-1), {
+    event: "automation-alert-push",
+    runId: alert.runId,
+    outcome: "accepted",
+    attempted: 1,
+    accepted: 1,
+    expired: 0,
+    failed: 0,
+    statusCodes: [201],
+  });
   assert.deepEqual(sends, [
     {
       subscription,
@@ -2113,6 +2142,11 @@ void test("quiet decisions retain results without owner or follower notification
     /authority revoked before push/,
   );
   assert.equal(sends.length, 1);
+  assert.deepEqual(outcomes().at(-1), {
+    event: "automation-alert-push",
+    runId: alert.runId,
+    outcome: "failed",
+  });
   for (const text of ["NO_REPLY", "HEARTBEAT_OK"]) {
     const silent = await r.run({ notify: true, text });
     assert.deepEqual(await r.deliver(silent), { status: "committed" });
@@ -2148,6 +2182,44 @@ void test("quiet decisions retain results without owner or follower notification
     await push(legacy.runId);
     assert.equal(sends.length, 1);
   }
+  rejection = 503;
+  await assert.rejects(push(alert.runId), /Owner push delivery failed/);
+  assert.deepEqual(outcomes().at(-1), {
+    event: "automation-alert-push",
+    runId: alert.runId,
+    outcome: "rejected",
+    attempted: 1,
+    accepted: 0,
+    expired: 0,
+    failed: 1,
+    statusCodes: [503],
+  });
+  rejection = 410;
+  await push(alert.runId);
+  assert.deepEqual(outcomes().at(-1), {
+    event: "automation-alert-push",
+    runId: alert.runId,
+    outcome: "expired",
+    attempted: 1,
+    accepted: 0,
+    expired: 1,
+    failed: 0,
+    statusCodes: [410],
+  });
+  await push(alert.runId);
+  assert.deepEqual(outcomes().at(-1), {
+    event: "automation-alert-push",
+    runId: alert.runId,
+    outcome: "no-enabled-owner-subscriptions",
+  });
+  assert.equal(
+    outcomes().some((entry) =>
+      /Private provider|push\.example|synthetic-key|synthetic-auth|threshold/u.test(
+        JSON.stringify(entry),
+      ),
+    ),
+    false,
+  );
 });
 
 void test("follower results require a current grant and an isolated finished run", async (t) => {

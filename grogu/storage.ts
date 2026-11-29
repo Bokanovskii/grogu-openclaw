@@ -112,6 +112,43 @@ async function disableScheduledBackups(
   return { disabled, deferred, cronEnabled: snapshot.runtimeConfig.cron?.enabled !== false };
 }
 
+/** Deployment follows the storage declaration owner without changing its schedule or delivery. */
+export async function refreshGroguStorageCleanupRuntime(
+  profile: OperatorProfile,
+  directory: string,
+) {
+  const installed = (await listNativeJobs(profile, directory)).find(
+    (job) => job.declarationKey === STORAGE_CLEANUP_DECLARATION,
+  );
+  const desired = storageCleanupJob(profile);
+  if (!installed) {
+    const response = await callNative(profile, "cron.add", desired, directory);
+    if (!Value.Check(CronAddResultSchema, response)) {
+      throw new Error("Native storage cleanup installation returned an invalid receipt");
+    }
+    return;
+  }
+  if (JSON.stringify(installed.payload) === JSON.stringify(desired.payload)) {
+    return;
+  }
+  const updated = await callNative(
+    profile,
+    "cron.update",
+    {
+      id: installed.id,
+      expectedConfigRevision: installed.configRevision,
+      patch: { payload: desired.payload },
+    },
+    directory,
+  );
+  if (
+    !Value.Check(CronJobSchema, updated) ||
+    JSON.stringify(updated.payload) !== JSON.stringify(desired.payload)
+  ) {
+    throw new Error("Native storage cleanup did not select the prepared runtime");
+  }
+}
+
 export async function bootstrapGroguStorage(profile: OperatorProfile, apply = false) {
   return withGroguStorageLock(profile, async () => {
     if (apply) {

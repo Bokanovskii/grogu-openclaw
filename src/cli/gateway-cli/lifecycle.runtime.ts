@@ -50,6 +50,7 @@ export { writeDiagnosticStabilityBundleForFailureSync } from "../../logging/diag
 export {
   createGatewayActiveWorkSnapshot,
   waitForGatewayActiveWork,
+  waitForGatewayUserTurns,
 } from "../../infra/gateway-active-work.js";
 export {
   advanceCronActiveJobGeneration,

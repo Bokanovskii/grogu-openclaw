@@ -273,6 +273,48 @@ describe("Grogu small-disk storage policy", () => {
     expect((await fs.stat(archive)).isDirectory()).toBe(true);
   });
 
+  it("retires completed personal code but preserves the selected and recovery releases", async () => {
+    const { profile } = await fixture();
+    const previous = await artifact(profile.releasesDir, oldName, "release", false);
+    const selected = await artifact(profile.releasesDir, freshName, "release", false);
+    const obsolete = await artifact(
+      profile.releasesDir,
+      "2026-01-01T00-00-00.000Z-33333333-3333-4333-8333-333333333333",
+      "release",
+      false,
+    );
+    const cli = (directory: string) =>
+      path.join(directory, "runtime/node_modules/openclaw/openclaw.mjs");
+    for (const directory of [previous, selected, obsolete]) {
+      await fs.mkdir(path.dirname(cli(directory)), { recursive: true });
+      await fs.writeFile(cli(directory), "synthetic installed code");
+      await fs.writeFile(
+        path.join(directory, "personal-release-prepared.json"),
+        JSON.stringify({
+          sourceCommit: "1".repeat(40),
+          cli: cli(directory),
+        }),
+      );
+      await fs.writeFile(
+        path.join(directory, "personal-release-complete.json"),
+        JSON.stringify({
+          previousCli: cli(previous),
+        }),
+      );
+    }
+    const installed = { ...profile, runtime: { ...profile.runtime, cli: cli(selected) } };
+    const bin = path.join(obsolete, "runtime/node_modules/.bin");
+    await fs.mkdir(bin);
+    await fs.symlink(cli(selected), path.join(bin, "synthetic-cli"));
+    const result = await withGroguStorageLock(installed, (assertCurrent) =>
+      cleanupGroguArtifacts(installed, { apply: true, assertCurrent }),
+    );
+    expect(result.removed).toEqual([obsolete]);
+    expect(await fs.readFile(cli(selected), "utf8")).toBe("synthetic installed code");
+    expect(await fs.readFile(cli(previous), "utf8")).toBe("synthetic installed code");
+    await expect(fs.stat(obsolete)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("converges one frequent cleanup job and disables all scheduled backup producers", async () => {
     const { profile, readJobs, maintenance } = await fixture([
       makeJob(

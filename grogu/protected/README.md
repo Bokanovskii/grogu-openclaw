@@ -1871,9 +1871,30 @@ they cannot undo work already accepted by a remote server. Any future tool
 or UI integration must independently define how personal results can reach
 models, transcripts, or shared views before it enables access.
 
-Local connectors need a separately supervised service and mutually
-authenticated loopback transport. Hosted Gmail needs its own account-bound
-transport. This foundation configures neither.
+`personal-mcp-local.ts` owns one local provider launch attempt per connection
+generation on macOS and Linux. The installation owner supplies a reviewed
+absolute executable, fixed arguments, an exact environment, a private state
+directory, and the exact allowed tool names. The connector copies these values.
+It never reads process settings from a request. If the manifest omits
+`NODE_V8_COVERAGE`, the connector sets it to empty to block Node's automatic
+inheritance. Startup rejects extra, missing,
+duplicate, or paginated tool names. The connector accepts one call at a time
+and rejects overlapping calls instead of queueing them.
+
+Startup and calls each have a ten-second limit. A call can use a shorter
+limit and takes a JSON object as text, up to 32 KiB. Bound the text at the
+request entry point before handing it to the connector. The reader limits
+each response frame to 64 KiB. Active call cancellation, timeout, revocation,
+provider failure, or stop retires the generation and blocks late replies. `stop()`
+waits for the OpenClaw process owner to confirm cleanup. If it cannot confirm
+cleanup, `stop()` rejects. The caller must not create a replacement until
+cleanup succeeds and the operator admits a new generation.
+
+This source does not install or activate a provider. The installation owner
+must establish trust in the executable and state paths and confirm native
+permissions under the intended service identity. Local connectors still need
+a mutually authenticated loopback transport, a service that enforces generation
+ownership, and host tests. Hosted Gmail needs its own account-bound transport.
 
 ## Protected chat agents
 

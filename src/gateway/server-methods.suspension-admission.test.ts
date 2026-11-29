@@ -10,6 +10,7 @@ import {
   beginGatewayRestartSignalAdmission,
   captureGatewayRootWorkAdmissionContinuationScope,
   getActiveGatewayRootWorkCount,
+  getActiveGatewayUserTurnCount,
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   retainGatewayRootWorkAdmissionContinuation,
@@ -165,46 +166,61 @@ describe("gateway request suspension admission", () => {
 
   registerSuspensionHandoffAuthorizationTests();
 
-  it("keeps a facade continuation on the same admitted root", async () => {
-    const methodRegistry = createGatewayMethodRegistry([
-      createPluginGatewayMethodDescriptor({
-        pluginId: "suspend-proof",
-        name: "agent",
-        handler: vi.fn(),
-        scope: "operator.write",
-      }),
-    ]);
-    const context = {
-      logGateway: { warn: vi.fn() },
-    } as unknown as Parameters<typeof handleGatewayRequest>[0]["context"];
-    let releaseContinuation: (() => void) | null = null;
+  it.each([
+    { label: "user", requestParams: {}, userTurns: 1 },
+    {
+      label: "automation",
+      requestParams: { inputProvenance: { kind: "internal_system", sourceTool: "cron" } },
+      userTurns: 0,
+    },
+    { label: "internal child", requestParams: { sessionEffects: "internal" }, userTurns: 0 },
+  ])(
+    "keeps $label facade preparation and continuation on one classified root",
+    async ({ requestParams, userTurns }) => {
+      const methodRegistry = createGatewayMethodRegistry([
+        createPluginGatewayMethodDescriptor({
+          pluginId: "suspend-proof",
+          name: "agent",
+          handler: vi.fn(),
+          scope: "operator.write",
+        }),
+      ]);
+      const context = {
+        logGateway: { warn: vi.fn() },
+      } as unknown as Parameters<typeof handleGatewayRequest>[0]["context"];
+      let releaseContinuation: (() => void) | null = null;
 
-    await runWithGatewayRequestEnvelope(
-      "agent",
-      null,
-      async () => {
-        releaseContinuation = retainGatewayRootWorkAdmissionContinuation();
-      },
-      {
-        context,
-        isWebchatConnect: () => false,
-        methodRegistry,
-        reject: (error) => {
-          throw new Error(error.message);
+      await runWithGatewayRequestEnvelope(
+        "agent",
+        null,
+        async () => {
+          expect(getActiveGatewayUserTurnCount()).toBe(userTurns);
+          releaseContinuation = retainGatewayRootWorkAdmissionContinuation();
         },
-      },
-    );
+        {
+          context,
+          isWebchatConnect: () => false,
+          methodRegistry,
+          requestParams,
+          reject: (error) => {
+            throw new Error(error.message);
+          },
+        },
+      );
 
-    expect(releaseContinuation).toBeTypeOf("function");
-    expect(getActiveGatewayRootWorkCount()).toBe(1);
-    const suspension = tryBeginGatewaySuspendAdmission(() => {});
-    expect(suspension).not.toBeNull();
-    expect(getActiveGatewayRootWorkCount()).toBe(1);
-    suspension?.rollback();
-    const release = releaseContinuation as (() => void) | null;
-    release?.();
-    expect(getActiveGatewayRootWorkCount()).toBe(0);
-  });
+      expect(releaseContinuation).toBeTypeOf("function");
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      expect(getActiveGatewayUserTurnCount()).toBe(userTurns);
+      const suspension = tryBeginGatewaySuspendAdmission(() => {});
+      expect(suspension).not.toBeNull();
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      suspension?.rollback();
+      const release = releaseContinuation as (() => void) | null;
+      release?.();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+      expect(getActiveGatewayUserTurnCount()).toBe(0);
+    },
+  );
 
   it("keeps an observation root busy until accepted child work settles", async () => {
     const draining = deferred();

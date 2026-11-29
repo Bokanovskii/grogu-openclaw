@@ -37,7 +37,10 @@ import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { progressCardRefreshRunProjection } from "../../sessions/input-provenance.js";
+import {
+  isAutomaticInputProvenance,
+  progressCardRefreshRunProjection,
+} from "../../sessions/input-provenance.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { captureCommandOwnerAssertion } from "../command-owner-authority.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -595,6 +598,9 @@ async function executeAgentTurnOutcome(
           },
         });
         const deferredLifecycle = createDeferredEmbeddedRunLifecycleManager({
+          userStarted:
+            resolveReplyRunTrigger(executionParams) === "user" &&
+            !isAutomaticInputProvenance(executionParams.followupRun.run.inputProvenance),
           runId,
           agentId: executionParams.followupRun.run.agentId,
           sessionId: executionParams.followupRun.run.sessionId,

@@ -5,6 +5,7 @@ import {
   createDiagnosticEmbeddedRunOwner,
   type DiagnosticEmbeddedRunOwner,
 } from "../../../logging/diagnostic-run-activity.js";
+import { beginGatewayUserTurnDrain } from "../../../process/gateway-work-admission.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -140,7 +141,9 @@ export function createDeferredEmbeddedRunLifecycleManager(params: {
   sessionKey?: string;
   sessionFile?: string;
   abortSignal?: AbortSignal;
+  userStarted?: boolean;
 }): DeferredEmbeddedRunLifecycleManager {
+  const releaseUserTurn = params.userStarted ? beginGatewayUserTurnDrain() : undefined;
   // Recovery projections time the whole logical turn, not the current runtime attempt.
   const startedAtMs = Date.now();
   const controller = new AbortController();
@@ -212,6 +215,7 @@ export function createDeferredEmbeddedRunLifecycleManager(params: {
       try {
         await owner?.complete();
       } finally {
+        releaseUserTurn?.();
         if (cliOwner) {
           clearActiveEmbeddedRun(params.sessionId, cliOwner, params.sessionKey, params.sessionFile);
         }

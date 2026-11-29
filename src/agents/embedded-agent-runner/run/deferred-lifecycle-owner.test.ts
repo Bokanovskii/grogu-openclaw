@@ -7,6 +7,13 @@ import {
   closeDiagnosticEmbeddedRunOwner,
 } from "../../../logging/diagnostic-run-activity.js";
 import {
+  getActiveGatewayRootWorkCount,
+  getActiveGatewayUserTurnCount,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+  tryBeginGatewayRootWorkAdmission,
+} from "../../../process/gateway-work-admission.js";
+import {
   isAgentRunRestartAbortReason,
   isAgentRunSupersededAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -38,6 +45,61 @@ describe("deferred logical-turn lifecycle", () => {
   const sessionId = "deferred-lifecycle-session";
   const sessionKey = "agent:main:deferred-lifecycle";
   const handles: EmbeddedAgentQueueHandle[] = [];
+
+  it("retains an accepted user root when preparation reaches the runner during drain", async () => {
+    const admission = tryBeginGatewayRootWorkAdmission("ws:agent", { userStarted: true });
+    expect(admission).not.toBeNull();
+    try {
+      await admission?.run(async () => {
+        markGatewayRestartDraining();
+        const manager = createDeferredEmbeddedRunLifecycleManager({
+          runId: "accepted-user",
+          sessionId,
+          userStarted: true,
+        });
+        try {
+          expect(getActiveGatewayRootWorkCount()).toBe(1);
+          expect(getActiveGatewayUserTurnCount()).toBe(1);
+        } finally {
+          await manager.complete();
+        }
+      });
+      admission?.release();
+      expect(getActiveGatewayUserTurnCount()).toBe(0);
+    } finally {
+      admission?.release();
+      resetGatewayWorkAdmission();
+    }
+  });
+
+  it("retains user drain ownership through retry-owner handoff and releases failed cleanup", async () => {
+    const manager = createDeferredEmbeddedRunLifecycleManager({
+      runId: "user-drain",
+      sessionId,
+      sessionKey,
+      userStarted: true,
+    });
+    const automation = createDeferredEmbeddedRunLifecycleManager({
+      runId: "automation-drain",
+      sessionId: "automation",
+      sessionKey: "agent:main:cron",
+    });
+    try {
+      expect(getActiveGatewayUserTurnCount()).toBe(1);
+      manager.adopt({
+        beginRetryWait: () => undefined,
+        discard: () => {},
+        complete: async () => {
+          throw new Error("synthetic terminal failure");
+        },
+      });
+      await expect(manager.complete()).rejects.toThrow("synthetic terminal failure");
+      expect(getActiveGatewayUserTurnCount()).toBe(0);
+    } finally {
+      await manager.complete();
+      await automation.complete();
+    }
+  });
 
   afterEach(() => {
     for (const handle of handles) {

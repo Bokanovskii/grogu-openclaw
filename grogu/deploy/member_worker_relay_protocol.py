@@ -12,6 +12,18 @@ from member_worker_relay_network import VERSION as NETWORK_VERSION, validate_hos
 
 
 VERSION = "member-worker-private-v1"
+BOOT_VERSION = "member-worker-boot-v1"
+BOOT_FRAME_BYTES = 1024
+BOOT_FIELDS = {
+    "hello": set(),
+    "clock": {"guestBootId", "sampledUnixTimeNs"},
+    "ready": {"guestBootId", "control"},
+}
+BOOT_RESPONSE_FIELDS = {
+    "hello": {"guestBootId"},
+    "clock": {"readbackUnixTimeNs"},
+    "ready": {"ready", "sampledUnixTimeNs", "readbackUnixTimeNs"},
+}
 PORT = 4051
 FRAME_BYTES = 96 * 1024
 CHUNK_BYTES = 48 * 1024
@@ -123,6 +135,42 @@ def validate_request(value):
     return value
 
 
+def validate_boot_request(value):
+    if not isinstance(value, dict):
+        raise Refused("invalid_request")
+    op = value.get("op")
+    if not isinstance(op, str) or op not in BOOT_FIELDS:
+        raise Refused("unknown_operation")
+    if set(value) != {"version", "op", "bootId"} | BOOT_FIELDS[op]:
+        raise Refused("invalid_fields")
+    if value["version"] != BOOT_VERSION:
+        raise Refused("invalid_version")
+    handle(value["bootId"])
+    if "guestBootId" in value:
+        handle(value["guestBootId"])
+    if op == "clock":
+        integer(value["sampledUnixTimeNs"], 1, 9223372036854775807)
+    if op == "ready" and type(value["control"]) is not bool:
+        raise Refused("invalid_fields")
+    return value
+
+
+def validate_boot_response(request, value):
+    if (not isinstance(value, dict)
+            or set(value) != set(request) | BOOT_RESPONSE_FIELDS[request["op"]]
+            or any(type(value[name]) is not type(expected) or value[name] != expected
+                   for name, expected in request.items())):
+        raise Refused("invalid_fields")
+    handle(value["guestBootId"])
+    if "sampledUnixTimeNs" in value:
+        integer(value["sampledUnixTimeNs"], 1, 9223372036854775807)
+    if "readbackUnixTimeNs" in value:
+        integer(value["readbackUnixTimeNs"], 1, 9223372036854775807)
+    if request["op"] == "ready" and type(value["ready"]) is not bool:
+        raise Refused("invalid_fields")
+    return value
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -150,10 +198,12 @@ def receive_exact(connection, count, deadline):
     return bytes(result)
 
 
-def receive(connection):
-    deadline = time.monotonic() + FRAME_SECONDS
+def receive(connection, *, deadline=None, limit=FRAME_BYTES, validator=validate_request):
+    integer(limit, 1, FRAME_BYTES)
+    if deadline is None:
+        deadline = time.monotonic() + FRAME_SECONDS
     size = struct.unpack("!I", receive_exact(connection, 4, deadline))[0]
-    if not 0 < size <= FRAME_BYTES:
+    if not 0 < size <= limit:
         raise Refused("invalid_frame")
     payload = receive_exact(connection, size, deadline)
     try:
@@ -161,13 +211,14 @@ def receive(connection):
                            parse_constant=invalid_constant)
     except (UnicodeError, ValueError, RecursionError):
         raise Refused("invalid_json") from None
-    return validate_request(value)
+    return validator(value)
 
 
-def send(connection, value, deadline=None):
+def send(connection, value, deadline=None, *, limit=FRAME_BYTES):
+    integer(limit, 1, FRAME_BYTES)
     payload = json.dumps(value, separators=(",", ":"), ensure_ascii=True,
                          allow_nan=False).encode("ascii")
-    if len(payload) > FRAME_BYTES:
+    if len(payload) > limit:
         raise Refused("invalid_frame")
     remaining = FRAME_SECONDS if deadline is None else deadline - time.monotonic()
     if remaining <= 0:

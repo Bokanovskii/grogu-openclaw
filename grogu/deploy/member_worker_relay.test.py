@@ -71,6 +71,29 @@ class FramingTest(unittest.TestCase):
                 with self.assertRaises(protocol.Refused):
                     protocol.receive(right)
 
+    def test_shared_absolute_phase_and_smaller_frame_limit(self):
+        left, right = socket.socketpair()
+        with left, right:
+            protocol.send(left, request("readiness"))
+            connection = MagicMock(wraps=right)
+            clock = iter((100, 102, 104, 106))
+            with patch.object(protocol, "time", SimpleNamespace(monotonic=lambda: next(clock))):
+                admitted = protocol.receive(connection, deadline=105, limit=1024)
+                protocol.send(connection, protocol.response(admitted, ready=True),
+                              deadline=105, limit=1024)
+                self.assertEqual([call.args[0] for call in connection.settimeout.call_args_list],
+                                 [5, 3, 1])
+                with self.assertRaisesRegex(protocol.Refused, "transport_timeout"):
+                    protocol.send(connection, protocol.response(admitted, ready=True),
+                                  deadline=105, limit=1024)
+        left, right = socket.socketpair()
+        with left, right:
+            left.sendall(struct.pack("!I", 1025))
+            with self.assertRaisesRegex(protocol.Refused, "invalid_frame"):
+                protocol.receive(right, limit=1024)
+            with self.assertRaisesRegex(protocol.Refused, "invalid_frame"):
+                protocol.send(right, {"text": "x" * 1024}, limit=1024)
+
     def test_chunk_path_handle_and_byte_ranges_are_independently_bounded(self):
         good = request("workspace.write", workspaceId=WORKSPACE_ID, path="input/a.bin",
                        transferId=TRANSFER_ID, offset=0, totalBytes=1,

@@ -5,7 +5,8 @@ It does not own member authorization, durable files, host networking, VM provisi
 The [fixed installation owner](member-worker-installation.md) remains disabled.
 
 `PRODUCTION_PINS` in [the service](../deploy/member_worker_relay.py) is unset.
-The no-argument production entrypoint refuses before it starts a listener or engine operation.
+The no-argument entrypoint always refuses, including if those legacy pins are populated.
+Production adoption must use the trusted per-boot adapter below, not a clockless entrypoint.
 Source tests do not accept the image, resource accounting, or installed lifecycle.
 
 ## Private control contract
@@ -15,7 +16,8 @@ The native producer mirrors this schema and authenticates the protected host ser
 The host initiates virtio connections to port `4051`. The guest accepts only `CID_HOST`.
 Member code cannot create AF_VSOCK sockets or access engine sockets.
 
-Each connection carries one request and one response.
+The operator harness uses `Service(relay)` with one request and one response per connection.
+Production uses `Service(None, bootstrap=adapter)` and requires a boot proof before any private request.
 A four-byte big-endian length precedes UTF-8 JSON.
 Each frame is at most 96 KiB. Each receive has a five-second total deadline.
 The service accepts at most four concurrent controls and refuses excess connections.
@@ -49,6 +51,51 @@ The broker owns member/session/run authorization and rechecks live authority bef
 The guest independently limits active executions to one per key and two globally.
 Two resident workspaces can share one key so an idle parent can hand off to its specialist.
 A third resident workspace receives `capacity` immediately, without an indefinite wait.
+
+## Trusted per-boot adapter
+
+The same port `4051` accepts `member-worker-boot-v1` only in bootstrap mode.
+The existing framing owner limits each boot frame to 1,024 bytes.
+Every boot request contains exactly `version`, `op`, `bootId`, and the additional fields below.
+Success echoes every request field with the same value and type, plus the named success fields.
+UUIDs remain canonical lowercase and nonzero. Nanosecond times are exact integers from 1 through
+9,223,372,036,854,775,807, never booleans or floats. `control` and `ready` are actual booleans.
+
+| Operation | Additional request fields          | Additional success fields                          |
+| --------- | ---------------------------------- | -------------------------------------------------- |
+| `hello`   | None                               | `guestBootId`                                      |
+| `clock`   | `guestBootId`, `sampledUnixTimeNs` | `readbackUnixTimeNs`                               |
+| `ready`   | `guestBootId`, `control`           | `ready`, `sampledUnixTimeNs`, `readbackUnixTimeNs` |
+
+Boot failures close the connection and record a fixed bounded refusal; there is no error frame.
+A legitimate warming response is `ready: false` only after the clock acknowledgment.
+The initializer owns this decision, not the relay's schema validator.
+Hello, clock, and warming/control-false ready connections end after their one response.
+Only `ready: true` with `control: true` permits one subsequent unchanged private request and response
+on the same connection. Boot receive, owner callback, proof write, private receive, dispatch, and
+private write share one absolute five-second deadline. There is no per-frame budget reset or replay.
+The listener retains the host-CID check and four-control limit.
+It rechecks the identical admitted Relay and live generation after reading the private frame and
+immediately before dispatch and response write.
+
+The trusted initializer supplies this synchronous adapter interface:
+
+| Member                      | Contract                                                                                                                                                                |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reply(request)`            | Return the exact boot success object, or raise the framing owner's `Refused`, `OSError`, or `ValueError`.                                                               |
+| `reply_sent(request)`       | Observe a completely written, unexpired success response. Start asynchronous initialization only after the clock acknowledgment.                                        |
+| `relay`                     | Publish the admitted `Relay`, or `None` while warming or invalidated.                                                                                                   |
+| `live(bootId, guestBootId)` | Return exact `True` only for the current, ready host/guest generation.                                                                                                  |
+| `shutdown()`                | Invalidate the scope and settle initializer plus admitted Relay/Engine custody. Return exact `True` only after settlement; otherwise retain custody and return `False`. |
+
+The initializer alone owns the fresh root generation, host binding, one-time clock consumption,
+`clock_settime_ns`, actual clock readback, asynchronous canonical bootstrap, Engine admission, and
+cleanup. It consumes the clock before setting it and never resets a live generation in place.
+The native owner alone verifies clock proof against measured round-trip bounds and its 120-second
+startup budget. Positive nanoseconds and matching IDs are not live clock or authorization proof.
+The Service runs normal idle expiration only once the initializer publishes a Relay and delegates
+bootstrap shutdown solely to that initializer, including listener failures.
+The operator harness remains compatible without an adapter; it is not a production fallback.
 
 ## Exact bytes and relative paths
 
@@ -212,6 +259,7 @@ Run the focused source tests without an engine, VM, service, or native grant:
 
 ```sh
 /usr/bin/python3 -B -I grogu/deploy/member_worker_relay.test.py
+/usr/bin/python3 -B -I grogu/deploy/member_worker_bootstrap.test.py
 /usr/bin/python3 -B -I grogu/deploy/member-worker-test.py
 git diff --check
 ```
@@ -220,6 +268,11 @@ These tests exercise real socket frames and descriptor-backed temporary files.
 The delayed-reply regression exercises the service and execution owner with a controlled clock and unavailable Docker boundary.
 It covers a 15-second reply delay, expired admission, and cancellation before binding.
 They do not prove Docker execution, loop throttling, page-cache charging, or installed readiness.
+The bootstrap transport suite uses the actual Service and framed socketpairs with a synthetic
+initializer boundary. It covers ACK-before-initialization, expired phases, strict boot fields,
+one private exchange, warming, peer refusal, stale scope/Relay refusal, and delegated shutdown.
+It does not prove actual clock setting, native clock bounds, canonical initializer admission, or
+elapsed production startup. Existing frozen operator proof compositions remain separate.
 The [release-only proof](../deploy/member_worker_relay_proof.py) uses real containers and the same admitted image.
 Its transport fixture uses framed socketpairs with synthetic host CID.
 It maintains empty authenticated exchanges for each Job without granting routes.

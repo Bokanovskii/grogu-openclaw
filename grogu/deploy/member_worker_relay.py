@@ -5,7 +5,6 @@ from collections import OrderedDict
 import logging
 import os
 from pathlib import Path
-import signal
 import socket
 import sys
 import threading
@@ -17,13 +16,14 @@ if __name__ == "__main__":
         sys.exit("Private member relay unavailable. Source custody is not admitted.")
     sys.path.insert(0, str(library))
 
-from member_worker_relay_engine import Engine, Job, Workspace
+from member_worker_relay_engine import Job, Workspace
 from member_worker_relay_protocol import (
-    ERROR_CODES, IDLE_SECONDS, PORT, Refused, receive, response, send, validate_request,
+    BOOT_FRAME_BYTES, ERROR_CODES, FRAME_SECONDS, IDLE_SECONDS, PORT, Refused,
+    receive, response, send, validate_boot_request, validate_boot_response, validate_request,
 )
 
 
-# The payload owner sets these only after real relay/resource proof and native adoption.
+# Legacy startup stays disabled. The trusted bootstrap adapter owns production admission.
 PRODUCTION_PINS = None
 LOG = logging.getLogger("member-relay")
 
@@ -241,8 +241,11 @@ class Relay:
 
 
 class Service:
-    def __init__(self, relay):
+    def __init__(self, relay, bootstrap=None):
+        if (relay is None) == (bootstrap is None):
+            raise Refused("not-ready")
         self.relay = relay
+        self.bootstrap = bootstrap
         self.slots = threading.BoundedSemaphore(4)
         self.stop = threading.Event()
 
@@ -251,40 +254,74 @@ class Service:
             with connection:
                 if peer[0] != socket.VMADDR_CID_HOST:
                     return
-                send(connection, self.relay.dispatch(receive(connection)))
+                if self.bootstrap is None:
+                    send(connection, self.relay.dispatch(receive(connection)))
+                else:
+                    self.bootstrap_connection(connection)
         except (OSError, ValueError, Refused):
             LOG.warning("Private control connection refused")
         finally:
             self.slots.release()
 
-    def run(self):
-        with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
-            listener.bind((socket.VMADDR_CID_ANY, PORT))
-            listener.listen(4)
-            listener.settimeout(1)
-            while not self.stop.is_set():
-                self.relay.expire(time.monotonic())
-                try:
-                    connection, peer = listener.accept()
-                except socket.timeout:
-                    continue
-                if not self.slots.acquire(blocking=False):
-                    connection.close()
-                    continue
-                threading.Thread(target=self.connection, args=(connection, peer), daemon=True).start()
-        if not self.relay.shutdown():
+    def bootstrap_connection(self, connection):
+        deadline = time.monotonic() + FRAME_SECONDS
+        request = receive(connection, deadline=deadline, limit=BOOT_FRAME_BYTES,
+                          validator=validate_boot_request)
+        if time.monotonic() >= deadline:
+            raise Refused("transport_timeout")
+        result = validate_boot_response(request, self.bootstrap.reply(request))
+        relay = None
+        if request["op"] == "ready" and result["ready"]:
+            relay = self.bootstrap.relay
+            if (relay is None
+                    or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
+                raise Refused("not-ready")
+        send(connection, result, deadline=deadline, limit=BOOT_FRAME_BYTES)
+        if time.monotonic() >= deadline:
+            raise Refused("transport_timeout")
+        self.bootstrap.reply_sent(request)
+        if request["op"] != "ready" or not request["control"] or not result["ready"]:
+            return
+        member_request = receive(connection, deadline=deadline)
+        if (time.monotonic() >= deadline or self.bootstrap.relay is not relay
+                or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
             raise Refused("not-ready")
-        self.relay.engine.release()
+        member_result = relay.dispatch(member_request)
+        if (self.bootstrap.relay is not relay
+                or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
+            raise Refused("not-ready")
+        send(connection, member_result, deadline=deadline)
+
+    def run(self):
+        try:
+            with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
+                listener.bind((socket.VMADDR_CID_ANY, PORT))
+                listener.listen(4)
+                listener.settimeout(1)
+                while not self.stop.is_set():
+                    relay = self.relay if self.bootstrap is None else self.bootstrap.relay
+                    if relay is not None:
+                        relay.expire(time.monotonic())
+                    try:
+                        connection, peer = listener.accept()
+                    except socket.timeout:
+                        continue
+                    if not self.slots.acquire(blocking=False):
+                        connection.close()
+                        continue
+                    threading.Thread(target=self.connection, args=(connection, peer), daemon=True).start()
+        finally:
+            if self.bootstrap is not None and self.bootstrap.shutdown() is not True:
+                raise Refused("not-ready")
+        if self.bootstrap is None:
+            if not self.relay.shutdown():
+                raise Refused("not-ready")
+            self.relay.engine.release()
 
 
 def main():
-    if len(sys.argv) != 1 or os.geteuid() != 0 or PRODUCTION_PINS is None:
-        raise Refused("not-ready")
-    service = Service(Relay(Engine(PRODUCTION_PINS["image"], PRODUCTION_PINS["seccomp"],
-                                  PRODUCTION_PINS["seccompSha256"])))
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: service.stop.set())
-    service.run()
+    # Only the trusted per-boot initializer can admit a production listener.
+    raise Refused("not-ready")
 
 
 if __name__ == "__main__":

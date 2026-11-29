@@ -199,6 +199,42 @@ That owner supplies the missing DEBs from its pinned signed indexes.
 APT signature verification stays enabled inside the real guest build.
 After verified DEB completion, prepare `runtime` media with the completed handoff.
 That operation uses the OCI exporter and returns `runtime.oci.tar` plus its SHA-256 transport hash and image manifest digest.
+Use the maintained [runtime driver](../deploy/member-worker-runtime.py) only after separate operator admission of the prepared candidate.
+Use a fresh stage with exactly its eight prepared inputs and no previous output or `run/`.
+The native hash must come from independent admission of the signed launcher.
+Do not derive approval from a hash of an unreviewed binary.
+Both protected health endpoints on ports `19789` and `19790` must return 200.
+Available host capacity must hold the fixed 8 GiB disk and the bounded 2 GiB export.
+
+```sh
+python3 -B -I -S grogu/deploy/member-worker-media.py /absolute/private/runtime-candidate runtime \
+  --inputs /absolute/private/completed-image-inputs.tar --inputs-sha256 <verified-input-sha256> \
+  --recipe /absolute/private/reviewed-recipe.tar
+python3 -B -I grogu/deploy/member-worker-runtime.py /absolute/private/runtime-candidate \
+  --native-sha256 <admitted-native-sha256>
+```
+
+The unchanged media producer fetches only its three pinned engine and seccomp inputs.
+The recipe and completed input archive remain separate media inputs.
+Preparation does not admit or launch the build.
+The driver invokes only the native `runtime` operation with its existing 1200-second maximum.
+The guest BuildKit command retains its 900-second limit.
+The outer wait is 1220 seconds, using the established 20-second operator margin.
+The native stop owner has five seconds within that margin.
+The remaining margin covers host reservation and dispatch before the native timer starts.
+If the outer wait expires, the driver sends SIGTERM to its own child and waits 15 seconds.
+It never kills another process, retries, or deletes unsettled custody.
+The 60-second member deadline and 600-second relay campaign do not change.
+
+The guest imports the newly built OCI and checks its non-root package inventory before export.
+The driver never imports or executes an image on the host.
+Success requires native exit zero, a successful bounded runtime report, and a matching exported archive hash.
+`runtime-build-report.json` records bounded diagnostics, health, timing, child resources, and any refusal.
+Child resource measurements are not complete guest CPU accounting.
+An unconfirmed stop records its native PID and preserves `run/` for inspection.
+Inspect a failed result instead of replaying it.
+Keep only files needed by active review or handoff.
+
 The separate `proof` operation imports that exact archive without rebuilding it.
 It runs fixed synthetic container jobs and the image owner's content/sandbox smoke.
 It does not add a member-facing execution API.

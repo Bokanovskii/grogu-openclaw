@@ -142,7 +142,28 @@ try controlCase(
 print("Native device refusal and fragmented/invalid/truncated frame tests passed.")
 
 let production = try makeConfiguration(
+  stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+  production: true)
+guard let productionBoot = production.bootLoader as? VZLinuxBootLoader,
+  let prototypeBoot = configuration.bootLoader as? VZLinuxBootLoader
+else { fatalError("Linux boot loader is absent.") }
+let backupMasks = [
+  "systemd.mask=dpkg-db-backup.service", "systemd.mask=dpkg-db-backup.timer",
+]
+let productionArguments = productionBoot.commandLine.split(separator: " ").map(String.init)
+precondition(backupMasks.allSatisfy { productionArguments.contains($0) })
+precondition(backupMasks.allSatisfy { !prototypeBoot.commandLine.contains($0) })
+let operatorConfiguration = try makeConfiguration(
   stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true)
+guard let operatorBoot = operatorConfiguration.bootLoader as? VZLinuxBootLoader else {
+  fatalError("Operator boot loader is absent.")
+}
+precondition(operatorBoot.commandLine == prototypeBoot.commandLine)
+expectRefusal {
+  _ = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console,
+    production: true)
+}
 try validateIsolation(production, control: true)
 let medium = production.storageDevices.removeLast()
 expectRefusal { try validateIsolation(production, control: true) }

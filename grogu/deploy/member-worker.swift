@@ -97,15 +97,22 @@ func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: 
   try configuration.validate()
 }
 
-func makeConfiguration(stage: URL, disk: URL, console: Pipe, control: Bool = false) throws
+func makeConfiguration(
+  stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false
+) throws
   -> VZVirtualMachineConfiguration
 {
+  try require(!production || control, "Production boot requires read-only control media.")
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))
   boot.initialRamdiskURL = stage.appendingPathComponent("initrd")
   // Noble's cloud image waits for an online interface unless this networkless boot masks the waiter.
   boot.commandLine =
     "console=hvc0 root=/dev/vda rw rootwait ds=nocloud net.ifnames=0 systemd.mask=systemd-networkd-wait-online.service"
+  if production {
+    boot.commandLine +=
+      " systemd.mask=dpkg-db-backup.service systemd.mask=dpkg-db-backup.timer"
+  }
   configuration.bootLoader = boot
   configuration.cpuCount = 2
   configuration.memorySize = 2 * 1024 * 1024 * 1024

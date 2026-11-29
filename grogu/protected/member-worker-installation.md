@@ -75,6 +75,12 @@ The installer refuses an existing socket during new installation.
 
 ## Trusted live boot and cold admission
 
+The fixed production kernel command line masks both `dpkg-db-backup.service`
+and `dpkg-db-backup.timer` before systemd starts. Noble's timer can start before
+cloud-final, so guest initialization alone is too late to prevent it.
+The prototype and finite operator command lines stay unchanged. This does not
+delete backups, create another cleanup scheduler, or change installed state.
+
 The native service owns the live host clock; the sole guest initializer owns
 setting and admitting guest time. Neither the broker nor member requests can
 choose a clock, boot identity, command, or seed epoch. Production preparation

@@ -217,8 +217,20 @@ manifest/config hashes, all 12 layer hashes, and Linux arm64/non-root config:
 | Archive size          | 421,668,352 bytes                                                         |
 | Image user            | `10001:10001`                                                             |
 
-This is a **built candidate, not an accepted release**. Content smoke,
-Chromium sandbox, actual MCP capacity and resource enforcement remain unproven.
+This is a **built candidate, not an accepted release**. Usable Chromium,
+its sandbox-page checks and actual browser/MCP capacity remain unproven.
 The guest owner retains the same OCI artifact for proof-only imports, avoiding
 tool-image rebuilds when only job-controller proof changes.
 Do not merge on parsing, APT planning or build/export alone.
+
+The guest owner subsequently reported Node/MCP/Playwright prelaunch checks and
+the full Python content smoke passed. With its narrow browser-only namespace
+profile, Chromium reached namespace/chroot startup but failed `pthread_create`
+with errno 11: the kernel recorded fork refusal in the unchanged 64-task cgroup.
+Peak memory was 153,858,048 bytes with zero OOM events. Linux's task limit counts
+threads as well as processes; this is not evidence of a memory-capacity failure.
+Usable Chromium, its sandbox-page/version checks and browser/MCP capacity still
+have not passed. More than 64 browser task slots are the evidenced minimum
+requirement; the exact higher minimum is unmeasured and needs approval before
+testing. No budget increase or sandbox/security disable was used. Keep this
+candidate and active input custody pending the coordinator's approved decision.

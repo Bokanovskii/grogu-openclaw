@@ -183,6 +183,7 @@ class Client:
                     return (relay.workspaces.get(workspace) is owned_workspace
                             and owned_workspace.job is owned_job and not owned_workspace.closing
                             and not relay.stopping and not owned_job.cancel.is_set()
+                            and not owned_job.network.closed
                             and not owned_job.status()["settled"])
 
             fixture_channel = network.open_channel(current, owned_job.started + EXECUTION_SECONDS)
@@ -216,7 +217,8 @@ class Client:
                         require("error" not in result, "Fixture transport refused its owned Job.")
                         fixture_channel.accept(result["messages"])
             except (OSError, ValueError, RuntimeError, Refused, AssertionError) as error:
-                if (fixture_channel is None or not owned_job.status()["settled"]
+                if (fixture_channel is None
+                        or not (owned_job.network.closed or owned_job.status()["settled"])
                         or not isinstance(error, Refused) or error.code not in ("not-ready", "revoked")):
                     self.errors.append(str(error))
 
@@ -494,6 +496,8 @@ def run_mcp(engine, wrapper, evidence=None):
     client = Client(Service(relay), evidence)
     identity, key = str(uuid.uuid4()), str(uuid.uuid4())
     fixture = None
+    workspace = None
+    primary_error = None
     try:
         client.stage("mcp-fixture")
         fixture = create_fixed_network_fixture()
@@ -606,7 +610,34 @@ def run_mcp(engine, wrapper, evidence=None):
                 "The MCP container remains after workspace settlement.")
     except (OSError, ValueError, RuntimeError, Refused, AssertionError,
             subprocess.SubprocessError) as error:
+        primary_error = error
         client.failure(error)
+        evidence["refusal"]["message"] = str(error)[:1024]
+        if "control" in evidence:
+            evidence["refusal"]["control"] = dict(evidence["control"])
+        if workspace is not None and workspace.job is not None:
+            try:
+                failed_job = workspace.job.identity
+                evidence["jobStatus"] = client.status(identity, failed_job)
+                output = client.call("workspace.output", workspaceId=identity, jobId=failed_job,
+                                     offset=0, limit=8192)
+                require("error" not in output, "Failed Job output became unavailable.")
+                data = base64.b64decode(output["data"], validate=True)
+                total = output["totalBytes"]
+                require(type(total) is int and 0 <= total <= TEXT_BYTES
+                        and len(data) == min(total, 8192),
+                        "Failed Job output violates its bounded prefix.")
+                evidence["jobOutput"] = {
+                    "base64": base64.b64encode(data).decode("ascii"),
+                    "totalBytes": total, "prefixBytes": len(data),
+                    "prefixTruncated": len(data) < total, "eof": output["eof"],
+                }
+            except (OSError, ValueError, RuntimeError, Refused, AssertionError,
+                    subprocess.SubprocessError) as diagnostic_error:
+                evidence["diagnosticRefusal"] = {
+                    "type": type(diagnostic_error).__name__,
+                    "message": str(diagnostic_error)[:1024],
+                }
         raise
     finally:
         client.stage("mcp-shutdown")
@@ -619,14 +650,17 @@ def run_mcp(engine, wrapper, evidence=None):
             except (OSError, ValueError, RuntimeError, Refused, AssertionError,
                     subprocess.SubprocessError) as error:
                 client.failure(error, cleanup=True)
+                evidence["cleanupRefusal"].setdefault("message", str(error)[:1024])
                 if cleanup_error is None:
                     cleanup_error = error
-        if cleanup_error is not None:
-            raise cleanup_error
         if client.errors:
             error = AssertionError("Admission fixture failed: " + "; ".join(client.errors))
             client.failure(error, cleanup=True)
-            raise error
+            evidence["cleanupRefusal"].setdefault("message", str(error)[:1024])
+            if cleanup_error is None:
+                cleanup_error = error
+        if primary_error is None and cleanup_error is not None:
+            raise cleanup_error
     evidence["fixtureBrowserAccepted"] = True
     evidence["completed"] = True
     return evidence

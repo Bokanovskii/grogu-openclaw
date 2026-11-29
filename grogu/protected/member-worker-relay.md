@@ -330,6 +330,21 @@ It retrieves all returned text through offsets within the existing 64 KiB limit.
 A zero exit with a wrapper failure, missing evidence, truncated text, or failed cleanup does not pass.
 
 Before completion, the proof settles its packet pump, fixture sockets, container descendants, IPC, staging helper, and scratch.
+The captured Job's closed network retires fixture authority before its process cleanup settles.
+The proof still waits for actual execution settlement and rejects a failed or cancelled Job;
+network retirement alone is not successful execution.
+Unexpected refusals while the captured network remains live still fail the proof.
+
+On failure, this fixed synthetic campaign retains the primary message and its control observation
+before shutdown, separately from any cleanup refusal.
+Cleanup is attempted for every owner and cannot replace an already-propagating primary exception.
+Before workspace removal it also reads the actual Job status and at most an 8 KiB base64 output prefix
+through the framed relay, including total bytes, prefix truncation, and the observed EOF.
+Messages are capped at 1024 characters.
+These private operator-only slots are not member diagnostics, a new log, or runtime authority.
+If those diagnostic reads fail, `diagnosticRefusal` records that failure without hiding the primary one.
+Missing output or a partial prefix does not establish the browser's failure cause.
+
 Its retained evidence sets `fixtureBrowserAccepted: true` only after campaign and shutdown success.
 `browserAccepted` and `networkAvailable` remain false because this is synthetic guest-contained evidence.
 It does not prove production port 4051, native private routing, installed grants, host policy, or public egress.

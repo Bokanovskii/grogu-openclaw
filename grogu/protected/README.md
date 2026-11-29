@@ -630,6 +630,13 @@ need memory notes. Grogu saves short personal context only when it can help
 future chats. The memory tool rejects entries over 500 characters and skips
 exact duplicates. Existing notes remain unchanged.
 
+Before compaction, member memory examines the conversation with the selected
+model and request credential. Long conversations use consecutive bounded
+excerpts, including when a side chat inherits a larger parent history. Every
+excerpt must finish before the service records a successful flush. A failed
+excerpt still blocks compaction and reports an error. This does not change the
+saved parent transcript or switch providers.
+
 Clients opt in with `x-alcove-capabilities: memory-v1`; `/me` then reports
 `capabilities.memory.review`. To review notes, send `x-grogu-profile` with the
 current profile ID to `GET /api/protected/v1/memory`, then read a listed note at

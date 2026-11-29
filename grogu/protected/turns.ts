@@ -530,6 +530,7 @@ async function runMentionedAgent(
       throw new Error("Protected child requires its isolated local Gateway context.");
     }
     turn.chargeChildCreation();
+    turn.markStep("childSpawnStarting");
     const result = await withRequestScopedChildExecution(scope, () =>
       spawnSubagentDirect(
         {
@@ -747,6 +748,7 @@ async function runMentionedAgent(
             turn.childEvent({ type: "child-start", runId: child.runId, agentId: agent.id });
           },
           beforeChildDeleteCleanup: async (child) => {
+            turn.markStep("childCleanupStarted");
             const owned = children.get(child.runId);
             if (
               !owned ||
@@ -828,8 +830,10 @@ async function runMentionedAgent(
                 await turn.cleanupChildFiles(child.sessionId);
               }
             }
+            turn.markStep("childCleanupReadyToDelete");
           },
           childDeleteCleanupSettled: (outcome) => {
+            turn.markStep("childDeleteSettled");
             const child = spawnedRunId ? children.get(spawnedRunId) : undefined;
             child?.releaseFileAuthority();
             child?.releaseSessionAccess();
@@ -971,6 +975,7 @@ async function withProtectedGatewayAuthority<T>(
             operatorRoleActor: { kind: "operator", profileId: turn.profileId },
             scopes: [SESSION_WRITE_SCOPE],
           });
+          turn.markStep("childGatewayAdmitting");
           const captured = await captureGatewayOperatorRunAuthority({
             client,
             context,
@@ -982,6 +987,7 @@ async function withProtectedGatewayAuthority<T>(
           if (!captured) {
             throw new Error("Protected profile could not admit a local child run.");
           }
+          turn.markStep("childGatewayAdmitted");
           try {
             const scopedClient = mergePluginRuntimeClientInternal(client, {
               operatorRunAuthority: captured.authority,
@@ -999,15 +1005,21 @@ async function withProtectedGatewayAuthority<T>(
     .finally(async () => {
       turn.signal.removeEventListener("abort", closeScheduler);
       const failures: unknown[] = [];
+      turn.markStep("childGatewaySdkClosing");
       try {
         await resources.close();
       } catch (error) {
         failures.push(error);
+      } finally {
+        turn.markStep("childGatewaySdkSettled");
       }
+      turn.markStep("childGatewaySchedulerStopping");
       try {
         await scheduler.stop();
       } catch (error) {
         failures.push(error);
+      } finally {
+        turn.markStep("childGatewaySchedulerSettled");
       }
       if (failures.length === 1) {
         throw failures[0];
@@ -1266,10 +1278,12 @@ export function createCanonicalProtectedTurns(options: {
         turn.markStep("memoryOpened");
         const runChildren = (
           children: readonly { agent: Readonly<ProtectedAgentDefinition>; task?: string }[],
-        ) =>
-          withoutModelRequestTelemetry(
+        ) => {
+          turn.markStep("childrenRunStarted");
+          return withoutModelRequestTelemetry(
             () =>
               withHostSessionAccess(turn.sessionAccess, async () => {
+                turn.markStep("childRuntimeAcquiring");
                 const { acquireAgentRunPreparedModelRuntime } =
                   await import("../../src/agents/prepared-model-runtime.js");
                 await using runtime = scopePreparedModelRuntimeLease(
@@ -1287,40 +1301,49 @@ export function createCanonicalProtectedTurns(options: {
                     { catalogMode: "static", abortSignal: turn.signal },
                   ),
                 );
-                await runtime.run(() =>
-                  withPluginRuntimeGenerationScope(runtime.snapshot, async () => {
-                    for (const child of children) {
-                      turn.assertCurrent();
-                      const task =
-                        child.task ??
-                        (turn.input.text ||
-                          JSON.stringify({
-                            attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-                          }));
-                      await turn.specialistTask?.begin(child.agent.id, task);
-                      try {
-                        await runMentionedAgent(
-                          config,
-                          turn,
-                          child.agent,
-                          requestCredential,
-                          recordUsage,
-                          memberMemory,
-                          options.scripts,
-                          task,
-                        );
-                        await turn.specialistTask?.finish("complete");
-                      } catch (error) {
-                        await turn.specialistTask?.finish("failed");
-                        throw error;
+                turn.markStep("childRuntimeAcquired");
+                try {
+                  await runtime.run(() =>
+                    withPluginRuntimeGenerationScope(runtime.snapshot, async () => {
+                      for (const child of children) {
+                        turn.assertCurrent();
+                        const task =
+                          child.task ??
+                          (turn.input.text ||
+                            JSON.stringify({
+                              attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+                            }));
+                        await turn.specialistTask?.begin(child.agent.id, task);
+                        turn.markStep("childRunStarting");
+                        try {
+                          await runMentionedAgent(
+                            config,
+                            turn,
+                            child.agent,
+                            requestCredential,
+                            recordUsage,
+                            memberMemory,
+                            options.scripts,
+                            task,
+                          );
+                          await turn.specialistTask?.finish("complete");
+                        } catch (error) {
+                          await turn.specialistTask?.finish("failed");
+                          throw error;
+                        } finally {
+                          turn.markStep("childRunSettled");
+                        }
                       }
-                    }
-                  }),
-                );
+                    }),
+                  );
+                } finally {
+                  turn.markStep("childRuntimeReleasing");
+                }
               }),
             () => turn.markStep("childProviderOutput"),
             turn.modelRequest,
-          );
+          ).finally(() => turn.markStep("childrenRunSettled"));
+        };
         if (turn.specialistRetry) {
           await runChildren([turn.specialistRetry]);
           return;

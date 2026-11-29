@@ -35,6 +35,15 @@ import { appendTranscriptMessages } from "../../src/config/sessions/session-acce
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
+import { getBoundLegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
+import type { PluginInstanceHandle } from "../../src/plugins/plugin-instance-scope.js";
+import { collectRegistryInvocationInstances } from "../../src/plugins/plugin-invocation-scope.js";
+import {
+  getCanonicalGatewayContextResolver,
+  getGatewayContextLifetime,
+  getPluginRuntimeGatewayRequestScope,
+} from "../../src/plugins/runtime/gateway-request-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../../src/plugins/runtime/generation-scope.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import researchPlugin from "../plugins/research-topics/index.js";
@@ -80,6 +89,7 @@ import {
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
+import type { ProtectedTurn } from "./turns.js";
 
 function seedLegacyPublication(databasePath: string, automationId: string, followerId: string) {
   const db = new DatabaseSync(databasePath);
@@ -1066,6 +1076,7 @@ function measureNativeTurnBroker(
   );
   t.after(unsubscribe);
   return {
+    report,
     finish() {
       unsubscribe();
       report();
@@ -1083,11 +1094,107 @@ function measureNativeTurnBroker(
 }
 
 void test("protected managed Research admits one native record and preserves pause across restart", async (t) => {
+  const providerState: { native?: Awaited<ReturnType<typeof canonicalProtectedTurns>> } = {};
+  let attribution: ReturnType<typeof measureNativeTurnBroker> | undefined;
+  const startedAt = performance.now();
+  const phases = new Map<string, string>();
+  const pendingAwaits = new Map<number, { lane: string; label: string; atMs: number }>();
+  const gateways = new Map<
+    string,
+    { schedulerSignal: AbortSignal; lifetimeSignal?: AbortSignal }
+  >();
+  const instances = new Set<PluginInstanceHandle>();
+  const activeTurns = new Map<
+    string,
+    { lane: string; turn: ProtectedTurn; sessions: Set<string>; runtimeLeasePhase: string }
+  >();
+  let sequence = 0;
+  let nativeTurnSequence = 0;
+  let emitted = 0;
+  const note = (lane: string, label: string, observedIsCurrent?: boolean) => {
+    phases.set(lane, label);
+    if (emitted++ < 128) {
+      console.error(
+        "Native Research phase:",
+        JSON.stringify({
+          lane,
+          label,
+          atMs: Date.now(),
+          elapsedMs: Math.round(performance.now() - startedAt),
+          ...(observedIsCurrent === undefined ? {} : { observedIsCurrent }),
+        }),
+      );
+    }
+  };
+  const awaitPhase = async <T>(lane: string, label: string, run: () => Promise<T>) => {
+    const key = ++sequence;
+    pendingAwaits.set(key, { lane, label, atMs: Date.now() });
+    note(lane, `${label}.start`);
+    try {
+      return await run();
+    } finally {
+      pendingAwaits.delete(key);
+      note(lane, `${label}.settled`);
+    }
+  };
+  const dump = () => {
+    attribution?.report();
+    console.error(
+      "Native Research state:",
+      JSON.stringify({
+        atMs: Date.now(),
+        elapsedMs: Math.round(performance.now() - startedAt),
+        aborted: t.signal.aborted,
+        phases: Object.fromEntries(phases),
+        pendingAwaits: [...pendingAwaits.values()].slice(0, 24),
+        gateways: [...gateways].map(([lane, gateway]) => ({
+          lane,
+          schedulerAborted: gateway.schedulerSignal.aborted,
+          lifetimeAborted: gateway.lifetimeSignal?.aborted ?? null,
+        })),
+        activeResources: process.getActiveResourcesInfo(),
+        modelRequests: providerState.native?.requests.length ?? null,
+        completedModelRequests: providerState.native?.completedRequests ?? null,
+        activeSyntheticTurns: [...activeTurns.values()].map((state) => ({
+          lane: state.lane,
+          runId: state.turn.runId,
+          sessionId: state.turn.id,
+          signalAborted: state.turn.signal.aborted,
+          observedRuntimeLeasePhase: state.runtimeLeasePhase,
+          childSessionAccessKeys: [...state.sessions],
+        })),
+        pluginWork: [...instances]
+          .filter(
+            (instance) =>
+              instance.retainedWorkCount ||
+              instance.ordinaryCallCount ||
+              instance.replacementPending ||
+              instance.disposing,
+          )
+          .slice(0, 24)
+          .map((instance) => ({
+            id: instance.owner?.record.id,
+            retainedWorkCount: instance.retainedWorkCount,
+            ordinaryCallCount: instance.ordinaryCallCount,
+            replacementPending: instance.replacementPending,
+            disposing: instance.disposing,
+            acceptingCalls: instance.acceptingCalls,
+          })),
+        synthetic: true,
+      }),
+    );
+  };
+  t.signal.addEventListener("abort", dump, { once: true });
+  t.after(() => {
+    dump();
+    t.signal.removeEventListener("abort", dump);
+  });
   let modelTurns = 0;
   let isolatedReadTitle: string | undefined;
   const factory = memberResearchFactory();
   const {
     app,
+    stop,
     call,
     ok,
     restart,
@@ -1099,48 +1206,53 @@ void test("protected managed Research admits one native record and preserves pau
     chats,
     storageLimits,
     useCanonicalResearchRun,
-  } = await createSharingFixture(
-    t,
-    async (turn) => {
-      modelTurns += 1;
-      const tool = factory.create({
-        sessionKey: turn.target.sessionKey,
-        sessionId: turn.id,
-        assertInvocationCurrent: turn.assertCurrent,
-        toolRuntimeBindings: { "research-topics": turn.researchTopics },
-      });
-      assert.ok(tool && !Array.isArray(tool), "Managed Research requires its admitted lane tool.");
-      if (turn.input.text === "Admit a ready topic.") {
-        await tool.execute("scheduled-intake", {
-          action: "add",
-          id: "scheduled-ready",
-          title: "A synthetic ready question",
+  } = await awaitPhase("case", "fixture.prepare", () =>
+    createSharingFixture(
+      t,
+      async (turn) => {
+        modelTurns += 1;
+        const tool = factory.create({
+          sessionKey: turn.target.sessionKey,
+          sessionId: turn.id,
+          assertInvocationCurrent: turn.assertCurrent,
+          toolRuntimeBindings: { "research-topics": turn.researchTopics },
         });
-      } else if (turn.input.text === "Inspect and steer the isolated topic.") {
-        const selected = (
-          await tool.execute("isolated-reply-read", {
-            action: "get",
+        assert.ok(
+          tool && !Array.isArray(tool),
+          "Managed Research requires its admitted lane tool.",
+        );
+        if (turn.input.text === "Admit a ready topic.") {
+          await tool.execute("scheduled-intake", {
+            action: "add",
             id: "scheduled-ready",
-          })
-        ).details;
-        assert.ok(isRecord(selected) && typeof selected.revision === "number");
-        isolatedReadTitle = typeof selected.title === "string" ? selected.title : undefined;
-        assert.equal(isolatedReadTitle, "A synthetic isolated question");
-        await tool.execute("isolated-reply-steer", {
-          action: "update",
-          id: "scheduled-ready",
-          expectedRevision: selected.revision,
-          changes: { brief: "A member-selected isolated follow-up." },
-        });
-      } else {
-        const due = (await tool.execute("scheduled-due", { action: "due", limit: 1 })).details;
-        assert.ok(isRecord(due) && Array.isArray(due.topics));
-        assert.equal(due.topics[0]?.id, "scheduled-ready");
-      }
-      turn.decideNotification?.(false);
-    },
-    "outsider",
-    { managedResearchOwnerFactory: (input) => createManagedResearchOwner(input, 5_000) },
+            title: "A synthetic ready question",
+          });
+        } else if (turn.input.text === "Inspect and steer the isolated topic.") {
+          const selected = (
+            await tool.execute("isolated-reply-read", {
+              action: "get",
+              id: "scheduled-ready",
+            })
+          ).details;
+          assert.ok(isRecord(selected) && typeof selected.revision === "number");
+          isolatedReadTitle = typeof selected.title === "string" ? selected.title : undefined;
+          assert.equal(isolatedReadTitle, "A synthetic isolated question");
+          await tool.execute("isolated-reply-steer", {
+            action: "update",
+            id: "scheduled-ready",
+            expectedRevision: selected.revision,
+            changes: { brief: "A member-selected isolated follow-up." },
+          });
+        } else {
+          const due = (await tool.execute("scheduled-due", { action: "due", limit: 1 })).details;
+          assert.ok(isRecord(due) && Array.isArray(due.topics));
+          assert.equal(due.topics[0]?.id, "scheduled-ready");
+        }
+        turn.decideNotification?.(false);
+      },
+      "outsider",
+      { managedResearchOwnerFactory: (input) => createManagedResearchOwner(input, 5_000) },
+    ),
   );
   const capabilities =
     "profile-v1,agents-v1,automation-runs-v1,automation-conversations-v1,automations-context-v1";
@@ -1271,6 +1383,7 @@ void test("protected managed Research admits one native record and preserves pau
       return schedule.call(this, {
         ...input,
         run: async () => {
+          note("scheduler", "callback.start", observed === pass);
           const measurement = measurePass?.();
           measurePass = undefined;
           try {
@@ -1278,6 +1391,7 @@ void test("protected managed Research admits one native record and preserves pau
           } finally {
             measurement?.finish();
             observed.resolve();
+            note("scheduler", "callback.settled");
           }
         },
       });
@@ -1354,15 +1468,91 @@ void test("protected managed Research admits one native record and preserves pau
       process.env.OPENCLAW_STATE_DIR = previousState;
     }
   });
-  const canonical = await canonicalProtectedTurns(t, stateDir);
-  useCanonicalResearchRun(canonical.turns.run);
+  const canonical = await awaitPhase("case", "canonical.prepare", () =>
+    canonicalProtectedTurns(t, stateDir),
+  );
+  providerState.native = canonical;
+  useCanonicalResearchRun(async (turn) => {
+    const lane = `${turn.automationContextAccess ?? "member"}:${++nativeTurnSequence}`;
+    const state = { lane, turn, sessions: new Set<string>(), runtimeLeasePhase: "unobserved" };
+    activeTurns.set(turn.runId, state);
+    let deleteReady = false;
+    const mark = turn.markStep;
+    t.mock.method(turn, "markStep", (step: Parameters<ProtectedTurn["markStep"]>[0]) => {
+      note(lane, step);
+      if (step === "childCleanupReadyToDelete") {
+        deleteReady = true;
+      }
+      if (
+        step === "childRuntimeAcquiring" ||
+        step === "childRuntimeAcquired" ||
+        step === "childRuntimeReleasing" ||
+        step === "childrenRunSettled"
+      ) {
+        state.runtimeLeasePhase = step;
+      }
+      if (step === "childGatewayAdmitting") {
+        const registry = getPluginRuntimeGenerationRegistry();
+        if (registry) {
+          for (const instance of collectRegistryInvocationInstances(registry)) {
+            instances.add(instance);
+          }
+        }
+      }
+      mark(step);
+    });
+    const registerSession = turn.registerChildSession;
+    let gatewayObserved = false;
+    t.mock.method(turn, "registerChildSession", (key: string) => {
+      const release = registerSession(key);
+      state.sessions.add(key);
+      if (!gatewayObserved) {
+        gatewayObserved = true;
+        const scope = getPluginRuntimeGatewayRequestScope();
+        const resolver = scope?.resolveGatewayContext ?? scope?.context?.resolveGatewayContext;
+        const owner = resolver ? getCanonicalGatewayContextResolver(resolver) : undefined;
+        const context = owner ? owner() : scope?.context;
+        if (context) {
+          const track = context.trackExecution;
+          t.mock.method(context, "trackExecution", <T>(run: () => T | Promise<T>) =>
+            awaitPhase(lane, deleteReady ? "sessions.delete" : "gateway.execution", () =>
+              track(run),
+            ),
+          );
+        }
+        const host = getBoundLegacyPluginSdkResourceHost();
+        if (host) {
+          gateways.set(lane, {
+            schedulerSignal: host.scheduler.signal,
+            ...(owner ? { lifetimeSignal: getGatewayContextLifetime(owner).signal } : {}),
+          });
+          const drain = host.drainWork.bind(host);
+          t.mock.method(host, "drainWork", () => awaitPhase(lane, "gateway.sdk.drainWork", drain));
+          const releaseClaim = host.releaseClaim.bind(host);
+          t.mock.method(host, "releaseClaim", (claim: Parameters<typeof releaseClaim>[0]) => {
+            releaseClaim({
+              release: () => awaitPhase(lane, "gateway.sdk.claim.release", () => claim.release()),
+            });
+          });
+        }
+        note(lane, "gateway.observed", context !== undefined && host !== undefined);
+      }
+      return () => {
+        release();
+        state.sessions.delete(key);
+      };
+    });
+    try {
+      await awaitPhase(lane, "canonical.run", () => canonical.turns.run(turn));
+    } finally {
+      activeTurns.delete(turn.runId);
+    }
+  });
   const beforeReadyPass = modelTurns;
-  let attribution: ReturnType<typeof measureNativeTurnBroker> | undefined;
-  measurePass = () =>
-    (attribution = measureNativeTurnBroker(t, "research-first", canonical, () => app.shutdown()));
+  measurePass = () => (attribution = measureNativeTurnBroker(t, "research-first", canonical, stop));
   pass = createDeferredCore<void>();
   await setEnabled("owner", true);
-  await pass.promise;
+  await awaitPhase("case", "research.first", () => pass.promise);
   assert.ok(attribution);
   await attribution.assertWithinBudget();
   await setEnabled("owner", false);
@@ -1388,11 +1578,10 @@ void test("protected managed Research admits one native record and preserves pau
   assert.ok(readyRuns.runs.every((run: { resultId: unknown }) => typeof run.resultId === "string"));
   assert.equal(new Set(readyRuns.runs.map((run: { resultId: string }) => run.resultId)).size, 2);
   const completedPasses = modelTurns;
-  measurePass = () =>
-    (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, () => app.shutdown()));
+  measurePass = () => (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, stop));
   pass = createDeferredCore<void>();
   await setEnabled("owner", true);
-  await pass.promise;
+  await awaitPhase("case", "research.fresh", () => pass.promise);
   await attribution.assertWithinBudget();
   await setEnabled("owner", false);
   assert.equal(modelTurns, completedPasses + 2);

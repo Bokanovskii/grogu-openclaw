@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import threading
@@ -63,6 +64,274 @@ MCP_LAUNCHER = """const fs = require('node:fs');
   process.exitCode = 1;
 });
 """
+
+_PROC = Path("/proc")
+
+
+class _PidsCensus:
+    """Fixed-proof parent sampling, not a first-fork or first-EAGAIN witness."""
+
+    def __init__(self, workspace, job, identity, evidence):
+        self.workspace, self.job, self.identity, self.evidence = workspace, job, identity, evidence
+        self.workspace_id = workspace.identity
+        self.group_path, self.staging_path = workspace.group, workspace.staging_group
+        self.group_identities = {}
+        self.root = CGROUP.parent
+        self.deadline = job.started + EXECUTION_SECONDS
+        with job.lock:
+            job._require_current(workspace, identity)
+        require(workspace.group.parent == CGROUP and workspace.group.name == workspace.name
+                and workspace.group.resolve() == workspace.group, "Census lacks its owned cgroup.")
+        self.paths = [workspace.group]
+        while self.paths[-1] != self.root:
+            self.paths.append(self.paths[-1].parent)
+        baseline_started = time.monotonic()
+        self.result = {"state": "armed", "jobId": identity, "workspaceId": workspace.identity,
+                       "baseline": [self.group(path, "pre-release") for path in self.paths],
+                       "firstDiscoveredChildren": [], "processes": [], "truncated": False,
+                       "claim": "first observed controller-counter increase; not first EAGAIN"}
+        self.previous = time.monotonic()
+        self.previous_started = baseline_started
+        self.result["baselineStartedAt"] = baseline_started
+        self.result["baselineObservedAt"] = self.previous
+        self.baselines = {row["path"]: row for row in self.result["baseline"]}
+        evidence["pidsCensus"] = self.result
+
+    def scope(self):
+        workspace, job = self.workspace, self.job
+        if (workspace.job is not job or job.workspace is not workspace
+                or workspace.identity != self.workspace_id
+                or workspace.group != self.group_path or workspace.staging_group != self.staging_path
+                or job.identity != self.identity or job.request["jobId"] != self.identity):
+            return "replaced"
+        if workspace.closing:
+            return "closing"
+        if workspace.settled:
+            return "settled"
+        if job.cancel.is_set():
+            return "cancelled"
+        if not job.engine.available:
+            return "engine-unavailable"
+        if time.monotonic() >= self.deadline:
+            return "deadline"
+        return None
+
+    def read(self, path, limit=4096):
+        scope = self.scope()
+        if scope is not None:
+            return {"state": scope}
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                data = stream.read(limit + 1)
+            if len(data) > limit:
+                return {"state": "truncated"}
+            return {"state": "ok", "value": data.decode("utf8").strip()}
+        except FileNotFoundError:
+            return {"state": "unsupported" if path.parent.exists() else "removed"}
+        except (OSError, UnicodeError) as error:
+            return {"state": "unavailable", "error": type(error).__name__}
+
+    def counter(self, path, kind):
+        value = self.read(path)
+        if value["state"] != "ok":
+            return value
+        text = value["value"]
+        if kind == "events":
+            match = re.fullmatch(r"max ([0-9]+)", text)
+            text = match[1] if match else ""
+        if kind == "maximum" and text == "max":
+            return value
+        return ({"state": "ok", "value": int(text)} if re.fullmatch(r"[0-9]{1,20}", text)
+                and int(text) <= 2**64 - 1
+                else {"state": "malformed"})
+
+    def group(self, path, baseline_kind):
+        if path.resolve() != path:
+            raise ValueError("Census encountered a redirected cgroup.")
+        try:
+            info = path.stat()
+            identity = (info.st_dev, info.st_ino)
+            previous = self.group_identities.get(str(path))
+            if previous is None and len(self.group_identities) >= len(self.paths) + 8:
+                state = "truncated"
+            else:
+                self.group_identities[str(path)] = previous or identity
+                state = "ok" if previous is None or identity == previous else "reused"
+        except FileNotFoundError:
+            state = "removed"
+        return {"path": str(path), "baselineKind": baseline_kind,
+                "role": "staging" if path == self.workspace.staging_group else
+                        "workspace" if path == self.workspace.group else
+                        "container" if self.workspace.group in path.parents else "ancestor",
+                "events": self.counter(path / "pids.events", "events") if state == "ok" else {"state": state},
+                "current": self.counter(path / "pids.current", "current") if state == "ok" else {"state": state},
+                "maximum": self.counter(path / "pids.max", "maximum") if state == "ok" else {"state": state}}
+
+    def descendants(self):
+        from itertools import islice
+        pending, found = [(self.workspace.group, 0)], []
+        while pending and len(found) < 8 and self.scope() is None:
+            path, depth = pending.pop(0)
+            found.append(path)
+            if depth == 4:
+                self.result["truncated"] = True
+                continue
+            try:
+                with os.scandir(path) as entries:
+                    entries = list(islice(entries, 129))
+                if len(entries) > 128:
+                    self.result["truncated"] = True
+                children = []
+                for entry in entries[:128]:
+                    if entry.is_symlink():
+                        raise ValueError("Census encountered a redirected child.")
+                    if entry.is_dir(follow_symlinks=False):
+                        children.append(entry)
+                if len(children) > 8:
+                    self.result["truncated"] = True
+                pending.extend((Path(entry.path), depth + 1) for entry in
+                               sorted(children[:8], key=lambda item: item.name))
+            except FileNotFoundError:
+                self.result["subtreeState"] = "removed"
+        if pending:
+            self.result["truncated"] = True
+        return found
+
+    def process(self, pid, group):
+        row = {"tgid": pid, "group": str(group), "role": "staging" if
+               group == self.workspace.staging_group else "container"}
+        path = _PROC / str(pid)
+        if path.resolve() != path:
+            return {**row, "state": "unsupported"}
+
+        def start():
+            value = self.read(path / "stat")
+            if value["state"] != "ok":
+                return value
+            text = value["value"]
+            if not text.startswith(str(pid) + " (") or ") " not in text:
+                return {"state": "malformed"}
+            fields = text.rsplit(") ", 1)[1].split()
+            return ({"state": "ok", "value": fields[19]} if len(fields) > 19 and fields[19].isdigit()
+                    else {"state": "malformed"})
+
+        before = start()
+        status, command = self.read(path / "status"), self.read(path / "comm", 64)
+        membership = "0::/" + str(group.relative_to(self.root))
+        actual = self.read(path / "cgroup")
+        if not path.exists():
+            row["state"] = "vanished"
+        elif before["state"] != "ok" or status["state"] != "ok" or command["state"] != "ok":
+            row["state"] = next(value["state"] for value in (before, status, command) if value["state"] != "ok")
+        elif actual["state"] != "ok":
+            row["state"] = actual["state"]
+        elif actual != {"state": "ok", "value": membership}:
+            row["state"] = "inconsistent"
+        else:
+            tgid = re.search(r"^Tgid:[ \t]*([0-9]+)$", status["value"], re.M)
+            threads = re.search(r"^Threads:[ \t]*([0-9]+)$", status["value"], re.M)
+            after = start()
+            if after != before:
+                row["state"] = "reused" if after["state"] == "ok" else after["state"]
+            elif not tgid or int(tgid[1]) != pid or not threads or int(threads[1]) <= 0:
+                row["state"] = "malformed"
+            elif self.read(path / "cgroup") != actual:
+                row["state"] = "inconsistent"
+            else:
+                row.update(state="ok", command=command["value"], threads=int(threads[1]),
+                           startTime=before["value"])
+        return row
+
+    def bounded(self):
+        for section in ("processes", "firstDiscoveredChildren", "latest"):
+            while len(json.dumps(self.result).encode()) > 16 * 1024 and self.result.get(section):
+                self.result[section].pop()
+                self.result["truncated"] = True
+        require(len(json.dumps(self.result).encode()) <= 16 * 1024, "Census exceeds its report budget.")
+
+    def observe(self):
+        if self.result["state"] != "armed":
+            return
+        try:
+            workspace, job = self.workspace, self.job
+            scope = self.scope()
+            if scope is not None:
+                self.result.update(state="unavailable" if scope == "replaced" else "no-event",
+                                   scopeState=scope)
+                return
+            started = time.monotonic()
+            if self.group(workspace.group, "current")["events"]["state"] == "reused":
+                self.result.update(state="unavailable", scopeState="reused")
+                return
+            children = self.descendants()
+            paths = list(dict.fromkeys([*self.paths, *children]))
+            groups = [self.group(path, "current") for path in paths]
+            if any(row["events"]["state"] == "truncated" for row in groups):
+                self.result["truncated"] = True
+            changes = []
+            for row in groups:
+                old = self.baselines.get(row["path"])
+                if old is None:
+                    if len(self.baselines) == len(self.paths) + 8:
+                        self.result["truncated"] = True
+                        continue
+                    first = {**row, "baselineKind": "first-discovered"}
+                    self.result["firstDiscoveredChildren"].append(first)
+                    self.baselines[row["path"]] = first
+                    continue
+                if row["events"]["state"] == old["events"]["state"] == "ok":
+                    delta = row["events"]["value"] - old["events"]["value"]
+                    if delta < 0:
+                        row["events"] = {"state": "inconsistent"}
+                    elif delta > 0:
+                        changes.append({"path": row["path"], "role": row["role"], "delta": delta})
+            detected = time.monotonic()
+            self.result.update(latest=groups, lastSampleStartedAt=started, lastSampleEndedAt=detected)
+            if changes:
+                self.result.update(state="captured", changes=changes, lastUnchangedObservedAt=self.previous,
+                                   lastUnchangedStartedAt=self.previous_started,
+                                   detectedAt=detected, settledBeforeCensus=job.settled,
+                                   coalesced=any(item["delta"] > 1 for item in changes),
+                                   ancestorOnly=all(item["role"] == "ancestor" for item in changes),
+                                   rejectedForkTGID=None)
+                seen = set()
+                for group in children:
+                    if self.group(group, "census")["events"]["state"] in ("removed", "reused"):
+                        self.result["subtreeState"] = "removed-or-reused"
+                        continue
+                    value = self.read(group / "cgroup.procs")
+                    if value["state"] != "ok":
+                        self.result["subtreeState"] = value["state"]
+                        continue
+                    for text in value["value"].split():
+                        if not text.isdigit() or int(text) <= 0:
+                            self.result["subtreeState"] = "malformed"
+                            continue
+                        pid = int(text)
+                        if pid in seen:
+                            continue
+                        if len(seen) == 64 or time.monotonic() >= self.deadline:
+                            self.result["truncated"] = True
+                            break
+                        seen.add(pid)
+                        self.result["processes"].append(self.process(pid, group))
+                self.result["processes"].sort(key=lambda item: (item.get("command", ""), item["tgid"]))
+                self.result["censusEndedAt"] = time.monotonic()
+                if self.scope() is not None:
+                    self.result["scopeState"] = self.scope()
+            else:
+                self.previous = detected
+                self.previous_started = started
+            self.bounded()
+        except (OSError, ValueError, Refused, AssertionError) as error:
+            self.evidence.setdefault("censusRefusal", {"type": type(error).__name__,
+                                                     "message": str(error)[:256]})
+            self.result.update(state="unavailable")
+
+    def finish(self):
+        if self.result["state"] == "armed":
+            self.result["state"] = "no-event"
 
 
 class Client:
@@ -236,13 +505,17 @@ class Client:
     def status(self, workspace, job):
         return self.call("workspace.status", workspaceId=workspace, jobId=job)
 
-    def wait(self, workspace, job, seconds=70):
+    def wait(self, workspace, job, seconds=70, *, _observe=None):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             require(not self.errors, "Admission fixture failed: " + "; ".join(self.errors))
+            if _observe is not None:
+                _observe()
             result = self.status(workspace, job)
             require("error" not in result, "Execution status became unavailable.")
             if result["settled"]:
+                if _observe is not None:
+                    _observe()
                 self.stop_pump(job)
                 require(not self.errors, "Admission fixture failed: " + "; ".join(self.errors))
                 return result
@@ -504,6 +777,16 @@ def run_mcp(engine, wrapper, evidence=None):
     fixture = None
     workspace = None
     primary_error = None
+    census = None
+
+    def bind(workspace, job, job_id):
+        nonlocal census
+        job._bind_browser_profile(workspace, job_id)
+        try:
+            census = _PidsCensus(workspace, job, job_id, evidence)
+        except (OSError, ValueError, Refused, AssertionError) as error:
+            evidence["censusRefusal"] = {"type": type(error).__name__, "message": str(error)[:256]}
+
     try:
         client.stage("mcp-fixture")
         fixture = create_fixed_network_fixture()
@@ -518,10 +801,12 @@ def run_mcp(engine, wrapper, evidence=None):
             client.stage("mcp-execution")
             job_id = client.execute(
                 identity, "node", MCP_LAUNCHER, network=fixture,
-                _bind_job=lambda workspace, job, job_id: job._bind_browser_profile(workspace, job_id),
+                _bind_job=bind,
             )
             job = workspace.job
-            status = client.wait(identity, job_id)
+            status = client.wait(identity, job_id, _observe=census.observe if census is not None else None)
+            if census is not None:
+                census.finish()
             require(status["state"] == "exited" and status["exitCode"] == 0
                     and status["executionSettled"] and not status["workspaceClosed"]
                     and not status["textTruncated"],
@@ -649,6 +934,8 @@ def run_mcp(engine, wrapper, evidence=None):
                 }
         raise
     finally:
+        if census is not None:
+            census.finish()
         client.stage("mcp-shutdown")
         cleanup_error = None
         for cleanup in (client.stop_all, fixture.close if fixture is not None else None, relay.shutdown):

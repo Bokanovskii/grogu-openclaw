@@ -221,6 +221,32 @@ describe("runEmbeddedAttempt orphan user recovery", () => {
     expect(hoisted.sessionManager.appendLabelChangeAsync).not.toHaveBeenCalled();
   });
 
+  it("detaches a hidden retry prompt so repeated continuations do not nest", async () => {
+    const continuation = "Continue the current task from the existing transcript.";
+    hoisted.sessionManager.getLeafEntry.mockReturnValueOnce({
+      ...orphanLeaf(`${orphanMarker}\nNot just overnight\n\n${continuation}`),
+      message: {
+        role: "user",
+        content: `${orphanMarker}\nNot just overnight\n\n${continuation}`,
+        provenance: { kind: "internal_system" },
+        display: false,
+        timestamp: 1,
+      },
+    });
+    let submitted: string | undefined;
+
+    await runAttempt({
+      attemptOverrides: { prompt: continuation, skipPreparedUserTurnMessage: true },
+      sessionPrompt: async (session, prompt) => {
+        submitted = prompt;
+        session.messages = [...session.messages, doneMessage];
+      },
+    });
+
+    expect(submitted).toBe(continuation);
+    expect(hoisted.sessionManager.branchAsync).toHaveBeenCalledWith("parent-leaf");
+  });
+
   it("removes the repaired orphan from assembled history when the context engine appends the active prompt", async () => {
     const olderPrompt = "OLD_TURN_76888: stale assembled history";
     const latestPrompt = "LATEST_TURN_76888: active assembled prompt";

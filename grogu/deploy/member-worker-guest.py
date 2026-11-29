@@ -319,6 +319,7 @@ def build():
     extract(MEDIA / "recipe.tar", context, limit=2 * 1024**2)
     require({p.name for p in context.iterdir()} == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
+        "browser-process.mjs", "browser-process.test.mjs",
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
         "requirements.txt", "smoke.mjs", "smoke.py", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")

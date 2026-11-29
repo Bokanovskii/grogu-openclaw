@@ -51,6 +51,7 @@ def validate_host_packets(messages, handle, integer, refused):
                 if (not isinstance(headers, dict) or set(headers) - {"contentType"}
                         or ("contentType" in headers and (
                             not isinstance(headers["contentType"], str)
+                            or "\x00" in headers["contentType"]
                             or len(headers["contentType"].encode("utf-8")) > 1024))):
                     raise refused("invalid-request")
         elif kind == "credit":
@@ -99,6 +100,7 @@ def validate_guest_packets(messages, handle, integer, refused):
         elif kind == "open.browser":
             if (set(packet) != {"type", "streamId", "hostname", "port"}
                     or not isinstance(packet["hostname"], str)
+                    or "\x00" in packet["hostname"]
                     or not 1 <= len(packet["hostname"].encode()) <= 253
                     or type(packet["port"]) is not int or packet["port"] not in (80, 443)):
                 raise refused("invalid-request")

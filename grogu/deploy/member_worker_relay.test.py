@@ -113,6 +113,17 @@ class FramingTest(unittest.TestCase):
         ):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**good, "messages": messages})
+        for field, validator, invalid in (
+            ("hostname", network.validate_guest_packets,
+             {"type": "open.browser", "streamId": TRANSFER_ID,
+              "hostname": "example.com\x00", "port": 443}),
+            ("contentType", network.validate_host_packets,
+             {"type": "opened", "streamId": TRANSFER_ID, "kind": "fetch",
+              "headers": {"contentType": "text/plain\x00binary"}}),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(protocol.Refused):
+                    validator([invalid], protocol.handle, protocol.integer, protocol.Refused)
         job = SimpleNamespace(cancel=threading.Event(), settled=False)
         hook = network.JobNetwork(job)
         with self.assertRaisesRegex(protocol.Refused, "not-ready"):

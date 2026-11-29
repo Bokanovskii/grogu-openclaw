@@ -155,6 +155,7 @@ The allowance still counts toward the aggregate 64 KiB upload budget until consu
 Excess upload bytes, late host data, and unknown IDs refuse.
 Credits are integers from one through 65,536.
 The source defines the exact outcome and revocation enums.
+Hostnames and content types use bounded, NUL-free UTF-8 text.
 Packets cannot carry member identities, credentials, or grants.
 
 The hook belongs to an actual admitted `Job`.

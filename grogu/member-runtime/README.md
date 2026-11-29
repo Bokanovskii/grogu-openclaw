@@ -78,9 +78,10 @@ shasum -a 256 /task/ubuntu-base.oci.tar
 This stages the pinned base OCI layout, original signed APT indexes, Node,
 Chromium, hashed Python wheels, and an npm offline cache. No downloaded package
 script executes. It does **not** solve APT dependencies on macOS.
-The native guest needs an installed Docker Engine with BuildKit, delegated
-cgroups v2/namespaces/seccomp, and the pinned base imported into its build
-engine's content store. These are the native worker owner's prerequisites.
+The native guest needs the owner's installed Docker/containerd and standalone
+BuildKit, delegated cgroups v2/namespaces/seccomp, and the pinned base imported
+into the same BuildKit worker namespace. These are the native worker owner's
+prerequisites; no Buildx helper image is needed.
 The imported base must resolve under the exact `ubuntu@sha256:...` reference
 above; a tag alone is insufficient.
 
@@ -96,15 +97,22 @@ These are archive-format operations, not a new transport or permission contract.
 The supervisor chooses its actual engine namespace/import adapter and verifies
 archive SHA-256 before import. Containerd import into an arbitrary namespace
 does not make a base available to Docker's builder. Do not assume it does.
-No import command is currently proven on the prototype.
+The guest owner has verified exact-digest import and offline resolution in
+its private `grogu-build` namespace. BuildKit 0.35.1 resolves this digest reference
+through a local `docker.io/library/ubuntu:latest` alias, then compares its
+descriptor to the requested digest. The adapter owns that digest-checked alias;
+it is not a mutable release pin or a pull fallback. `FROM` remains unchanged.
 
 Once that owner exposes the offline build boundary, copy this small recipe and
 the staged `artifacts` directory into its task-owned build context. First ask
 the guest's real APT solver for the dependency closure without installing it:
 
 ```sh
-docker buildx build --platform linux/arm64 --network none --target apt-plan \
-  --output type=local,dest=/task/plan /task/context
+buildctl build --frontend dockerfile.v0 \
+  --opt platform=linux/arm64 --opt image-resolve-mode=local \
+  --opt force-network-mode=none --opt target=apt-plan \
+  --local context=/task/context --local dockerfile=/task/context \
+  --output type=local,dest=/task/plan
 ```
 
 Return only `/task/plan/apt-plan.txt` through the existing bounded supervisor
@@ -122,8 +130,11 @@ network. BuildKit's temporary read-only artifact mounts are trusted build
 inputs, never member-job mounts or a VM host directory share.
 
 ```sh
-docker buildx build --platform linux/arm64 --network none --target runtime \
-  --output type=oci,dest=/task/member-runtime.oci.tar /task/context
+buildctl build --frontend dockerfile.v0 \
+  --opt platform=linux/arm64 --opt image-resolve-mode=local \
+  --opt force-network-mode=none --opt target=runtime \
+  --local context=/task/context --local dockerfile=/task/context \
+  --output type=oci,dest=/task/member-runtime.oci.tar
 shasum -a 256 /task/member-runtime.oci.tar
 ```
 
@@ -184,7 +195,13 @@ Do not increase budgets to obtain a passing smoke.
 **Current evidence:** registry metadata and actual binary/base/index hashes;
 operator-side artifact staging, ecosystem lock generation, arm64 wheel
 availability, offline npm installation on macOS, and exact-hash DEB retrieval
-using a synthetic plan (not the guest APT solver). No Linux build,
-APT signature/resolver execution, imported final image, Chromium sandbox run,
+using a synthetic plan. The guest owner subsequently completed real offline
+base resolution, signed/date-checked indexes and APT dependency resolution.
+The exported plan's SHA-256 is
+`0102b27be930d74f93796da59bcdcce69ec04a0575856312490fd2defdcb6d74`
+(19,727 bytes). Operator staging verified all 93 planned DEB hashes against the
+pinned indexes (75,487,418 bytes).
+No completed runtime image, imported final image, Chromium sandbox run,
 MCP load/capacity or resource enforcement is claimed. There is no final image
-digest until a real build completes. Do not merge on Dockerfile parsing alone.
+digest until a real runtime build completes. Do not merge on parsing or APT
+planning alone.

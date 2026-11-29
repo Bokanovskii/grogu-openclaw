@@ -230,7 +230,7 @@ def run_socket(root, ordinary):
 
 
 class BrowserAdmissionTest(unittest.TestCase):
-    def test_actual_staged_browser_uses_transient_128_then_same_workspace_node_uses_64(self):
+    def test_actual_staged_browser_uses_transient_256_then_same_workspace_node_uses_64(self):
         wrapper = Path(os.environ["GROGU_BROWSER_MODULE_FIXTURE"]).read_bytes()
         ordinary = Path(os.environ["GROGU_ORDINARY_POLICY_FIXTURE"])
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="gb-") as directory:
@@ -277,7 +277,7 @@ class BrowserAdmissionTest(unittest.TestCase):
                             workspace.job.network.exchange(str(uuid.uuid4()), [], 1, protocol.Refused)
                             runtime.join()
                         capture = runtime.captures[-1]
-                        tasks = "128" if browser else "64"
+                        tasks = "256" if browser else "64"
                         self.assertEqual(capture["parentTasks"], tasks)
                         self.assertIn("--pids-limit=" + tasks, capture["args"])
                         self.assertIn("--shm-size=64m", capture["args"])

@@ -23,7 +23,7 @@ AGGREGATE_LIMITS = {
 EXECUTION_SECONDS = 60
 SCRATCH_BYTES = 256 * 1024**2
 TEXT_BYTES = 64 * 1024
-BROWSER_TASKS = 128
+BROWSER_TASKS = 256
 
 
 class TaskBudgetRefused(ValueError):
@@ -73,7 +73,7 @@ def _task_max(controller):
     os.lseek(controller, 0, os.SEEK_SET)
     data = os.read(controller, 33)
     value = data.strip()
-    if len(data) > 32 or value not in (b"64", b"128"):
+    if len(data) > 32 or value not in (b"64", str(BROWSER_TASKS).encode()):
         raise TaskBudgetRefused("Workspace task controller has an unexpected budget.")
     return value
 

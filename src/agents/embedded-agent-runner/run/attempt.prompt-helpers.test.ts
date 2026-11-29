@@ -6,6 +6,7 @@ const hostHookStateMocks = vi.hoisted(() => ({
 
 vi.mock("../../../plugins/host-hook-state.js", () => hostHookStateMocks);
 
+import { buildPersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.message.js";
 import {
   forgetPromptBuildDrainCacheForRun,
   mergeOrphanedTrailingUserPrompt,
@@ -55,6 +56,28 @@ describe("resolvePromptSubmissionSkipReason", () => {
   it("admits current text or images without replay history", () => {
     expect(skip([], "hello")).toBeNull();
     expect(skip([], "   ", 1)).toBeNull();
+  });
+
+  it("admits current document input without treating historical media as a new turn", () => {
+    const currentUserMessage = buildPersistedUserTurnMessage({
+      text: "",
+      media: [
+        {
+          url: "alcove-attachment:synthetic-document",
+          kind: "document",
+          hydrationSuppressed: true,
+        },
+      ],
+    });
+    expect(
+      resolvePromptSubmissionSkipReason({
+        prompt: "",
+        messages: [],
+        imageCount: 0,
+        currentUserMessage,
+      }),
+    ).toBeNull();
+    expect(skip([currentUserMessage])).toBe("empty_prompt_history_images");
   });
 });
 

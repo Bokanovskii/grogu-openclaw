@@ -192,6 +192,84 @@ foreign or missing chat, and also returns 404 for a side chat when the client
 did not negotiate `side-chats-v1`. `GET /shared/chats/:owner/:chat/artifacts`
 returns entries with `version` too, under the existing shared-chat checks.
 
+### Chat attachments
+
+Negotiate `X-Alcove-Capabilities: chat-attachments-v1`. `/me` then includes
+`capabilities.attachments`: `maxAttachments`, `maxTotalBytes`, `maxFileBytes`,
+`maxImageBytes`, `maxRequestBytes`, `imageMimeTypes`, and `documentMimeTypes`.
+Limits are decoded bytes except `maxRequestBytes`, which bounds the complete
+JSON request. The protected default is ten items, 2 MiB total and per file,
+and 2,844,204 request bytes. Smaller configured file budgets reduce decoded
+limits. These budgets preserve the existing encrypted-file and per-operation
+storage limits; personal Gateway media storage is never used.
+
+The negotiated fixed and account-discovered model lists include
+`attachments: {inputs, maxImages}`. Input support comes from the configured
+or account-reported model definition. Sparky accepts at most two current
+images; other image-capable models accept up to the ten-item protected ceiling.
+Text-only models report zero images but can use the protected document reader.
+Sparky's provider projection removes older images when necessary to stay within
+two images. It never rewrites saved messages or removes their attachments.
+
+Keep drafts in the client tab until sending. There is no public upload or
+durable staging route. Send an ordered batch on the existing
+`POST /chats/:chatId/turns`, with the current `X-Grogu-Profile`:
+
+```json
+{
+  "requestId": "00000000-0000-4000-8000-000000000001",
+  "provider": "sparky",
+  "text": "",
+  "attachments": [{ "name": "note.txt", "mimeType": "text/plain", "data": "SGVsbG8=" }]
+}
+```
+
+`requestId` is a canonical UUID v4 and is required for attachments. `data`
+is canonical base64, without a data-URL prefix. An empty `text` is valid only
+with attachments; the server does not fabricate user text. Ordinary and side
+chats use the same turn route. Shared chats and automation run records remain
+read-only, and automation authoring and scheduled turns cannot attach files.
+A busy chat returns `409 busy`; queue the batch in the tab for the next turn,
+never convert it to steering.
+
+Accepted types are inspected PNG, JPEG, WebP and GIF images, plus UTF-8
+`.txt`, `.md`/`.markdown`, `.csv` and valid `.json` documents with matching MIME
+types. SVG, PDF, office archives, audio, video and executable/binary documents
+are unsupported. The backend rejects invalid bytes, unsupported models,
+excessive image counts and quota failures before provider dispatch. Errors
+include `attachment_invalid`, `attachment_images_unavailable`,
+`attachment_too_large`, `attachments_unavailable`, and the existing
+`request_too_large`, `quota_exceeded` and access errors.
+
+The `start` event echoes `requestId`. After an uncertain response, read
+`GET /chats/:chatId/turns/:requestId` with the negotiated capability and current
+profile. Its `ProtectedTurnReceiptResponse` contains `requestId` and
+`state: "running" | "saved" | "not-admitted"`, with `runId` while running or
+`messageId` when saved. `409 busy` means admission changed or is still pending;
+it is not a definite rejection. Reusing an already saved request ID returns
+`409 turn_already_admitted`, without another provider request. Retry an
+unadmitted batch with the same ID, not a new ID. A saved user message is input
+custody, not proof that its assistant finished; use the saved reply status.
+
+Saved negotiated user messages carry `requestId` and ordered
+`attachments: [{id, name, mimeType, size, kind}]`. Older clients receive the
+original text shape without these fields. Files and metadata are encrypted
+under the existing member owners and charged to their existing storage budget.
+Images reach the provider as actual image parts. Documents are read by the
+optional `attachment_read` tool, which accepts only server-bound document
+references from this chat, including its inherited side-chat context.
+Specialists inherit the current images and the same allowed document references,
+not arbitrary paths or another member's files.
+
+Read saved bytes through `/files/:id`; these are downloads, never executable
+pages. Shared readers use the existing `/shared/chats/:owner/:chat/files/:id`
+route. Sharing revocation, member removal, chat deletion and artifact indexing
+retain their existing owners. Rejected/canceled input files with no saved user
+message are removed at settlement; no server drafts or backups are retained.
+After restart, saved request IDs reconcile from the canonical transcript.
+Deleting a chat also deletes its input custody and files; do not retry a request
+against a deleted chat.
+
 A widget in a message and in the `widget` stream event may carry `replaces`, the
 id of the newest earlier widget with the same title in that chat. The runtime
 derives it; the model-facing `show_widget` tool is unchanged. A side chat's

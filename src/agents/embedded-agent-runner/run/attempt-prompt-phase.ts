@@ -319,6 +319,7 @@ export async function runEmbeddedAttemptPromptPhase(
         uncompactedEffectiveTools: promptToolPolicy.current.uncompactedEffectiveTools,
         attempt,
         imageCount: imageResult.images.length,
+        currentUserMessage: preparedUserTurnMessage,
         reserveTokens,
         sessionMessages: activeSession.messages,
         skipPromptSubmission,

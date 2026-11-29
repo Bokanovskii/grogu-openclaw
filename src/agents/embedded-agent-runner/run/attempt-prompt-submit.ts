@@ -1,5 +1,7 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ImageContent } from "../../../llm/types.js";
+import { readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { isUserMessage } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
@@ -356,8 +358,16 @@ export function resolvePromptSubmissionSkipReason(params: {
   prompt: string;
   messages: readonly unknown[];
   imageCount: number;
+  currentUserMessage?: unknown;
 }): PromptSubmissionSkipReason | null {
-  if (params.prompt.trim().length > 0 || params.imageCount > 0) {
+  const currentMedia = isUserMessage(params.currentUserMessage)
+    ? readPersistedMediaFacts(params.currentUserMessage)
+    : undefined;
+  if (
+    params.prompt.trim().length > 0 ||
+    params.imageCount > 0 ||
+    currentMedia?.some((fact) => Boolean(fact.path || fact.url))
+  ) {
     return null;
   }
   return params.messages.some(hasVisiblePromptHistory)

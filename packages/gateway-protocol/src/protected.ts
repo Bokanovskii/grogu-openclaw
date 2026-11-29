@@ -1,6 +1,12 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
+  ProtectedAttachmentInputSchema,
+  ProtectedAttachmentSchema,
+  ProtectedAttachmentPolicySchema,
+  ProtectedModelAttachmentsSchema,
+} from "./protected-attachments.js";
+import {
   ProtectedAutomationCapabilitiesSchema,
   ProtectedAutomationIdSchema,
   ProtectedAutomationScheduleCatalogSchema,
@@ -8,6 +14,7 @@ import {
 import { id, node, protectedAgentId, ProtectedThinkLevelSchema } from "./protected-fields.js";
 
 export * from "./protected-automation.js";
+export * from "./protected-attachments.js";
 export { ProtectedThinkLevelSchema } from "./protected-fields.js";
 
 export {
@@ -78,7 +85,11 @@ export const ProtectedCredentialSchema = node({
   accountId: Type.Optional(id),
 });
 export const ProtectedTurnRequestSchema = node({
-  text: Type.String({ minLength: 1, maxLength: 16000 }),
+  text: Type.String({ maxLength: 16000 }),
+  requestId: Type.Optional(ProtectedAutomationIdSchema),
+  attachments: Type.Optional(
+    Type.Array(ProtectedAttachmentInputSchema, { minItems: 1, maxItems: 10 }),
+  ),
   mentions: Type.Optional(
     Type.Array(ProtectedAgentMentionSchema, { maxItems: 4, uniqueItems: true }),
   ),
@@ -123,7 +134,7 @@ const ProtectedWidgetDraftEventSchema = node({
   ),
 });
 export const ProtectedTurnEventSchema = Type.Union([
-  node({ type: Type.Literal("start"), runId: id }),
+  node({ type: Type.Literal("start"), runId: id, requestId: Type.Optional(id) }),
   node({ type: Type.Literal("delta"), text: Type.String() }),
   node({ type: Type.Literal("child-start"), runId: id, agentId: protectedAgentId }),
   node({
@@ -177,6 +188,8 @@ export const ProtectedMessageSchema = node({
   id,
   role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
   text: Type.String(),
+  requestId: Type.Optional(id),
+  attachments: Type.Optional(Type.Array(ProtectedAttachmentSchema)),
   agentId: Type.Optional(protectedAgentId),
   runId: Type.Optional(id),
   reasoning: Type.Optional(Type.String()),
@@ -221,6 +234,7 @@ export const ProtectedModelSchema = node({
   provider: ProtectedProviderSchema,
   id,
   label: Type.String(),
+  attachments: Type.Optional(ProtectedModelAttachmentsSchema),
   vendor: Type.Optional(Type.String()),
   contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
   contextSizes: Type.Optional(
@@ -276,6 +290,7 @@ export const ProtectedMeSchema = node({
     memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
     sharing: Type.Optional(Type.Boolean()),
     sideChats: Type.Optional(Type.Boolean()),
+    attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   }),
 });
 const protectedAutomationCatalogFields = {

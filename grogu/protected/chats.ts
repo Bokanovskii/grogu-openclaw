@@ -75,6 +75,12 @@ import { removeChatFilesDirectory } from "./chat-files.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
+  collectSpecialistTasks,
+  presentSpecialistTask,
+  readSpecialistTask,
+  type StoredSpecialistTask,
+} from "./specialist-tasks.js";
+import {
   createWidgetChain,
   projectActivity,
   projectToolCallId,
@@ -517,6 +523,10 @@ export function createProtectedChats(options: {
         continue;
       }
       const chainWidget = eventIndex < inheritedEvents ? (widget: Widget) => widget : widgetChain;
+      const task = readSpecialistTask(event.message);
+      if (task) {
+        continue;
+      }
       const runReceipt = event.message.protectedRunUsage;
       if (
         event.message.role === "assistant" &&
@@ -741,6 +751,12 @@ export function createProtectedChats(options: {
           (typeof event.id === "string" ? event.id : `${id}:${messages.length}`),
         role: message.role,
         text,
+        ...(message.role === "user" &&
+        typeof message.idempotencyKey === "string" &&
+        validId(message.idempotencyKey.slice(0, -5)) &&
+        message.idempotencyKey.endsWith(":user")
+          ? { parentRunId: message.idempotencyKey.slice(0, -5) }
+          : {}),
         ...(message.role === "user" && isRecord(metadata)
           ? {
               ...(typeof metadata.protectedRequestId === "string"
@@ -839,13 +855,24 @@ export function createProtectedChats(options: {
         message.widgets?.length ||
         message.status !== "failed",
     );
+    const tasks = collectSpecialistTasks(events.slice(inheritedEvents));
     const chat: ProtectedChat = {
       ...summary(entry),
       // The forked prefix stays in the transcript for the model and is never re-sent to the client.
       messages: entry.protectedSideForkedAt
         ? visible.slice(entry.protectedSideForkedAt.messageCount)
         : visible,
+      specialistTasks: tasks.map(presentSpecialistTask),
     };
+    for (const message of chat.messages) {
+      const task = message.runId
+        ? tasks.find((candidate) => candidate.runId === message.runId)
+        : undefined;
+      if (task) {
+        message.specialistTask = presentSpecialistTask(task);
+        message.parentRunId = task.parentRunId;
+      }
+    }
     return { chat, usage };
   };
   const readWithUsage = async (authority: ProtectedChatAuthority, id: string) => {
@@ -904,6 +931,43 @@ export function createProtectedChats(options: {
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
     readWithUsage,
+    async readSpecialistTasks(authority: ProtectedChatAuthority, id: string) {
+      const { entry, events } = await readTranscriptSource(authority, id);
+      return collectSpecialistTasks(events.slice(entry.protectedSideForkedAt?.eventCount ?? 0));
+    },
+    async saveSpecialistTask(
+      authority: ProtectedChatAuthority,
+      id: string,
+      task: StoredSpecialistTask,
+      parentLifecycleRevision: string | null,
+    ) {
+      await readEntry(authority, id);
+      const message = {
+        role: "assistant",
+        content: [],
+        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+        model: OPENCLAW_DELIVERY_MIRROR_MODEL,
+        usage: makeZeroUsageSnapshot(),
+        stopReason: "stop",
+        timestamp: Date.now(),
+        protectedSpecialistTask: task,
+      } satisfies SessionTranscriptAssistantMessage & {
+        protectedSpecialistTask: StoredSpecialistTask;
+      };
+      const saved = await appendExactAssistantMessageToSessionTranscript({
+        ...scope(authority, id),
+        expectedSessionId: id,
+        expectedLifecycleRevision: parentLifecycleRevision,
+        idempotencyKey: `protected-task:${task.attemptId}:${task.state}:${task.runId ?? "pending"}`,
+        message,
+        assertCurrent: authority.assertCurrent,
+      });
+      authority.assertCurrent();
+      if (!saved.ok) {
+        throw new ProtectedError(500, "save_failed", "The specialist attempt could not be saved.");
+      }
+    },
     async saveRunUsage(
       authority: ProtectedChatAuthority,
       id: string,

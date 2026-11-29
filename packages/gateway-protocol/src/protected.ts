@@ -11,11 +11,24 @@ import {
   ProtectedAutomationIdSchema,
   ProtectedAutomationScheduleCatalogSchema,
 } from "./protected-automation.js";
-import { id, node, protectedAgentId, ProtectedThinkLevelSchema } from "./protected-fields.js";
+import {
+  id,
+  node,
+  protectedAgentId,
+  ProtectedThinkLevelSchema,
+  ProtectedProviderSchema,
+  ProtectedCredentialSchema,
+} from "./protected-fields.js";
+import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 
 export * from "./protected-automation.js";
 export * from "./protected-attachments.js";
-export { ProtectedThinkLevelSchema } from "./protected-fields.js";
+export {
+  ProtectedThinkLevelSchema,
+  ProtectedProviderSchema,
+  ProtectedCredentialSchema,
+} from "./protected-fields.js";
+export * from "./protected-specialists.js";
 
 export const ProtectedServiceStatusSchema = node({
   status: Type.Union([
@@ -82,19 +95,6 @@ export const ProtectedAgentSelectionSchema = node({
   selectedAgentId: protectedAgentId,
 });
 export const ProtectedAgentMentionSchema = node({ agentId: protectedAgentId });
-export const ProtectedProviderSchema = Type.Union([
-  Type.Literal("sparky"),
-  Type.Literal("github-copilot"),
-  Type.Literal("anthropic"),
-  Type.Literal("openai"),
-]);
-export const ProtectedCredentialSchema = node({
-  accessToken: Type.String({ minLength: 1, maxLength: 16000 }),
-  refreshToken: Type.Optional(Type.String({ minLength: 1, maxLength: 16000 })),
-  expiresAt: Type.Optional(Type.Integer()),
-  generation: Type.Optional(Type.Integer({ minimum: 0 })),
-  accountId: Type.Optional(id),
-});
 export const ProtectedTurnRequestSchema = node({
   text: Type.String({ maxLength: 16000 }),
   requestId: Type.Optional(ProtectedAutomationIdSchema),
@@ -145,6 +145,7 @@ const ProtectedWidgetDraftEventSchema = node({
   ),
 });
 export const ProtectedTurnEventSchema = Type.Union([
+  node({ type: Type.Literal("specialist-task"), task: ProtectedSpecialistTaskSchema }),
   node({
     type: Type.Literal("start"),
     runId: id,
@@ -208,6 +209,8 @@ export const ProtectedMessageSchema = node({
   attachments: Type.Optional(Type.Array(ProtectedAttachmentSchema)),
   agentId: Type.Optional(protectedAgentId),
   runId: Type.Optional(id),
+  specialistTask: Type.Optional(ProtectedSpecialistTaskSchema),
+  parentRunId: Type.Optional(id),
   reasoning: Type.Optional(Type.String()),
   activity: Type.Optional(Type.Array(ProtectedActivitySchema)),
   durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -244,6 +247,7 @@ export const ProtectedChatSummarySchema = node({
 export const ProtectedChatSchema = node({
   ...ProtectedChatSummarySchema.properties,
   messages: Type.Array(ProtectedMessageSchema),
+  specialistTasks: Type.Optional(Type.Array(ProtectedSpecialistTaskSchema)),
 });
 export const ProtectedAgentSelectionResponseSchema = node({ chat: ProtectedChatSchema });
 export const ProtectedModelSchema = node({
@@ -307,6 +311,7 @@ export const ProtectedMeSchema = node({
     sharing: Type.Optional(Type.Boolean()),
     sideChats: Type.Optional(Type.Boolean()),
     firstTurn: Type.Optional(Type.Boolean()),
+    specialistRetry: Type.Optional(Type.Boolean()),
     attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   }),
 });

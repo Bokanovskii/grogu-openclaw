@@ -40,7 +40,7 @@ def handshake(connection):
     connection.sendall(struct.pack("!I", len(RESPONSE)) + RESPONSE)
 
 
-def main():
+def validate_environment():
     release = Path("/etc/os-release").read_text()
     if 'VERSION_ID="24.04"' not in release or "ID=ubuntu" not in release:
         raise RuntimeError("The probe requires Ubuntu Noble.")
@@ -51,6 +51,10 @@ def main():
     if any(" - virtiofs " in line or " - 9p " in line
            for line in Path("/proc/self/mountinfo").read_text().splitlines()):
         raise RuntimeError("A shared guest filesystem exists.")
+
+
+def main():
+    validate_environment()
     with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
         listener.settimeout(120)
         listener.bind((socket.VMADDR_CID_ANY, PORT))

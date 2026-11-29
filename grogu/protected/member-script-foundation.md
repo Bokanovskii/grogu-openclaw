@@ -377,6 +377,9 @@ Reuse the existing [egress proxy](browser/egress-proxy.ts) and its core SSRF own
 HTTPS CONNECT cannot enforce read-only encrypted methods.
 MCP JavaScript can use the job proxy, so the grant is not enforceably browser-only.
 Do not enable either network path in this foundation.
+The source-only [private host network boundary](member-network/README.md)
+owns recipe fetches, pinned public streams, grants, and the job-bound exchange contract.
+It requires the protected broker, native producer, and guest adapter before egress can work.
 
 Scripts, profiles, downloads, screenshots, and intermediate files remain temporary.
 Use fresh unsigned-in browser profiles only.

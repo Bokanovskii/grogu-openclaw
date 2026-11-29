@@ -4,10 +4,20 @@ This source owns temporary Linux files, Docker executions, and guest cleanup.
 It does not own member authorization, durable files, host networking, VM provisioning, or deployment.
 The [fixed installation owner](member-worker-installation.md) remains disabled.
 
-`PRODUCTION_PINS` in [the service](../deploy/member_worker_relay.py) is unset.
-The no-argument entrypoint always refuses, including if those legacy pins are populated.
+`PRODUCTION_PINS` in [the service](../deploy/member_worker_relay.py) selects the image and ordinary seccomp profile for production composition.
+The image reference uses the OCI manifest digest, not the Docker configuration ID or archive hash.
+The ordinary profile remains `/var/lib/grogu-worker/seccomp.json`.
+Browser profile selection stays with the trusted execution owner.
+The producer refuses conflicting image or ordinary profile identities before it creates output files.
+
+These source pins do not enable the installer or accept its six final artifacts.
+The no-argument entrypoint always refuses, including with production source pins.
 Production adoption must use the trusted per-boot adapter below, not a clockless entrypoint.
 Source tests do not accept the image, resource accounting, or installed lifecycle.
+
+The operator relay proof requires a separate immutable source closure with `PRODUCTION_PINS = None`.
+Do not use the production closure for that proof or change retained diagnostic source, media, or receipts.
+The producer must pin a complete production source closure after its matching browser source receives acceptance.
 
 ## Private control contract
 

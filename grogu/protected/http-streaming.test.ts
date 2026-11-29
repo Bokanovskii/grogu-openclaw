@@ -4,8 +4,14 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
-import type { ProtectedSpecialistTask } from "@openclaw/gateway-protocol/protected";
+import {
+  ProtectedFileMutationResponseSchema,
+  ProtectedTurnEventSchema,
+  type ProtectedFileReference,
+  type ProtectedSpecialistTask,
+} from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
@@ -96,7 +102,12 @@ void test("protected chunks publish without remote access work and stop at local
     turns: {
       models: [
         { provider: "sparky", id: "synthetic", label: "Synthetic" },
-        { provider: "anthropic", id: "synthetic-anthropic", label: "Synthetic alternate" },
+        {
+          provider: "anthropic",
+          id: "synthetic-anthropic",
+          label: "Synthetic alternate",
+          attachments: { inputs: ["text", "image"], maxImages: 1 },
+        },
       ],
       run: (turn) => run(turn),
       async steer() {
@@ -461,22 +472,49 @@ void test("protected chunks publish without remote access work and stop at local
       const other = await setup("task-other");
       const headers = {
         "x-grogu-profile": member.profileId,
-        "x-alcove-capabilities": "specialist-retry-v1",
+        "x-alcove-capabilities": "specialist-retry-v1,files-v1,artifacts-retention-v1",
       };
+      const me = await (await call("task-retry", "/me", { headers })).json();
+      assert.equal(me.capabilities.specialistRetry, true);
+      assert.equal(me.capabilities.files, true);
+      assert.equal(me.capabilities.artifactRetention, true);
       const read = async () => (await call("task-retry", member.route, { headers })).json();
-      const execute = async (turn: ProtectedTurn, agentId: string, fail = false) => {
+      const execute = async (
+        turn: ProtectedTurn,
+        agentId: string,
+        fail = false,
+        saveFile = false,
+      ) => {
         const owner = turn.specialistTask;
         assert.ok(owner);
         await owner.begin(agentId, turn.input.text);
         const runId = randomUUID();
         await owner.started(runId);
         turn.childEvent({ type: "child-start", agentId, runId });
+        const files: ProtectedFileReference[] = [];
+        if (saveFile) {
+          const bindings = turn.fileActions?.bindChild?.(turn.assertCurrent);
+          assert.ok(bindings);
+          const createdFile = await bindings.execute({
+            action: "create",
+            filename: "specialist-result.txt",
+            encoding: "utf8",
+            content: "Requested specialist result.",
+          });
+          assert.ok(Value.Check(ProtectedFileMutationResponseSchema, createdFile));
+          assert.ok(createdFile.artifact.kind === "file");
+          const { id, version, name, size } = createdFile.artifact;
+          const file = { id, version, name, size };
+          files.push(file);
+          turn.childEvent({ type: "child-file", agentId, runId, file });
+        }
         await turn.saveChildResult({
           agentId,
           runId,
           text: fail ? "Synthetic failure." : `Answer from ${agentId}.`,
           timestamp: Date.now(),
           status: fail ? "failed" : "complete",
+          files,
         });
         await owner.finish(fail ? "failed" : "complete");
         if (fail) {
@@ -487,16 +525,16 @@ void test("protected chunks publish without remote access work and stop at local
       run = async (turn) => {
         await turn.saveUserMessage();
         await execute(turn, "helper");
-        await execute(turn, "travel", true);
+        await execute(turn, "travel", true, true);
       };
       const original = await call("task-retry", `${member.route}/turns`, {
         method: "POST",
-        headers,
+        headers: { ...headers, "x-alcove-capabilities": "specialist-retry-v1" },
         body: JSON.stringify({
           provider: "sparky",
           model: "synthetic",
           thinking: "medium",
-          text: "Original specialist prompt.",
+          text: "Original specialist prompt. Save the result file.",
           mentions: [{ agentId: "helper" }, { agentId: "travel" }],
         }),
       });
@@ -506,6 +544,7 @@ void test("protected chunks publish without remote access work and stop at local
         .filter(Boolean)
         .map((line) => JSON.parse(line));
       assert.equal(originalEvents.at(-1).type, "error");
+      assert.ok(!originalEvents.some((event) => event.type === "child-file"));
       assert.ok(
         originalEvents.findIndex((event) => event.type === "specialist-task") <
           originalEvents.findIndex((event) => event.type === "child-start"),
@@ -580,13 +619,16 @@ void test("protected chunks publish without remote access work and stop at local
       run = async (turn) => {
         retryExecutions++;
         assert.equal(turn.specialistRetry?.agent.id, "travel");
-        assert.equal(turn.specialistRetry?.task, "Original specialist prompt.");
+        assert.equal(
+          turn.specialistRetry?.task,
+          "Original specialist prompt. Save the result file.",
+        );
         assert.equal(turn.input.model, "synthetic");
         assert.equal(turn.input.thinking, "medium");
         assert.equal(turn.mentionedAgents.length, 0);
         started.resolve();
         await release.promise;
-        await execute(turn, "travel");
+        await execute(turn, "travel", false, true);
       };
       const retry = await call("task-retry", retryRoute, {
         method: "POST",
@@ -623,6 +665,10 @@ void test("protected chunks publish without remote access work and stop at local
       assert.equal(retriedEvents[0].type, "start");
       assert.equal(retriedEvents.at(-1).type, "done");
       assert.ok(!retriedEvents.some((event) => event.type === "delta"));
+      const fileEvent = retriedEvents.find((event) => event.type === "child-file");
+      assert.ok(fileEvent);
+      assert.ok(Value.Check(ProtectedTurnEventSchema, fileEvent));
+      assert.ok(fileEvent.type === "child-file");
       assert.equal(retryExecutions, 1);
       const completed = await (await call("task-retry", receiptRoute, { headers })).json();
       assert.equal(completed.state, "complete");
@@ -648,6 +694,7 @@ void test("protected chunks publish without remote access work and stop at local
       );
       assert.equal(after.chat.messages.at(-1).parentRunId, user.parentRunId);
       assert.equal(after.chat.messages.at(-1).runId, completed.task.runId);
+      assert.deepEqual(after.chat.messages.at(-1).files, [fileEvent.file]);
       const stale = await call("task-retry", retryRoute, {
         method: "POST",
         headers,
@@ -656,6 +703,11 @@ void test("protected chunks publish without remote access work and stop at local
       assert.equal((await stale.json()).error.code, "task_stale");
       const parentStarted = Promise.withResolvers<void>();
       const releaseParent = Promise.withResolvers<void>();
+      const image = {
+        name: "original.png",
+        mimeType: "image/png",
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=",
+      };
       releaseHeld = releaseParent.resolve;
       run = async (turn) => {
         await turn.saveUserMessage();
@@ -665,15 +717,21 @@ void test("protected chunks publish without remote access work and stop at local
       };
       const noResult = await call("task-retry", `${member.route}/turns`, {
         method: "POST",
-        headers,
+        headers: {
+          ...headers,
+          "x-alcove-capabilities": `${headers["x-alcove-capabilities"]},chat-attachments-v1`,
+        },
         body: JSON.stringify({
           provider: "anthropic",
           model: "synthetic-anthropic",
           text: "No-result prompt.",
+          requestId: randomUUID(),
+          attachments: [image],
           credential: { accessToken: "synthetic-original-token" },
           mentions: [{ agentId: "helper" }],
         }),
       });
+      assert.equal(noResult.status, 200);
       await parentStarted.promise;
       const pendingParent: ProtectedSpecialistTask = (await read()).chat.specialistTasks.at(-1);
       const parentBusy = await call(
@@ -711,6 +769,10 @@ void test("protected chunks publish without remote access work and stop at local
         assert.equal(turn.input.provider, "anthropic");
         assert.equal(turn.input.model, "synthetic-anthropic");
         assert.equal(turn.input.credential?.accessToken, "synthetic-renewed-token");
+        assert.deepEqual(
+          turn.input.attachments?.map(({ bytes }) => bytes.toString("base64")),
+          [image.data],
+        );
         await execute(turn, "helper");
       };
       const noResultRetry = await call(

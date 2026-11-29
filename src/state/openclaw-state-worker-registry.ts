@@ -49,6 +49,7 @@ import type { agentRecoveryOperations } from "./agent-deletion-recovery.worker.j
 import type { agentDeletionOperations } from "./agent-deletion.worker.js";
 import type { OnboardingRecommendationWriteOperations } from "./onboarding-recommendations.kernel.js";
 import type { AgentDatabaseRegistryWorkerOperations } from "./openclaw-agent-db-contract.js";
+import type { ProtectedArtifactWorkerOperations } from "./protected-artifacts.worker.js";
 import type { ProtectedAutomationLifecycleWorkerOperations } from "./protected-automation-lifecycle.worker.js";
 import type { ProtectedAutomationResultWorkerOperations } from "./protected-automation-results.worker.js";
 import type { ProtectedAutomationWorkerOperations } from "./protected-automations.worker.js";
@@ -114,6 +115,7 @@ export type RegisteredStateWorkerOperations = WorkerOperations<typeof gatewayBoo
   ProtectedAutomationLifecycleWorkerOperations &
   ProtectedAutomationResultWorkerOperations &
   ProtectedSharingWorkerOperations &
+  ProtectedArtifactWorkerOperations &
   UserProfileWorkerOperations;
 
 export const stateWorkerRegistry = createWorkerOperationRegistry<
@@ -121,6 +123,8 @@ export const stateWorkerRegistry = createWorkerOperationRegistry<
   WorkerWriteOperationContext
 >({
   agentDeletion: () => import("./agent-deletion.worker.js").then((m) => m.agentDeletionOperations),
+  protectedArtifacts: () =>
+    import("./protected-artifacts.worker.js").then((m) => m.protectedArtifactOperations),
   agentRecovery: () =>
     import("./agent-deletion-recovery.worker.js").then((m) => m.agentRecoveryOperations),
   gatewayBoot: () =>

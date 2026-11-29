@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -36,6 +37,141 @@ control = load("member-worker-guest")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_guest_boot_clock_is_once_bound_and_reports_actual_readback(self):
+        boot_id = "11111111-1111-4111-8111-111111111111"
+        hello = {"version": "member-worker-boot-v1", "op": "hello", "bootId": boot_id}
+        with patch.object(control.os, "geteuid", return_value=0), \
+                patch.object(control.time, "clock_settime_ns") as setter, \
+                patch.object(control.time, "time_ns", return_value=1796000000000000050):
+            boot = control.GuestBoot({})
+            ack = boot.reply(hello)
+            clock = {**hello, "op": "clock", "guestBootId": ack["guestBootId"],
+                     "sampledUnixTimeNs": 1796000000000000000}
+            with self.assertRaisesRegex(ValueError, "generation changed"):
+                boot.reply({**clock, "guestBootId": "22222222-2222-4222-8222-222222222222"})
+            setter.assert_not_called()
+            self.assertEqual(boot.reply(clock), {**clock, "readbackUnixTimeNs": 1796000000000000050})
+            setter.assert_called_once_with(control.time.CLOCK_REALTIME, 1796000000000000000)
+            with self.assertRaisesRegex(ValueError, "already consumed"):
+                boot.reply(clock)
+            ready = {**hello, "op": "ready", "guestBootId": ack["guestBootId"], "control": False}
+            with self.assertRaisesRegex(ValueError, "acknowledgement is incomplete"):
+                boot.reply(ready)
+            self.assertIsNone(boot.thread)
+            self.assertFalse(boot.live(boot_id, ack["guestBootId"]))
+
+    def test_guest_clock_syscall_failure_cannot_be_replayed(self):
+        hello = {"version": "member-worker-boot-v1", "op": "hello",
+                 "bootId": "11111111-1111-4111-8111-111111111111"}
+        with patch.object(control.os, "geteuid", return_value=0), \
+                patch.object(control.time, "clock_settime_ns", side_effect=OSError("synthetic refusal")) as setter:
+            boot = control.GuestBoot({})
+            ack = boot.reply(hello)
+            clock = {**hello, "op": "clock", "guestBootId": ack["guestBootId"],
+                     "sampledUnixTimeNs": 1796000000000000000}
+            with self.assertRaisesRegex(OSError, "synthetic refusal"):
+                boot.reply(clock)
+            with self.assertRaisesRegex(ValueError, "custody is unavailable"):
+                boot.reply(clock)
+            self.assertEqual(setter.call_count, 1)
+            self.assertIsNone(boot.thread)
+
+    def test_production_composition_refuses_absent_admission_before_outputs(self):
+        sources = {name: "pass\n" for name in prepare.RELAY_FILES}
+        sources["member_worker_relay.py"] = "PRODUCTION_PINS = None\n"
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve() / "new-stage"
+            with patch.object(media.sys, "platform", "darwin"), \
+                    patch.object(media.os, "getuid", return_value=501), \
+                    patch.object(media, "fetch_relay_sources", return_value=sources), \
+                    patch.object(media.urllib.request, "urlopen") as network:
+                with self.assertRaisesRegex(ValueError, "remains disabled"):
+                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64)
+            self.assertFalse(stage.exists())
+            network.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "never a refreshed seed"):
+                media.refresh_seed(stage, "service")
+
+    def test_acknowledged_clock_start_failure_refuses_readiness_and_settles(self):
+        hello = {"version": "member-worker-boot-v1", "op": "hello",
+                 "bootId": "11111111-1111-4111-8111-111111111111"}
+        with patch.object(control.os, "geteuid", return_value=0), \
+                patch.object(control.time, "clock_settime_ns"), \
+                patch.object(control.time, "time_ns", return_value=1796000000000000050), \
+                patch.object(control.threading.Thread, "start", side_effect=RuntimeError("synthetic capacity")), \
+                patch.object(control, "STOP_EXECUTION", threading.Event()):
+            boot = control.GuestBoot({})
+            ack = boot.reply(hello)
+            clock = {**hello, "op": "clock", "guestBootId": ack["guestBootId"],
+                     "sampledUnixTimeNs": 1796000000000000000}
+            boot.reply(clock)
+            with self.assertRaisesRegex(ValueError, "initialization could not start"):
+                boot.reply_sent(clock)
+            ready = {**hello, "op": "ready", "guestBootId": ack["guestBootId"], "control": False}
+            with self.assertRaisesRegex(ValueError, "custody is unavailable"):
+                boot.reply(ready)
+            self.assertIs(boot.shutdown(), True)
+
+    def test_installed_engine_reuse_admits_exact_bytes_and_refuses_changed_or_extra_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory).resolve()
+            archive_path, installed = directory / "engine.tar", directory / "installed"
+            with tarfile.open(archive_path, "w") as archive:
+                entry = tarfile.TarInfo("bin/engine")
+                entry.mode, entry.size = 0o755, 3
+                archive.addfile(entry, io.BytesIO(b"abc"))
+            control.extract(archive_path, installed)
+            original_lstat = Path.lstat
+
+            def root_metadata(path, *args, **kwargs):
+                info = original_lstat(path, *args, **kwargs)
+                return SimpleNamespace(st_uid=0, st_mode=info.st_mode, st_nlink=info.st_nlink,
+                                       st_size=info.st_size)
+
+            with patch.object(Path, "lstat", root_metadata):
+                control.extract(archive_path, installed, reuse=True)
+                (installed / "bin").chmod(0o777)
+                with self.assertRaisesRegex(ValueError, "custody is unavailable"):
+                    control.extract(archive_path, installed, reuse=True)
+                self.assertEqual((installed / "bin").stat().st_mode & 0o777, 0o777)
+                (installed / "bin").chmod(0o755)
+                (installed / "bin/engine").write_bytes(b"xyz")
+                with self.assertRaisesRegex(ValueError, "Installed engine bytes changed"):
+                    control.extract(archive_path, installed, reuse=True)
+                self.assertEqual((installed / "bin/engine").read_bytes(), b"xyz")
+                (installed / "bin/engine").write_bytes(b"abc")
+                (installed / "unexpected").write_bytes(b"unknown")
+                with self.assertRaisesRegex(ValueError, "unknown paths"):
+                    control.extract(archive_path, installed, reuse=True)
+                self.assertTrue((installed / "unexpected").exists())
+
+    def test_production_payload_refuses_extra_links_and_actual_slot_overflow(self):
+        limits = prepare.service_limits()
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve()
+            stage.chmod(0o700)
+            for name in limits:
+                (stage / name).write_bytes(b"synthetic")
+                (stage / name).chmod(0o600)
+            self.assertEqual(set(media.service_payload(stage, limits)), set(limits))
+            extra = stage / "prototype"
+            extra.write_bytes(b"not an installer input")
+            with self.assertRaisesRegex(ValueError, "exactly the installer's six inputs"):
+                media.service_payload(stage, limits)
+            extra.unlink()
+            worker = stage / "worker"
+            worker.unlink()
+            worker.symlink_to(stage / "kernel")
+            with self.assertRaisesRegex(ValueError, "without links"):
+                media.service_payload(stage, limits)
+            worker.unlink()
+            worker.write_bytes(b"synthetic")
+            worker.chmod(0o600)
+            with (stage / "seed.iso").open("wb") as output:
+                output.truncate(limits["seed.iso"] + 1)
+            with self.assertRaisesRegex(ValueError, "installer slot: seed.iso"):
+                media.service_payload(stage, limits)
+
     def test_health_request_and_response(self):
         host, guest = socket.socketpair()
         with host, guest:
@@ -115,6 +251,46 @@ class BootstrapTests(unittest.TestCase):
                 prepare.extract_root(archive, Path(directory) / "root.img")
             self.assertFalse((Path(directory) / "root.img").exists())
 
+    def test_aggregate_admission_checks_semantic_kernel_io_limits(self):
+        original_read = Path.read_text
+
+        def read_device(path, *args, **kwargs):
+            if path == Path("/sys/class/block/vda/dev"):
+                return "253:0\n"
+            return original_read(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(resources, "CGROUP", Path(directory)), \
+                patch.object(Path, "read_text", new=read_device):
+            group = Path(directory)
+            for name, value in (("cpu.max", "100000 100000"),
+                                ("memory.max", "1073741824"), ("memory.swap.max", "0")):
+                (group / name).write_text(value)
+            for record in (
+                "253:0 rbps=10485760 wbps=10485760 riops=max wiops=max\n",
+                "253:0 wiops=max wbps=10485760 riops=max rbps=10485760\n",
+                "253:0 rbps=10485760 wbps=10485760\n",
+            ):
+                with self.subTest(record=record):
+                    (group / "io.max").write_text(record)
+                    resources.verify_aggregate()
+            for record in (
+                "",
+                "253:0 rbps=max wbps=10485760",
+                "253:0 rbps=10485760 wbps=20971520",
+                "253:1 rbps=10485760 wbps=10485760",
+                "253:0 rbps=10485760",
+                "253:0 rbps=10485760 wbps=10485760 rbps=10485760",
+                "253:0 rbps=10485760 wbps=10485760 riops=10 wiops=max",
+                "253:0 rbps=10485760 wbps=10485760 unknown=max",
+                "253:0 rbps=10485760 wbps=10485760 malformed",
+                "253:0 rbps=10485760 wbps=10485760\n253:1 rbps=max wbps=max",
+            ):
+                with self.subTest(record=record):
+                    (group / "io.max").write_text(record)
+                    with self.assertRaisesRegex(RuntimeError, "backing-device I/O"):
+                        resources.verify_aggregate()
+
     def test_bootstrap_materializes_admitted_seccomp_in_private_guest_custody(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
@@ -175,6 +351,27 @@ class BootstrapTests(unittest.TestCase):
                     control.extract(path, Path(directory) / "output", limit=4)
                 self.assertFalse((Path(directory) / "escape").exists())
 
+    def test_build_admits_canonical_recipe_but_refuses_unknown_files_before_inputs(self):
+        recipe = Path(__file__).resolve().parents[1] / "member-runtime"
+        for unknown in (False, True):
+            with self.subTest(unknown=unknown), tempfile.TemporaryDirectory() as directory:
+                root, inputs = Path(directory) / "root", Path(directory) / "media"
+                root.mkdir()
+                inputs.mkdir()
+                with tarfile.open(inputs / "recipe.tar", "w") as archive:
+                    for source in sorted(recipe.iterdir()):
+                        if source.is_file():
+                            archive.add(source, arcname=source.name)
+                    if unknown:
+                        archive.addfile(tarfile.TarInfo("unknown.mjs"))
+                with tarfile.open(inputs / "inputs.tar", "w"):
+                    pass
+                refusal = "reviewed recipe has unknown or missing files" if unknown \
+                    else "image handoff has unknown artifact roots"
+                with patch.multiple(control, ROOT=root, MEDIA=inputs, EVIDENCE={}):
+                    with self.assertRaisesRegex(ValueError, refusal):
+                        control.build()
+
     def test_control_result_has_bounded_report_and_artifact_frames(self):
         host, guest = socket.socketpair()
         control.END = time.monotonic() + 5
@@ -187,6 +384,37 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(host.recv(4), b"\0\0\0\0")
             with self.assertRaisesRegex(ValueError, "64 KiB"):
                 control.send_result(guest, {"output": "x" * 65536})
+
+    def test_producer_retains_harness_failure_in_the_bounded_control_report(self):
+        partial = {"completed": False, "stage": {"name": "synthetic-control"}}
+
+        def refused_harness(engine, evidence=None):
+            target = {} if evidence is None else evidence
+            target.update(partial)
+            raise RuntimeError("not-ready")
+
+        modules = {
+            "member_worker_relay": SimpleNamespace(PRODUCTION_PINS=None),
+            "member_worker_relay_engine": SimpleNamespace(
+                Engine=lambda *_: SimpleNamespace(release=lambda: None)),
+            "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
+            "member_worker_relay_proof": SimpleNamespace(run=refused_harness),
+        }
+        with patch.dict(sys.modules, modules), \
+                patch.object(control, "RELAY_SOURCE_SHA256", {}, create=True), \
+                patch.object(control, "RELAY_SOURCE_REVISION", "a" * 40, create=True), \
+                patch.object(control, "EVIDENCE", {}), \
+                patch.object(control, "sha", return_value="b" * 64):
+            with self.assertRaisesRegex(ValueError, "Fixed relay proof refused: not-ready"):
+                control.prove_relay("synthetic-image")
+            self.assertEqual(control.EVIDENCE["relay"], partial)
+            host, guest = socket.socketpair()
+            control.END = time.monotonic() + 5
+            with host, guest:
+                control.send_result(guest, {"ok": False, "evidence": control.EVIDENCE})
+                count = int.from_bytes(host.recv(4), "big")
+                report = json.loads(host.recv(count))
+                self.assertEqual(report["evidence"]["relay"], partial)
 
     def test_wrong_control_mode_cannot_be_seeded(self):
         with self.assertRaises(ValueError):

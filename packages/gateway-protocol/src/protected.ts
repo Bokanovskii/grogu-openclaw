@@ -19,9 +19,11 @@ import {
   ProtectedProviderSchema,
   ProtectedCredentialSchema,
 } from "./protected-fields.js";
+import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 
 export * from "./protected-automation.js";
+export * from "./protected-files.js";
 export * from "./protected-attachments.js";
 export {
   ProtectedThinkLevelSchema,
@@ -145,8 +147,14 @@ const ProtectedWidgetDraftEventSchema = node({
   ),
 });
 export const ProtectedTurnEventSchema = Type.Union([
+  ProtectedFileEventSchema,
   node({ type: Type.Literal("specialist-task"), task: ProtectedSpecialistTaskSchema }),
-  node({ type: Type.Literal("start"), runId: id, requestId: Type.Optional(id) }),
+  node({
+    type: Type.Literal("start"),
+    runId: id,
+    requestId: Type.Optional(id),
+    chatId: Type.Optional(id),
+  }),
   node({ type: Type.Literal("delta"), text: Type.String() }),
   node({ type: Type.Literal("child-start"), runId: id, agentId: protectedAgentId }),
   node({
@@ -211,6 +219,7 @@ export const ProtectedMessageSchema = node({
   durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
   sources: Type.Optional(Type.Array(ProtectedSourceSchema)),
   widgets: Type.Optional(Type.Array(ProtectedWidgetSchema)),
+  files: Type.Optional(Type.Array(ProtectedFileReferenceSchema)),
   status: Type.Optional(
     Type.Union([Type.Literal("complete"), Type.Literal("interrupted"), Type.Literal("failed")]),
   ),
@@ -305,6 +314,9 @@ export const ProtectedMeSchema = node({
     memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
     sharing: Type.Optional(Type.Boolean()),
     sideChats: Type.Optional(Type.Boolean()),
+    firstTurn: Type.Optional(Type.Boolean()),
+    files: Type.Optional(Type.Boolean()),
+    artifactRetention: Type.Optional(Type.Boolean()),
     specialistRetry: Type.Optional(Type.Boolean()),
     attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   }),
@@ -540,6 +552,14 @@ export const ProtectedCreateChatSchema = node({
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
   selectedAgentId: Type.Optional(protectedAgentId),
 });
+export const ProtectedFirstTurnRequestSchema = node({
+  ...ProtectedTurnRequestSchema.properties,
+  ...ProtectedCreateChatSchema.properties,
+  requestId: ProtectedAutomationIdSchema,
+});
+export type ProtectedFirstTurnRequest = Static<typeof ProtectedFirstTurnRequestSchema>;
+export const isProtectedFirstTurnRequest = (value: unknown): value is ProtectedFirstTurnRequest =>
+  Value.Check(ProtectedFirstTurnRequestSchema, value);
 export const ProtectedCreateSideChatSchema = node({
   requestId: ProtectedAutomationIdSchema,
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),

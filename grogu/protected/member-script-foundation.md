@@ -158,6 +158,10 @@ python3 -B -I -S grogu/deploy/member-worker-media.py /absolute/private/member-pr
 Exit zero reports completed bootstrap, not an enabled worker.
 `control-report.json` records engine versions and actual cgroup/device settings.
 The controller runs as root only inside the private guest.
+The controller and private relay use [one resource owner](../deploy/member_worker_resources.py) for aggregate and container limits.
+The seed packages this root-owned module beside the controller.
+Only the fixed operator browser capacity diagnostic uses 128 tasks and 32 MiB shared memory.
+Default synthetic and member executions keep 64 tasks and 64 MiB shared memory.
 Docker, containerd, and BuildKit expose private guest Unix sockets only.
 The guest has no bridge, iptables mutation, forwarding, or external interface.
 The launcher's device check still requires two CPUs, 2 GiB, zero NICs, and zero shares.
@@ -195,6 +199,42 @@ That owner supplies the missing DEBs from its pinned signed indexes.
 APT signature verification stays enabled inside the real guest build.
 After verified DEB completion, prepare `runtime` media with the completed handoff.
 That operation uses the OCI exporter and returns `runtime.oci.tar` plus its SHA-256 transport hash and image manifest digest.
+Use the maintained [runtime driver](../deploy/member-worker-runtime.py) only after separate operator admission of the prepared candidate.
+Use a fresh stage with exactly its eight prepared inputs and no previous output or `run/`.
+The native hash must come from independent admission of the signed launcher.
+Do not derive approval from a hash of an unreviewed binary.
+Both protected health endpoints on ports `19789` and `19790` must return 200.
+Available host capacity must hold the fixed 8 GiB disk and the bounded 2 GiB export.
+
+```sh
+python3 -B -I -S grogu/deploy/member-worker-media.py /absolute/private/runtime-candidate runtime \
+  --inputs /absolute/private/completed-image-inputs.tar --inputs-sha256 <verified-input-sha256> \
+  --recipe /absolute/private/reviewed-recipe.tar
+python3 -B -I grogu/deploy/member-worker-runtime.py /absolute/private/runtime-candidate \
+  --native-sha256 <admitted-native-sha256>
+```
+
+The unchanged media producer fetches only its three pinned engine and seccomp inputs.
+The recipe and completed input archive remain separate media inputs.
+Preparation does not admit or launch the build.
+The driver invokes only the native `runtime` operation with its existing 1200-second maximum.
+The guest BuildKit command retains its 900-second limit.
+The outer wait is 1220 seconds, using the established 20-second operator margin.
+The native stop owner has five seconds within that margin.
+The remaining margin covers host reservation and dispatch before the native timer starts.
+If the outer wait expires, the driver sends SIGTERM to its own child and waits 15 seconds.
+It never kills another process, retries, or deletes unsettled custody.
+The 60-second member deadline and 600-second relay campaign do not change.
+
+The guest imports the newly built OCI and checks its non-root package inventory before export.
+The driver never imports or executes an image on the host.
+Success requires native exit zero, a successful bounded runtime report, and a matching exported archive hash.
+`runtime-build-report.json` records bounded diagnostics, health, timing, child resources, and any refusal.
+Child resource measurements are not complete guest CPU accounting.
+An unconfirmed stop records its native PID and preserves `run/` for inspection.
+Inspect a failed result instead of replaying it.
+Keep only files needed by active review or handoff.
+
 The separate `proof` operation imports that exact archive without rebuilding it.
 It runs fixed synthetic container jobs and the image owner's content/sandbox smoke.
 It does not add a member-facing execution API.
@@ -245,9 +285,27 @@ The ISO stored ordinary seccomp metadata as operator UID 501, which violated rel
 The source repair above preserves that ownership check.
 The run also exposed the kernel's extra `riops=max wiops=max` fields.
 The source-owned verifier repair handles these fields without changing the limits.
-Neither repair has a subsequent physical acceptance run.
 Both protected health endpoints returned 200 before and after the failed run.
 The native process stopped its VM and removed its reserved disk and run directory.
+
+The next single same-image run completed Engine admission with both repairs.
+Its report recorded the admitted relay revision and the full kernel I/O record.
+The harness then returned `Fixed relay proof refused: not-ready`.
+Native exit 65 followed after 134.107 seconds.
+The report contains no completed or partial relay results, so the failing stage remains unknown.
+Both protected endpoints returned 200 before and after this run.
+The VM stopped, and the native process removed its reserved disk and run directory.
+This result does not establish successful workspace, cancellation, I/O, quota, or recovery behavior.
+
+The next source revision selects the reviewed relay closure `6343bb216334a0754a98fb493473f323821ae956`.
+The producer stores a fresh evidence object before the harness call.
+Failed calls retain the current stage, first refusal, and separate control or cleanup failures in the bounded report.
+Trusted command deadlines retain only the program basename, effective budget, and elapsed time.
+They retain no arguments, paths, scripts, or output.
+The relay owner also repairs mounted scratch-root permissions before creating workspace directories.
+That independent repair does not identify the first failure of the 134.107-second run.
+No new VM run or media preparation follows from this source update.
+Both historical evidence files and the frozen `11f`/`c28` media remain unchanged.
 
 The remaining relay campaign must prove charged staging, loop I/O, quota enforcement, and two resident workspaces.
 It must also prove normal retention, cancellation, execution deadlines, close, and orphan recovery.
@@ -263,6 +321,44 @@ Prepared releases can carry reviewed source and binaries, but do not supply this
 Do not broaden operator sudo or reuse the protected service-account helper.
 The separate [fixed worker installation owner](member-worker-installation.md)
 defines source-only custody and lifecycle. Its production pin is unset, so installation and start remain disabled.
+
+## Prepare the disabled production closure
+
+The `service` preparation route requires literal production admission from the relay owner.
+That admission remains unset, so this route refuses before creating a stage.
+Preparation does not supply installation authority, distribution acceptance, or a ready member worker.
+
+The route requires a new private operator stage, never a renamed prototype.
+It consumes the [installer's six input slots](member-worker-installation.md#native-administrator-operation) and their source-owned size limits.
+The canonical native builder provides the explicit `--service` build that emits `worker`.
+The prototype builder does not supply this entrypoint.
+Production closure also requires the native owner's fixed pre-start masks for `dpkg-db-backup.service` and `dpkg-db-backup.timer`.
+The captured Noble timer starts before cloud-final, and its service finishes during final initialization.
+Disposable operator disks do not establish the no-backups policy for a persistent guest.
+The installer, native distribution, and guest production pins remain unset.
+Do not stage, boot, or install production artifacts from source tests.
+
+The guest initializer consumes the [reviewed boot contract](member-worker-relay.md) on the same private listener.
+The native owner supplies one live clock sample for each boot.
+The guest consumes that sample before `clock_settime_ns` and returns an actual clock readback.
+Only a successful acknowledgement write can start asynchronous engine initialization.
+Failed or unknown acknowledgements cannot replay the clock or start initialization.
+Production seeds contain no build-time `OPERATOR_EPOCH`.
+Seed refresh cannot replace the native clock owner.
+
+Cold startup keeps its separate 120-second readiness budget.
+Each readiness proof and its one private control exchange share the same five-second connection deadline.
+The normal client and execution budgets remain unchanged.
+Warm readiness is false only after an acknowledged clock, while initialization still runs.
+Failed initialization, stale generations, or lost engine custody close the connection without a success-shaped response.
+Shutdown invalidates readiness before it settles initialization, relay workspaces, and engine custody.
+Unsettled work returns failure and retains its custody.
+
+The same bootstrap admits immutable media and materializes root-owned seccomp.
+On a persistent boot, it compares installed engine paths, ownership, modes, and bytes against the admitted archives.
+Unknown or changed files stop startup instead of silently skipping installation or overwriting them.
+The relay owner still handles known orphan workspaces.
+Source tests do not establish real clock initialization, native listener readiness, elapsed idle cleanup, or production adoption.
 
 ## Keep one native VM owner
 

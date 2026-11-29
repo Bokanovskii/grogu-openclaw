@@ -1,0 +1,305 @@
+# Private guest job relay
+
+This source owns temporary Linux files, Docker executions, and guest cleanup.
+It does not own member authorization, durable files, host networking, VM provisioning, or deployment.
+The [fixed installation owner](member-worker-installation.md) remains disabled.
+
+`PRODUCTION_PINS` in [the service](../deploy/member_worker_relay.py) is unset.
+The no-argument entrypoint always refuses, including if those legacy pins are populated.
+Production adoption must use the trusted per-boot adapter below, not a clockless entrypoint.
+Source tests do not accept the image, resource accounting, or installed lifecycle.
+
+## Private control contract
+
+The [Python validator](../deploy/member_worker_relay_protocol.py) owns the guest schema.
+The native producer mirrors this schema and authenticates the protected host service.
+The host initiates virtio connections to port `4051`. The guest accepts only `CID_HOST`.
+Member code cannot create AF_VSOCK sockets or access engine sockets.
+
+The operator harness uses `Service(relay)` with one request and one response per connection.
+Production uses `Service(None, bootstrap=adapter)` and requires a boot proof before any private request.
+A four-byte big-endian length precedes UTF-8 JSON.
+Each frame is at most 96 KiB. Each receive has a five-second total deadline.
+The service accepts at most four concurrent controls and refuses excess connections.
+Unknown fields, duplicate keys, malformed bytes, and unknown operations refuse the request.
+
+Every request contains `version: "member-worker-private-v1"`, `requestId`, and `op`.
+Handles use canonical lowercase, nonzero UUID strings.
+Responses echo `version`, `requestId`, `op`, and the workspace/job handles present in the request.
+They do not echo `memberKey`.
+Errors contain one fixed `error` code instead of success fields:
+`invalid-request`, `capacity`, `not-found`, `conflict`, `not-ready`, `execution-failed`, or `internal-error`.
+Malformed frames without an admitted envelope close the connection.
+
+| Operation           | Additional request fields                                                        | Success fields                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `readiness`         | None                                                                             | `ready: true`                                                                                       |
+| `workspace.open`    | `workspaceId`, `memberKey`                                                       | `opened: true`                                                                                      |
+| `workspace.write`   | `workspaceId`, `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
+| `workspace.read`    | `workspaceId`, `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.edit`    | `workspaceId`, `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
+| `workspace.execute` | `workspaceId`, `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
+| `workspace.status`  | `workspaceId`, `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
+| `workspace.cancel`  | `workspaceId`, `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
+| `workspace.output`  | `workspaceId`, `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.close`   | `workspaceId`                                                                    | `closing: true`, `settled`                                                                          |
+| `network.exchange`  | `workspaceId`, `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`, or `error: "not-ready"` without a current channel                                       |
+
+`memberKey` is an opaque scheduling key from the host broker.
+It is not a member-selected identity or an authorization token.
+The broker owns member/session/run authorization and rechecks live authority before side effects.
+The guest independently limits active executions to one per key and two globally.
+Two resident workspaces can share one key so an idle parent can hand off to its specialist.
+A third resident workspace receives `capacity` immediately, without an indefinite wait.
+
+## Trusted per-boot adapter
+
+The same port `4051` accepts `member-worker-boot-v1` only in bootstrap mode.
+The existing framing owner limits each boot frame to 1,024 bytes.
+Every boot request contains exactly `version`, `op`, `bootId`, and the additional fields below.
+Success echoes every request field with the same value and type, plus the named success fields.
+UUIDs remain canonical lowercase and nonzero. Nanosecond times are exact integers from 1 through
+9,223,372,036,854,775,807, never booleans or floats. `control` and `ready` are actual booleans.
+
+| Operation | Additional request fields          | Additional success fields                          |
+| --------- | ---------------------------------- | -------------------------------------------------- |
+| `hello`   | None                               | `guestBootId`                                      |
+| `clock`   | `guestBootId`, `sampledUnixTimeNs` | `readbackUnixTimeNs`                               |
+| `ready`   | `guestBootId`, `control`           | `ready`, `sampledUnixTimeNs`, `readbackUnixTimeNs` |
+
+Boot failures close the connection and record a fixed bounded refusal; there is no error frame.
+A legitimate warming response is `ready: false` only after the clock acknowledgment.
+The initializer owns this decision, not the relay's schema validator.
+Hello, clock, and warming/control-false ready connections end after their one response.
+Only `ready: true` with `control: true` permits one subsequent unchanged private request and response
+on the same connection. Boot receive, owner callback, proof write, private receive, dispatch, and
+private write share one absolute five-second deadline. There is no per-frame budget reset or replay.
+The listener retains the host-CID check and four-control limit.
+It rechecks the identical admitted Relay and live generation after reading the private frame and
+immediately before dispatch and response write.
+
+The trusted initializer supplies this synchronous adapter interface:
+
+| Member                      | Contract                                                                                                                                                                |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reply(request)`            | Return the exact boot success object, or raise the framing owner's `Refused`, `OSError`, or `ValueError`.                                                               |
+| `reply_sent(request)`       | Observe a completely written, unexpired success response. Start asynchronous initialization only after the clock acknowledgment.                                        |
+| `relay`                     | Publish the admitted `Relay`, or `None` while warming or invalidated.                                                                                                   |
+| `live(bootId, guestBootId)` | Return exact `True` only for the current, ready host/guest generation.                                                                                                  |
+| `shutdown()`                | Invalidate the scope and settle initializer plus admitted Relay/Engine custody. Return exact `True` only after settlement; otherwise retain custody and return `False`. |
+
+The initializer alone owns the fresh root generation, host binding, one-time clock consumption,
+`clock_settime_ns`, actual clock readback, asynchronous canonical bootstrap, Engine admission, and
+cleanup. It consumes the clock before setting it and never resets a live generation in place.
+The native owner alone verifies clock proof against measured round-trip bounds and its 120-second
+startup budget. Positive nanoseconds and matching IDs are not live clock or authorization proof.
+The Service runs normal idle expiration only once the initializer publishes a Relay and delegates
+bootstrap shutdown solely to that initializer, including listener failures.
+The operator harness remains compatible without an adapter; it is not a production fallback.
+
+## Exact bytes and relative paths
+
+Paths contain at most 1,024 ASCII characters and 16 components.
+Each component matches `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`.
+Absolute paths, dot components, empty components, links, hardlinks, and special files are excluded.
+The file owner opens directory descriptors with `O_NOFOLLOW` and checks the scratch device.
+No request selects a guest root path, engine argument, mount, privilege, or resource setting.
+
+`data` contains canonical base64 with at most 48 KiB of decoded bytes.
+`totalBytes`, file offsets, and edit positions are integers, not booleans.
+Each file is at most 256 MiB, subject to available scratch capacity.
+Writes accept one sequential transfer per workspace.
+`offset` must match the previous `nextOffset`.
+The complete bytes must match the lowercase SHA-256 digest before atomic promotion.
+The old destination remains until promotion. A digest failure removes the partial transfer.
+An empty chunk is valid only for a complete zero-byte file.
+
+Reads return at most `limit` bytes, with `1 <= limit <= 49152`.
+An offset after the current file size is invalid.
+Edits replace the byte range `[start, end)` without decoding file contents.
+Atomic edits accept source files up to 2 MiB.
+Use sequential `workspace.write` to replace larger files.
+The edit result is at most `2 MiB + 48 KiB`.
+Staging and replacement copies consume the same scratch filesystem budget.
+
+File operations require a settled execution.
+Execution reads a previously staged, nonempty script of at most 64 KiB.
+`language` is `bash`, `python`, or `node`.
+The relay chooses fixed interpreter paths. It does not execute code on the host.
+
+## Execution and temporary custody
+
+The [resource module](../deploy/member_worker_resources.py) owns the fixed guest policy.
+The trusted bootstrap and synthetic executor consume this same owner.
+Only the fixed operator capacity diagnostic selects its 128-task, 32 MiB shared-memory profile.
+Private member requests cannot select that profile. Member executions retain 64 tasks and 64 MiB shared memory.
+The guest bootstrap owns engine package pins, private engine sockets, and aggregate admission.
+The relay consumes admitted facts. It does not launch another engine or import member-selected images.
+The production pin must name the exact image digest and reviewed seccomp bytes.
+
+Each workspace has one fixed, allocated 256 MiB ext4 loop filesystem inside the existing 8 GiB guest disk.
+Filesystem metadata consumes part of this budget, so usable file capacity is less than 256 MiB.
+The guest mounts it with `nosuid,nodev,noexec`. Only its derived `work` directory enters the container.
+After mounting, the producer sets the actual filesystem root to mode `0700`.
+The new ext4 root inode replaces the underlying mountpoint inode, so pre-mount permissions do not protect recovery custody.
+Recovery still refuses a mounted root that is not root-owned mode `0700`.
+The root-private staging directory does not enter the container.
+This is guest scratch, not a macOS share, backup, snapshot, cache, or durable store.
+
+Each workspace has a 1 CPU, 512 MiB, zero-swap, 64-task cgroup.
+A trusted staging subprocess runs in a `staging` child and owns file first-touch.
+The resource-limited parent contains no processes, as cgroup v2 requires.
+Its memory and task also consume the leaf budget.
+Resident leaves remain under the aggregate 1 CPU, 1 GiB, zero-swap cgroup.
+The aggregate backing device has 10 MiB/s read and write limits.
+Admission checks the kernel's named I/O fields, not their display order.
+Default `riops=max` and `wiops=max` are valid readback. Missing bandwidth caps, changed limits, duplicate fields, or extra device records refuse admission.
+Loop writeback and idle page-cache charging require direct proof, not inference from these settings.
+
+Executions use non-root, read-only containers with dropped capabilities and no new privileges.
+PID, network, IPC, and mount namespaces remain private.
+Private 64 MiB shared memory counts toward the memory limit.
+The ordinary reviewed seccomp profile denies AF_VSOCK and privileged operations.
+There is no disabled Chromium sandbox, larger task limit, host execution fallback, or direct network.
+
+Each execution has a 60-second deadline independent of workspace lifetime.
+An accepted execution waits for its first authenticated host channel before creating IPC or a container.
+This wait consumes the existing 60-second deadline. Expired admission cannot start code.
+The native reply can take 15 seconds, so execution does not race reply delivery or the helper's three-second barrier.
+Cancellation wakes an unbound execution without launching member code.
+At launch, `GROGU_JOB_DEADLINE_UNIX_MS` carries this Job's deadline as decimal UTC Unix epoch milliseconds.
+The relay derives it from the remaining monotonic execution budget and the guest's trusted bootstrap clock.
+The helper uses `min(Date.now() + 58000, deadline - 2000)` and refuses missing, invalid, or expired facts.
+This environment fact reserves helper cleanup time. It is not authority and cannot change the supervisor's monotonic deadline.
+Combined stdout/stderr retain at most 64 KiB. Excess output ends the execution with `textTruncated: true`.
+`state` is `running`, `exited`, `cancelled`, or `failed`.
+`exitCode` is an integer or null. `settled` stays false until container descendants are gone.
+`executionSettled` records process-tree settlement.
+`workspaceClosed` records scratch removal.
+For cancellation or close, `settled` also waits for scratch removal.
+Cancellation and close return promptly with pending settlement when necessary.
+Cancellation also removes the cancelled workspace scratch and closes its network hook.
+Its bounded tombstone retains status, not output bytes or files.
+The broker polls status or repeats close. It never treats an acknowledgment as cleanup proof.
+
+Only the latest execution result remains in each workspace.
+Retrieve its text and selected files before the next execution.
+Job IDs are single-use within the workspace lifetime, with at most 256 executions per turn.
+The broker supplies turn-close and revocation cleanup.
+The 600-second idle timeout is a disconnected-host backstop, not a replacement for turn cleanup.
+A settled close frees the resident slot and keeps only a bounded acknowledgment tombstone.
+
+Startup removes only validated relay containers, cgroups, fixed scratch files, and matching loop mounts.
+Unknown ownership or unconfirmed settlement refuses readiness and retains custody.
+The relay never deletes a native VM disk, changes a host service, or resets installer state.
+
+## Job-local network transport
+
+Only `network.exchange` exists. There are no competing poll/reply/revoke operations.
+It uses `networkVersion: "member-network-private-v1"` and an opaque `channelId`.
+The request carries zero through eight host packets and `maxMessages` from one through eight.
+Network responses echo channel and network version, including error responses.
+
+The [network hook](../deploy/member_worker_relay_network.py) validates host packet directions and shapes.
+Host types are `opened`, `credit`, `data`, `outcome`, and `revoked`.
+Network base64 chunks are at most 32 KiB. A batch contains at most 64 KiB of decoded data.
+Each direction has a separate 64 KiB budget for outstanding credit plus queued data.
+The two directions therefore reserve at most 128 KiB combined.
+Control metadata is bounded by frame size and 128 queued packets per direction.
+The guest admits at most 52 unique stream IDs per Job and 34 active streams.
+These bounds match 32 lifetime browser attempts and 20 lifetime fetch attempts, with two fetches active.
+The host policy owns the individual kind budgets and destination admission.
+Terminal stream IDs remain used until Job settlement. They cannot reopen.
+Validated late credit, end, and cancel packets for a terminal ID are intentional no-ops.
+They do not create credit or routes.
+Retirement drops queued uploads and retains only unused, previously issued upload credit as a discard allowance.
+In-flight upload bytes consume that allowance without forwarding or a new grant.
+The allowance still counts toward the aggregate 64 KiB upload budget until consumed or Job settlement.
+Excess upload bytes, late host data, and unknown IDs refuse.
+Credits are integers from one through 65,536.
+The source defines the exact outcome and revocation enums.
+Hostnames and content types use bounded, NUL-free UTF-8 text.
+Packets cannot carry member identities, credentials, or grants.
+
+The hook belongs to an actual admitted `Job`.
+The broker uses `createMemberNetworkChannel` to admit policy metadata against current owner-held authority before execution.
+That owner opens each Job once. Ordinary scripts receive no browser or destination grant.
+Every host exchange must recheck that authority after awaited work and immediately before private writes.
+IDs, tokens, expiry values, and packet fields do not replace that host authorization.
+The first authenticated exchange binds one immutable channel to the owned guest Job.
+This exchange returns immediately with its acknowledgment, without the active-channel longpoll.
+An empty bind admits transport only. It does not grant egress.
+A missing channel or expired ten-second transport lease returns explicit `not-ready`.
+An empty active exchange waits at most one second for packets, below the five-second transport phase.
+The helper first sends one empty local exchange as a readiness barrier.
+It waits at most three seconds for the first authenticated host bind.
+An admitted channel returns an empty success. A bind still pending returns `pending`.
+The helper does not retry this failure. Revoked or expired channels do not wait for another bind.
+Cancellation, execution settlement, and host revocation close the channel and its local endpoint.
+Transport expiry and protocol revocation also cancel the execution and close its workspace.
+Grant/transport integration and real adapter proof remain required before production adoption.
+
+The relay mounts one guest-owned Unix socket read-only at `/run/member-network.sock`.
+The root-private backing path derives only from the owned Job.
+The socket accepts UID 10001 and at most two connections.
+Its handler captures that Job. Member requests cannot select another identity, channel, or host endpoint.
+The maintained helper owns HTTP/CONNECT adaptation inside the job, not another guest or host proxy.
+
+Local requests use four-byte big-endian framing and the same 96 KiB/five-second bounds.
+They contain exactly `version: "member-network-job-v1"`, `requestId`, `messages`, and `maxMessages`.
+Messages contain zero through eight canonical guest packets. `maxMessages` is one through eight.
+Success returns exactly `version`, `requestId`, and host `messages`.
+Failure returns exactly `version`, `requestId`, and `error: {code}`.
+Local codes are `pending`, `not-ready`, `invalid-request`, and `revoked`, without arbitrary text.
+Receive, readiness wait, and response share one five-second absolute local deadline.
+Malformed unbound frames close the connection.
+Guest types are `open.fetch`, `open.browser`, `credit`, `data`, `end`, and `cancel`.
+No local packet grants browser authority or bypasses host destination policy.
+
+## Source and real-boundary proof
+
+Run the focused source tests without an engine, VM, service, or native grant:
+
+```sh
+/usr/bin/python3 -B -I grogu/deploy/member_worker_relay.test.py
+/usr/bin/python3 -B -I grogu/deploy/member_worker_bootstrap.test.py
+/usr/bin/python3 -B -I grogu/deploy/member_worker_relay_proof.test.py
+/usr/bin/python3 -B -I grogu/deploy/member-worker-test.py
+git diff --check
+```
+
+These tests exercise real socket frames and descriptor-backed temporary files.
+The delayed-reply regression exercises the service and execution owner with a controlled clock and unavailable Docker boundary.
+It covers a 15-second reply delay, expired admission, and cancellation before binding.
+They do not prove Docker execution, loop throttling, page-cache charging, or installed readiness.
+The bootstrap transport suite uses the actual Service and framed socketpairs with a synthetic
+initializer boundary. It covers ACK-before-initialization, expired phases, strict boot fields,
+one private exchange, warming, peer refusal, stale scope/Relay refusal, and delegated shutdown.
+It does not prove actual clock setting, native clock bounds, canonical initializer admission, or
+elapsed production startup. Existing frozen operator proof compositions remain separate.
+The [release-only proof](../deploy/member_worker_relay_proof.py) uses real containers and the same admitted image.
+Its transport fixture uses framed socketpairs with synthetic host CID.
+It maintains empty authenticated exchanges for each Job without granting routes.
+The proof checks delayed launch, staging PID membership, two resident memory budgets, loop I/O, cancellation, and orphan cleanup.
+These physical checks remain unrun until the candidate owner executes the pinned proof.
+Actual virtio authentication and native producer integration remain separate proof.
+Only the trusted bootstrap invokes this proof after an explicit candidate custody handoff.
+Do not copy, rebuild, or reuse another operation's active inputs.
+
+The trusted operator bootstrap must retain a fresh evidence object before calling the proof:
+
+```python
+EVIDENCE["relay"] = {}
+run(engine, EVIDENCE["relay"])
+```
+
+`run(engine)` remains compatible but cannot preserve its local evidence when it raises.
+The shared target retains the current fixed stage, the latest control operation/error,
+the first campaign refusal, and any separate control or cleanup refusal.
+Refusals retain their type, fixed code when present, stage, and elapsed monotonic seconds.
+Command deadline refusals also retain only the executable basename, deadline reason,
+effective budget, and elapsed seconds. They do not retain arguments, paths, stdout, or scripts.
+The private error code remains `not-ready`; these diagnostics are not normal RPC response fields.
+Records replace bounded slots rather than append a log.
+`completed` stays false unless both the campaign and shutdown complete.
+Known exceptions still propagate. Partial diagnostics are not execution, resource, or readiness acceptance.

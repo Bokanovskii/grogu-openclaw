@@ -43,3 +43,24 @@ void test("tool timer reports each finished call once, under its kind", () => {
     ["fetch", 90],
   ]);
 });
+
+void test("only committed generic file results publish durable references", () => {
+  const artifact = {
+    id: "artifact-00000000-0000-4000-8000-000000000001",
+    version: "1",
+    updatedAt: 1,
+    chatIds: [],
+    kind: "file",
+    name: "report.txt",
+    size: 0,
+  };
+  assert.deepEqual(projectToolResult("file", { artifact, writeApplied: true }).files, [
+    { id: artifact.id, version: "1", name: "report.txt", size: 0 },
+  ]);
+  assert.equal(projectToolResult("file", { artifact, writeApplied: false }).files, undefined);
+  assert.equal(
+    projectToolResult("file", { artifact, writeApplied: true, temporary: true }).files,
+    undefined,
+  );
+  assert.equal(projectToolResult("other", { artifact, writeApplied: true }).files, undefined);
+});

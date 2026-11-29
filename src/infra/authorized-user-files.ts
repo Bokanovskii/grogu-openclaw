@@ -69,13 +69,13 @@ async function createAuthorizedUserFilesOwner(options: {
   createDirectory: boolean;
   assertCurrent: () => void;
   signal?: AbortSignal;
-  maxBytes: number;
+  maxBytes: number | null;
   encryption?: StorageValueEncryption;
 }): Promise<AuthorizedUserFilesOwner> {
   if (
     !/^[a-f0-9]{64}$/u.test(options.userDirectory) ||
-    !Number.isSafeInteger(options.maxBytes) ||
-    options.maxBytes <= 0
+    (options.maxBytes !== null &&
+      (!Number.isSafeInteger(options.maxBytes) || options.maxBytes <= 0))
   ) {
     throw new TypeError(
       "User file admission requires a profile directory and positive byte limit.",
@@ -128,7 +128,7 @@ async function createAuthorizedUserFilesOwner(options: {
         realPath: expectedPath,
       });
     },
-    maxBytes: storedSize(options.maxBytes),
+    maxBytes: options.maxBytes === null ? Infinity : storedSize(options.maxBytes),
     mode: 0o600,
   });
   if (root.rootReal !== expectedPath) {
@@ -149,7 +149,7 @@ async function createAuthorizedUserFilesOwner(options: {
     return result;
   };
   const boundedData = (data: string | Buffer) => {
-    if (Buffer.byteLength(data) > options.maxBytes) {
+    if (options.maxBytes !== null && Buffer.byteLength(data) > options.maxBytes) {
       throw new FsSafeError("too-large", "File exceeds the allowed size.");
     }
     return encryption ? encryption.encrypt(Buffer.from(data), encryptionContext) : data;
@@ -237,7 +237,7 @@ async function createAuthorizedUserFilesOwner(options: {
 
   const decodeStored = (value: Buffer): Buffer => {
     if (!isStorageValueEncrypted(value)) {
-      if (value.length > options.maxBytes) {
+      if (options.maxBytes !== null && value.length > options.maxBytes) {
         throw new FsSafeError("too-large", "File exceeds the allowed size.");
       }
       return value;
@@ -256,7 +256,7 @@ async function createAuthorizedUserFilesOwner(options: {
         { cause: error },
       );
     }
-    if (plaintext.length > options.maxBytes) {
+    if (options.maxBytes !== null && plaintext.length > options.maxBytes) {
       throw new FsSafeError("too-large", "File exceeds the allowed size.");
     }
     return plaintext;
@@ -435,14 +435,17 @@ async function forEachAuthorizedUserFilesOwner(
   options: {
     usersRoot: UserFilesMigrationRoot;
     assertCurrent: () => void;
-    maxBytes: number;
+    maxBytes: number | null;
     encryption?: StorageValueEncryption;
     allowUnrelatedEntries?: boolean;
     onlyUserDirectory?: string;
   },
   operation: (owner: AuthorizedUserFilesOwner, userDirectory: string) => Promise<void>,
 ): Promise<void> {
-  if (!Number.isSafeInteger(options.maxBytes) || options.maxBytes <= 0) {
+  if (
+    options.maxBytes !== null &&
+    (!Number.isSafeInteger(options.maxBytes) || options.maxBytes <= 0)
+  ) {
     throw new TypeError("User file migration requires a positive byte limit.");
   }
   options.assertCurrent();
@@ -511,7 +514,7 @@ export async function measureAuthorizedUserFileTree(
 export async function measureAuthorizedUserFileTrees(options: {
   usersRoot: UserFilesMigrationRoot;
   assertCurrent: () => void;
-  maxBytes: number;
+  maxBytes: number | null;
   encryption?: StorageValueEncryption;
   directory: string;
   entryOverhead: number;
@@ -549,7 +552,7 @@ export async function forEachAuthorizedUserFiles(
   options: {
     usersRoot: UserFilesMigrationRoot;
     assertCurrent: () => void;
-    maxBytes: number;
+    maxBytes: number | null;
     encryption?: StorageValueEncryption;
   },
   operation: (files: AuthorizedUserFiles, userDirectory: string) => Promise<void>,
@@ -567,7 +570,7 @@ export async function forEachAuthorizedUserFiles(
 export async function verifyAuthorizedUserFiles(options: {
   usersRoot: UserFilesMigrationRoot;
   assertCurrent: () => void;
-  maxBytes: number;
+  maxBytes: number | null;
   encryption?: StorageValueEncryption;
 }): Promise<void> {
   await forEachAuthorizedUserFilesOwner(options, (owner) => owner.verifyExisting());
@@ -576,7 +579,7 @@ export async function verifyAuthorizedUserFiles(options: {
 export async function migrateAuthorizedUserFiles(options: {
   usersRoot: UserFilesMigrationRoot;
   assertCurrent: () => void;
-  maxBytes: number;
+  maxBytes: number | null;
   encryption: StorageValueEncryption;
 }): Promise<void> {
   await forEachAuthorizedUserFilesOwner(options, (owner) => owner.migrateToEncrypted());
@@ -591,10 +594,14 @@ export async function createAuthorizedUserFiles(options: {
   profileId: string;
   assertCurrent: () => void;
   signal?: AbortSignal;
-  maxBytes: number;
+  maxBytes: number | null;
   encryption?: StorageValueEncryption;
 }): Promise<AuthorizedUserFiles> {
-  if (!options.profileId || !Number.isSafeInteger(options.maxBytes) || options.maxBytes <= 0) {
+  if (
+    !options.profileId ||
+    (options.maxBytes !== null &&
+      (!Number.isSafeInteger(options.maxBytes) || options.maxBytes <= 0))
+  ) {
     throw new TypeError("User file admission requires a profile and a positive byte limit.");
   }
   const userDirectory = authorizedUserFilesDirectory(options.profileId);

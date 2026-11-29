@@ -1,0 +1,11 @@
+{
+  "id": "alcove-files",
+  "name": "Alcove Files",
+  "description": "Member-bound requested deliverables without script execution.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "contracts": { "tools": ["file"] }
+}

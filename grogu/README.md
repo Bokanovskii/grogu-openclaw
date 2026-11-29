@@ -74,11 +74,15 @@ Gateway host:
 1. Record the active work. Run `openclaw gateway call health --json` and
    `openclaw cron list --json`, and note the running jobs and chats.
 2. Request a bounded graceful restart with
-   `openclaw gateway restart --preserve-definition --wait 2m --json`. The
-   Gateway waits up to two minutes for active work, then interrupts it and
-   restarts. Do not use `--wait 0` or `--safe`. Both can keep admission closed
+   `openclaw gateway restart --preserve-definition --wait 2m --readiness-timeout 10m --json`.
+   The Gateway closes admission and cancels automation immediately, waits up
+   to two minutes only for user-started turns, then interrupts remaining work.
+   Readiness has a separate ten-minute budget. Do not use `--wait 0` or `--safe`.
+   Both can keep admission closed
    behind cron work for a long time.
-3. If the restart command fails or times out, run
+3. If the command fails, inspect `openclaw gateway status --no-probe --json`.
+   Do not restart again while native startup or settlement continues. If the
+   native service reports `stopped`, run
    `openclaw gateway restart --force --preserve-definition --json`. For a command
    that needs the Gateway stopped, such as `openclaw doctor --fix` or
    `openclaw update repair`, use `openclaw gateway stop --force --json` instead,
@@ -267,24 +271,67 @@ node --import ./scripts/tsx.mjs grogu/maint.mts --profile <profile> <command>
 
 Release builds install the same CLI as `dist/grogu-maint.js`.
 
-| Command                         | Effect                                                                                                                                                                                      |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`                        | Native service status plus a read-scope `health` call; no model calls.                                                                                                                      |
-| `policy-check`                  | Reads native config and all jobs; exits 1 for automatic model, channel queue or legacy shared-concurrency policy drift.                                                                     |
-| `compaction-stage`              | Writes a validated candidate configuration and a small original-configuration recovery copy. Apply checks exact configuration hashes, needs no full backup, and never restarts the Gateway. |
-| `backup`                        | Retired. Exits with an error without creating a local full backup.                                                                                                                          |
-| `verify-archive <archive>`      | Native archive and SQLite inventory verification.                                                                                                                                           |
-| `restore-stage <archive> <dir>` | Restores into an empty staging directory; never activates or starts channels.                                                                                                               |
-| `bootstrap [--apply]`           | Reconciles job metadata, storage policy, default widget isolation and the legacy shared concurrency cap; preview by default. Applying can restart the Gateway.                              |
-| `storage-bootstrap [--apply]`   | Disables scheduled backups and installs one native cleanup job every five minutes without a model call; preview by default.                                                                 |
-| `storage-cleanup [--apply]`     | Disables scheduled backups and retires completed backup artifacts without a retention window; preview by default.                                                                           |
-| `plugins-bootstrap [--apply]`   | Previews or installs Grogu's pinned plugin packages with OpenClaw's native installer.                                                                                                       |
-| `workers-bootstrap [--apply]`   | Preview or revision-check installation of private deterministic source triggers; writes private rollback facts and never invokes a model itself.                                            |
-| `release-build <source>`        | Builds a source-pinned native package; never activates it.                                                                                                                                  |
-| `release-verify <manifest>`     | Checks the package digest and platform.                                                                                                                                                     |
-| `upstream-check --source <dir>` | Reads the designated stable upstream release; no mutation.                                                                                                                                  |
+| Command                                     | Effect                                                                                                                                                                                      |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`                                    | Native service status plus a read-scope `health` call; no model calls.                                                                                                                      |
+| `policy-check`                              | Reads native config and all jobs; exits 1 for automatic model, channel queue or legacy shared-concurrency policy drift.                                                                     |
+| `compaction-stage`                          | Writes a validated candidate configuration and a small original-configuration recovery copy. Apply checks exact configuration hashes, needs no full backup, and never restarts the Gateway. |
+| `backup`                                    | Retired. Exits with an error without creating a local full backup.                                                                                                                          |
+| `verify-archive <archive>`                  | Native archive and SQLite inventory verification.                                                                                                                                           |
+| `restore-stage <archive> <dir>`             | Restores into an empty staging directory; never activates or starts channels.                                                                                                               |
+| `bootstrap [--apply]`                       | Reconciles job metadata, storage policy, default widget isolation and the legacy shared concurrency cap; preview by default. Applying can restart the Gateway.                              |
+| `storage-bootstrap [--apply]`               | Disables scheduled backups and installs one native cleanup job every five minutes without a model call; preview by default.                                                                 |
+| `storage-cleanup [--apply]`                 | Disables scheduled backups and retires completed backup artifacts without a retention window; preview by default.                                                                           |
+| `plugins-bootstrap [--apply]`               | Previews or installs Grogu's pinned plugin packages with OpenClaw's native installer.                                                                                                       |
+| `workers-bootstrap [--apply]`               | Preview or revision-check installation of private deterministic source triggers; writes private rollback facts and never invokes a model itself.                                            |
+| `release-build <source>`                    | Builds a source-pinned native package; never activates it.                                                                                                                                  |
+| `release-verify <manifest>`                 | Checks the package digest and platform.                                                                                                                                                     |
+| `release-deploy <source> --launcher <path>` | Builds and prepares pinned personal code, then activates it through the native service; unchanged serving revisions do not restart.                                                         |
+| `upstream-check --source <dir>`             | Reads the designated stable upstream release; no mutation.                                                                                                                                  |
 
 Native calls write owner-only receipts under the profile's `recoveryDir`.
+
+### Deploy personal Grogu
+
+Use one command from a reviewed checkout or the installed maintenance entrypoint:
+
+```sh
+node --import ./scripts/tsx.mjs grogu/maint.mts \
+  --profile /path/to/private/profile.json \
+  release-deploy /path/to/independent/clean/source \
+  --launcher /path/to/personal/state/bin/gateway-service
+```
+
+The source must be an absolute, clean Git checkout at the intended commit,
+with the repository toolchain and build dependencies installed. Do not build
+in a checkout another running service imports. The profile and launcher must
+belong to personal Grogu, not the protected Alcove service.
+
+Preparation builds a package and installs its production dependencies into
+an independent release directory while the current personal Gateway serves.
+The command verifies the package, installed commit/build identity, dependency
+lock, and downstream entrypoints before changing any personal code pin.
+It keeps the native service definition and environment, selects the same code
+for the service launcher, command launcher, and profile, then uses the native
+restart owner. State, credentials, locks, and protected services stay separate.
+After readiness, it revision-checks the existing five-minute cleanup command
+onto the same runtime without changing that job's schedule or delivery.
+
+After first adoption, user-started turns get at most two minutes to finish;
+automation is canceled immediately and never holds the grace window.
+First adoption from an older global package uses its supported `--wait 1ms`
+instead: the old process cannot implement user-only grace. Readiness is
+independent and allows ten minutes. A still-starting candidate stays selected;
+the command reports the pending outcome without issuing another restart.
+
+Success requires native health and the exact prepared serving build identity.
+The result reports interrupted scheduled runs. Repeating the command for the
+same source commit verifies that serving identity without rebuilding or
+restarting. If a candidate fails and native status proves the service stopped,
+the command restores compatible previous code and verifies recovery. Schema or
+update-admission changes require a separately approved migration and are refused
+before selection. Deployment receipts stay in the release directory. No state
+backup or protected-service rollout is performed.
 
 ### Widget hosting
 
@@ -534,6 +581,9 @@ They expire after 24 hours so cleanup cannot delete a newly built candidate
 before the operator installs it. Cleanup requires producer receipts
 and shares a lock with package builders and archive readers. It preserves the
 running installation, state, credentials, active work, and unrecognized files.
+For completed personal deployments, the same sweep retains only the selected
+code and its recorded compatible predecessor; older completed code directories
+are eligible immediately. Unsettled or unrecognized preparations stay protected.
 The same sweep removes the root configuration's native `.bak` through `.bak.4`
 ring under native update ownership and the configuration writer lock.
 Active updates and unfinished recovery block removal. It preserves aliased files,
@@ -851,9 +901,10 @@ and the [Control UI guide](../docs/web/control-ui.md).
    shows the conflicts; resolve them, record the release as the second parent,
    update `upstream.json`, and open the PR by hand.
 4. Review the PR and CI. Merge only when green.
-5. Deploy deliberately: `release-build`, `release-verify`, stage and check,
-   cut over through the native service, then `status`, `policy-check`, and
-   `bootstrap --apply`. The native updater owns temporary migration recovery
+5. For personal Grogu, use [the one-command deployment](#deploy-personal-grogu).
+   Protected Alcove uses its separate deployment owner. Run `policy-check` and
+   `bootstrap --apply` when changing policy or bootstrap declarations, not as a
+   manual checklist for every code update. The native updater owns temporary migration recovery
    copies. Release manifests are never certified for rollback because state
    migrations can be one-way. No routine local full backup is required.
 

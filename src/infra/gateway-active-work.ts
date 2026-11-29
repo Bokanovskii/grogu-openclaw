@@ -14,6 +14,7 @@ import { getTotalQueueSize, listCommandLaneTotals } from "../process/command-que
 import {
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
+  getActiveGatewayUserTurnCount,
 } from "../process/gateway-work-admission.js";
 import {
   getActiveSessionLifecycleMutationCount,
@@ -193,4 +194,16 @@ export async function waitForGatewayActiveWork(
     ...options,
     pollMs: GATEWAY_ACTIVE_WORK_POLL_MS,
   });
+}
+
+/** Deployment grace is for accepted user turns, never aggregate scheduler activity. */
+export async function waitForGatewayUserTurns(timeoutMs: number) {
+  return waitForGatewayDrain(
+    () => {
+      const userTurns = getActiveGatewayUserTurnCount();
+      return { idle: userTurns === 0, counts: { userTurns } };
+    },
+    Math.min(timeoutMs, 120_000),
+    { pollMs: GATEWAY_ACTIVE_WORK_POLL_MS },
+  );
 }

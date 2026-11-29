@@ -76,9 +76,27 @@ async function main() {
   ) {
     throw new Error("Maintenance requires the isolated service account and environment.");
   }
+  if (action === "candidate-check" && arg === undefined && rest.length === 0) {
+    const { prepareProtectedRuntimeDistribution } = await import("./runtime-workers.js");
+    await prepareProtectedRuntimeDistribution(fileURLToPath(new URL("../..", import.meta.url)));
+    await import("./http.js");
+    process.stdout.write(
+      "Protected candidate distribution and HTTP module loaded. No installed member state selected.\n",
+    );
+    return;
+  }
   resolveProtectedStorageKeyFile();
   const configDir = path.dirname(configPath);
   const runtimePath = path.join(configDir, "protected.json");
+  if (action === "drain" && arg === undefined && rest.length === 0) {
+    const { callProtectedDeploymentControl } = await import("./deployment-control.js");
+    const result = await callProtectedDeploymentControl(
+      path.join(configDir, "runtime-control.sock"),
+      "drain",
+    );
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return;
+  }
   if (action === "automations" && arg === "--json" && rest.length === 0) {
     const { maintainProtectedAutomations } = await import("./maintain-automations.js");
     const { publicError } = await import("./errors.js");

@@ -7,13 +7,13 @@ routing. It does not replace OpenClaw's contributor or safety instructions.
 
 ## Find the owner
 
-| Responsibility                                                             | Source of truth                                                                                                                                      |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Alcove frontend, client setup, browser checks, and consumed protocol archive | [Bokanovskii/Alcove agent workflow](https://github.com/Bokanovskii/Alcove/blob/main/docs/agent-workflow.md)                                                |
-| Protected HTTP API, streaming, admission, storage, and protected agents      | [`grogu/protected/`](protected/) and its [runtime runbook](protected/README.md)                                                                          |
-| Shared client types and validators                                         | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                          |
-| Protected macOS installation and fixed service helpers                      | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/README.md#entrypoint) |
-| Personal Grogu Gateway, private profile, updates, and cleanup                | [Grogu maintenance](README.md)                                                                                                                        |
+| Responsibility                                                               | Source of truth                                                                                                                                           |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Alcove frontend, client setup, browser checks, and consumed protocol archive | [Bokanovskii/Alcove agent workflow](https://github.com/Bokanovskii/Alcove/blob/main/docs/agent-workflow.md)                                               |
+| Protected HTTP API, streaming, admission, storage, and protected agents      | [`grogu/protected/`](protected/) and its [runtime runbook](protected/README.md)                                                                           |
+| Shared client types and validators                                           | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                          |
+| Protected macOS installation and fixed service helpers                       | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/README.md#entrypoint) |
+| Personal Grogu Gateway, private profile, updates, and cleanup                | [Grogu maintenance](README.md)                                                                                                                            |
 
 Alcove was previously named `Bokanovskii/grogu-protected`. A repository or
 product rename does not rename the installed service account or security
@@ -76,10 +76,18 @@ runtime. Use the operator's configured SSH connection. On the current operator
 machine, that alias is `grogubot`. Other installations supply their own host.
 
 | Service                     | Current loopback endpoint on GroguBot | Control owner                                  |
-| --------------------------- | ------------------------------------ | ---------------------------------------------- |
-| Alcove protected listener   | `http://127.0.0.1:19789/healthz`       | `ai.grogu.protected-control`, target `runtime` |
-| Protected Cloudflare Tunnel | `http://127.0.0.1:19790/ready`         | `ai.grogu.protected-control`, target `tunnel`  |
-| Personal Grogu Gateway      | `http://127.0.0.1:18789/`              | Native `openclaw gateway` CLI                   |
+| --------------------------- | ------------------------------------- | ---------------------------------------------- |
+| Alcove protected listener   | `http://127.0.0.1:19789/healthz`      | `ai.grogu.protected-control`, target `runtime` |
+| Protected Cloudflare Tunnel | `http://127.0.0.1:19790/ready`        | `ai.grogu.protected-control`, target `tunnel`  |
+| Personal Grogu Gateway      | `http://127.0.0.1:18789/`             | Native `openclaw gateway` CLI                  |
+
+After [prepared-release adoption](protected/README.md#adopt-the-stable-entry-once),
+the protected entry owns port 19789 and forwards API traffic to runtime on 19791.
+The entry serves client files and maintenance status during runtime shutdown.
+Use its dedicated release helper for subsequent protected frontend or backend
+updates. A frontend release never restarts protected runtime or personal Grogu.
+The earlier control and maintenance helpers remain the native runtime lifecycle
+and offline state-check owners.
 
 For a non-disruptive protected-service check, run these commands from the
 machine with the configured alias:
@@ -121,13 +129,13 @@ live configuration as part of a source or package rename.
 
 Versioned documentation is the shared source of truth for coding agents:
 
-| Lesson                                                          | Save it here                                                            |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Repository ownership or cross-repository handoff                  | This guide and Alcove's linked workflow                                  |
+| Lesson                                                             | Save it here                                                              |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| Repository ownership or cross-repository handoff                   | This guide and Alcove's linked workflow                                   |
 | Protected API behavior, setup, recovery, or a fixed helper command | [Protected runtime runbook](protected/README.md) beside its owning source |
-| Personal Gateway maintenance or cleanup                          | [Grogu maintenance](README.md)                                           |
-| Frontend setup, client behavior, or browser debugging              | Alcove's `docs/agent-workflow.md` and the relevant frontend owner          |
-| Required instruction discovery                                   | A compact link in the nearest canonical `AGENTS.md`                       |
+| Personal Gateway maintenance or cleanup                            | [Grogu maintenance](README.md)                                            |
+| Frontend setup, client behavior, or browser debugging              | Alcove's `docs/agent-workflow.md` and the relevant frontend owner         |
+| Required instruction discovery                                     | A compact link in the nearest canonical `AGENTS.md`                       |
 | Reproduction, exact revisions, and results from one task           | The issue or PR, with sanitized evidence                                  |
 
 Update the owner document in the same focused PR as the behavior it describes.

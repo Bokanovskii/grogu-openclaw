@@ -1,7 +1,9 @@
 """Focused bootstrap tests. No VM, service, network, or real guest state."""
 
 import importlib.util
+import hashlib
 import io
+import json
 from pathlib import Path
 import socket
 import struct
@@ -26,6 +28,8 @@ def load(name):
 
 health = load("member-worker-health")
 prepare = load("member-worker-prepare")
+media = load("member-worker-media")
+control = load("member-worker-guest")
 
 
 class BootstrapTests(unittest.TestCase):
@@ -87,8 +91,96 @@ class BootstrapTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "source pin"):
                     prepare.download(next(iter(prepare.PINS)), Path(directory) / "download")
 
+    def test_control_media_refuses_links_traversal_and_expansion(self):
+        for name, kind, size in (("../escape", tarfile.REGTYPE, 0),
+                                 ("link", tarfile.SYMTYPE, 0),
+                                 ("large", tarfile.REGTYPE, 5)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "input.tar"
+                with tarfile.open(path, "w") as archive:
+                    entry = tarfile.TarInfo(name)
+                    entry.type, entry.size = kind, size
+                    archive.addfile(entry, io.BytesIO(b"x" * size))
+                with tarfile.open(path) as archive:
+                    with self.assertRaises(ValueError):
+                        media.safe_entries(archive, limit=4)
+                with self.assertRaises(ValueError):
+                    control.extract(path, Path(directory) / "output", limit=4)
+                self.assertFalse((Path(directory) / "escape").exists())
 
-def boot_probe(stage):
+    def test_control_result_has_bounded_report_and_artifact_frames(self):
+        host, guest = socket.socketpair()
+        control.END = time.monotonic() + 5
+        with host, guest:
+            report = {"ok": True, "operation": "bootstrap", "evidence": {}}
+            control.send_result(guest, report)
+            count = struct.unpack("!I", host.recv(4))[0]
+            self.assertLessEqual(count, 65536)
+            self.assertEqual(json.loads(host.recv(count)), report)
+            self.assertEqual(host.recv(4), b"\0\0\0\0")
+            with self.assertRaisesRegex(ValueError, "64 KiB"):
+                control.send_result(guest, {"output": "x" * 65536})
+
+    def test_wrong_control_mode_cannot_be_seeded(self):
+        with self.assertRaises(ValueError):
+            prepare.seed_user_data("", "member-shell", "a" * 64)
+
+    def test_plan_export_refuses_failed_or_active_guest_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve()
+            report = stage / "control-report.json"
+            report.write_text(json.dumps({"ok": False, "operation": "apt-plan",
+                                          "evidence": {"aptPlan": "not a successful plan"}}))
+            report.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, "did not complete APT"):
+                media.export_plan(stage)
+            self.assertFalse((stage / "apt-plan.txt").exists())
+            report.write_text(json.dumps({"ok": True, "operation": "apt-plan",
+                                          "evidence": {"aptPlan": "bounded synthetic plan\n"}}))
+            (stage / "run").mkdir()
+            with self.assertRaisesRegex(ValueError, "settled bounded APT"):
+                media.export_plan(stage)
+            (stage / "run").rmdir()
+            media.export_plan(stage)
+            self.assertEqual((stage / "apt-plan.txt").read_text(), "bounded synthetic plan\n")
+            self.assertEqual((stage / "apt-plan.txt").stat().st_mode & 0o777, 0o600)
+
+    def test_oci_import_refuses_changed_blob_and_outside_descriptor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            layout = Path(directory) / "layout"
+            blobs = layout / "blobs/sha256"
+            blobs.mkdir(parents=True)
+            config = b'{"architecture":"arm64","os":"linux"}'
+            config_sha = hashlib.sha256(config).hexdigest()
+            (blobs / config_sha).write_bytes(config)
+            manifest = json.dumps({"config": {"digest": "sha256:" + config_sha,
+                                              "size": len(config)}, "layers": []}).encode()
+            manifest_sha = hashlib.sha256(manifest).hexdigest()
+            (blobs / manifest_sha).write_bytes(manifest)
+            (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+            (layout / "index.json").write_text(json.dumps({"manifests": [
+                {"digest": "sha256:" + manifest_sha, "size": len(manifest),
+                 "platform": {"os": "linux", "architecture": "arm64"}}
+            ]}))
+            control.inspect_oci(layout, "sha256:" + manifest_sha)
+            (blobs / config_sha).write_bytes(config + b"changed")
+            with self.assertRaisesRegex(ValueError, "OCI content digest mismatch"):
+                control.inspect_oci(layout, "sha256:" + manifest_sha)
+            (blobs / config_sha).write_bytes(config)
+            (Path(directory) / "outside.json").write_bytes(config)
+            manifest = json.dumps({"config": {"digest": "sha256:../../../outside.json",
+                                              "size": len(config)}, "layers": []}).encode()
+            manifest_sha = hashlib.sha256(manifest).hexdigest()
+            (blobs / manifest_sha).write_bytes(manifest)
+            (layout / "index.json").write_text(json.dumps({"manifests": [
+                {"digest": "sha256:" + manifest_sha, "size": len(manifest),
+                 "platform": {"os": "linux", "architecture": "arm64"}}
+            ]}))
+            with self.assertRaisesRegex(ValueError, "unsafe digest"):
+                control.inspect_oci(layout, "sha256:" + manifest_sha)
+
+
+def boot_probe(stage, control_mode=False):
     """Operator-only live proof. Every child must exit and release its private run."""
     if sys.platform != "darwin" or os.getuid() == 0 or not stage.is_absolute():
         raise ValueError("Use an absolute prepared stage on the native operator Mac.")
@@ -97,7 +189,7 @@ def boot_probe(stage):
     def run(label, seconds, expected, interrupt=None, before_boot=False, inputs=stage):
         started = time.monotonic()
         process = subprocess.Popen(
-            [str(binary), str(inputs), str(seconds)],
+            [str(binary), str(inputs), str(seconds)] + (["--control", "bootstrap"] if control_mode else []),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         prefix = b""
@@ -132,18 +224,30 @@ def boot_probe(stage):
             raise RuntimeError(f"{label} failed ({process.returncode}): {errors[-2000:]!r}")
         if len(output) > 2048 or len(errors) > 20 * 1024:
             raise RuntimeError("The prototype returned unbounded output.")
-        if expected == 0 and b"Bounded Noble virtio handshake passed." not in output:
+        success = b"Bounded trusted guest operation passed." if control_mode else b"Bounded Noble virtio handshake passed."
+        if expected == 0 and success not in output:
             raise RuntimeError("The guest handshake is missing.")
+        report = inputs / "control-report.json"
+        if control_mode and expected == 0:
+            data = json.loads(report.read_text())
+            if data["ok"] is not True or data["operation"] != "bootstrap":
+                raise RuntimeError("The trusted bootstrap report did not pass.")
+            report.unlink()
+        elif control_mode and report.exists():
+            raise RuntimeError("An interrupted operation retained a success-shaped report.")
         print(f"{label}: exit={expected} runRemoved=true wallSeconds={time.monotonic() - started:.2f}")
 
-    run("offline boot/handshake", 90, 0)
+    run("offline trusted bootstrap" if control_mode else "offline boot/handshake", 90, 0)
     run("boot deadline", 1, 124)
     run("SIGTERM during boot", 90, 143, interrupt=signal.SIGTERM)
     run("SIGINT during reservation", 90, 130, interrupt=signal.SIGINT, before_boot=True)
     failure = stage / "failure-inputs"
     failure.mkdir(mode=0o700)
     try:
-        for name in ("root.img", "kernel", "initrd", "seed.iso"):
+        names = ["root.img", "kernel", "initrd", "seed.iso"]
+        if control_mode:
+            names += ["control.iso", "control.sha256"]
+        for name in names:
             path = failure / name
             path.write_bytes(b"invalid synthetic boot artifact\n")
             path.chmod(0o600)
@@ -151,13 +255,13 @@ def boot_probe(stage):
     finally:
         if (failure / "run").exists():
             raise RuntimeError("Failed boot retained custody. Inspect failure-inputs/run before cleanup.")
-        for name in ("root.img", "kernel", "initrd", "seed.iso"):
+        for name in names:
             (failure / name).unlink()
         failure.rmdir()
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--boot-probe":
-        boot_probe(Path(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--boot-probe", "--control-probe"):
+        boot_probe(Path(sys.argv[2]), control_mode=sys.argv[1] == "--control-probe")
     else:
         unittest.main()

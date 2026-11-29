@@ -293,7 +293,7 @@ Native calls write owner-only receipts under the profile's `recoveryDir`.
 
 ### Deploy personal Grogu
 
-Use one command from a reviewed checkout or the installed maintenance entrypoint:
+Run this command from a reviewed checkout that contains the maintenance fixes required by the release:
 
 ```sh
 node --import ./scripts/tsx.mjs grogu/maint.mts \
@@ -301,6 +301,12 @@ node --import ./scripts/tsx.mjs grogu/maint.mts \
   release-deploy /path/to/independent/clean/source \
   --launcher /path/to/personal/state/bin/gateway-service
 ```
+
+The `<source>` argument selects package inputs, not preparation code.
+Preparation code comes from the maintenance entrypoint you invoke.
+An installed entrypoint keeps the producer from its selected release until
+adoption succeeds. When upgrading preparation or cleanup code, use the reviewed
+checkout's maintenance entrypoint so its fixes apply before the first build.
 
 The source must be an absolute, clean Git checkout at the intended commit,
 with the repository toolchain and build dependencies installed. Do not build
@@ -907,6 +913,8 @@ and the [Control UI guide](../docs/web/control-ui.md).
    manual checklist for every code update. The native updater owns temporary migration recovery
    copies. Release manifests are never certified for rollback because state
    migrations can be one-way. No routine local full backup is required.
+   Before a protected rollback to a release without the artifact registry, run
+   [the legacy artifact restore](protected/README.md#restore-legacy-artifacts-before-a-rollback).
 
 ## Invariants checked in code
 

@@ -23,6 +23,10 @@ export function chatArtifactsDirectory(chatId: string) {
   return `${chatFilesDirectory(chatId)}/web-fetch`;
 }
 
+export function isChatAttachmentFilename(name: string) {
+  return /^attachment-[a-f0-9-]{36}\.(?:png|jpg|webp|gif|txt|md|csv|json)$/u.test(name);
+}
+
 export function chatGeneratedArtifactsDirectory(chatId: string) {
   return `${chatFilesDirectory(chatId)}/artifacts`;
 }
@@ -38,6 +42,20 @@ export function restrictChatFiles(
     }
     return name;
   };
+  return mapChatFilePaths(files, check);
+}
+
+/** Fetched working content stays chat-owned; only requested deliverables enter the library. */
+export function chatWorkingFiles(files: AuthorizedUserFiles): AuthorizedUserFiles {
+  return mapChatFilePaths(files, (name) =>
+    name.replace(/^(chats\/[^/]+)\/web-fetch(?=\/|$)/u, "$1/working/web-fetch"),
+  );
+}
+
+function mapChatFilePaths(
+  files: AuthorizedUserFiles,
+  check: (name: string) => string,
+): AuthorizedUserFiles {
   return {
     assertCurrent: files.assertCurrent,
     read: (name) => files.read(check(name)),

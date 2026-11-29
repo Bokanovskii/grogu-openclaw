@@ -24,6 +24,8 @@ BASE = "/private/var/db/" + LABEL
 INPUT = "/private/var/db/" + LABEL + "-payload"
 HELPER = "/Library/PrivilegedHelperTools/" + LABEL + "-control"
 PLIST = "/Library/LaunchDaemons/" + LABEL + ".plist"
+SOCKET = "/private/var/run/" + LABEL + ".sock"
+PROTECTED_ACCOUNT = "groguProtected"
 DISK_BYTES = 8 * 1024**3
 CONTRACT = "member-worker-service-v1"
 # Only the reviewed production producer can populate these pins in a later change.
@@ -279,7 +281,29 @@ def verify_identities(receipt):
                 "The worker cannot reuse another account's supplemental permissions.")
 
 
-def daemon():
+def protected_identity():
+    # Protected bootstrap chooses a free UID. Never guess it or create/change that account.
+    raw = checked(["/usr/bin/dscl", "-plist", ".", "-read", "/Users/" + PROTECTED_ACCOUNT])
+    record = plistlib.loads(raw)
+    values = {}
+    for field in ("GeneratedUID", "UniqueID", "PrimaryGroupID"):
+        value = record.get("dsAttrTypeStandard:" + field)
+        require(isinstance(value, list) and len(value) == 1 and isinstance(value[0], str),
+                "The existing protected service identity is incomplete.")
+        values[field] = value[0]
+    require(values["UniqueID"].isdigit() and values["PrimaryGroupID"].isdigit()
+            and int(values["UniqueID"]) not in (0, IDENTITY),
+            "The protected service must retain its separate unprivileged identity.")
+    require([name for name, value in identity_inventory("Users", "UniqueID").items()
+             if value == int(values["UniqueID"])] == [PROTECTED_ACCOUNT],
+            "The protected service UID must remain exclusive.")
+    return {"uid": int(values["UniqueID"]), "gid": int(values["PrimaryGroupID"]),
+            "uuid": values["GeneratedUID"]}
+
+
+def daemon(peer=None):
+    if peer is None:
+        peer = protected_identity()
     return plistlib.dumps({
         "Label": LABEL, "UserName": ACCOUNT, "GroupName": ACCOUNT,
         "ProgramArguments": ["/usr/bin/env", "-i", "HOME=/var/empty",
@@ -288,6 +312,11 @@ def daemon():
         "EnvironmentVariables": {"HOME": "/var/empty", "PATH": "/usr/bin:/bin"},
         "RunAtLoad": False, "KeepAlive": False, "ProcessType": "Background",
         "ExitTimeOut": 120, "Umask": 0o077,
+        "Sockets": {"Control": {
+            "SockFamily": "Unix", "SockType": "stream", "SockPassive": True,
+            "SockPathName": SOCKET, "SockPathMode": 0o600,
+            "SockPathOwner": peer["uid"], "SockPathGroup": peer["gid"],
+        }},
     }, sort_keys=True)
 
 
@@ -386,6 +415,10 @@ def locked():
 def bootstrap():
     pins = production_pins()
     code = installer_source()
+    peer = protected_identity()
+    with directory("/private/var/run") as run:
+        require(os.path.basename(SOCKET) not in os.listdir(run),
+                "Existing worker socket custody requires its owner.")
     with directory(INPUT) as source:
         inspect(source, ROOT, 0o700, True)
         require(set(os.listdir(source)) == set(LIMITS), "Unexpected production payload contents.")
@@ -409,7 +442,8 @@ def bootstrap():
                 user_uuid, group_uuid = str(uuid.uuid4()), str(uuid.uuid4())
                 create_identities(user_uuid, group_uuid)
                 receipt = {"contract": CONTRACT, "pins": pins,
-                           "userUUID": user_uuid, "groupUUID": group_uuid}
+                           "userUUID": user_uuid, "groupUUID": group_uuid,
+                           "protectedPeer": peer}
                 verify_identities(receipt)
                 os.mkdir("payload", 0o700, dir_fd=base)
                 os.mkdir("state", 0o700, dir_fd=base)
@@ -431,7 +465,12 @@ def bootstrap():
                     "/Library/PrivilegedHelperTools/" + LABEL + '-install.py "$@"\n'
                 ).encode()
                 write_new(helpers, LABEL + "-control", wrapper, 0o755)
-                write_new(daemons, LABEL + ".plist", daemon(), 0o644)
+                require(protected_identity() == peer,
+                        "Protected identity changed during installation. Retain partial custody.")
+                write_new(daemons, LABEL + ".plist", daemon(peer), 0o644)
+                write_new(base, "protected-peer.plist", plistlib.dumps(peer, sort_keys=True), 0o440)
+                os.chown("protected-peer.plist", ROOT, GROUP_ID, dir_fd=base,
+                         follow_symlinks=False)
                 receipt["installerSHA256"] = hashlib.sha256(code).hexdigest()
                 receipt["helperSHA256"] = hashlib.sha256(wrapper).hexdigest()
                 write_new(base, "receipt.plist", plistlib.dumps(receipt, sort_keys=True))
@@ -449,6 +488,20 @@ def read_small(parent, name, mode, limit=128 * 1024):
         os.close(fd)
 
 
+def verify_stop_definition(contents):
+    # Only immutable daemon bytes are needed for stop, not damaged payload/peer metadata.
+    definition = plistlib.loads(contents)
+    sockets = definition.get("Sockets") if isinstance(definition, dict) else None
+    control = sockets.get("Control") if isinstance(sockets, dict) else None
+    require(isinstance(control, dict), "Cannot stop a service with an unrelated definition.")
+    uid, gid = control.get("SockPathOwner"), control.get("SockPathGroup")
+    require(type(uid) is int and type(gid) is int and 0 < uid < 2**32
+            and uid != IDENTITY and 0 <= gid < 2**32,
+            "Cannot stop a service with an unrelated peer definition.")
+    require(contents == daemon({"uid": uid, "gid": gid}),
+            "Cannot stop a service with an unrelated definition.")
+
+
 def admission():
     pins = production_pins()
     with directory(BASE) as base:
@@ -457,6 +510,10 @@ def admission():
         require(receipt["contract"] == CONTRACT and receipt["pins"] == pins,
                 "Installed worker does not match the reviewed production contract.")
         verify_identities(receipt)
+        peer = protected_identity()
+        require(receipt["protectedPeer"] == peer
+                and plistlib.loads(read_small(base, "protected-peer.plist", 0o440)) == peer,
+                "Protected peer identity differs from installed custody.")
         with directory(BASE + "/payload") as payload, directory(BASE + "/state") as state:
             inspect(payload, ROOT, 0o750, True)
             inspect(state, ROOT, 0o750, True)
@@ -478,7 +535,7 @@ def admission():
                 os.close(fd)
         with directory("/Library/LaunchDaemons") as daemons, \
                 directory("/Library/PrivilegedHelperTools") as helpers:
-            require(read_small(daemons, LABEL + ".plist", 0o644) == daemon(),
+            require(read_small(daemons, LABEL + ".plist", 0o644) == daemon(peer),
                     "Installed launchd definition differs from its fixed contract.")
             for name, key, mode in ((LABEL + "-install.py", "installerSHA256", 0o644),
                                     (LABEL + "-control", "helperSHA256", 0o755)):
@@ -509,8 +566,7 @@ def lifecycle(action):
     elif action == "stop":
         # Stop remains available for damaged payloads, but never controls another service.
         with directory("/Library/LaunchDaemons") as daemons:
-            require(read_small(daemons, LABEL + ".plist", 0o644) == daemon(),
-                    "Cannot stop a service with an unrelated definition.")
+            verify_stop_definition(read_small(daemons, LABEL + ".plist", 0o644))
         if loaded():
             checked(["/bin/launchctl", "bootout", "system/" + LABEL], timeout=150)
         deadline = time.monotonic() + 120

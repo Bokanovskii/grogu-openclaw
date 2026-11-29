@@ -1,0 +1,30 @@
+{
+  "id": "alcove-scripts",
+  "name": "Alcove temporary scripts",
+  "description": "Server-bound temporary files and Linux script jobs.",
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+  "contracts": {
+    "tools": [
+      "temporary_file_read",
+      "temporary_file_write",
+      "temporary_file_edit",
+      "script_input",
+      "script_execute",
+      "script_status",
+      "script_output",
+      "script_stop",
+      "script_publish"
+    ]
+  },
+  "toolMetadata": {
+    "temporary_file_read": { "optional": true },
+    "temporary_file_write": { "optional": true },
+    "temporary_file_edit": { "optional": true },
+    "script_input": { "optional": true },
+    "script_execute": { "optional": true },
+    "script_status": { "optional": true },
+    "script_output": { "optional": true },
+    "script_stop": { "optional": true },
+    "script_publish": { "optional": true }
+  }
+}

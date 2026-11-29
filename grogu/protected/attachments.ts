@@ -21,7 +21,7 @@ import { buildPersistedUserTurnMessage } from "../../src/sessions/user-turn-tran
 import { buildRunUserTurnIdempotencyKey } from "../../src/sessions/user-turn-transcript.metadata.js";
 import type { PersistedUserTurnMessage } from "../../src/sessions/user-turn-transcript.types.js";
 import type { AttachmentBindings } from "./attachment-tools/contract.js";
-import { chatArtifactsDirectory } from "./chat-files.js";
+import { chatArtifactsDirectory, isChatAttachmentFilename } from "./chat-files.js";
 import { ProtectedError } from "./errors.js";
 
 export const attachmentsCapability = "chat-attachments-v1";
@@ -35,8 +35,8 @@ const documentExtensions: Record<string, readonly string[]> = {
   "application/json": [".json"],
 };
 
-export function protectedAttachmentPolicy(maxFileBytes: number): ProtectedAttachmentPolicy {
-  const maxBytes = Math.min(maxFileBytes, 2 * 1024 * 1024);
+export function protectedAttachmentPolicy(maxFileBytes: number | null): ProtectedAttachmentPolicy {
+  const maxBytes = Math.min(maxFileBytes ?? 2 * 1024 * 1024, 2 * 1024 * 1024);
   return {
     maxAttachments: 10,
     maxTotalBytes: maxBytes,
@@ -174,7 +174,7 @@ export function attachmentPath(attachment: ProtectedAttachment) {
     !chatId ||
     !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(chatId) ||
     !filename ||
-    !/^attachment-[a-f0-9-]{36}\.(?:png|jpg|webp|gif|txt|md|csv|json)$/u.test(filename)
+    !isChatAttachmentFilename(filename)
   ) {
     rejected("The saved attachment reference is invalid.");
   }
@@ -242,6 +242,19 @@ export function protectedSavedAttachments(message: unknown): ProtectedAttachment
     };
     return isProtectedAttachment(attachment) ? [attachment] : [];
   });
+}
+
+export async function storeTurnAttachments(
+  files: AuthorizedUserFiles,
+  attachments: readonly PreparedAttachment[],
+  revalidate: () => Promise<void>,
+  created?: PreparedAttachment[],
+) {
+  for (const attachment of attachments) {
+    await revalidate();
+    await files.create(attachmentPath(attachment.metadata), attachment.bytes);
+    created?.push(attachment);
+  }
 }
 
 export async function removeUnattachedFiles(

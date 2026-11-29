@@ -5,6 +5,7 @@ import type {
   ProtectedActivity,
   ProtectedTurnEvent,
   ProtectedTurnRequest,
+  ProtectedFileReference,
   ProtectedAttachment,
 } from "@openclaw/gateway-protocol/protected";
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
@@ -67,14 +68,17 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../src/plugins/runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "../../src/plugins/runtime/generation-scope.js";
-import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
+import {
+  createUserTurnTranscriptRecorder,
+  type UserTurnTranscriptRecorder,
+} from "../../src/sessions/user-turn-transcript.js";
 import {
   OPENCLAW_DELIVERY_MIRROR_MODEL,
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { readWidgetDraftMetadata, WIDGET_DRAFT_MAX_CHARS } from "../../src/shared/widget-draft.js";
-import type { ProtectedAgentDefinition } from "./agents.js";
+import { protectedScriptGuidance, type ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import { ATTACHMENT_PLUGIN_ID, ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import {
@@ -98,16 +102,25 @@ import {
 } from "./automations-chat/contract.js";
 import type { ProtectedBrowserBroker, ProtectedBrowserSession } from "./browser/broker.js";
 import type { StorageFiles } from "./capacity.js";
-import { chatFilesDirectory, chatWidgetsDirectory, restrictChatFiles } from "./chat-files.js";
+import {
+  chatFilesDirectory,
+  chatWidgetsDirectory,
+  chatWorkingFiles,
+  restrictChatFiles,
+} from "./chat-files.js";
 import { ProtectedError, providerTimeout } from "./errors.js";
+import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
+import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import type { ProtectedCopilotModel } from "./models.js";
+import { SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
 import {
   createToolTimer,
   projectActivity,
   projectToolCallId,
   projectToolResult,
+  projectScriptActivity,
   type Source,
   type Widget,
 } from "./tool-events.js";
@@ -155,6 +168,7 @@ export type ProtectedTurn = {
     lifecycleRevision: string | null;
   };
   input: TurnInput;
+  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   availableAttachments?: readonly ProtectedAttachment[];
   automationChat?: AutomationsChatBindings | AutomationsAuthoringBindings;
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
@@ -166,6 +180,13 @@ export type ProtectedTurn = {
    */
   browserAccess?: "fresh";
   mentionedAgents: readonly Readonly<ProtectedAgentDefinition>[];
+  /** An admitted retry runs this one original task without writing another user turn. */
+  specialistRetry?: { agent: Readonly<ProtectedAgentDefinition>; task: string };
+  specialistTask?: {
+    begin: (agentId: string, task: string) => Promise<void>;
+    started: (runId: string) => Promise<void>;
+    finish: (state: "complete" | "failed") => Promise<void>;
+  };
   agent: Readonly<ProtectedAgentDefinition>;
   /** The chat agent may hand the request to one other selectable agent; authoring turns cannot. */
   routing?: {
@@ -177,6 +198,9 @@ export type ProtectedTurn = {
   sessionEntry?: SessionEntry;
   files: AuthorizedUserFiles;
   memoryFiles?: StorageFiles;
+  fileActions?: AlcoveFileBindings;
+  file?: (file: ProtectedFileReference) => Promise<void>;
+  retainWidget?: (widget: Widget) => Promise<void>;
   signal: AbortSignal;
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
@@ -192,6 +216,8 @@ export type ProtectedTurn = {
     text: string;
     timestamp: number;
     widgets?: Widget[];
+    files?: ProtectedFileReference[];
+    activity?: ProtectedActivity[];
     status?: "complete" | "failed";
     usage?: SessionTranscriptUsageSnapshot;
   }) => Promise<void>;
@@ -203,7 +229,13 @@ export type ProtectedTurn = {
     event: Extract<
       ProtectedTurnEvent,
       {
-        type: "child-start" | "child-delta" | "child-widget-draft" | "child-widget" | "child-error";
+        type:
+          | "child-start"
+          | "child-delta"
+          | "child-widget-draft"
+          | "child-widget"
+          | "child-file"
+          | "child-error";
       }
     >,
   ) => void;
@@ -289,6 +321,7 @@ async function runMentionedAgent(
   credential: ReturnType<typeof createRequestModelCredential>,
   recordUsage: (usage: NormalizedUsage | undefined) => void,
   memberMemory: ProtectedMemberMemoryLease | undefined,
+  scripts: ProtectedScriptBroker | undefined,
   task = turn.input.text ||
     JSON.stringify({ attachments: turn.input.attachments?.map(({ metadata }) => metadata) }),
 ) {
@@ -305,6 +338,8 @@ async function runMentionedAgent(
       files: AuthorizedUserFiles;
       widgetFiles: AuthorizedUserFiles;
       releaseFileAuthority: () => void;
+      scripts?: ProtectedScriptSession;
+      activity: Map<string, ProtectedActivity>;
     }
   >();
   let savedResult = false;
@@ -317,6 +352,7 @@ async function runMentionedAgent(
   });
   let spawnedRunId: string | undefined;
   const widgets: Widget[] = [];
+  const fileReferences = new Map<string, ProtectedFileReference>();
   const draftBytes = new Map<string, number>();
   let updates = Promise.resolve();
   let updateError: unknown;
@@ -369,27 +405,34 @@ async function runMentionedAgent(
         ...(turn.automationContextAccess === "isolated"
           ? { contextIsolation: "isolated" as const }
           : {}),
-        ...((memberMemory && child.memoryGrant) || turn.availableAttachments?.length
-          ? {
-              toolRuntimeBindings: {
-                ...(memberMemory && child.memoryGrant
-                  ? { "memory-core": memberMemory.bindDelegated(child.memoryGrant.audience) }
-                  : {}),
-                ...(turn.availableAttachments?.length
-                  ? {
-                      [ATTACHMENT_PLUGIN_ID]: createAttachmentBindings(
-                        child.files,
-                        turn.availableAttachments,
-                        turn.revalidate,
-                      ),
-                    }
-                  : {}),
-              },
-              assertInvocationCurrent: turn.assertCurrent,
-            }
-          : {}),
+        toolRuntimeBindings: {
+          ...(memberMemory && child.memoryGrant
+            ? { "memory-core": memberMemory.bindDelegated(child.memoryGrant.audience) }
+            : {}),
+          ...(turn.fileActions?.bindChild
+            ? {
+                [ALCOVE_FILES_PLUGIN_ID]: turn.fileActions.bindChild(() => {
+                  turn.assertCurrent();
+                  if (children.get(runId) !== child) {
+                    throw new Error("The specialist file grant is no longer current.");
+                  }
+                }),
+              }
+            : {}),
+          ...(turn.availableAttachments?.length
+            ? {
+                [ATTACHMENT_PLUGIN_ID]: createAttachmentBindings(
+                  child.files,
+                  turn.availableAttachments,
+                  turn.revalidate,
+                ),
+              }
+            : {}),
+          ...(child.scripts ? { [SCRIPT_PLUGIN_ID]: child.scripts.bindings } : {}),
+        },
+        assertInvocationCurrent: turn.assertCurrent,
         userFileScope: {
-          files: child.files,
+          files: chatWorkingFiles(child.files),
           directory: chatFilesDirectory(sessionId),
           cacheKey: createHash("sha256")
             .update(`${turn.profileId}:${sessionId}:${runId}`)
@@ -401,6 +444,7 @@ async function runMentionedAgent(
             ? [ATTACHMENT_TOOL_NAME]
             : []),
           ...(child.memoryGrant ? memberMemoryToolNames : []),
+          ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
         ],
         toolExecutionAllow: [
           ...turnAgentTools(turn, agent),
@@ -408,11 +452,22 @@ async function runMentionedAgent(
             ? [ATTACHMENT_TOOL_NAME]
             : []),
           ...(child.memoryGrant ? memberMemoryToolNames : []),
+          ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
         ],
         extraSystemPrompt: [
           turnAgentPrompt(turn, agent),
           ...(child.memoryGrant ? [memberMemoryGuidance] : []),
+          ...(turn.fileActions?.bindChild
+            ? [
+                "The file tool in this specialist invocation reaches only artifacts from the current parent run. It cannot read the member library or unrelated files. Requested files save under the member's visible parent chat, not this temporary specialist chat.",
+              ]
+            : []),
           attachmentGuidance(turn.availableAttachments ?? []),
+          protectedScriptGuidance(
+            Boolean(child.scripts),
+            scriptInputs(turn),
+            child.scripts?.bindings,
+          ),
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -491,6 +546,7 @@ async function runMentionedAgent(
               releaseSessionAccess,
               releaseExecution,
               memoryGrant,
+              activity: new Map(),
               files:
                 turn.automationContextAccess === "isolated"
                   ? restrictChatFiles(turn.files, childChatIds)
@@ -521,6 +577,45 @@ async function runMentionedAgent(
                   return;
                 }
                 observeTool(data);
+                if (
+                  (data.phase === "start" || data.phase === "result") &&
+                  SCRIPT_TOOL_NAMES.some((name) => name === data.name)
+                ) {
+                  const callId = projectToolCallId(data.toolCallId);
+                  const activity = projectActivity(
+                    data.name,
+                    callId ? `${child.runId}:${callId}` : undefined,
+                    data.phase === "start" ? "running" : data.isError === true ? "failed" : "done",
+                  );
+                  const toolResult = isRecord(data.result) ? data.result : undefined;
+                  const script =
+                    data.phase === "result"
+                      ? projectScriptActivity(
+                          data.name,
+                          toolResult?.details,
+                          data.isError === true ? (toolResult?.content ?? []) : undefined,
+                        )
+                      : undefined;
+                  if (activity) {
+                    queueUpdate(async () => {
+                      turn.assertCurrent();
+                      const owned = children.get(child.runId);
+                      if (!owned) {
+                        throw new Error("Protected child activity authority is unavailable.");
+                      }
+                      const item = {
+                        ...activity,
+                        ...(script ? { script } : {}),
+                      };
+                      await turn.activity(item);
+                      turn.assertCurrent();
+                      if (children.get(child.runId) !== owned) {
+                        throw new Error("Protected child activity authority changed.");
+                      }
+                      owned.activity.set(item.id, item);
+                    });
+                  }
+                }
                 const draft = widgetDraftEvent(data, draftBytes);
                 if (draft) {
                   queueUpdate(async () => {
@@ -537,6 +632,18 @@ async function runMentionedAgent(
                   return;
                 }
                 const projected = projectToolResult(data.name, data.result.details);
+                for (const file of projected.files ?? []) {
+                  queueUpdate(async () => {
+                    turn.assertCurrent();
+                    fileReferences.set(file.id, file);
+                    turn.childEvent({
+                      type: "child-file",
+                      runId: child.runId,
+                      agentId: agent.id,
+                      file,
+                    });
+                  });
+                }
                 for (const widget of projected.widgets) {
                   queueUpdate(async () => {
                     if (widgets.some((item) => item.id === widget.id) || widgets.length >= 20) {
@@ -559,6 +666,7 @@ async function runMentionedAgent(
                       `${chatWidgetsDirectory(child.sessionId)}/${widget.id}`,
                       `${chatWidgetsDirectory(turn.id)}/${widget.id}`,
                     );
+                    await turn.retainWidget?.(widget);
                     turn.assertCurrent();
                     widgets.push(widget);
                     turn.childEvent({
@@ -571,7 +679,22 @@ async function runMentionedAgent(
                 }
               }),
             });
+            const ownedChild = children.get(child.runId);
+            if (!ownedChild) {
+              throw new Error("Protected child binding is unavailable.");
+            }
+            ownedChild.scripts = openScriptSession(scripts, turn, {
+              sessionId: child.sessionId,
+              runId: child.runId,
+              assertCurrent: () => {
+                turn.assertCurrent();
+                if (children.get(child.runId) !== ownedChild) {
+                  throw new Error("Protected child script authority changed.");
+                }
+              },
+            });
             spawnedRunId = child.runId;
+            await turn.specialistTask?.started(child.runId);
             turn.markStep("childDispatchReady");
             turn.childEvent({ type: "child-start", runId: child.runId, agentId: agent.id });
           },
@@ -608,6 +731,8 @@ async function runMentionedAgent(
                     text: child.resultText ?? "",
                     timestamp: Date.now(),
                     widgets,
+                    files: [...fileReferences.values()],
+                    activity: [...owned.activity.values()],
                     ...(usage ? { usage } : {}),
                   });
                   savedResult = true;
@@ -635,6 +760,8 @@ async function runMentionedAgent(
                   timestamp: Date.now(),
                   status: "failed",
                   widgets,
+                  files: [...fileReferences.values()],
+                  activity: [...owned.activity.values()],
                   ...(usage ? { usage } : {}),
                 });
                 savedFailure = true;
@@ -647,7 +774,11 @@ async function runMentionedAgent(
                 });
               }
             } finally {
-              await turn.cleanupChildFiles(child.sessionId);
+              try {
+                await owned.scripts?.close();
+              } finally {
+                await turn.cleanupChildFiles(child.sessionId);
+              }
             }
           },
           childDeleteCleanupSettled: (outcome) => {
@@ -696,6 +827,7 @@ async function runMentionedAgent(
           timestamp: Date.now(),
           status: "failed",
           widgets,
+          files: [...fileReferences.values()],
         });
         turn.childEvent({
           type: "child-error",
@@ -707,7 +839,7 @@ async function runMentionedAgent(
       }
       throw error;
     })
-    .finally(() => {
+    .finally(async () => {
       for (const child of children.values()) {
         child.stopEvents();
         child.releaseFileAuthority();
@@ -715,6 +847,8 @@ async function runMentionedAgent(
         child.releaseExecution();
         child.memoryGrant?.release();
       }
+      await Promise.all([...children.values()].map((child) => child.scripts?.close()));
+      children.clear();
       if (spawnedRunId && !usageReported) {
         recordUsage(undefined);
       }
@@ -840,8 +974,11 @@ export function createCanonicalProtectedTurns(options: {
   resolveSparkyKey: () => Promise<string>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   browser?: ProtectedBrowserBroker;
+  scripts?: ProtectedScriptBroker;
 }) {
   return {
+    ...(options.scripts ? { scriptAvailability: options.scripts.availability } : {}),
+    ...(options.scripts ? { stopScripts: options.scripts.closeTurn } : {}),
     models: options.models.map<ProtectedModel>((model) => ({
       ...model,
       attachments: protectedModelAttachments(
@@ -890,6 +1027,18 @@ export function createCanonicalProtectedTurns(options: {
             data.toolCallId,
             data.phase === "start" ? "running" : data.isError === true ? "failed" : "done",
           );
+          const result = isRecord(data.result) ? data.result : undefined;
+          const script =
+            data.phase === "result"
+              ? projectScriptActivity(
+                  data.name,
+                  result?.details,
+                  data.isError === true ? (result?.content ?? []) : undefined,
+                )
+              : undefined;
+          if (activity && script) {
+            activity.script = script;
+          }
           if (activity) {
             updates = updates
               .then(() => turn.activity(activity))
@@ -924,7 +1073,7 @@ export function createCanonicalProtectedTurns(options: {
           return;
         }
         const result = projectToolResult(toolName, raw.details);
-        if (result.sources.length || result.widgets.length) {
+        if (result.sources.length || result.widgets.length || result.files?.length) {
           updates = updates
             .then(async () => {
               if (result.sources.length) {
@@ -932,6 +1081,9 @@ export function createCanonicalProtectedTurns(options: {
               }
               for (const item of result.widgets) {
                 await turn.widget(item);
+              }
+              for (const file of result.files ?? []) {
+                await turn.file?.(file);
               }
             })
             .catch((error: unknown) => {
@@ -942,6 +1094,7 @@ export function createCanonicalProtectedTurns(options: {
       let credential: ReturnType<typeof createRequestModelCredential> | undefined;
       let memberMemory: ProtectedMemberMemoryLease | undefined;
       let browserSession: ProtectedBrowserSession | undefined;
+      let scriptSession: ProtectedScriptSession | undefined;
       let tokenTotal: number | null = 0;
       const recordUsage = (usage: NormalizedUsage | undefined) => {
         const tokens =
@@ -1004,9 +1157,13 @@ export function createCanonicalProtectedTurns(options: {
               }
             : undefined;
         browserSession =
-          turn.browserAccess === "fresh" && !authoring && options.browser
+          turn.browserAccess === "fresh" &&
+          !authoring &&
+          options.browser &&
+          (!options.scripts || options.scripts.availability().reason === "disabled")
             ? options.browser.openSession({ signal: turn.signal })
             : undefined;
+        scriptSession = openScriptSession(options.scripts, turn);
         const allowedTools = [
           ...(authoring
             ? turnAgentTools(turn, turn.agent).filter((tool) => !tool.startsWith("sessions_"))
@@ -1016,6 +1173,7 @@ export function createCanonicalProtectedTurns(options: {
             ? memberMemoryToolNames
             : []),
           ...(browserSession ? ALCOVE_BROWSER_TOOL_NAMES : []),
+          ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
         ];
         if (options.memberMemory && turn.automationContextAccess !== "isolated") {
           if (!turn.memoryFiles || !turn.sessionEntry) {
@@ -1042,20 +1200,38 @@ export function createCanonicalProtectedTurns(options: {
               withHostSessionAccess(turn.sessionAccess, async () => {
                 for (const child of children) {
                   turn.assertCurrent();
-                  await runMentionedAgent(
-                    config,
-                    turn,
-                    child.agent,
-                    requestCredential,
-                    recordUsage,
-                    memberMemory,
-                    child.task,
-                  );
+                  const task =
+                    child.task ??
+                    (turn.input.text ||
+                      JSON.stringify({
+                        attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+                      }));
+                  await turn.specialistTask?.begin(child.agent.id, task);
+                  try {
+                    await runMentionedAgent(
+                      config,
+                      turn,
+                      child.agent,
+                      requestCredential,
+                      recordUsage,
+                      memberMemory,
+                      options.scripts,
+                      task,
+                    );
+                    await turn.specialistTask?.finish("complete");
+                  } catch (error) {
+                    await turn.specialistTask?.finish("failed");
+                    throw error;
+                  }
                 }
               }),
             () => turn.markStep("childProviderOutput"),
             turn.modelRequest,
           );
+        if (turn.specialistRetry) {
+          await runChildren([turn.specialistRetry]);
+          return;
+        }
         if (turn.mentionedAgents.length) {
           // The member already chose who answers, so the selected agent's own run would
           // only delay the named agents by a whole model round trip.
@@ -1064,11 +1240,12 @@ export function createCanonicalProtectedTurns(options: {
           turn.markStep("childrenFinished");
           return;
         }
+        const runChatFiles =
+          turn.automationContextAccess === "isolated"
+            ? restrictChatFiles(turn.files, new Set([turn.id]))
+            : turn.files;
         const userFileScope = {
-          files:
-            turn.automationContextAccess === "isolated"
-              ? restrictChatFiles(turn.files, new Set([turn.id]))
-              : turn.files,
+          files: chatWorkingFiles(runChatFiles),
           directory: chatFilesDirectory(turn.id),
           cacheKey: createHash("sha256")
             .update(`${turn.profileId}:${turn.id}:${turn.runId}`)
@@ -1077,11 +1254,7 @@ export function createCanonicalProtectedTurns(options: {
         const attachmentBindings = turn.availableAttachments?.some(
           (item) => item.kind === "document",
         )
-          ? createAttachmentBindings(
-              userFileScope.files,
-              turn.availableAttachments,
-              turn.revalidate,
-            )
+          ? createAttachmentBindings(runChatFiles, turn.availableAttachments, turn.revalidate)
           : undefined;
         if (attachmentBindings) {
           allowedTools.push(ATTACHMENT_TOOL_NAME);
@@ -1094,6 +1267,11 @@ export function createCanonicalProtectedTurns(options: {
           ...(memberMemory ? [memberMemoryGuidance] : []),
           ...(browserSession ? [browserGuidance] : []),
           attachmentGuidance(turn.availableAttachments ?? []),
+          protectedScriptGuidance(
+            Boolean(scriptSession),
+            scriptInputs(turn),
+            scriptSession?.bindings,
+          ),
         ].join("\n\n");
         let beforeCompaction: (() => Promise<void>) | undefined;
         if (memberMemory && turn.sessionEntry) {
@@ -1246,24 +1424,26 @@ export function createCanonicalProtectedTurns(options: {
                   images: protectedAttachmentImages(turn.input.attachments ?? []),
                   ...(turn.input.requestId || turn.input.attachments?.length
                     ? {
-                        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-                          message: protectedUserMessage({
-                            text: turn.input.text,
-                            runId: turn.runId,
-                            requestId: turn.input.requestId,
-                            attachments: turn.input.attachments,
+                        userTurnTranscriptRecorder:
+                          turn.userTurnTranscriptRecorder ??
+                          createUserTurnTranscriptRecorder({
+                            message: protectedUserMessage({
+                              text: turn.input.text,
+                              runId: turn.runId,
+                              requestId: turn.input.requestId,
+                              attachments: turn.input.attachments,
+                            }),
+                            target: {
+                              sessionId: turn.id,
+                              expectedSessionId: turn.target.nativeSessionId,
+                              sessionKey: turn.target.sessionKey,
+                              sessionEntry: turn.sessionEntry,
+                              storePath: turn.target.storePath,
+                              agentId: turn.target.agentId,
+                              config,
+                            },
+                            assertOriginalInputCommit: turn.assertCurrent,
                           }),
-                          target: {
-                            sessionId: turn.id,
-                            expectedSessionId: turn.target.nativeSessionId,
-                            sessionKey: turn.target.sessionKey,
-                            sessionEntry: turn.sessionEntry,
-                            storePath: turn.target.storePath,
-                            agentId: turn.target.agentId,
-                            config,
-                          },
-                          assertOriginalInputCommit: turn.assertCurrent,
-                        }),
                       }
                     : {}),
                   extraSystemPrompt: systemPrompt,
@@ -1287,8 +1467,10 @@ export function createCanonicalProtectedTurns(options: {
                   beforeCompaction,
                   ...(attachmentBindings ||
                   memberMemory ||
+                  turn.fileActions ||
                   turn.proposeNextCheck ||
-                  turn.decideNotification
+                  turn.decideNotification ||
+                  scriptSession
                     ? { assertInvocationCurrent: turn.assertCurrent }
                     : {}),
                   onExecutionPhase: ({ phase }) => {
@@ -1319,7 +1501,12 @@ export function createCanonicalProtectedTurns(options: {
                         },
                       }
                     : {}),
-                  ...(attachmentBindings || automationTools || memberMemory || browserSession
+                  ...(attachmentBindings ||
+                  automationTools ||
+                  memberMemory ||
+                  browserSession ||
+                  turn.fileActions ||
+                  scriptSession
                     ? {
                         toolRuntimeBindings: {
                           ...(attachmentBindings
@@ -1332,6 +1519,10 @@ export function createCanonicalProtectedTurns(options: {
                           ...(browserSession
                             ? { [ALCOVE_BROWSER_PLUGIN_ID]: browserSession.bindings }
                             : {}),
+                          ...(turn.fileActions
+                            ? { [ALCOVE_FILES_PLUGIN_ID]: turn.fileActions }
+                            : {}),
+                          ...(scriptSession ? { [SCRIPT_PLUGIN_ID]: scriptSession.bindings } : {}),
                         },
                       }
                     : {}),
@@ -1457,7 +1648,12 @@ export function createCanonicalProtectedTurns(options: {
             try {
               credential?.close();
             } finally {
-              await browserSession?.close();
+              try {
+                await scriptSession?.close();
+              } finally {
+                options.scripts?.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
+                await browserSession?.close();
+              }
             }
           }
         }
@@ -1490,3 +1686,43 @@ export function createCanonicalProtectedTurns(options: {
 }
 
 export type ProtectedTurns = ReturnType<typeof createCanonicalProtectedTurns>;
+
+function scriptInputs(turn: ProtectedTurn) {
+  return (turn.input.attachments ?? []).map(({ metadata }) => ({
+    id: metadata.id,
+    name: metadata.name,
+    size: metadata.size,
+  }));
+}
+
+function openScriptSession(
+  broker: ProtectedScriptBroker | undefined,
+  turn: ProtectedTurn,
+  child?: { sessionId: string; runId: string; assertCurrent: () => void },
+) {
+  if (!broker?.availability().available) {
+    return undefined;
+  }
+  return broker.openSession({
+    memberId: turn.profileId,
+    sessionId: child?.sessionId ?? turn.target.nativeSessionId,
+    runId: child?.runId ?? turn.runId,
+    ...(child ? { parentRunId: turn.runId } : {}),
+    signal: turn.signal,
+    assertCurrent: child?.assertCurrent ?? turn.assertCurrent,
+    revalidate: turn.revalidate,
+    ...(child
+      ? turn.fileActions?.bindChild
+        ? { files: turn.fileActions.bindChild(child.assertCurrent) }
+        : {}
+      : turn.fileActions
+        ? { files: turn.fileActions }
+        : {}),
+    inputs: (turn.input.attachments ?? []).map(({ metadata, bytes }) => {
+      if (metadata.size !== bytes.length) {
+        throw new Error("The admitted script input size changed.");
+      }
+      return { id: metadata.id, bytes };
+    }),
+  });
+}

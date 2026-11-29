@@ -1,0 +1,32 @@
+import {
+  compareAndSwapProtectedArtifact,
+  listProtectedArtifactProfiles,
+  listProtectedArtifactRows,
+  readProtectedArtifactUsage,
+  measureProtectedArtifactMetadata,
+  protectedArtifactMigration,
+} from "./protected-artifacts.js";
+import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operation-registry.js";
+
+export const protectedArtifactOperations = {
+  "protectedArtifacts.migration": (
+    input: Parameters<typeof protectedArtifactMigration>[1],
+    { open },
+  ) => protectedArtifactMigration(open(), input),
+  "protectedArtifacts.profiles": (_input: undefined, { open }) =>
+    listProtectedArtifactProfiles(open()),
+  "protectedArtifacts.list": (profileId: string, { open }) =>
+    listProtectedArtifactRows(open(), profileId),
+  "protectedArtifacts.usage": (_input: undefined, { open }) => readProtectedArtifactUsage(open()),
+  "protectedArtifacts.measure": (
+    input: Parameters<typeof measureProtectedArtifactMetadata>[1],
+    { open },
+  ) => measureProtectedArtifactMetadata(open(), input),
+  "protectedArtifacts.commit": (
+    input: Parameters<typeof compareAndSwapProtectedArtifact>[1],
+    { open },
+  ) => compareAndSwapProtectedArtifact(open(), input),
+} satisfies WorkerOperationHandlers;
+export type ProtectedArtifactWorkerOperations = WorkerOperations<
+  typeof protectedArtifactOperations
+>;

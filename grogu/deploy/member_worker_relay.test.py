@@ -1,0 +1,675 @@
+"""Synthetic private framing/files tests. No engine, VM, service, or member state."""
+
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+
+HERE = Path(__file__).parent
+for name in ("member_worker_resources", "member_worker_relay_network",
+             "member_worker_relay_protocol", "member_worker_relay_files",
+             "member_worker_relay_engine", "member_worker_relay"):
+    spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+
+protocol = sys.modules["member_worker_relay_protocol"]
+files_module = sys.modules["member_worker_relay_files"]
+relay_module = sys.modules["member_worker_relay"]
+REQUEST_ID = "11111111-1111-4111-8111-111111111111"
+WORKSPACE_ID = "22222222-2222-4222-8222-222222222222"
+TRANSFER_ID = "33333333-3333-4333-8333-333333333333"
+
+
+def request(op, **fields):
+    return {"version": protocol.VERSION, "requestId": REQUEST_ID, "op": op, **fields}
+
+
+class FramingTest(unittest.TestCase):
+    def test_actual_fragmented_socket_frame_and_unknown_fields(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        payload = json.dumps(request("readiness")).encode()
+        framed = struct.pack("!I", len(payload)) + payload
+        sender = threading.Thread(target=lambda: [left.sendall(bytes([byte])) for byte in framed])
+        sender.start()
+        self.assertEqual(protocol.receive(right), request("readiness"))
+        sender.join()
+        for changes in ({"actorId": REQUEST_ID}, {"resource": 128}, {"version": "other"},
+                        {"requestId": "../root"}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**request("readiness"), **changes})
+
+    def test_oversized_truncated_duplicate_and_non_json_frames(self):
+        for payload, size in (
+            (b"", protocol.FRAME_BYTES + 1),
+            (b"{}", 10),
+            (b'{"op":"readiness","op":"workspace.close"}', None),
+            (b"\xff", None),
+            (b'{"x":NaN}', None),
+            (b"[" * 2000, None),
+        ):
+            left, right = socket.socketpair()
+            with left, right:
+                left.sendall(struct.pack("!I", len(payload) if size is None else size) + payload)
+                left.shutdown(socket.SHUT_WR)
+                with self.assertRaises(protocol.Refused):
+                    protocol.receive(right)
+
+    def test_shared_absolute_phase_and_smaller_frame_limit(self):
+        left, right = socket.socketpair()
+        with left, right:
+            protocol.send(left, request("readiness"))
+            connection = MagicMock(wraps=right)
+            clock = iter((100, 102, 104, 106))
+            with patch.object(protocol, "time", SimpleNamespace(monotonic=lambda: next(clock))):
+                admitted = protocol.receive(connection, deadline=105, limit=1024)
+                protocol.send(connection, protocol.response(admitted, ready=True),
+                              deadline=105, limit=1024)
+                self.assertEqual([call.args[0] for call in connection.settimeout.call_args_list],
+                                 [5, 3, 1])
+                with self.assertRaisesRegex(protocol.Refused, "transport_timeout"):
+                    protocol.send(connection, protocol.response(admitted, ready=True),
+                                  deadline=105, limit=1024)
+        left, right = socket.socketpair()
+        with left, right:
+            left.sendall(struct.pack("!I", 1025))
+            with self.assertRaisesRegex(protocol.Refused, "invalid_frame"):
+                protocol.receive(right, limit=1024)
+            with self.assertRaisesRegex(protocol.Refused, "invalid_frame"):
+                protocol.send(right, {"text": "x" * 1024}, limit=1024)
+
+    def test_chunk_path_handle_and_byte_ranges_are_independently_bounded(self):
+        good = request("workspace.write", workspaceId=WORKSPACE_ID, path="input/a.bin",
+                       transferId=TRANSFER_ID, offset=0, totalBytes=1,
+                       sha256=hashlib.sha256(b"x").hexdigest(), data="eA==")
+        protocol.validate_request(good)
+        for field, values in {
+            "path": ["../escape", "/root", "a//b", "a/./b", "a/../b", "a\x00b", ".stage/x"],
+            "offset": [True, -1, 2],
+            "totalBytes": [protocol.SCRATCH_BYTES + 1, 0],
+            "data": ["eA", "eB==", "eA==\n", base64.b64encode(b"x" * (protocol.CHUNK_BYTES + 1)).decode()],
+            "sha256": ["0" * 63, "A" * 64],
+            "workspaceId": ["0" * 36, "aaaaaaaa-AAAA-4aaa-8aaa-aaaaaaaaaaaa", "../../x"],
+        }.items():
+            for value in values:
+                with self.subTest(field=field, value=str(value)[:50]):
+                    with self.assertRaises(protocol.Refused):
+                        protocol.validate_request({**good, field: value})
+
+    def test_disabled_production_entrypoint_cannot_start_or_accept_overrides(self):
+        for args in ([], ["--image", "unreviewed"]):
+            result = subprocess.run([sys.executable, "-B", str(HERE / "member_worker_relay.py"), *args],
+                                    capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Private member relay unavailable", result.stderr)
+
+    def test_network_hook_refuses_direction_credit_chunk_and_queue_violations(self):
+        network = sys.modules["member_worker_relay_network"]
+        good = request("network.exchange", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
+                       channelId=REQUEST_ID, networkVersion=network.VERSION, messages=[],
+                       maxMessages=8)
+        protocol.validate_request(good)
+        packet = {"type": "data", "streamId": TRANSFER_ID,
+                  "base64": base64.b64encode(b"x" * network.DATA_BYTES).decode()}
+        for messages in (
+            [{"type": "open.browser", "streamId": TRANSFER_ID, "hostname": "example.com", "port": 443}],
+            [{"type": "credit", "streamId": TRANSFER_ID, "bytes": True}],
+            [{"type": "credit", "streamId": TRANSFER_ID, "bytes": 65537}],
+            [{"type": "revoked", "reason": []}],
+            [{"type": "data", "streamId": TRANSFER_ID, "base64": "eB=="}],
+            [packet, packet, packet],
+        ):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**good, "messages": messages})
+        for field, validator, invalid in (
+            ("hostname", network.validate_guest_packets,
+             {"type": "open.browser", "streamId": TRANSFER_ID,
+              "hostname": "example.com\x00", "port": 443}),
+            ("contentType", network.validate_host_packets,
+             {"type": "opened", "streamId": TRANSFER_ID, "kind": "fetch",
+              "headers": {"contentType": "text/plain\x00binary"}}),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(protocol.Refused):
+                    validator([invalid], protocol.handle, protocol.integer, protocol.Refused)
+        job = SimpleNamespace(cancel=threading.Event(), settled=False)
+        hook = network.JobNetwork(job)
+        with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+            hook.local([{"type": "open.fetch", "streamId": TRANSFER_ID,
+                         "recipeId": "fixture", "method": "GET"}], 8, protocol.Refused)
+        hook.exchange(REQUEST_ID, [{"type": "revoked", "reason": "turn_closed"}], 8, protocol.Refused)
+        with self.assertRaisesRegex(protocol.Refused, "revoked"):
+            hook.local([], 8, protocol.Refused)
+
+    def test_initial_binding_barrier_waits_for_host_and_pending_is_not_ready(self):
+        network = sys.modules["member_worker_relay_network"]
+        job = SimpleNamespace(cancel=threading.Event(), settled=False)
+        hook = network.JobNetwork(job)
+        # Expired admission is deterministic; the fixture never supplies a grant.
+        with patch.object(hook.condition, "wait_for", return_value=False):
+            with self.assertRaisesRegex(protocol.Refused, "^pending$"):
+                hook.local([], 1, protocol.Refused)
+        pending = threading.Event()
+        original_wait = hook.condition.wait
+        result, errors = [], []
+
+        def observe_wait(timeout=None):
+            pending.set()
+            return original_wait(timeout)
+
+        opened = {"type": "open.fetch", "streamId": TRANSFER_ID,
+                  "recipeId": "fixture", "method": "GET"}
+
+        def helper():
+            try:
+                result.append(hook.local([], 1, protocol.Refused))
+                hook.local([opened], 1, protocol.Refused)
+            except BaseException as error:
+                errors.append(error)
+
+        with patch.object(hook.condition, "wait", side_effect=observe_wait):
+            thread = threading.Thread(target=helper)
+            thread.start()
+            try:
+                self.assertTrue(pending.wait(timeout=2))
+                self.assertEqual(result, [])
+                self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [])
+                thread.join(timeout=2)
+                self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [opened])
+            finally:
+                hook.close()
+                thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(result, [[]])
+        hook.revoke()
+        self.assertFalse(job.cancel.is_set())
+
+    def test_delayed_execute_reply_cannot_launch_before_owned_host_binding(self):
+        for delay, bind, slow_create in ((15, True, False), (60, True, False),
+                                        (15, False, False), (15, True, True)):
+            with self.subTest(delay=delay, bind=bind, slow_create=slow_create):
+                self.exercise_delayed_execute_reply(delay, bind, slow_create)
+
+    def exercise_delayed_execute_reply(self, delay, bind, slow_create):
+        network = sys.modules["member_worker_relay_network"]
+        engine_module = sys.modules["member_worker_relay_engine"]
+        clock = [100.0]
+        source_clock = SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 1000 + clock[0])
+        held_reply, deliver_reply = threading.Event(), threading.Event()
+        boundary, finish_launch = threading.Event(), threading.Event()
+        launch_bound = []
+        original_send = relay_module.send
+        original_wait = threading.Condition.wait
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory) / ("grogu-relay-" + WORKSPACE_ID)
+            staging = group / "staging"
+            staging.mkdir(parents=True)
+            workspace = SimpleNamespace(
+                identity=WORKSPACE_ID, member_key=REQUEST_ID, name=group.name,
+                group=group, staging_group=staging, used_jobs=set(), file_busy=False,
+                closing=False, settled=False, last_used=0, job=None,
+                mount=Path("/var/lib/grogu-worker/relay/mounts") / WORKSPACE_ID,
+                worker=SimpleNamespace(call=lambda _: {}),
+            )
+            engine = SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture"))
+            relay = relay_module.Relay(engine)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            service = relay_module.Service(relay)
+
+            def hold_send(connection, value):
+                held_reply.set()
+                if not deliver_reply.wait(timeout=2):
+                    raise OSError("Fixture execute reply did not release")
+                original_send(connection, value)
+
+            def observe_wait(condition, timeout=None):
+                if (workspace.job is not None and condition is workspace.job.network.condition
+                        and threading.current_thread() is workspace.job.thread):
+                    boundary.set()
+                return original_wait(condition, timeout)
+
+            def socket_fixture(hook):
+                hook.endpoint = SimpleNamespace(
+                    path=Path("/var/lib/grogu-worker/relay/channels") / hook.job.identity / "network.sock",
+                    close=lambda: None, settle=lambda: None,
+                )
+
+            def engine_boundary(args, **_):
+                if "create" in args:
+                    launch_bound.append(workspace.job.network.channel_id == REQUEST_ID)
+                    self.assertIn("--env=GROGU_JOB_DEADLINE_UNIX_MS=1160000", args)
+                    boundary.set()
+                    finish_launch.wait(timeout=2)
+                    if slow_create:
+                        clock[0] += 45
+                        return b"fixture-container"
+                    raise protocol.Refused("not-ready")
+                return b""
+
+            left, right = socket.socketpair()
+            service.slots.acquire()
+            connection_thread = threading.Thread(target=service.connection, args=(right, (2, 0)))
+            with left, right, patch.object(relay_module, "send", side_effect=hold_send), \
+                    patch.object(relay_module.socket, "VMADDR_CID_HOST", 2, create=True), \
+                    patch.object(engine_module, "time", source_clock), \
+                    patch.object(network, "time", source_clock), \
+                    patch.object(threading.Condition, "wait", new=observe_wait), \
+                    patch.object(network.JobNetwork, "start", new=socket_fixture), \
+                    patch.object(engine_module.subprocess, "Popen") as start_process, \
+                    patch.object(engine_module, "command", side_effect=engine_boundary):
+                try:
+                    connection_thread.start()
+                    protocol.send(left, request("workspace.execute", workspaceId=WORKSPACE_ID,
+                                                jobId=TRANSFER_ID, language="python", path="script.py"))
+                    self.assertTrue(held_reply.wait(timeout=2))
+                    self.assertTrue(boundary.wait(timeout=2))
+                    clock[0] += delay
+                    deliver_reply.set()
+                    deadline = time.monotonic() + 2
+                    count = int.from_bytes(protocol.receive_exact(left, 4, deadline), "big")
+                    accepted = json.loads(protocol.receive_exact(left, count, deadline))
+                    self.assertTrue(accepted["accepted"])
+                    if bind:
+                        bound = relay.dispatch(request(
+                            "network.exchange", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
+                            channelId=REQUEST_ID, networkVersion=network.VERSION,
+                            messages=[], maxMessages=1,
+                        ))
+                        self.assertEqual(bound["messages"], [])
+                    else:
+                        workspace.job.network.revoke()
+                    finish_launch.set()
+                finally:
+                    deliver_reply.set()
+                    finish_launch.set()
+                    connection_thread.join(timeout=2)
+                    if workspace.job is not None:
+                        workspace.job.thread.join(timeout=2)
+                start_process.assert_not_called()
+            self.assertFalse(connection_thread.is_alive())
+            self.assertFalse(workspace.job.thread.is_alive())
+            self.assertEqual(launch_bound, [True] if bind and delay < 60 else [])
+            if not bind:
+                self.assertEqual(workspace.job.status()["state"], "cancelled")
+
+    def test_owned_channel_credit_reservation_and_direction_are_bounded(self):
+        network = sys.modules["member_worker_relay_network"]
+        job = SimpleNamespace(cancel=threading.Event(), settled=False)
+        hook = network.JobNetwork(job)
+        opened = {"type": "open.browser", "streamId": TRANSFER_ID, "hostname": "example.com", "port": 443}
+        # A host-owned grant/exchange activates this already-bound Job, not a packet identity.
+        with patch.object(hook.condition, "wait", return_value=False):
+            hook.exchange(REQUEST_ID, [], 8, protocol.Refused)
+        self.assertEqual(hook.local([opened], 8, protocol.Refused), [])
+        self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [opened])
+        host_opened = {"type": "opened", "streamId": TRANSFER_ID, "kind": "browser"}
+        credit = {"type": "credit", "streamId": TRANSFER_ID, "bytes": 65536}
+        hook.exchange(REQUEST_ID, [host_opened, credit], 8, protocol.Refused)
+        data = {"type": "data", "streamId": TRANSFER_ID,
+                "base64": base64.b64encode(b"x" * 32768).decode()}
+        self.assertEqual(hook.local([data, data], 8, protocol.Refused), [host_opened, credit])
+        # Reserved queued bytes still occupy the budget despite consumed write credit.
+        with self.assertRaises(protocol.Refused):
+            hook.exchange(REQUEST_ID, [credit], 8, protocol.Refused)
+        self.assertTrue(job.cancel.is_set())
+        with self.assertRaises(protocol.Refused):
+            hook.local([opened], 8, protocol.Refused)
+
+    def test_terminal_stream_ignores_late_consumption_without_revoking_other_streams(self):
+        network = sys.modules["member_worker_relay_network"]
+        job = SimpleNamespace(cancel=threading.Event(), settled=False)
+        hook = network.JobNetwork(job)
+        with patch.object(hook.condition, "wait", return_value=False):
+            hook.exchange(REQUEST_ID, [], 8, protocol.Refused)
+        opens = [{"type": "open.browser", "streamId": identity,
+                  "hostname": "example.com", "port": 443}
+                 for identity in (TRANSFER_ID, WORKSPACE_ID)]
+        hook.local(opens, 8, protocol.Refused)
+        self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), opens)
+        opened = [{"type": "opened", "streamId": identity, "kind": "browser"}
+                  for identity in (TRANSFER_ID, WORKSPACE_ID)]
+        hook.exchange(REQUEST_ID, opened, 8, protocol.Refused)
+        self.assertEqual(hook.local([], 8, protocol.Refused), opened)
+        credits = [{"type": "credit", "streamId": identity, "bytes": size}
+                   for identity, size in ((TRANSFER_ID, 3), (WORKSPACE_ID, 1))]
+        upload_credit = {"type": "credit", "streamId": TRANSFER_ID, "bytes": 6}
+        hook.exchange(REQUEST_ID, [upload_credit], 8, protocol.Refused)
+        self.assertEqual(hook.local(credits, 8, protocol.Refused), [upload_credit])
+        self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), credits)
+        data = {"type": "data", "streamId": TRANSFER_ID, "base64": "YWJj"}
+        hook.exchange(REQUEST_ID, [data], 8, protocol.Refused)
+        self.assertEqual(hook.local([], 8, protocol.Refused), [data])
+        hook.local([data], 8, protocol.Refused)
+        outcome = {"type": "outcome", "streamId": TRANSFER_ID,
+                   "status": "complete", "reason": "complete"}
+        hook.exchange(REQUEST_ID, [outcome], 8, protocol.Refused)
+        late = [credits[0], data, {"type": "end", "streamId": TRANSFER_ID},
+                {"type": "cancel", "streamId": TRANSFER_ID}]
+        self.assertEqual(hook.local(late + [credits[1]], 8, protocol.Refused), [outcome])
+        self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [credits[1]])
+        other_data = {"type": "data", "streamId": WORKSPACE_ID, "base64": "eA=="}
+        hook.exchange(REQUEST_ID, [other_data], 8, protocol.Refused)
+        self.assertEqual(hook.local([], 8, protocol.Refused), [other_data])
+        self.assertFalse(job.cancel.is_set())
+        with self.assertRaises(protocol.Refused):
+            hook.local([opens[0]], 8, protocol.Refused)
+
+    def test_denied_streams_keep_bounded_lifetime_custody(self):
+        network = sys.modules["member_worker_relay_network"]
+        job = SimpleNamespace(cancel=threading.Event(), settled=False)
+        hook = network.JobNetwork(job)
+        with patch.object(hook.condition, "wait", return_value=False):
+            hook.exchange(REQUEST_ID, [], 8, protocol.Refused)
+        for index in range(52):
+            identity = f"{index + 1:08x}-1111-4111-8111-111111111111"
+            opened = ({"type": "open.browser", "streamId": identity,
+                       "hostname": "example.com", "port": 443} if index < 32 else
+                      {"type": "open.fetch", "streamId": identity,
+                       "recipeId": "fixture", "method": "GET"})
+            hook.local([opened], 8, protocol.Refused)
+            self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [opened])
+            outcome = {"type": "outcome", "streamId": identity,
+                       "status": "policy_denied", "reason": "grant_inactive"}
+            hook.exchange(REQUEST_ID, [outcome], 8, protocol.Refused)
+            self.assertEqual(hook.local([], 8, protocol.Refused), [outcome])
+        self.assertEqual(hook.local([{"type": "cancel", "streamId":
+                                     "00000001-1111-4111-8111-111111111111"}], 8,
+                                    protocol.Refused), [])
+        with self.assertRaises(protocol.Refused):
+            hook.local([{"type": "open.fetch", "streamId": TRANSFER_ID,
+                         "recipeId": "fixture", "method": "GET"}], 8, protocol.Refused)
+
+    def test_retired_upload_allowance_cannot_mint_credit_or_accept_excess_data(self):
+        network = sys.modules["member_worker_relay_network"]
+        for violation in ("credit", "data"):
+            with self.subTest(violation=violation):
+                job = SimpleNamespace(cancel=threading.Event(), settled=False)
+                hook = network.JobNetwork(job)
+                with patch.object(hook.condition, "wait", return_value=False):
+                    hook.exchange(REQUEST_ID, [], 8, protocol.Refused)
+                opens = [{"type": "open.browser", "streamId": identity,
+                          "hostname": "example.com", "port": 443}
+                         for identity in (TRANSFER_ID, WORKSPACE_ID)]
+                hook.local(opens, 8, protocol.Refused)
+                self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), opens)
+                opened = [{"type": "opened", "streamId": identity, "kind": "browser"}
+                          for identity in (TRANSFER_ID, WORKSPACE_ID)]
+                hook.exchange(REQUEST_ID, opened + [{"type": "credit", "streamId":
+                                                   TRANSFER_ID, "bytes": 2}], 8, protocol.Refused)
+                hook.local([], 8, protocol.Refused)
+                hook.exchange(REQUEST_ID, [{"type": "outcome", "streamId": TRANSFER_ID,
+                                           "status": "complete", "reason": "complete"}],
+                              8, protocol.Refused)
+                hook.local([{"type": "credit", "streamId": TRANSFER_ID, "bytes": 65536}],
+                           8, protocol.Refused)
+                self.assertFalse(job.cancel.is_set())
+                with self.assertRaisesRegex(protocol.Refused, "^invalid-request$"):
+                    if violation == "credit":
+                        hook.exchange(REQUEST_ID, [{"type": "credit", "streamId":
+                                                   WORKSPACE_ID, "bytes": 65536}], 8,
+                                      protocol.Refused)
+                    else:
+                        hook.local([{"type": "data", "streamId": TRANSFER_ID,
+                                     "base64": "YWJj"}], 8, protocol.Refused)
+
+
+class IdleLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        group = root / ("grogu-relay-" + WORKSPACE_ID)
+        staging = group / "staging"
+        staging.mkdir(parents=True)
+        self.scratch = root / "scratch"
+        self.scratch.write_bytes(b"synthetic turn files")
+        self.cleaned = threading.Event()
+        self.workspace = SimpleNamespace(
+            identity=WORKSPACE_ID, last_used=100, job=None, closing=False, settled=False,
+            group=group, staging_group=staging,
+        )
+
+        def teardown_boundary():
+            self.scratch.unlink()
+            staging.rmdir()
+            group.rmdir()
+            self.workspace.settled = True
+
+        self.workspace.close = teardown_boundary
+        self.relay = relay_module.Relay(SimpleNamespace(available=True, release=MagicMock()))
+        self.relay.workspaces[WORKSPACE_ID] = self.workspace
+        close_workspace = self.relay.close_workspace
+
+        def observe_cleanup(workspace):
+            try:
+                close_workspace(workspace)
+            finally:
+                self.cleaned.set()
+
+        self.relay.close_workspace = observe_cleanup
+        self.addCleanup(self.relay.shutdown)
+
+    def assert_retained(self):
+        self.assertFalse(self.workspace.closing)
+        self.assertFalse(self.cleaned.is_set())
+        self.assertTrue(self.scratch.exists())
+        self.assertIn(WORKSPACE_ID, self.relay.workspaces)
+
+    def assert_cleaned(self):
+        self.assertTrue(self.cleaned.wait(timeout=2))
+        self.assertTrue(self.workspace.settled)
+        self.assertFalse(self.scratch.exists())
+        self.assertNotIn(WORKSPACE_ID, self.relay.workspaces)
+
+    def test_idle_workspace_retains_files_below_600_and_closes_at_600(self):
+        self.relay.expire(699.999)
+        self.assert_retained()
+        self.relay.expire(700)
+        self.assert_cleaned()
+
+    def test_unsettled_execution_is_retained_and_settlement_restarts_idle_budget(self):
+        engine_module = sys.modules["member_worker_relay_engine"]
+        entered, finish = threading.Event(), threading.Event()
+        self.addCleanup(finish.set)
+
+        def script_boundary(_):
+            entered.set()
+            if not finish.wait(timeout=2):
+                raise OSError("Synthetic script check did not settle")
+            raise protocol.Refused("execution-failed")
+
+        self.workspace.worker = SimpleNamespace(call=script_boundary)
+        with patch.object(engine_module, "time", SimpleNamespace(monotonic=lambda: 700)):
+            job = engine_module.Job(self.relay.engine, self.workspace,
+                                    request("workspace.execute", jobId=TRANSFER_ID,
+                                            language="python", path="script.py"))
+            self.workspace.job = job
+            job.thread.start()
+            try:
+                self.assertTrue(entered.wait(timeout=2))
+                self.relay.expire(700)
+                self.assert_retained()
+                self.assertFalse(job.cancel.is_set())
+                self.assertFalse(job.status()["settled"])
+            finally:
+                finish.set()
+                job.thread.join(timeout=2)
+            self.assertFalse(job.thread.is_alive())
+            self.assertTrue(job.status()["settled"])
+            self.assertEqual(self.workspace.last_used, 700)
+            self.relay.expire(1299.999)
+            self.assert_retained()
+            self.relay.expire(1300)
+            self.assert_cleaned()
+
+    def test_accept_timeouts_drive_idle_cleanup_before_service_shutdown(self):
+        service = relay_module.Service(self.relay)
+        listener = MagicMock()
+        listener.__enter__.return_value = listener
+        attempts = []
+
+        def accept_timeout():
+            attempts.append(None)
+            self.assertEqual(listener.settimeout.call_args.args, (1,))
+            if len(attempts) == 1:
+                self.assert_retained()
+            else:
+                service.stop.set()
+                self.assert_cleaned()
+            raise socket.timeout()
+
+        listener.accept.side_effect = accept_timeout
+        clock = iter((699.999, 700))
+        with patch.object(relay_module.socket, "socket", return_value=listener), \
+                patch.object(relay_module.socket, "AF_VSOCK", 40, create=True), \
+                patch.object(relay_module.socket, "VMADDR_CID_ANY", -1, create=True), \
+                patch.object(relay_module, "time", SimpleNamespace(monotonic=lambda: next(clock))):
+            service.run()
+        self.assertEqual(len(attempts), 2)
+        self.relay.engine.release.assert_called_once_with()
+
+
+class WorkspaceCustodyTest(unittest.TestCase):
+    def test_mounted_root_satisfies_unchanged_recovery_custody_guard(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("images", "mounts"):
+                (root / name).mkdir()
+            group = root / ("grogu-relay-" + WORKSPACE_ID)
+            group.mkdir()
+
+            def unavailable_kernel(args, **_):
+                if args[0] == "losetup":
+                    return b"/dev/loop42\n"
+                if args[0] == "mount":
+                    # mke2fs creates a separate root inode with its own 0755 mode.
+                    Path(args[-1]).chmod(0o755)
+                return b""
+
+            with patch.object(engine, "ROOT", root), \
+                    patch.object(engine, "create_leaf", return_value=group), \
+                    patch.object(engine, "command", side_effect=unavailable_kernel), \
+                    patch.object(engine, "FileWorker"), \
+                    patch.object(engine.os, "posix_fallocate", create=True), \
+                    patch.object(engine.os, "chown"):
+                workspace = engine.Workspace(WORKSPACE_ID, REQUEST_ID)
+            # Only root ownership is synthetic; the inode mode comes from the filesystem.
+            with patch.object(Path, "lstat",
+                              new=lambda path: SimpleNamespace(st_uid=0, st_mode=path.stat().st_mode)):
+                engine.private_directory(workspace.mount)
+                workspace.mount.chmod(0o755)
+                with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+                    engine.private_directory(workspace.mount)
+
+
+class FileBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        # The independent filesystem boundary needs real descriptors and actual links.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        work, stage = self.root / "work", self.root / "stage"
+        work.mkdir()
+        stage.mkdir()
+        self.work = work
+        work_fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
+        stage_fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, work_fd)
+        self.addCleanup(os.close, stage_fd)
+        self.files = files_module.Files(work_fd, stage_fd)
+        self.addCleanup(self.files.abort)
+        self.uid_patch = patch.object(files_module, "UID", os.getuid())
+        self.gid_patch = patch.object(files_module, "GID", os.getgid())
+        self.uid_patch.start()
+        self.gid_patch.start()
+        self.addCleanup(self.uid_patch.stop)
+        self.addCleanup(self.gid_patch.stop)
+
+    def write(self, path, total, data, offset=0, digest=None):
+        value = request("workspace.write", workspaceId=WORKSPACE_ID, path=path,
+                        transferId=TRANSFER_ID, offset=offset, totalBytes=len(total),
+                        sha256=digest or hashlib.sha256(total).hexdigest(),
+                        data=base64.b64encode(data).decode())
+        protocol.validate_request(value)
+        return self.files.write(value)
+
+    def test_binary_staging_keeps_old_file_until_complete_and_pinned(self):
+        data = bytes(range(256)) * 400
+        self.write("images/input.bin", b"old", b"old")
+        self.write("images/input.bin", data, data[:protocol.CHUNK_BYTES])
+        self.assertEqual((self.work / "images/input.bin").read_bytes(), b"old")
+        with self.assertRaises(protocol.Refused):
+            self.write("images/input.bin", data, data[:1], offset=1)
+        offset = protocol.CHUNK_BYTES
+        while offset < len(data):
+            chunk = data[offset:offset + protocol.CHUNK_BYTES]
+            result = self.write("images/input.bin", data, chunk, offset)
+            offset += len(chunk)
+        self.assertEqual(result, {"nextOffset": len(data), "complete": True})
+        actual = bytearray()
+        for offset in range(0, len(data), 40000):
+            result = self.files.read("images/input.bin", offset, 40000)
+            actual.extend(base64.b64decode(result["data"]))
+        self.assertEqual(bytes(actual), data)
+        with self.assertRaises(protocol.Refused):
+            self.write("images/input.bin", b"bad", b"bad", digest="0" * 64)
+        self.assertEqual((self.work / "images/input.bin").read_bytes(), data)
+        self.assertEqual(list((self.root / "stage").iterdir()), [])
+
+    def test_links_special_files_and_parent_replacement_never_escape(self):
+        outside = self.root / "outside"
+        outside.write_bytes(b"must remain unchanged")
+        os.symlink(outside, self.work / "symbolic")
+        os.link(outside, self.work / "hard")
+        os.symlink(self.root, self.work / "parent")
+        os.mkfifo(self.work / "fifo")
+        for path in ("symbolic", "hard", "fifo", "parent/outside"):
+            for action in (lambda: self.files.read(path, 0, 10),
+                           lambda: self.write(path, b"x", b"x")):
+                with self.assertRaises((protocol.Refused, OSError)):
+                    action()
+        self.assertEqual(outside.read_bytes(), b"must remain unchanged")
+        self.write("changed", b"original", b"orig")
+        os.symlink(outside, self.work / "changed")
+        with self.assertRaises((OSError, protocol.Refused)):
+            self.write("changed", b"original", b"inal", 4)
+        self.assertEqual(outside.read_bytes(), b"must remain unchanged")
+
+    def test_byte_edit_empty_file_and_script_size_do_not_reencode_inputs(self):
+        initial = b"a\x00\xffBC"
+        self.write("script.py", initial, initial)
+        result = self.files.edit({"path": "script.py", "start": 1, "end": 3,
+                                  "data": base64.b64encode(b"\x80x").decode()})
+        self.assertEqual(result, {"writtenBytes": 5})
+        self.assertEqual((self.work / "script.py").read_bytes(), b"a\x80xBC")
+        with self.assertRaises(protocol.Refused):
+            self.files.edit({"path": "script.py", "start": 0, "end": 100, "data": ""})
+        self.assertEqual((self.work / "script.py").read_bytes(), b"a\x80xBC")
+        self.write("empty", b"", b"")
+        with self.assertRaises(protocol.Refused):
+            self.files.script("empty")
+        (self.work / "big.py").write_bytes(b"x" * (protocol.TEXT_BYTES + 1))
+        with self.assertRaises(protocol.Refused):
+            self.files.script("big.py")
+
+
+if __name__ == "__main__":
+    unittest.main()

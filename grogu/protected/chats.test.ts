@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { createInitialSubagentSession } from "../../src/agents/subagents/spawn/subagent-spawn-session-patch.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
@@ -252,13 +253,25 @@ void test("a child result is saved once in its owner's chat and charged to the r
   };
   const chat = await chats.create(authority);
   const entry = await chats.readEntry(authority, chat.id);
+  const childRunId = randomUUID();
+  const output = '<script>alert("inert")</script>';
+  const activity: ProtectedActivity[] = [
+    {
+      id: `${childRunId}:script-output`,
+      kind: "tool",
+      label: "Reading script output",
+      status: "done",
+      script: { kind: "output", text: output, offset: 0, totalBytes: Buffer.byteLength(output) },
+    },
+  ];
   const result = {
-    runId: randomUUID(),
+    runId: childRunId,
     agentId: "research",
     text: "A synthetic research result.",
     timestamp: Date.now(),
     parentLifecycleRevision: entry.lifecycleRevision ?? null,
     widgets: [{ id: `cv_${"a".repeat(32)}`, title: "Synthetic result" }],
+    activity,
   };
   let charged = 0;
   await withTranscriptWriteBudget(
@@ -271,6 +284,7 @@ void test("a child result is saved once in its owner's chat and charged to the r
     },
   );
   const saved = await chats.read(authority, chat.id);
+  assert.deepEqual(saved.messages[0]?.activity, activity);
   assert.deepEqual(
     saved.messages.map(({ role, text, agentId, runId, widgets }) => ({
       role,
@@ -317,6 +331,7 @@ void test("a child result is saved once in its owner's chat and charged to the r
     runId: randomUUID(),
     text: "The agent could not complete its work.",
     widgets: [],
+    activity: [],
     status: "failed" as const,
   };
   await chats.saveChildResult(authority, chat.id, failed);

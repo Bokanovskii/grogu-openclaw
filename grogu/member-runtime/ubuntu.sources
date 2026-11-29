@@ -1,0 +1,7 @@
+Types: deb
+URIs: file:/opt/artifacts/apt-repo/
+Suites: noble noble-updates noble-security
+Components: main universe
+Architectures: arm64
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+Check-Valid-Until: no

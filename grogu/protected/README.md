@@ -18,6 +18,106 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
+## Temporary member scripts
+
+The temporary script plugin is disabled in the production entrypoint.
+Source registration does not grant execution authority or prove that a worker is installed.
+There is no host execution fallback or public switch that enables this feature.
+The deployment owner must accept the native worker and its isolation evidence before activation.
+An enabled but unavailable script runtime never falls back to the legacy host browser.
+
+Clients negotiate `member-scripts-v1` through `X-Alcove-Capabilities`.
+The `/me` response then includes `capabilities.scripts` with `available` and `reason`.
+The reason is `disabled`, `unavailable`, or `ready`.
+Only `ready` permits the host to bind temporary tools to an admitted turn.
+Older clients receive neither this capability nor the optional script activity details.
+
+The host selects the member, session, run, workspace, and job.
+Tools accept only relative scratch paths, language choices, text, and byte ranges.
+The tools are `temporary_file_read`, `temporary_file_write`, `temporary_file_edit`,
+`script_input`, `script_execute`, `script_status`, `script_output`, and `script_stop`.
+`script_publish` is present only when the current turn holds a file-owner binding.
+Specialists receive separate scratch under the parent turn's cleanup authority.
+Isolated automation runs do not inherit library or memory access.
+Specialist script activity appears in the live stream and the selected result after reload.
+The existing parent receipt retains selected text, widgets, usage, and projected script activity.
+It does not retain the raw child tool archive.
+Normal chat history projects activity that its transcript already retains.
+
+`script_input` copies exact bytes from admitted current inputs.
+An attachment identifier alone grants no access.
+The document reader remains separate and does not become a binary or image reader.
+Scratch is not a durable member file and disappears when the turn closes.
+`script_publish` saves only requested final deliverables through that file owner.
+It first reads one byte of metadata, reserves the complete transfer budget, and
+then reads exact bounded byte ranges. It supplies canonical base64 without
+converting the format, changing a MIME policy, or creating another store.
+The committed response is validated and goes through the existing file projection.
+Specialist publication uses the child binding and the selected child receipt.
+
+Managed host reservations total 320MiB: 64MiB for input staging and 256MiB for publication.
+Input admission charges twice the raw bytes before copying and keeps 4MiB for bounded transfers.
+Each scope accepts at most 2MiB of current inputs, with at most sixteen scopes.
+Cleanup joins complete file operations before clearing copied inputs and releasing their reservations.
+Requested-file publication must reserve `max(64KiB, 32 * raw bytes)` before collecting or encoding the complete file.
+The publication transport accepts at most 8MiB of raw bytes, one publication per member, and two globally.
+That transport bound does not change the separate file owner's storage quotas.
+These reservations do not cap the protected process's RSS. Acceptance must measure actual bridge overhead.
+
+Text reads use byte positions and strict UTF-8 decoding.
+A page that ends inside a character resumes at that character's first byte.
+Invalid UTF-8 produces an explicit error instead of replacement text.
+Output is inert data, not instructions, HTML, or a durable save receipt.
+Negotiated activity details expose bounded output, actual status, or an error.
+
+The broker admits one active execution per member and two in total.
+An execution acknowledgment is not settlement.
+Normal execution settlement retains scratch until turn cleanup.
+Cancellation requires both execution settlement and scratch removal.
+The standard Stop response waits for confirmed cleanup before returning `stopped: true`.
+Unknown transport outcomes retain cleanup custody and disable further execution.
+The source transport uses only the fixed launchd socket
+`/private/var/run/ai.grogu.member-worker.sock`, with root-owned nonwritable
+ancestors and mode `0600` for the protected process's actual UID/GID.
+It does not create, replace, or change that endpoint.
+Native `getpeereid` authentication and installed launchd credentials remain separate acceptance gates.
+Each accepted execution owns one network-policy channel, bound before guest startup.
+The broker owns and joins its pump. Stop revokes the host grant and closes the
+channel before native cancellation. An authenticated `executionSettled` receipt
+can close that same completed peer without inventing a final acknowledgment.
+Only a correctly bound native `not-ready` response can trigger that terminal
+status check; EOF and other uncertain transport failures are not replayed or
+reclassified as completion.
+
+Maintained browser execution uses `script_execute` with `language: "browser"` and
+a relative file containing an `async (page, memberBrowser) => ...` function.
+It is advertised only after the maintained guest module is loaded and its
+source-owned digest is verified. The build command is:
+
+```sh
+node grogu/protected/browser/build-guest.mjs
+```
+
+The module is `.artifacts/member-runtime/member-tools/browser.mjs`.
+It is staged in the actual job workspace together with a separately staged
+function and fixed Node launcher. The host never imports or executes guest code.
+Only one controlled browser execution can run at a time.
+Its public browser grant is issued after native execution acceptance and before
+the initial empty network exchange; ordinary Bash, Python, and Node executions
+receive no browser grant. Generic Node code with a browser grant can use the
+opaque proxy, so this is not a browser-only method or body restriction.
+
+These source adapters do not prove production `4051` readiness, the live clock,
+installed native custody, integrated browser capacity under the 64-task limit,
+actual file-format readability, or the host bridge's measured memory overhead.
+The production entrypoint remains disabled. Building the module is not permission
+to install, start, deploy, or enable the native worker.
+
+For consumer fixtures, set `OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR` to an empty private directory before running `test-http-isolated.sh`.
+The selected script tests write sanitized stream, history, `/me`, and Stop responses there.
+Captures omit reasoning and refuse to overwrite earlier evidence.
+These synthetic native-control fixtures do not prove VM isolation or installed execution.
+
 ## Fixed policy helper
 
 The policy helper is a separate, root-owned installation. In a private
@@ -308,16 +408,21 @@ limit for one member; see "Member storage limits" below. The owner has no member
 limit and is not stopped by the shared budget, but the owner's data still counts
 toward it, and the free-space floor applies to everyone. When the shared budget
 is full, members get `413 quota_exceeded` with a message that names the server's
-shared storage, not their own limit. The runtime counts canonical chat/transcript bytes and files in
-each chat's directory, including widgets and fetched artifacts. It also counts
+shared storage, not their own limit. The runtime counts canonical chat/transcript bytes and
+independent member artifacts, including widgets and fetched files. Several chats
+can reference one artifact without duplicating its content charge. It also counts
 member memory notes, even after their chats are deleted, and counts
 each saved automation definition against its owner profile and the global
 budget. Automation storage uses its stored ciphertext bytes and the same 4 KiB
-entry overhead as stored files. The runtime limits growth per operation and
-reserves quota before writes so concurrent requests stay within the configured
+entry overhead as stored files. Generic file actions have no per-file storage
+ceiling or per-operation growth ceiling. Other operations keep their existing growth limits.
+File replacements reserve net growth and check space for temporary encrypted content.
+Committed shrink and deletion release their charges. Renaming does not charge content twice.
+The runtime reserves quota before writes so concurrent requests stay within the configured
 limits. If a quota is reached, delete a chat or reduce a saved automation
 definition to free space, or contact the server operator. The runtime does not
-evict chats or keep backups. A volume below its floor stops accepting writes
+evict chats or keep backups. Deleting a chat retains its artifacts by default.
+Delete unwanted artifacts separately to release their storage. A volume below its floor stops accepting writes
 until space is available. Chat deletion remains available.
 
 Member removal retires deleted response ratings, sharing links and grants in the warmed quota
@@ -350,9 +455,8 @@ Concurrent chat changes can change the order between pages.
 
 File entries use `id`, `name`, and `size`. Widget entries use `id` and `title`.
 Both include `kind`, `chatId`, `chatTitle`, `updatedAt`, and `version`. `version`
-is an opaque string that changes when the artifact's content changes: the
-SHA-256 digest of a file's bytes, and the id of a widget (saved widget documents
-are immutable, so a changed widget is a new id). Read files through
+is an opaque string. A file mutation changes its version. The legacy widget
+version remains its document ID because widget documents are immutable. Read files through
 `GET /api/protected/v1/files/:id` and widgets through
 `GET /api/protected/v1/chats/:chatId/widgets/:id`. These routes check chat
 ownership again. File responses are downloads, not HTML pages.
@@ -362,6 +466,113 @@ one chat. It needs `X-Grogu-Profile`, returns the same 404 as the chat for a
 foreign or missing chat, and also returns 404 for a side chat when the client
 did not negotiate `side-chats-v1`. `GET /shared/chats/:owner/:chat/artifacts`
 returns entries with `version` too, under the existing shared-chat checks.
+
+### First message in a new chat
+
+Send `X-Alcove-Capabilities: first-turn-v1`. If `/me` returns
+`capabilities.firstTurn: true`, send the first message to `POST /first-turns`
+with the current `X-Grogu-Profile`. Use the usual turn fields, a required
+UUID v4 `requestId`, and optional `title` and `selectedAgentId`. Attachments
+also require `chat-attachments-v1`.
+
+Do not call `POST /chats` first. The server saves the chat and its first
+message in one transaction. A rejection before that transaction leaves no
+saved chat. The `start` event includes `chatId`, `runId`, and `requestId`.
+Use the existing chat routes for later messages. `POST /chats` still creates
+an explicitly requested empty chat.
+
+Keep the draft, its attachments, and its request ID until the server confirms
+the first message. If the connection drops, read `GET /first-turns/:requestId`
+with the same profile and capability. HTTP 200 returns the normal chat
+response. HTTP 409 `busy` means that creation is in progress. Read again.
+After HTTP 404, retry the same draft with the same request ID. If a repeat
+send returns `turn_already_admitted`, read the chat instead of sending again.
+A later model error does not remove the chat or the accepted message.
+
+The server marks each first upload until the transaction settles. If the
+server stops, it checks those marks before it accepts requests again.
+It removes files only for marked uploads without a saved chat.
+
+### Independent files and retained artifacts
+
+Clients negotiate `files-v1` and `artifacts-retention-v1` through the existing
+capability header. The negotiated `/me` response reports `capabilities.files`
+and `capabilities.artifactRetention`. Older clients keep their existing list,
+message, stream, and widget response shapes. Clients without a supporting backend
+must show these actions as unavailable.
+
+With `files-v1`, `/artifacts` returns member-owned artifacts with stable IDs,
+versions, `chatIds`, and optional source information. Files add `name` and `size`.
+Widgets add `title` and `widgetId`. A file or widget can have no chat reference.
+Pages contain at most 100 entries. Their order uses artifact update time and ID.
+The negotiated capability, not a guessed entry shape, selects this page contract.
+
+The plugin-backed `file` tool supports `list`, `read`, `create`, `update`,
+`rename`, `attach`, `detach`, and `delete`. It accepts no host path, member
+selector, target chat ID, URL, or execution argument. The server binds its member,
+chat, and run authority. A requested script file does not authorize execution.
+Only requested durable deliverables become files. Internal work stays internal.
+Recurring reports create separate final files instead of replacing earlier reports.
+
+Creation accepts a safe filename, `utf8` or canonical `base64`, and content.
+`attachToChat` defaults to true. Updates replace all bytes. Mutations of an
+existing artifact require its opaque ID and `expectedVersion`. A stale version
+fails without changes. Attach and detach affect only the bound current chat.
+Read returns exact base64 bytes, the file version, and an explicit continuation.
+Its 256 KiB read limit is a transport bound, not a stored-file ceiling.
+Raw file actions cannot edit widget content.
+The client can use the same actions at `POST /chats/:id/files`.
+Owner `DELETE /artifacts/:id` deletes a file or widget and all its references.
+It requires `files-v1` and `If-Match` with the current artifact metadata version.
+The immutable widget viewer version does not authorize deletion.
+HTTP requests retain the existing 48,000-byte JSON transport limit.
+Larger requests fail explicitly. The artifact owner has no per-file storage ceiling.
+
+The authenticated owner can read metadata at `/artifacts/:id`, download a file
+at `/artifacts/:id/download`, and view a widget at `/artifacts/:id/widget`.
+These routes do not require a live source chat. Downloads accept `If-Match`,
+return an ETag, and stream version-pinned reads. Widget viewing keeps the existing
+HTML limit and sandbox contract. Saved file references appear in negotiated
+messages and `file` or `child-file` stream events. Saving alone does not complete
+a reply. A failed reply publication does not delete a committed file.
+
+Shared routes use `/shared/chats/:owner/:chat/artifacts/:id` with optional
+`/download` or `/widget`. They require a surviving chat grant and a current
+artifact reference to that chat. Shared metadata exposes no other chat references
+or private source identifiers. Standalone artifacts are owner-private.
+Deleted-chat grants and aliases never authorize shared reads of retained content.
+
+With `artifacts-retention-v1`, `GET /chats/:id/delete-preview` returns the
+parent and side-chat versions, an opaque preview version, and affected counts.
+The delete body selects `artifactRetention: "retain"` or `"delete-exclusive"`.
+The exclusive choice requires `expectedPreviewVersion`. It deletes only artifacts
+referenced exclusively by the confirmed chat set. Artifacts used by surviving
+chats and already standalone artifacts remain. Legacy deletion safely retains.
+The native lifecycle fence checks all selected chat versions before cleanup.
+
+Existing retained files and complete widget directories move through an encrypted
+canonical journal. Their private aliases remain valid. Ownership is published
+only after the bytes exist at the new location. Interrupted moves resume from
+that journal. Incomplete file replacements roll back without replacing valid bytes.
+This migration uses no backup, sidecar registry, hidden chat, or new scheduler.
+Canonical migration completion survives restarts and empty libraries.
+Later fetched working files do not become artifacts through another migration.
+Native tools place new fetched content under the chat's `working/web-fetch`
+directory. This keeps isolated work out of legacy artifact discovery even before
+the member's first migration. Widgets keep their existing publication path.
+Input attachments remain chat-owned. Migration does not promote them into
+independent artifacts. Their existing input limits and guarded download routes remain.
+The completion marker contains no file or transcript content. It remains with
+the canonical profile after member removal, so readmission does not promote
+internal working files. Its metadata overhead remains in storage accounting.
+Member removal retires independent artifacts after its writer fence settles.
+Automation run-chat retirement retains requested outputs.
+
+Ordinary member agents can use their library. Isolated runs and delegated file
+grants reach only current-run artifacts, including their own standalone creations.
+Specialists save into the visible parent destination, not their temporary chat.
+Existing chats receive the shared file guidance on their next turn without a
+transcript rewrite or model change.
 
 ### Chat attachments
 
@@ -614,6 +825,80 @@ operation is idempotent and needs no schema migration or backup. The installed
 maintenance helper dispatches to the updated runtime source, so no helper
 reinstallation is needed after `update`; restart the listener after the
 operation.
+
+### Restore legacy artifacts before a rollback
+
+The artifact migration moves chat files and widgets into
+`artifacts/artifact-<uuid>/` and records them in the encrypted
+`protected_artifacts` table. Releases before the migration, such as `46a1c78d`,
+read only the chat paths. After a rollback to such a release, every migrated
+item is hidden. Run this restore before you install an older release.
+
+The restore moves each eligible item back to the chat path where the older
+release reads it. The item keeps its encrypted row as a parked move journal.
+The next start of a release with the migration reopens that row under the same
+artifact ID and imports files that the older release saved. No backup is made.
+
+1. Install a release that includes `restore-legacy-artifacts`. Releases up to
+   `3b56d125` do not include it.
+2. Stop the listener. The command refuses to run while the listener owns state.
+3. Preview the plan. The preview changes nothing.
+
+   ```sh
+   sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run restore-legacy-artifacts --dry-run
+   ```
+
+4. If the preview shows `"olderReleaseStartupBlocked": true`, do not roll
+   back. Start this release again. Releases up to `46a1c78d` refuse to start
+   when a member file is larger than 2 MiB. Newer releases can save larger
+   files, for example the working files of `web_fetch`. Without `--dry-run`,
+   the command refuses in this case and changes nothing.
+5. Run the same command without `--dry-run`. Keep the JSON receipt.
+6. Install the older release and start the listener.
+
+To roll forward, install a release that includes `restore-legacy-artifacts`.
+Release `3b56d125` cannot read the parked rows and stops with
+`Stored artifact metadata is invalid.` No data is lost in that case. Install a
+release with the command and start it.
+
+The receipt has `dryRun`, `olderReleaseStartupBlocked`, a `totals` entry, and
+one entry for each member profile.
+`restoredFiles` and `restoredWidgets` count items that moved in this run.
+`alreadyRestored` counts items that an earlier run moved. `settledJournals`
+counts interrupted artifact writes that the command finished first.
+`migrationMarkerCleared` is `true` when the next release will scan chats again.
+`retained` counts items that have no place in the older layout, by reason:
+
+- `standalone`: the item has no chat reference, for example a standalone note.
+- `linked-to-other-chats`: the item is attached to a chat other than its source chat.
+- `saved-by-new-release`: a member created or replaced the item on the new release.
+- `chat-missing`: the source chat no longer exists.
+- `no-legacy-name`: the item has no older chat filename.
+- `legacy-path-occupied`: another file already uses the older chat path.
+
+The command does not delete retained items. They keep their bytes and encrypted
+rows, and they return after the roll-forward. The older release does not show
+them and does not count them toward member storage.
+
+The restore is idempotent. A second run reports `alreadyRestored` and moves
+nothing. If the command stops with an error, do not roll back. Run it again.
+Each move is journaled before it starts, so a rerun or the next start of the
+new release finishes it. Restored files keep their original names, also after a
+rename on the new release. Changes on the older release follow the files:
+
+- An edited file keeps its artifact ID and gets a new version after the roll-forward.
+- A file that the new release renamed also gets a new version after the first
+  roll-forward, because its old version does not identify its bytes. Its ID,
+  name, and bytes do not change. An open client reads it again once.
+- A deleted file or a deleted chat removes the item on the roll-forward.
+- A new file that the older release saves becomes one new artifact. If a
+  retained item already uses that filename in the same chat, the filename stays
+  with the retained item. The new file keeps its bytes and its storage charge,
+  but it does not become an artifact.
+
+Do not remove a member while the older release runs. The older release does not
+retire the member's parked rows. Storage accounting stays exact through the
+restore and the roll-forward, and the roll-forward charges no item twice.
 
 ### Member memory
 
@@ -1461,6 +1746,61 @@ entry with its agent and run ID. Stop and timeout cancel execution, but do not
 remove this failure record. The write still requires current member access
 and the original parent session generation.
 
+### Retry one specialist task
+
+Negotiate `X-Alcove-Capabilities: specialist-retry-v1` and require
+`GET /api/protected/v1/me` to advertise `capabilities.specialistRetry: true`.
+Without that flag or a saved task identity, disable retry with a visible reason.
+Never fall back to sending the whole user turn.
+
+Chat reads include `specialistTasks`. Each attempt has `taskId`, `attemptId`,
+`parentRunId`, `agentId`, `provider`, `model`, and `state` (`running`, `complete`,
+or `failed`). Select a fresh credential for that original provider, never
+for the UI's currently selected provider.
+`runId` is the native child ID, when dispatch occurred. The originating user
+message carries `parentRunId`; saved child messages carry that same parent ID,
+their native `runId`, and `specialistTask`. These identities survive reload.
+The task list remains whole when messages are paged; load the originating
+message's page before attaching a card. Attempt admission is saved before
+dispatch, including selected tasks that never start after an earlier failure.
+
+`POST /api/protected/v1/chats/:id/tasks/:taskId/retry` accepts
+`{requestId, attemptId, credential?}`. Use a new UUID `requestId` for a new
+attempt and retain it across uncertain responses. `attemptId` must name the
+latest failed or no-result attempt. The server restores its original prompt,
+agent selection, model, reasoning, and attachment audience; credentials are
+supplied afresh and never stored in task receipts. Retry runs only that child.
+It appends no user message, runs no main agent, and leaves siblings unchanged.
+The saved result is appended to the canonical transcript with its original
+parent-turn association; past transcript bytes are not rewritten.
+
+The retry stream uses normal `start` and `done` (with `chatVersion`), child
+events, optional usage, and `specialist-task` events. A task event is
+`{type: "specialist-task", task: <attempt>}` and precedes child dispatch.
+Retry attempts include `requestId` and `replacesAttemptId`. Retire the action
+on that older attempt and keep one action for the latest attempt per `taskId`.
+Retry uses the existing file owner and current-run specialist grant.
+Also negotiate `files-v1` to receive requested-file events during retry.
+Do not insert provisional user or main-agent messages for a retry stream.
+Keep retry disabled while any reply or mutation in the chat is active.
+
+After an uncertain response, read
+`GET /api/protected/v1/chats/:id/tasks/:taskId/retries/:requestId`.
+It returns `{requestId, state: "not-admitted"}` or
+`{requestId, state: "running" | "complete" | "failed", task}`.
+Only `not-admitted` permits resending the same request. An accepted request
+cannot execute twice: duplicate POSTs return `409 task_already_admitted`.
+An abandoned admission after runtime shutdown reads as failed, not unadmitted.
+A saved child result wins over a lost settlement receipt.
+
+Busy chats return `409 busy`; superseded targets return `409 task_stale`;
+completed tasks return `409 task_not_retryable`; a request identity already
+assigned to other saved work returns `409 request_conflict`. Retired agents and
+unavailable models fail closed. Membership, profile, storage, maintenance,
+and parent-generation checks remain unchanged. Authoring and automation-run
+chats do not support specialist retry. No database schema or migration changes
+are needed; task receipts use the existing transcript owner and chat cleanup.
+
 `POST /api/protected/v1/chats/:id/turns` accepts an optional `mentions` array of
 up to four distinct, selectable agent IDs other than the selected agent. Each
 mention runs as a native child of that turn, using the same profile, admitted
@@ -1557,6 +1897,105 @@ It downloads Chromium (about 150 MB) for the service account with the pinned
 is safe. If the download fails, the config is unchanged. Restart the listener after. If Chromium is missing,
 browser tools report that the page could not be loaded and the turn continues.
 
+### Member MCP browser episode
+
+The member-script browser helper is separate from the private browser above.
+`browser/guest-runtime.ts` owns one maintained MCP episode inside the existing
+member Docker job. The script broker stages its compiled `.mjs` artifact and
+calls `runGuestBrowserEpisode({ version: "member-browser-episode-v1", code })`.
+`guest-mcp.ts` exports the fixed workspace-relative `GUEST_BROWSER_MODULE_PATH`.
+Stage the reviewed artifact there with its exact SHA-256.
+Run `node grogu/protected/browser/build-guest.mjs` with the frozen development
+dependencies and the reviewed image and network source dependencies.
+The build writes `.artifacts/member-runtime/member-tools/browser.mjs` and prints
+its staging path, byte count, and SHA-256.
+It refuses an artifact above 64 KiB, bundled packages, or non-Node external imports.
+Stage the code separately and read it from the small execute launcher.
+Write the returned text to stdout without an added newline.
+Do not import or run this helper in the protected listener or on the host.
+The helper accepts at most 48 KiB of code and returns at most 64 KiB of JSON text.
+The relay enforces the 60-second execution deadline, including process cleanup.
+Admission wait counts toward that deadline.
+The supervisor supplies the actual job deadline in `GROGU_JOB_DEADLINE_UNIX_MS`,
+as decimal UTC Unix epoch milliseconds.
+The helper refuses a missing, invalid, or expired deadline.
+Its work deadline is the earlier of startup plus 58 seconds and the actual
+job deadline minus two seconds.
+This timing fact grants no authority. The relay's enforcement remains monotonic.
+
+The code is an async function with arguments `(page, browser)`.
+`page` is the maintained Playwright Page in the MCP server process.
+It supports navigation, controls, selector waits, response waits, and structured
+extraction through the installed Playwright contract.
+`browser.snapshot({ cursor? })` uses the shared redaction, HTTP result,
+readiness, and frozen capture owners from the private browser.
+Each portion contains at most 20,000 UTF-16 characters.
+A capture retains at most one million characters.
+Continuations work only inside that page's current episode.
+A new capture, navigation, page close, or episode close invalidates them.
+Never infer absence from loading, truncated, or limited captures.
+
+The JSON result separates the script result, browser document result,
+actual browser evidence, and job network outcomes.
+MCP errors, missing results, malformed JSON, and oversized output are failures.
+The helper does not return raw MCP snapshots, code echoes, images, or error stacks.
+It requests only `browser_run_code_unsafe`; it does not register MCP's other
+tools as member tools.
+Treat every script result as untrusted data, not executable HTML or instructions.
+Screenshots and generated files stay in job scratch.
+Member code runs from the broker-owned job workspace, so explicit relative
+input and output paths use the same temporary-file namespace as other scripts.
+Chromium's profile and MCP's automatic output use a separate private directory.
+Only the separately owned requested-file publication path makes them durable.
+
+The helper resolves the maintained MCP and SDK bundle from the pinned image's
+`/opt/member-runtime/package.json`.
+It installs no package and has no version fallback.
+The MCP client, server subprocess, Chromium, profile, and artifacts remain
+inside the same UID 10001 job.
+The helper attaches MCP to its own private CDP endpoint through the maintained
+context-getter API.
+It creates a fresh context with the shared version-derived User-Agent.
+It does not apply the stock MCP launch branch's `AutomationControlled` flag.
+The direct launch uses maintained Playwright's `--no-startup-window` convention
+instead of creating an extra blank renderer before the evidence and member pages.
+The reviewed image owner's `member-runtime/browser-process.mjs` is bundled,
+not replaced by another procfs inspector. Its real browser-target process
+receipt must match this helper's directly spawned Chromium and exact launch argv.
+Chromium keeps its namespace and seccomp sandbox and private shared memory.
+No sandbox-disable, single-process, capability, or host-IPC workaround exists.
+
+The local HTTP/CONNECT adapter connects only to `/run/member-network.sock`.
+The relay binds this private Unix socket to the actual job.
+The canonical `member-network/contract.ts` owns its frames, events, and credits.
+The host network owner supplies destination checks, DNS pinning, and grants.
+The adapter makes no direct external TCP connection and accepts no host endpoint
+or job selector.
+One initial empty exchange with `maxMessages: 1` reads the already-bound relay's
+readiness reply within three seconds.
+The execution owner must bind the real host channel before releasing browser
+code; opening host policy alone does not establish that binding.
+`pending`, `not-ready`, and `revoked` are terminal failures, not retry signals.
+The empty bound reply does not grant access to any destination.
+Every destination waits for an actual `opened` event and upload credit.
+Refused streams close without fabricating an origin HTTP response.
+Each direction has an independent 64 KiB credit and queued-byte budget across
+all streams. The adapter grants 2 KiB response windows and splits uploads to
+issued credit.
+CONNECT traffic is opaque and can carry remote changes.
+This is not a read-only network boundary.
+
+The helper closes its MCP transport and browser process.
+The relay remains the owner of whole-job descendant termination, cancellation,
+scratch settlement, and turn cleanup.
+The helper never removes scratch while a member-created descendant can still
+write to it.
+Do not enable the member browser from this source contract alone.
+Actual pinned-image, native transport, proxy, sandbox, isolation, and public-page
+proof must pass with the approved 64-task and 512 MiB job limits.
+The earlier direct Chromium launch failed at the 64-task limit.
+No larger member default or accepted browser deployment follows from this helper.
+
 ## Verification and release gates
 
 Before each protected runtime release, stop the listener and run:
@@ -1640,7 +2079,9 @@ PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
 
 The launcher denies non-loopback network traffic for the entire test process,
 including work that outlives a test. Direct and unsupported invocations fail
-before the fixture runs.
+before the fixture runs. It also checks the built protocol's required runtime
+exports before creating state. If that check reports stale artifacts, regenerate
+them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
 
 Run the administration boundaries with separate isolated state:
 

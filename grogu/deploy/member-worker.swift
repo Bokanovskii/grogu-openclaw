@@ -1,3 +1,5 @@
+import CoreFoundation
+import CryptoKit
 import Darwin
 import Foundation
 import Virtualization
@@ -65,13 +67,15 @@ func reserveDisk(stage: URL) throws -> URL {
   return url
 }
 
-func validateIsolation(_ configuration: VZVirtualMachineConfiguration) throws {
+func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: Bool = false)
+  throws
+{
   try require(
     configuration.cpuCount == 2 && configuration.memorySize == 2 * 1024 * 1024 * 1024
       && configuration.networkDevices.isEmpty && configuration.directorySharingDevices.isEmpty
       && configuration.socketDevices.count == 1
       && configuration.socketDevices[0] is VZVirtioSocketDeviceConfiguration
-      && configuration.storageDevices.count == 2
+      && configuration.storageDevices.count == (control ? 3 : 2)
       && configuration.storageDevices.allSatisfy({ $0 is VZVirtioBlockDeviceConfiguration })
       && configuration.entropyDevices.count == 1 && configuration.serialPorts.count == 1
       && configuration.entropyDevices[0] is VZVirtioEntropyDeviceConfiguration
@@ -86,17 +90,29 @@ func validateIsolation(_ configuration: VZVirtualMachineConfiguration) throws {
   try require(
     root?.isReadOnly == false && seed?.isReadOnly == true,
     "The prototype requires a private writable root and read-only boot seed.")
+  if control {
+    let media = configuration.storageDevices[2].attachment as? VZDiskImageStorageDeviceAttachment
+    try require(media?.isReadOnly == true, "Trusted inputs require read-only block media.")
+  }
   try configuration.validate()
 }
 
-func makeConfiguration(stage: URL, disk: URL, console: Pipe) throws -> VZVirtualMachineConfiguration
+func makeConfiguration(
+  stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false
+) throws
+  -> VZVirtualMachineConfiguration
 {
+  try require(!production || control, "Production boot requires read-only control media.")
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))
   boot.initialRamdiskURL = stage.appendingPathComponent("initrd")
   // Noble's cloud image waits for an online interface unless this networkless boot masks the waiter.
   boot.commandLine =
     "console=hvc0 root=/dev/vda rw rootwait ds=nocloud net.ifnames=0 systemd.mask=systemd-networkd-wait-online.service"
+  if production {
+    boot.commandLine +=
+      " systemd.mask=dpkg-db-backup.service systemd.mask=dpkg-db-backup.timer"
+  }
   configuration.bootLoader = boot
   configuration.cpuCount = 2
   configuration.memorySize = 2 * 1024 * 1024 * 1024
@@ -112,34 +128,106 @@ func makeConfiguration(stage: URL, disk: URL, console: Pipe) throws -> VZVirtual
       attachment: try VZDiskImageStorageDeviceAttachment(
         url: stage.appendingPathComponent("seed.iso"), readOnly: true)),
   ]
+  if control {
+    configuration.storageDevices.append(
+      VZVirtioBlockDeviceConfiguration(
+        attachment: try VZDiskImageStorageDeviceAttachment(
+          url: stage.appendingPathComponent("control.iso"), readOnly: true)))
+  }
   let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
   serial.attachment = VZFileHandleSerialPortAttachment(
     fileHandleForReading: nil, fileHandleForWriting: console.fileHandleForWriting)
   configuration.serialPorts = [serial]
-  try validateIsolation(configuration)
+  try validateIsolation(configuration, control: control)
   return configuration
 }
 
-// All VM operations and state changes belong to the main queue.
-final class Prototype: NSObject, VZVirtualMachineDelegate {
+// All VM operations and stop settlement belong to this main-queue owner.
+class VMOwner: NSObject, VZVirtualMachineDelegate {
   let vm: VZVirtualMachine
+  var finishing = false
+  var vmStartPending = true
+  var starting: Bool { vmStartPending }
+  var exitCode: Int32 = 1
+  var message = "Worker failed."
+
+  init(configuration: VZVirtualMachineConfiguration) {
+    vm = VZVirtualMachine(configuration: configuration)
+    super.init()
+    vm.delegate = self
+  }
+
+  func startVM() {
+    vm.start { result in
+      self.vmStartPending = false
+      switch result {
+      case .success:
+        if self.finishing { self.stop() } else { self.started() }
+      case .failure(let error):
+        self.finish(code: 69, message: "VM start failed: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  func started() {}
+  func interruptIO() {}
+  func settle() { exit(exitCode) }
+
+  func finish(code: Int32, message: String) {
+    guard !finishing else { return }
+    finishing = true
+    exitCode = code
+    self.message = message
+    interruptIO()
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
+      FileHandle.standardError.write(
+        Data("VM stop unconfirmed. Retain disk custody for inspection.\n".utf8))
+      exit(70)
+    }
+    if !vmStartPending { stop() }
+  }
+
+  func stop() {
+    if vm.state == .stopped || vm.state == .error {
+      settle()
+      return
+    }
+    guard vm.canStop else { return }
+    vm.stop { error in
+      guard error == nil else {
+        FileHandle.standardError.write(Data("VM stop failed. Retain disk custody.\n".utf8))
+        exit(70)
+      }
+      self.settle()
+    }
+  }
+
+  func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+    finish(code: 69, message: "Guest stopped.")
+  }
+
+  func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
+    finish(code: 69, message: "Guest failed: \(error.localizedDescription)")
+  }
+}
+
+final class Prototype: VMOwner {
   let stage: URL
   let deadline: Int
   let console: Pipe
+  let operation: String?
   var consoleTail = Data()
-  var finishing = false
-  var starting = true
-  var exitCode: Int32 = 1
-  var message = "Prototype failed."
   var connection: VZVirtioSocketConnection?
 
-  init(configuration: VZVirtualMachineConfiguration, stage: URL, deadline: Int, console: Pipe) {
-    self.vm = VZVirtualMachine(configuration: configuration)
+  init(
+    configuration: VZVirtualMachineConfiguration, stage: URL, deadline: Int, console: Pipe,
+    operation: String? = nil
+  ) {
     self.stage = stage
     self.deadline = deadline
     self.console = console
-    super.init()
-    vm.delegate = self
+    self.operation = operation
+    super.init(configuration: configuration)
   }
 
   func run() {
@@ -157,16 +245,13 @@ final class Prototype: NSObject, VZVirtualMachineDelegate {
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(deadline)) {
       self.finish(code: 124, message: "Prototype boot/handshake deadline expired.")
     }
-    vm.start { result in
-      self.starting = false
-      switch result {
-      case .success:
-        if self.finishing { self.stop() } else { self.connect() }
-      case .failure(let error):
-        self.finish(code: 69, message: "VM start failed: \(error.localizedDescription)")
-        self.settle()
-      }
-    }
+    startVM()
+  }
+
+  override func started() { connect() }
+
+  override func interruptIO() {
+    if let connection { shutdown(connection.fileDescriptor, SHUT_RDWR) }
   }
 
   func connect() {
@@ -183,91 +268,27 @@ final class Prototype: NSObject, VZVirtualMachineDelegate {
         self.connection = connection
         // Blocking I/O runs off the VM queue with a five-second total connection deadline.
         DispatchQueue.global().async {
-          let succeeded = exchangeHealth(fd: connection.fileDescriptor)
+          let succeeded =
+            self.operation.map {
+              exchangeControl(
+                fd: connection.fileDescriptor, stage: self.stage, operation: $0,
+                seconds: self.deadline)
+            } ?? exchangeHealth(fd: connection.fileDescriptor)
           DispatchQueue.main.async {
             self.finish(
               code: succeeded ? 0 : 65,
               message: succeeded
-                ? "Bounded Noble virtio handshake passed." : "Invalid or expired health handshake.")
+                ? (self.operation == nil
+                  ? "Bounded Noble virtio handshake passed."
+                  : "Bounded trusted guest operation passed.")
+                : "Invalid, failed, or expired guest operation.")
           }
         }
       }
     }
   }
 
-}
-
-func exchangeHealth(fd: Int32) -> Bool {
-  var noSignal: Int32 = 1
-  guard
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0,
-    fcntl(fd, F_SETFL, O_NONBLOCK) == 0
-  else { return false }
-  let end = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
-  func transfer(_ bytes: inout [UInt8], writing: Bool) -> Bool {
-    var offset = 0
-    while offset < bytes.count {
-      let now = DispatchTime.now().uptimeNanoseconds
-      guard now < end else { return false }
-      var descriptor = pollfd(fd: fd, events: Int16(writing ? POLLOUT : POLLIN), revents: 0)
-      let remaining = Int32(min((end - now) / 1_000_000 + 1, 5000))
-      guard poll(&descriptor, 1, remaining) > 0 else { return false }
-      let size = bytes.count - offset
-      let count = bytes.withUnsafeMutableBytes { buffer in
-        writing
-          ? write(fd, buffer.baseAddress!.advanced(by: offset), size)
-          : read(fd, buffer.baseAddress!.advanced(by: offset), size)
-      }
-      if count < 0 && (errno == EAGAIN || errno == EINTR) { continue }
-      guard count > 0 else { return false }
-      offset += count
-    }
-    return true
-  }
-  var outgoing = [UInt8](
-    withUnsafeBytes(of: UInt32(request.count).bigEndian) { Data($0) } + request)
-  guard transfer(&outgoing, writing: true) else { return false }
-  var header = [UInt8](repeating: 0, count: 4)
-  guard transfer(&header, writing: false) else { return false }
-  let count = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-  guard count <= 256 && count == response.count else { return false }
-  var incoming = [UInt8](repeating: 0, count: Int(count))
-  return transfer(&incoming, writing: false) && Data(incoming) == response
-}
-
-extension Prototype {
-  func finish(code: Int32, message: String) {
-    guard !finishing else { return }
-    finishing = true
-    exitCode = code
-    self.message = message
-    if let connection { shutdown(connection.fileDescriptor, SHUT_RDWR) }
-    // Process exit also destroys this process-owned VM. Preserve disk custody if stop is unconfirmed.
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
-      FileHandle.standardError.write(
-        Data("VM stop unconfirmed. Inspect the retained run directory.\n".utf8))
-      exit(70)
-    }
-    if !starting { stop() }
-  }
-
-  func stop() {
-    if vm.state == .stopped || vm.state == .error {
-      settle()
-      return
-    }
-    guard vm.canStop else { return }
-    vm.stop { error in
-      guard error == nil else {
-        FileHandle.standardError.write(
-          Data("VM stop failed. Inspect the retained run directory.\n".utf8))
-        exit(70)
-      }
-      self.settle()
-    }
-  }
-
-  func settle() {
+  override func settle() {
     connection?.close()
     console.fileHandleForReading.readabilityHandler = nil
     if exitCode != 0 && !consoleTail.isEmpty {
@@ -275,6 +296,18 @@ extension Prototype {
       FileHandle.standardError.write(consoleTail)
     }
     do {
+      for name in ["control-report.json", "runtime.oci.tar"] {
+        let source = stage.appendingPathComponent("run/\(name)")
+        if FileManager.default.fileExists(atPath: source.path) {
+          if operation != nil && (name == "control-report.json" || operation == "runtime")
+            && (exitCode == 0 || (name == "control-report.json" && exitCode == 65))
+          {
+            try FileManager.default.moveItem(at: source, to: stage.appendingPathComponent(name))
+          } else {
+            try FileManager.default.removeItem(at: source)
+          }
+        }
+      }
       try FileManager.default.removeItem(at: stage.appendingPathComponent("run/disk.img"))
       try FileManager.default.removeItem(at: stage.appendingPathComponent("run"))
     } catch {
@@ -286,24 +319,146 @@ extension Prototype {
     exit(exitCode)
   }
 
-  func guestDidStop(_ virtualMachine: VZVirtualMachine) {
-    finish(code: 69, message: "Guest stopped before the handshake.")
+}
+
+func fileDigest(_ url: URL) throws -> String {
+  let input = try FileHandle(forReadingFrom: url)
+  defer { try? input.close() }
+  var hash = SHA256()
+  while let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+    hash.update(data: chunk)
+  }
+  return hash.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
+struct VirtioFrames {
+  let fd: Int32
+  let end: UInt64
+
+  init(fd: Int32, seconds: Int) throws {
+    var noSignal: Int32 = 1
+    try require(
+      setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0
+        && fcntl(fd, F_SETFL, O_NONBLOCK) == 0, "The virtio connection is unavailable.")
+    self.fd = fd
+    self.end = DispatchTime.now().uptimeNanoseconds + UInt64(seconds) * 1_000_000_000
   }
 
-  func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
-    finish(code: 69, message: "Guest failed: \(error.localizedDescription)")
+  func transfer(_ data: inout Data, writing: Bool) throws {
+    var offset = 0
+    while offset < data.count {
+      let now = DispatchTime.now().uptimeNanoseconds
+      try require(now < end, "The virtio connection expired.")
+      var descriptor = pollfd(fd: fd, events: Int16(writing ? POLLOUT : POLLIN), revents: 0)
+      try require(
+        poll(&descriptor, 1, Int32(min((end - now) / 1_000_000 + 1, 1000))) >= 0,
+        "The virtio connection failed.")
+      if descriptor.revents == 0 { continue }
+      let size = data.count - offset
+      let count = data.withUnsafeMutableBytes {
+        writing
+          ? write(fd, $0.baseAddress!.advanced(by: offset), size)
+          : read(fd, $0.baseAddress!.advanced(by: offset), size)
+      }
+      if count < 0 && (errno == EAGAIN || errno == EINTR) { continue }
+      try require(count > 0, "Truncated virtio frame.")
+      offset += count
+    }
+  }
+  func receive(limit: Int) throws -> Data {
+    var header = Data(count: 4)
+    try transfer(&header, writing: false)
+    let count = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    try require(count <= limit, "The virtio frame exceeds its bound.")
+    var data = Data(count: Int(count))
+    try transfer(&data, writing: false)
+    return data
+  }
+
+  func send(_ data: Data) throws {
+    var frame = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data
+    try transfer(&frame, writing: true)
   }
 }
 
-#if !MEMBER_WORKER_TEST
+func exchangeControl(fd: Int32, stage: URL, operation: String, seconds: Int) -> Bool {
+  do {
+    let frames = try VirtioFrames(fd: fd, seconds: seconds)
+    let request = Data("grogu-trusted-build-v1:\(operation)\n".utf8)
+    try frames.send(request)
+    let report = try frames.receive(limit: 65536)
+    guard let object = try JSONSerialization.jsonObject(with: report) as? [String: Any],
+      let value = object["ok"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID(),
+      let ok = object["ok"] as? Bool, object["operation"] as? String == operation,
+      object["evidence"] is [String: Any],
+      ok || object["error"] is String,
+      Set(object.keys)
+        == (ok ? ["ok", "operation", "evidence"] : ["ok", "operation", "evidence", "error"])
+    else { return false }
+    let reportURL = stage.appendingPathComponent("run/control-report.json")
+    let artifactURL = stage.appendingPathComponent("run/runtime.oci.tar")
+    let fd = open(artifactURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    try require(fd >= 0, "Cannot exclusively create the trusted output.")
+    let artifact = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? artifact.close() }
+    let artifactLimit = ok && operation == "runtime" ? 2 * 1024 * 1024 * 1024 : 0
+    var bytes = 0
+    var hash = SHA256()
+    while true {
+      let chunk = try frames.receive(limit: 1024 * 1024)
+      if chunk.isEmpty { break }
+      bytes += chunk.count
+      try require(bytes <= artifactLimit, "Trusted output exceeds its aggregate byte budget.")
+      hash.update(data: chunk)
+      try artifact.write(contentsOf: chunk)
+    }
+    if artifactLimit > 0 {
+      let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+      let evidence = object["evidence"] as? [String: Any]
+      try require(
+        bytes > 0 && evidence?["artifactSHA256"] as? String == digest,
+        "The exported archive digest differs from the guest report.")
+      try artifact.synchronize()
+    } else {
+      try FileManager.default.removeItem(at: artifactURL)
+    }
+    try report.write(to: reportURL, options: .withoutOverwriting)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: reportURL.path)
+    return ok
+  } catch {
+    FileHandle.standardError.write(
+      Data("Trusted control refused: \(error.localizedDescription)\n".utf8))
+    return false
+  }
+}
+
+func exchangeHealth(fd: Int32) -> Bool {
+  do {
+    let frames = try VirtioFrames(fd: fd, seconds: 5)
+    try frames.send(request)
+    return try frames.receive(limit: 256) == response
+  } catch {
+    return false
+  }
+}
+
+#if !MEMBER_WORKER_TEST && !MEMBER_WORKER_SERVICE
   @main
   enum MemberWorker {
     static func main() {
-      guard CommandLine.arguments.count == 3,
-        let deadline = Int(CommandLine.arguments[2]), (1...120).contains(deadline)
+      let arguments = CommandLine.arguments
+      let operation = arguments.count == 5 && arguments[3] == "--control" ? arguments[4] : nil
+      guard arguments.count == 3 || operation != nil,
+        operation == nil
+          || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof"]
+            .contains(
+              operation!),
+        let deadline = Int(arguments[2]), (1...(operation == nil ? 120 : 1200)).contains(deadline)
       else {
         FileHandle.standardError.write(
-          Data("Usage: member-worker /absolute/private/stage DEADLINE_SECONDS(1...120)\n".utf8))
+          Data(
+            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof]\n"
+              .utf8))
         exit(64)
       }
 
@@ -335,19 +490,41 @@ extension Prototype {
           for name in ["root.img", "kernel", "initrd", "seed.iso"] {
             try inspectPrivate(stage.appendingPathComponent(name), directory: false)
           }
+          if operation != nil {
+            for name in ["control.iso", "control.sha256"] {
+              try inspectPrivate(stage.appendingPathComponent(name), directory: false)
+            }
+            let media = stage.appendingPathComponent("control.iso")
+            let pin = try String(
+              contentsOf: stage.appendingPathComponent("control.sha256"), encoding: .utf8)
+            let size = try media.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            try require(
+              size > 0 && size <= 2 * 1024 * 1024 * 1024 + 16 * 1024 * 1024
+                && pin == fileDigest(media),
+              "Read-only control media failed its digest/size contract.")
+            let outputs =
+              ["control-report.json"] + (operation == "runtime" ? ["runtime.oci.tar"] : [])
+            for name in outputs {
+              try require(
+                !FileManager.default.fileExists(atPath: stage.appendingPathComponent(name).path),
+                "A prior trusted output needs inspection before this operation.")
+            }
+          }
           try require(
             mkdir(stage.appendingPathComponent("run").path, 0o700) == 0,
             "A prototype run already owns this stage. Inspect it instead of replacing it.")
           ownsRun = true
           let disk = try reserveDisk(stage: stage)
           let console = Pipe()
-          let configuration = try makeConfiguration(stage: stage, disk: disk, console: console)
+          let configuration = try makeConfiguration(
+            stage: stage, disk: disk, console: console, control: operation != nil)
           print(
             "configuration: cpu=2 memory=2147483648 disk=8589934592 reserved=true nic=0 shares=0 vsock=1 seed=read-only snapshots=0"
           )
           fflush(stdout)
           let prototype = Prototype(
-            configuration: configuration, stage: stage, deadline: deadline, console: console)
+            configuration: configuration, stage: stage, deadline: deadline, console: console,
+            operation: operation)
           activePrototype = prototype
           prototype.run()
           if let pendingSignal {

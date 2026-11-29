@@ -1,0 +1,341 @@
+"""Prepare read-only inputs for fixed trusted guest operations, never member jobs."""
+
+import argparse
+import ast
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+
+PINS = {
+    "docker.tgz": (
+        "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.1.tgz",
+        "a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e",
+    ),
+    "buildkit.tgz": (
+        "https://github.com/moby/buildkit/releases/download/v0.35.1/buildkit-v0.35.1.linux-arm64.tar.gz",
+        "46c7d1799250bd8b31266ed718715ab9d3464bad0455d5bfbe48e2eeb92ca965",
+    ),
+    "seccomp.json": (
+        "https://raw.githubusercontent.com/moby/profiles/a0fa70805f742f7da15b367770d802ea2a86c68b/seccomp/default.json",
+        "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
+    ),
+}
+OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof")
+LIMIT = 2 * 1024**3
+BROWSER_PROOF_BYTES = 29905
+BROWSER_PROOF_SHA256 = "63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70"
+RELAY_SOURCE_REVISION = "4344bc2eaadbe37aa8de1bd7f220921da059087f"
+RELAY_SOURCE_PINS = {
+    "member_worker_resources.py": "bee9a1ce8a804c154d7879798bbba954641a7ce664a33d0d33d00fa65bc22240",
+    "member_worker_relay.py": "d0db9ab924e6983ed5726a6e210aff119d0893a5efd8c84f76503056fef28230",
+    "member_worker_relay_engine.py": "c3128e631bb838d1a3d32fcbe8f3d2568fd02de46ce03ceef448b4dffd06931d",
+    "member_worker_relay_files.py": "d0341b7d7505fd83325067ce191e0e8377e07b815b39c346587261730f30366a",
+    "member_worker_relay_file_worker.py": "832dd7e68c001b6a6212aaa02d543977c1b79d3d2604ad7c14d88638f2062914",
+    "member_worker_relay_protocol.py": "8ba340e6c2a0167887054c1c537195ae2bece921836b9a473447494291f96de6",
+    "member_worker_relay_network.py": "224ff8fc176f52620316765ca140f85a832fd7167ece368759efe6cc2bbbfea6",
+    "member_worker_relay_ipc.py": "448b8e00f67e15eed2c1c90b9b467a73f7c1a3e9c3963590ddde49d355caaf01",
+    "member_worker_relay_proof.py": "0a9c615a3fcb855d406fbdf7e2c36e36c85578ba03a9676cd3af40d634f5dcd0",
+}
+
+
+def digest(path):
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024**2):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def private(path, directory=False):
+    info = path.lstat()
+    if (path.resolve() != path or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != (0o700 if directory else 0o600)
+            or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            or (not directory and info.st_nlink != 1)):
+        raise ValueError("Inputs must be private operator-owned paths without links.")
+
+
+def read_browser_artifact(path):
+    private(path)
+    with path.open("rb") as stream:
+        content = stream.read(BROWSER_PROOF_BYTES + 1)
+    if (len(content) != BROWSER_PROOF_BYTES
+            or hashlib.sha256(content).hexdigest() != BROWSER_PROOF_SHA256):
+        raise ValueError("The browser proof artifact differs from its fixed size/hash admission.")
+    return content
+
+
+def safe_entries(archive, limit=LIMIT):
+    entries = []
+    total = 0
+    names = set()
+    for entry in archive:
+        path = Path(entry.name)
+        if (path.is_absolute() or ".." in path.parts or entry.name in names
+                or not (entry.isfile() or entry.isdir()) or not 0 <= entry.size <= limit
+                or len(entry.name.encode()) > 1024 or len(entries) >= 20000):
+            raise ValueError("Archive contains an unsafe, duplicate, or excessive entry.")
+        names.add(entry.name)
+        total += entry.size
+        if total > limit:
+            raise ValueError("Archive exceeds its expanded byte budget.")
+        entries.append(entry)
+    return entries
+
+
+def fetch_relay_sources(owner, revision, pins):
+    if (not isinstance(pins, dict)
+            or set(pins) != set(owner.RELAY_FILES) | {"member_worker_resources.py"}
+            or not isinstance(revision, str) or len(revision) != 40
+            or any(c not in "0123456789abcdef" for c in revision)
+            or any(not isinstance(value, str) or len(value) != 64
+                   or any(c not in "0123456789abcdef" for c in value)
+                   for value in pins.values())):
+        raise ValueError("The fixed relay source pin set is invalid.")
+    resource = Path(__file__).with_name("member_worker_resources.py")
+    if (not resource.is_file() or resource.is_symlink() or resource.stat().st_size > 65536
+            or digest(resource) != pins[resource.name]):
+        raise ValueError("The shared resource owner differs from the proof source pin.")
+    sources = {}
+    deadline = time.monotonic() + 300
+    for name in sorted(owner.RELAY_FILES):
+        if time.monotonic() >= deadline:
+            raise ValueError("Relay source download exceeded its total deadline.")
+        url = f"https://raw.githubusercontent.com/Bokanovskii/grogu-openclaw/{revision}/grogu/deploy/{name}"
+        request = urllib.request.Request(url, headers={"User-Agent": "grogu-offline-proof"})
+        with urllib.request.urlopen(request, timeout=30) as source:
+            content = source.read(65537)
+        if (not 0 < len(content) <= 65536 or time.monotonic() >= deadline
+                or hashlib.sha256(content).hexdigest() != pins[name]):
+            raise ValueError("Published relay source differs from its byte/digest contract.")
+        sources[name] = content.decode("utf-8")
+    return sources
+
+
+def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
+            browser_proof_artifact=None):
+    if sys.platform != "darwin" or os.getuid() == 0:
+        raise ValueError("Use the native operator Mac without sudo.")
+    if browser_proof_artifact is not None:
+        if operation != "relay-proof":
+            raise ValueError("The fixed browser artifact is only for operator relay-proof.")
+        read_browser_artifact(browser_proof_artifact)
+    production = operation == "service"
+    if production:
+        if not stage.is_absolute() or stage.exists() or stage.is_symlink():
+            raise ValueError("Production composition requires a new private stage, never a prototype.")
+    else:
+        private(stage, directory=True)
+    if operation not in OPERATIONS and not production:
+        raise ValueError("Unknown trusted operation.")
+    if operation == "bootstrap" and (inputs or inputs_sha or recipe or image_digest):
+        raise ValueError("Bootstrap does not accept image build inputs.")
+    if (stage / "run").exists():
+        raise ValueError("A live run owns this stage.")
+    if operation in ("apt-plan", "runtime") and not (inputs and inputs_sha and recipe):
+        raise ValueError("This operation requires exact-hash inputs and a reviewed recipe archive.")
+    if operation in ("proof", "sandbox", "capacity", "relay-proof") or production:
+        if not (inputs and inputs_sha and (image_digest or production)) or recipe:
+            raise ValueError("Proof requires only a verified OCI archive and its image digest.")
+        if image_digest and (not image_digest.startswith("sha256:") or len(image_digest) != 71
+                or any(c not in "0123456789abcdef" for c in image_digest[7:])):
+            raise ValueError("Proof requires a canonical SHA-256 image digest.")
+    elif image_digest:
+        raise ValueError("Only OCI proof modes accept an image digest.")
+    if any((stage / name).exists() for name in
+           ("control.iso", "control.sha256", "control-manifest.sha256")):
+        raise ValueError("Inspect and remove the settled control medium before preparing a replacement.")
+    spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
+    owner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(owner)
+    relay_sources = (fetch_relay_sources(owner, RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
+                     if operation in ("relay-proof", "service") else None)
+    if browser_proof_artifact is not None:
+        try:
+            definitions = ast.parse(relay_sources["member_worker_relay_proof.py"]).body
+        except SyntaxError as error:
+            raise ValueError("The pinned browser proof source is invalid.") from error
+        if sum(isinstance(node, ast.FunctionDef) and node.name == "run_mcp"
+               for node in definitions) != 1:
+            raise ValueError("The pinned relay closure lacks its finite run_mcp entrypoint.")
+    limits = owner.service_limits() if production else None
+    media_limit = limits["control.iso"] if production else LIMIT
+    if production:
+        pins = owner.production_relay_pins(relay_sources)
+        admitted_digest = pins["image"].removeprefix("docker.io/library/grogu-runtime@")
+        if image_digest and image_digest != admitted_digest:
+            raise ValueError("A candidate cannot replace the relay owner's admitted image.")
+        if pins["seccompSha256"] != PINS["seccomp.json"][1]:
+            raise ValueError("Production composition differs from the admitted ordinary seccomp profile.")
+        image_digest = admitted_digest
+        private(inputs)
+        if inputs.stat().st_size > media_limit or digest(inputs) != inputs_sha:
+            raise ValueError("Production image differs from its bounded delivery hash.")
+        with tarfile.open(inputs) as archive:
+            safe_entries(archive, media_limit)
+        owner.prepare(stage, production=True)
+    directory = stage / "control-media"
+    directory.mkdir(mode=0o700)
+    files = {}
+    for name, (url, expected) in PINS.items():
+        path = directory / name
+        request = urllib.request.Request(url, headers={"User-Agent": "grogu-offline-bootstrap"})
+        deadline = time.monotonic() + 300
+        with urllib.request.urlopen(request, timeout=60) as source, path.open("xb") as output:
+            total = 0
+            while chunk := source.read(1024 * 1024):
+                total += len(chunk)
+                if total > 256 * 1024**2 or time.monotonic() > deadline:
+                    raise ValueError("Engine archive exceeds its byte or download deadline budget.")
+                output.write(chunk)
+        if digest(path) != expected:
+            raise ValueError("Official engine artifact does not match its source pin.")
+        files[name] = {"sha256": expected, "bytes": path.stat().st_size}
+    for name, source, expected in (
+        ("inputs.tar", inputs, inputs_sha), ("recipe.tar", recipe, None),
+        ("browser.mjs", browser_proof_artifact, BROWSER_PROOF_SHA256),
+    ):
+        if source is None:
+            continue
+        if name == "browser.mjs":
+            content = read_browser_artifact(source)
+            copied = directory / name
+            with copied.open("xb") as outgoing:
+                outgoing.write(content)
+            copied.chmod(0o600)
+            content = read_browser_artifact(copied)
+            files[name] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
+            continue
+        private(source)
+        limit = 2 * 1024**2 if name == "recipe.tar" else media_limit
+        if source.stat().st_size > limit or (expected and digest(source) != expected):
+            raise ValueError("Build input exceeds its budget or differs from the delivery hash.")
+        with tarfile.open(source) as archive:
+            safe_entries(archive, limit)
+        with source.open("rb") as incoming, (directory / name).open("xb") as outgoing:
+            while chunk := incoming.read(1024 * 1024):
+                outgoing.write(chunk)
+        copied = directory / name
+        files[name] = {"sha256": digest(copied), "bytes": copied.stat().st_size}
+    if sum(item["bytes"] for item in files.values()) > media_limit:
+        raise ValueError("Combined control media exceeds its fixed composition limit.")
+    manifest = directory / "manifest.json"
+    data = {"kind": "member-worker-service-v1" if production else "grogu-trusted-build-v1",
+            "operation": operation, "files": files}
+    if image_digest:
+        data["imageDigest"] = image_digest
+    manifest.write_text(json.dumps(data, sort_keys=True))
+    subprocess.run([
+        "/usr/bin/hdiutil", "makehybrid", "-iso", "-joliet", "-default-volume-name",
+        "grogu-inputs", "-o", str(stage / "control.iso"), str(directory)
+    ], check=True, stdout=subprocess.DEVNULL, timeout=300)
+    (stage / "control.iso").chmod(0o600)
+    (stage / "control.sha256").write_text(digest(stage / "control.iso"))
+    (stage / "control.sha256").chmod(0o600)
+    (stage / "control-manifest.sha256").write_text(digest(manifest))
+    (stage / "control-manifest.sha256").chmod(0o600)
+    owner.write_seed(stage, operation=operation, manifest_sha=digest(manifest),
+                     relay_sources=relay_sources,
+                     relay_revision=RELAY_SOURCE_REVISION if relay_sources is not None else None)
+    for path in directory.iterdir():
+        path.unlink()
+    directory.rmdir()
+    if production:
+        subprocess.run(["bash", str(Path(__file__).with_name("member-worker-build.sh")),
+                        str(stage), "--service"], check=True, timeout=300)
+        (stage / "worker").chmod(0o600)
+        for name in ("control.sha256", "control-manifest.sha256"):
+            (stage / name).unlink()
+        print(json.dumps({"contract": "member-worker-service-v1", "featureReady": False,
+                          "inputs": service_payload(stage, limits)}, sort_keys=True))
+        return
+    print(f"Read-only media ready for {operation}; member execution remains disabled.")
+
+
+def service_payload(stage, limits):
+    private(stage, directory=True)
+    if {path.name for path in stage.iterdir()} != set(limits):
+        raise ValueError("Production composition must contain exactly the installer's six inputs.")
+    receipt = {}
+    for name, limit in limits.items():
+        path = stage / name
+        private(path)
+        size = path.stat().st_size
+        if not 0 < size <= limit:
+            raise ValueError("Production input exceeds its installer slot: " + name)
+        receipt[name] = {"bytes": size, "sha256": digest(path)}
+    return receipt
+
+
+def refresh_seed(stage, operation):
+    if operation == "service":
+        raise ValueError("Production boot time comes from the native owner, never a refreshed seed.")
+    private(stage, directory=True)
+    for name in ("control.iso", "control.sha256", "control-manifest.sha256"):
+        private(stage / name)
+    if (stage / "run").exists() or digest(stage / "control.iso") != (stage / "control.sha256").read_text():
+        raise ValueError("A live run or changed medium prevents seed refresh.")
+    spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
+    owner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(owner)
+    relay_sources = (fetch_relay_sources(owner, RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
+                     if operation == "relay-proof" else None)
+    owner.write_seed(stage, operation, (stage / "control-manifest.sha256").read_text(),
+                     relay_sources, RELAY_SOURCE_REVISION if relay_sources is not None else None)
+
+
+def export_plan(stage):
+    private(stage, directory=True)
+    report = stage / "control-report.json"
+    private(report)
+    if (stage / "run").exists() or report.stat().st_size > 65536:
+        raise ValueError("Only a settled bounded APT report can be exported.")
+    data = json.loads(report.read_bytes())
+    if data.get("ok") is not True or data.get("operation") != "apt-plan":
+        raise ValueError("The guest did not complete APT planning.")
+    plan = data["evidence"]["aptPlan"]
+    if not isinstance(plan, str) or not 0 < len(plan.encode()) <= 65536:
+        raise ValueError("The APT plan has an invalid text/byte contract.")
+    with (stage / "apt-plan.txt").open("x") as output:
+        output.write(plan)
+    (stage / "apt-plan.txt").chmod(0o600)
+    print("Exported only the settled bounded apt-plan.txt for the image owner.")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", type=Path)
+    parser.add_argument("operation", choices=OPERATIONS + ("service",))
+    parser.add_argument("--inputs", type=Path)
+    parser.add_argument("--inputs-sha256")
+    parser.add_argument("--recipe", type=Path)
+    parser.add_argument("--image-digest")
+    parser.add_argument("--browser-proof-artifact", type=Path,
+                        help="Exact admitted per-job browser artifact; operator relay-proof only.")
+    parser.add_argument("--refresh-seed", action="store_true")
+    parser.add_argument("--export-plan", action="store_true")
+    args = parser.parse_args()
+    try:
+        if (args.refresh_seed or args.export_plan) and (args.inputs or args.inputs_sha256 or args.recipe
+                                                      or args.image_digest or args.browser_proof_artifact):
+            raise ValueError("Seed refresh and plan export do not accept build inputs.")
+        if args.export_plan:
+            if args.operation != "apt-plan" or args.refresh_seed:
+                raise ValueError("Plan export requires only apt-plan mode.")
+            export_plan(args.stage)
+        elif args.refresh_seed:
+            refresh_seed(args.stage, args.operation)
+        else:
+            prepare(args.stage, args.operation, args.inputs, args.inputs_sha256, args.recipe,
+                    args.image_digest, args.browser_proof_artifact)
+    except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
+        sys.exit(f"Control media preparation failed: {error}")

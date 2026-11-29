@@ -1,7 +1,15 @@
 import { performance } from "node:perf_hooks";
-import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
+import {
+  ProtectedFileMutationResponseSchema,
+  isProtectedScriptActivity,
+  type ProtectedActivity,
+  type ProtectedFileReference,
+  type ProtectedScriptActivity,
+} from "@openclaw/gateway-protocol/protected";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
+import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 
 export type Source = { url: string; title: string };
 export type Widget = { id: string; title: string; replaces?: string };
@@ -28,6 +36,15 @@ const toolLabels: Partial<Record<string, string>> = {
   sessions_history: "Reading another chat",
   sessions_send: "Sending to another chat",
   route_to_agent: "Asking another agent",
+  temporary_file_read: "Reading a temporary file",
+  temporary_file_write: "Writing a temporary file",
+  temporary_file_edit: "Editing a temporary file",
+  script_input: "Staging an authorized script input",
+  script_execute: "Queuing a script",
+  script_status: "Checking script status",
+  script_output: "Reading script output",
+  script_stop: "Stopping a script",
+  script_publish: "Publishing a requested file",
 };
 
 /** Responses can pair a call ID with a long opaque item ID. Bound only the public ID. */
@@ -36,6 +53,53 @@ export function projectToolCallId(id: unknown): string | undefined {
     return undefined;
   }
   return id.length <= 256 && !id.startsWith("sha256:") ? id : `sha256:${sha256Hex(id)}`;
+}
+
+export function projectScriptActivity(
+  name: unknown,
+  details: unknown,
+  errorContent?: unknown,
+): ProtectedScriptActivity | undefined {
+  if (!SCRIPT_TOOL_NAMES.some((tool) => tool === name)) {
+    return undefined;
+  }
+  if (errorContent !== undefined) {
+    const text =
+      typeof errorContent === "string"
+        ? errorContent.slice(0, 2000)
+        : Array.isArray(errorContent)
+          ? errorContent
+              .slice(0, 8)
+              .flatMap((block) =>
+                isRecord(block) && block.type === "text" && typeof block.text === "string"
+                  ? [block.text.slice(0, 2000)]
+                  : [],
+              )
+              .join("\n")
+              .slice(0, 2000)
+          : "";
+    return { kind: "error", text: text || "Script tool failed without an error message." };
+  }
+  if (!isRecord(details)) {
+    return undefined;
+  }
+  const value =
+    name === "script_output" ? { kind: "output", ...details } : { kind: "status", ...details };
+  if (!isProtectedScriptActivity(value)) {
+    return undefined;
+  }
+  if (value.kind === "output") {
+    const bytes = Buffer.byteLength(value.text, "utf8");
+    const end = value.offset + bytes;
+    if (
+      bytes > 49152 ||
+      end > value.totalBytes ||
+      (value.nextOffset === undefined ? end !== value.totalBytes : value.nextOffset !== end)
+    ) {
+      return undefined;
+    }
+  }
+  return value;
 }
 
 export function projectActivity(
@@ -120,9 +184,28 @@ function source(value: unknown): Source[] {
   ];
 }
 
-export function projectToolResult(name: unknown, details: unknown) {
-  const empty: { sources: Source[]; widgets: Widget[] } = { sources: [], widgets: [] };
+export function projectToolResult(
+  name: unknown,
+  details: unknown,
+): { sources: Source[]; widgets: Widget[]; files?: ProtectedFileReference[] } {
+  if (name === "script_publish") {
+    return projectToolResult("file", details);
+  }
+  const empty: { sources: Source[]; widgets: Widget[]; files?: ProtectedFileReference[] } = {
+    sources: [],
+    widgets: [],
+  };
   if (!isRecord(details)) {
+    return empty;
+  }
+  if (name === "file") {
+    if (
+      Value.Check(ProtectedFileMutationResponseSchema, details) &&
+      details.artifact.kind === "file"
+    ) {
+      const { id, version, name: filename, size } = details.artifact;
+      return { ...empty, files: [{ id, version, name: filename, size }] };
+    }
     return empty;
   }
   if (name === "web_search") {

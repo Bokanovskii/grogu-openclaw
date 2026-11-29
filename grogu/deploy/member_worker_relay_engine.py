@@ -1,0 +1,471 @@
+"""Owned Linux Docker tasks and disk-bounded, cgroup-charged temporary workspaces."""
+
+import hashlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import selectors
+import signal
+import socket
+import stat
+import re
+import select
+import subprocess
+import threading
+import time
+
+from member_worker_relay_files import UID, GID
+from member_worker_relay_protocol import Refused, SCRATCH_BYTES, TEXT_BYTES, receive_exact
+from member_worker_relay_protocol import handle
+from member_worker_relay_network import JobNetwork
+from member_worker_resources import (
+    CGROUP, GUEST_ROOT, EXECUTION_SECONDS, container_args, create_leaf, docker, verify_aggregate,
+)
+
+
+ROOT = GUEST_ROOT / "relay"
+LABEL = "ai.grogu.member-relay=v1"
+LANGUAGES = {
+    "bash": ("/bin/bash", "--noprofile", "--norc", "--"),
+    "python": ("/usr/bin/python3", "-B"),
+    "node": ("/usr/local/bin/node",),
+}
+
+
+ENVIRONMENT = {
+    "PATH": str(GUEST_ROOT / "docker/docker") + ":/usr/sbin:/usr/bin:/sbin:/bin",
+    "LANG": "C", "HOME": "/var/empty",
+}
+
+class CommandRefused(Refused):
+    """Keep trusted deadline facts without changing the private error code."""
+
+    def __init__(self, args, budget, elapsed):
+        super().__init__("not-ready")
+        self.diagnostic = {"program": Path(args[0]).name[:64], "reason": "deadline",
+                           "budgetSeconds": round(max(0, budget), 3),
+                           "elapsedSeconds": round(elapsed, 3)}
+
+
+def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,)):
+    """Only trusted engine/filesystem arguments reach this bounded adapter."""
+    process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True, env=ENVIRONMENT)
+    output = bytearray()
+    started = time.monotonic()
+    deadline = min(deadline or float("inf"), started + seconds)
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise CommandRefused(args, deadline - started, time.monotonic() - started)
+                for key, _ in selector.select(remaining):
+                    data = os.read(key.fd, 4096)
+                    if not data:
+                        selector.unregister(key.fileobj)
+                    else:
+                        output.extend(data)
+                        if len(output) > limit:
+                            raise Refused("internal-error")
+        process.wait(timeout=max(0.01, deadline - time.monotonic()))
+        if process.returncode not in return_codes:
+            raise Refused("internal-error")
+        return bytes(output)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.stdout.close()
+
+
+def private_directory(path):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise Refused("not-ready")
+
+
+def wait_empty(group, seconds=4):
+    fd = os.open(group / "cgroup.events", os.O_RDONLY)
+    try:
+        poll = select.poll()
+        poll.register(fd, select.POLLPRI | select.POLLERR)
+        deadline = time.monotonic() + seconds
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            if b"populated 0\n" in os.read(fd, 4096):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Refused("not-ready")
+            poll.poll(max(1, int(remaining * 1000)))
+    finally:
+        os.close(fd)
+
+
+class FileWorker:
+    """A private root helper in the workspace leaf owns staging first-touch."""
+
+    def __init__(self, group, deadline):
+        parent, child = socket.socketpair()
+        self.lock = threading.Lock()
+        try:
+            self.process = subprocess.Popen(
+                ["/usr/bin/python3", "-B", "-I", "-S",
+                 str(Path(__file__).with_name("member_worker_relay_file_worker.py")),
+                 str(child.fileno()), group.name[12:]],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                pass_fds=(child.fileno(),), env=ENVIRONMENT,
+            )
+        finally:
+            child.close()
+        self.connection = parent
+        self.closed = False
+        try:
+            if self.result(min(deadline, time.monotonic() + 4)) != {"ready": True}:
+                raise Refused("not-ready")
+        except (OSError, ValueError, Refused):
+            self.close()
+            raise
+
+    def result(self, deadline):
+        size = int.from_bytes(receive_exact(self.connection, 4, deadline), "big")
+        if not 0 < size <= 96 * 1024:
+            raise Refused("internal-error")
+        return json.loads(receive_exact(self.connection, size, deadline))
+
+    def call(self, request):
+        with self.lock:
+            if self.closed:
+                raise Refused("not-ready")
+            payload = json.dumps(request, separators=(",", ":")).encode()
+            self.connection.settimeout(4)
+            self.connection.sendall(len(payload).to_bytes(4, "big") + payload)
+            deadline = time.monotonic() + 4
+            result = self.result(deadline)
+            if "error" in result:
+                raise Refused(result["error"])
+            return result
+
+    def close(self):
+        with self.lock:
+            if not self.closed:
+                self.closed = True
+                self.connection.close()
+                if self.process.poll() is None:
+                    self.process.kill()
+                self.process.wait(timeout=4)
+
+
+class Workspace:
+    def __init__(self, identity, member_key):
+        deadline = time.monotonic() + 4
+        self.identity = identity
+        self.member_key = member_key
+        self.name = "grogu-relay-" + identity
+        self.group = create_leaf(self.name)
+        self.staging_group = self.group / "staging"
+        self.staging_group.mkdir()
+        self.image_path = ROOT / "images" / (identity + ".img")
+        self.mount = ROOT / "mounts" / identity
+        self.worker = None
+        self.loop = None
+        self.job = None
+        self.used_jobs = set()
+        self.file_busy = False
+        self.last_used = time.monotonic()
+        self.closing = False
+        self.settled = False
+        self.lock = threading.RLock()
+        # Custody is retained on any failure until the recovery owner can settle it.
+        fd = os.open(self.image_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600)
+        try:
+            os.posix_fallocate(fd, 0, SCRATCH_BYTES)
+        finally:
+            os.close(fd)
+        self.mount.mkdir(mode=0o700)
+        command(["mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal",
+                 "-E", "lazy_itable_init=0", str(self.image_path)], deadline=deadline)
+        self.loop = command(["losetup", "--find", "--show", "--direct-io=on", str(self.image_path)],
+                            deadline=deadline).decode().strip()
+        if not self.loop.startswith("/dev/loop") or not self.loop[9:].isdigit():
+            raise Refused("not-ready")
+        command(["mount", "-t", "ext4", "-o", "nosuid,nodev,noexec", self.loop, str(self.mount)],
+                deadline=deadline)
+        # The mounted ext4 root replaces the private mountpoint inode.
+        self.mount.chmod(0o700)
+        work, stage = self.mount / "work", self.mount / "stage"
+        work.mkdir(mode=0o700)
+        os.chown(work, UID, GID)
+        stage.mkdir(mode=0o700)
+        for name in ("home", "tmp"):
+            path = work / name
+            path.mkdir(mode=0o700)
+            os.chown(path, UID, GID)
+        self.worker = FileWorker(self.group, deadline)
+
+    def close(self):
+        with self.lock:
+            if self.settled:
+                return
+            if self.worker is not None:
+                self.worker.close()
+            wait_empty(self.group)
+            self.staging_group.rmdir()
+            command(["umount", str(self.mount)], seconds=30)
+            command(["losetup", "--detach", self.loop])
+            self.image_path.unlink()
+            self.mount.rmdir()
+            self.group.rmdir()
+            self.settled = True
+
+
+class Job:
+    def __init__(self, engine, workspace, request):
+        self.engine = engine
+        self.workspace = workspace
+        self.identity = request["jobId"]
+        self.name = "grogu-relay-" + self.identity
+        self.request = request
+        self.cancel = threading.Event()
+        self.state = "running"
+        self.settled = False
+        self.exit_code = None
+        self.text = bytearray()
+        self.truncated = False
+        self.lock = threading.Lock()
+        self.started = time.monotonic()
+        self.network = JobNetwork(self)
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        process = None
+        failed = False
+        create_attempted = False
+        try:
+            self.workspace.worker.call({"op": "script-check", "path": self.request["path"]})
+            self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
+            self.network.start()
+            interpreter, *flags = LANGUAGES[self.request["language"]]
+            args = container_args(self.name, self.workspace.name, self.engine.image,
+                                  self.engine.seccomp, self.workspace.mount / "work",
+                                  self.network.endpoint.path)
+            wall = time.time()
+            remaining = max(0, self.started + EXECUTION_SECONDS - time.monotonic())
+            deadline_ms = int((wall + remaining) * 1000)
+            args += ["--env=GROGU_JOB_DEADLINE_UNIX_MS=" + str(deadline_ms),
+                     "--label", LABEL, "--entrypoint", interpreter, self.engine.image,
+                     *flags, "/work/" + self.request["path"]]
+            create_attempted = True
+            command(args, deadline=self.started + EXECUTION_SECONDS)
+            if time.monotonic() - self.started >= EXECUTION_SECONDS:
+                raise Refused("not-ready")
+            if not self.cancel.is_set():
+                process = subprocess.Popen(docker("start", "--attach", self.name),
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT, start_new_session=True,
+                                           env=ENVIRONMENT)
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while selector.get_map():
+                        if self.cancel.is_set() or time.monotonic() - self.started >= EXECUTION_SECONDS:
+                            failed = not self.cancel.is_set()
+                            break
+                        for key, _ in selector.select(0.05):
+                            data = os.read(key.fd, 4096)
+                            if not data:
+                                selector.unregister(key.fileobj)
+                                continue
+                            with self.lock:
+                                space = TEXT_BYTES - len(self.text)
+                                self.text.extend(data[:space])
+                                if len(data) > space:
+                                    self.truncated = True
+                                    failed = True
+                            if failed:
+                                break
+                        if failed:
+                            break
+                if not failed and not self.cancel.is_set():
+                    state = json.loads(command(docker("inspect", "--format={{json .State}}",
+                                                       self.name)))
+                    self.exit_code = state["ExitCode"]
+        except (OSError, ValueError, Refused, subprocess.SubprocessError):
+            failed = True
+        finally:
+            self.network.close()
+            try:
+                # Removal owns the complete container tree, including detached descendants.
+                if create_attempted:
+                    command(docker("rm", "--force", self.name))
+                self.network.settle()
+                if process is not None:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=4)
+                    process.stdout.close()
+                # The staging helper remains in the parent leaf. Container child cgroups must not.
+                if any(path.is_dir() and path != self.workspace.staging_group
+                       for path in self.workspace.group.iterdir()):
+                    raise Refused("not-ready")
+                with self.lock:
+                    self.settled = True
+                    self.state = "cancelled" if self.cancel.is_set() else "failed" if failed else "exited"
+                self.workspace.last_used = time.monotonic()
+            except (OSError, Refused, subprocess.SubprocessError):
+                with self.lock:
+                    self.state = "failed"
+                self.engine.available = False
+
+    def status(self):
+        with self.lock:
+            return {"state": self.state, "settled": self.settled, "exitCode": self.exit_code,
+                    "textBytes": len(self.text), "textTruncated": self.truncated}
+
+
+class Engine:
+    def __init__(self, image, seccomp, seccomp_sha256):
+        self.control_fd = None
+        try:
+            self.admit(image, seccomp, seccomp_sha256)
+        except (OSError, ValueError, RuntimeError, Refused):
+            self.release()
+            raise
+
+    def admit(self, image, seccomp, seccomp_sha256):
+        self.image = image
+        self.seccomp = Path(seccomp)
+        self.available = False
+        if (os.geteuid() != 0 or os.uname().machine != "aarch64"
+                or {p.name for p in Path("/sys/class/net").iterdir()} != {"lo"}
+                or any(" - virtiofs " in line or " - 9p " in line for line in
+                       Path("/proc/self/mountinfo").read_text().splitlines())):
+            raise Refused("not-ready")
+        if not re.fullmatch(r"docker.io/library/grogu-runtime@sha256:[0-9a-f]{64}", image):
+            raise Refused("not-ready")
+        info = self.seccomp.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                or info.st_mode & 0o022 or info.st_size > 256 * 1024
+                or hashlib.sha256(self.seccomp.read_bytes()).hexdigest() != seccomp_sha256):
+            raise Refused("not-ready")
+        verify_aggregate()
+        private_directory(Path("/run/grogu"))
+        self.control_fd = os.open("/run/grogu/member-relay.lock",
+                                  os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        lock_info = os.fstat(self.control_fd)
+        if (not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != 0
+                or lock_info.st_nlink != 1 or stat.S_IMODE(lock_info.st_mode) != 0o600):
+            raise Refused("not-ready")
+        fcntl.flock(self.control_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        socket_info = Path("/run/grogu/docker.sock").lstat()
+        if not stat.S_ISSOCK(socket_info.st_mode) or socket_info.st_uid != 0:
+            raise Refused("not-ready")
+        # Admission pins come from the trusted boot owner, never from private requests.
+        command(docker("image", "inspect", image))
+        private_directory(GUEST_ROOT)
+        ROOT.mkdir(mode=0o700, exist_ok=True)
+        private_directory(ROOT)
+        for name in ("images", "mounts", "channels"):
+            path = ROOT / name
+            path.mkdir(mode=0o700, exist_ok=True)
+            private_directory(path)
+        self.recover()
+        self.available = True
+
+    def release(self):
+        self.available = False
+        if self.control_fd is not None:
+            os.close(self.control_fd)
+            self.control_fd = None
+
+    def recover(self):
+        names = command(docker("ps", "--all", "--filter", "label=" + LABEL,
+                               "--format={{.Names}}")).decode().splitlines()
+        for name in names:
+            if not name.startswith("grogu-relay-") or len(name) != 48:
+                raise Refused("not-ready")
+            handle(name[12:])
+            command(docker("rm", "--force", name))
+        channels = list((ROOT / "channels").iterdir())
+        if len(channels) > 2:
+            raise Refused("not-ready")
+        for directory in channels:
+            handle(directory.name)
+            private_directory(directory)
+            entries = list(directory.iterdir())
+            if len(entries) != 1 or entries[0].name != "network.sock":
+                raise Refused("not-ready")
+            info = entries[0].lstat()
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 10001 or info.st_nlink != 1:
+                raise Refused("not-ready")
+            entries[0].unlink()
+            directory.rmdir()
+        images = list((ROOT / "images").iterdir())
+        mounts = list((ROOT / "mounts").iterdir())
+        if len(images) > 2 or len(mounts) > 2:
+            raise Refused("not-ready")
+        loops = json.loads(command(["losetup", "--json", "--list", "--output", "NAME,BACK-FILE"]))
+        for image in images:
+            if image.suffix != ".img":
+                raise Refused("not-ready")
+            identity = handle(image.stem)
+            info = image.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size != SCRATCH_BYTES):
+                raise Refused("not-ready")
+            group = CGROUP / ("grogu-relay-" + identity)
+            if group.exists():
+                (group / "cgroup.kill").write_text("1")
+                wait_empty(group)
+                staging = group / "staging"
+                if staging.exists():
+                    staging.rmdir()
+                if any(p.is_dir() for p in group.iterdir()):
+                    raise Refused("not-ready")
+                group.rmdir()
+            mount = ROOT / "mounts" / identity
+            matching = [entry for entry in loops["loopdevices"]
+                        if entry["back-file"] == str(image)]
+            if len(matching) > 1:
+                raise Refused("not-ready")
+            if matching:
+                loop = matching[0]["name"]
+                if not loop.startswith("/dev/loop") or not loop[9:].isdigit():
+                    raise Refused("not-ready")
+                # Refuse an unexpected mount owner instead of unmounting another resource.
+                raw = command(["findmnt", "--json", "--source", loop,
+                               "--output", "TARGET,FSTYPE"], return_codes=(0, 1))
+                actual = json.loads(raw)["filesystems"] if raw.strip() else []
+                if actual and actual != [{"target": str(mount), "fstype": "ext4"}]:
+                    raise Refused("not-ready")
+                if actual:
+                    private_directory(mount)
+                    command(["umount", str(mount)], seconds=30)
+                command(["losetup", "--detach", loop])
+            if mount.exists():
+                private_directory(mount)
+                mount.rmdir()
+                mounts.remove(mount)
+            image.unlink()
+        # Unknown partial directories/cgroups are not safe deletion targets.
+        if mounts:
+            raise Refused("not-ready")
+        for group in CGROUP.iterdir():
+            if group.name.startswith("grogu-relay-"):
+                handle(group.name[12:])
+                (group / "cgroup.kill").write_text("1")
+                wait_empty(group)
+                staging = group / "staging"
+                if staging.exists():
+                    staging.rmdir()
+                if any(p.is_dir() for p in group.iterdir()):
+                    raise Refused("not-ready")
+                group.rmdir()

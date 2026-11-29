@@ -8,6 +8,9 @@ import { protectedResearchAgent } from "./agents.js";
 import { createProtectedBrowserBroker } from "./browser/broker.js";
 import { createProtectedDeploymentControl } from "./deployment-control.js";
 import { publicError } from "./errors.js";
+import { loadGuestBrowserModule } from "./member-script-browser.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
+import { createMemberWorkerControl } from "./member-worker-control.js";
 import {
   prepareProtectedRuntimeDistribution,
   ProtectedWorkerBuildError,
@@ -197,6 +200,17 @@ async function main() {
   ]);
   const memberMemory = createProtectedMemberMemory();
   const browser = settings.browser === "fresh" ? createProtectedBrowserBroker() : undefined;
+  const scripts = createProtectedScriptBroker({
+    enabled: false,
+    control: createMemberWorkerControl(),
+    loadBrowserModule: loadGuestBrowserModule,
+    onCleanupError: (error) => {
+      process.stderr.write(`Protected script cleanup failed (${publicError(error).code}).\n`);
+    },
+  });
+  await scripts.start().catch((error: unknown) => {
+    process.stderr.write(`Protected script runtime unavailable (${publicError(error).code}).\n`);
+  });
   const app = createProtectedHttp({
     origin,
     stateDir,
@@ -232,6 +246,7 @@ async function main() {
       agentDir,
       memberMemory,
       ...(browser ? { browser } : {}),
+      scripts,
       models,
       resolveSparkyKey: () => resolveSecretRefString(sparkySecret, { config }),
     }),
@@ -242,6 +257,7 @@ async function main() {
       "Child ownership is ambiguous. Inspect the isolated state before starting.",
     );
   }
+  await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
   await app.startAutomations(stateOwner.assertCurrent).catch((error: unknown) => {
     throw new ProtectedStartupError(
       `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
@@ -277,7 +293,9 @@ async function main() {
       {
         shutdown: async () => {
           await Promise.all([
-            app.shutdown().finally(() => browser?.shutdown()),
+            app.shutdown().finally(async () => {
+              await Promise.all([browser?.shutdown(), scripts.shutdown()]);
+            }),
             retention.stop(),
             policySync.stop(),
             deploymentControl.close(),

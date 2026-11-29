@@ -323,6 +323,18 @@ release_check() {
       "/Library/PrivilegedHelperTools/$LABEL-maintain" run release-check
   fi
 }
+stop_service() {
+  /bin/launchctl bootout "system/$target"
+  attempts=0
+  while /bin/launchctl print "system/$target" >/dev/null 2>&1; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -ge 30 ]; then
+      echo "The service did not unload after 30 seconds; control action stopped." >&2
+      exit 75
+    fi
+    sleep 1
+  done
+}
 case "$1" in
   start)
     if /bin/launchctl print "system/$target" >/dev/null 2>&1; then
@@ -333,21 +345,12 @@ case "$1" in
     ;;
   restart)
     if /bin/launchctl print "system/$target" >/dev/null 2>&1; then
-      /bin/launchctl bootout "system/$target"
-      attempts=0
-      while /bin/launchctl print "system/$target" >/dev/null 2>&1; do
-        attempts=$((attempts + 1))
-        if [ "$attempts" -ge 30 ]; then
-          echo "The service did not unload after 30 seconds; restart stopped." >&2
-          exit 75
-        fi
-        sleep 1
-      done
+      stop_service
     fi
     release_check
     /bin/launchctl bootstrap system "$plist"
     ;;
-  stop) /bin/launchctl bootout "system/$target" ;;
+  stop) stop_service ;;
   status)
     state="$(/bin/launchctl print "system/$target")"
     printf '%s\n' "$state" | /usr/bin/awk '/state =|pid =|last exit code =/ {print}'
@@ -510,7 +513,7 @@ adopt_release_check() {
     }
   old_control=77ad55d13d05eaea08fb454ae34a19f22425c54e25789ed32d5c3ca566c2a290
   old_maintain=0b20d9bd2dce52b9714b6a198508ff778efbab300eb563dd5ad413c2c15e5926
-  new_control=d548f30ff825394a3beb467c5dbb22b9efbca9e0a4d542bfe71318fbaf069f9b
+  new_control=59ef7e38f8f27cef3d639a5fd0b40d22b84cac878148cedfc675532f49bb78c9
   new_maintain=e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410
   check_digest() {
     printf '%s  %s\n' "$2" "$1" | /usr/bin/shasum -a 256 -c - >/dev/null

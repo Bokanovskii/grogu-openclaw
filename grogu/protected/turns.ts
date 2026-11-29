@@ -173,6 +173,13 @@ export type ProtectedTurn = {
    */
   browserAccess?: "fresh";
   mentionedAgents: readonly Readonly<ProtectedAgentDefinition>[];
+  /** An admitted retry runs this one original task without writing another user turn. */
+  specialistRetry?: { agent: Readonly<ProtectedAgentDefinition>; task: string };
+  specialistTask?: {
+    begin: (agentId: string, task: string) => Promise<void>;
+    started: (runId: string) => Promise<void>;
+    finish: (state: "complete" | "failed") => Promise<void>;
+  };
   agent: Readonly<ProtectedAgentDefinition>;
   /** The chat agent may hand the request to one other selectable agent; authoring turns cannot. */
   routing?: {
@@ -614,6 +621,7 @@ async function runMentionedAgent(
               }),
             });
             spawnedRunId = child.runId;
+            await turn.specialistTask?.started(child.runId);
             turn.markStep("childDispatchReady");
             turn.childEvent({ type: "child-start", runId: child.runId, agentId: agent.id });
           },
@@ -1090,20 +1098,37 @@ export function createCanonicalProtectedTurns(options: {
               withHostSessionAccess(turn.sessionAccess, async () => {
                 for (const child of children) {
                   turn.assertCurrent();
-                  await runMentionedAgent(
-                    config,
-                    turn,
-                    child.agent,
-                    requestCredential,
-                    recordUsage,
-                    memberMemory,
-                    child.task,
-                  );
+                  const task =
+                    child.task ??
+                    (turn.input.text ||
+                      JSON.stringify({
+                        attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+                      }));
+                  await turn.specialistTask?.begin(child.agent.id, task);
+                  try {
+                    await runMentionedAgent(
+                      config,
+                      turn,
+                      child.agent,
+                      requestCredential,
+                      recordUsage,
+                      memberMemory,
+                      task,
+                    );
+                    await turn.specialistTask?.finish("complete");
+                  } catch (error) {
+                    await turn.specialistTask?.finish("failed");
+                    throw error;
+                  }
                 }
               }),
             () => turn.markStep("childProviderOutput"),
             turn.modelRequest,
           );
+        if (turn.specialistRetry) {
+          await runChildren([turn.specialistRetry]);
+          return;
+        }
         if (turn.mentionedAgents.length) {
           // The member already chose who answers, so the selected agent's own run would
           // only delay the named agents by a whole model round trip.

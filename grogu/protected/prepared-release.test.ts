@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -158,4 +158,93 @@ void test("recovery requires the exact certified predecessor and unchanged stora
     await readFile(path.join(home, "releases/candidate/code"), "utf8"),
     "candidate code",
   );
+});
+
+void test("declared rollback preparation runs the fixed installed command before any swap", async (t) => {
+  const home = await realpath(await fixture(t));
+  const service = path.join(home, "service");
+  const previous = path.join(home, "releases/previous");
+  const node = path.join(home, "runtime/node/bin/node");
+  for (const directory of [service, previous, path.dirname(node)]) {
+    await mkdir(directory, { recursive: true });
+  }
+  const packageMetadata = {
+    version: "synthetic",
+    packageManager: "pnpm@12.15.0+synthetic",
+    openclaw: { schemaVersions: { state: 1, agent: 1 }, updateAdmissionProtocol: 1 },
+  };
+  for (const directory of [service, previous]) {
+    await writeFile(path.join(directory, "package.json"), JSON.stringify(packageMetadata));
+  }
+  await writeFile(
+    path.join(previous, "grogu-release.json"),
+    JSON.stringify({ sourceCommit: "a".repeat(40) }),
+  );
+  const declare = (rollbackPreparation: string) =>
+    writeFile(
+      path.join(service, "grogu-release.json"),
+      JSON.stringify({
+        sourceCommit: "b".repeat(40),
+        rollbackCompatibleWith: "a".repeat(40),
+        rollbackPreparation,
+      }),
+    );
+  await writeFile(path.join(service, "code"), "candidate code");
+  await writeFile(path.join(previous, "code"), "previous code");
+  const calls = path.join(home, "calls");
+  await writeFile(
+    node,
+    [
+      "#!/bin/sh",
+      'printf "%s|%s|%s\\n" "$(pwd)" "$GROGU_RELEASE_ENTRY_CAPABILITIES" "$*" >> "$HOME/calls"',
+      'case " $* " in *" rollback-prepare "*) cat "$HOME/output"; echo refused >&2; exit "$(cat "$HOME/status")";; esac',
+      'for arg do last="$arg"; done',
+      '[ "$last" = release-check ] || exit 99',
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  const receipt = {
+    preparation: "rollback-prepare-v1",
+    predecessor: "a".repeat(40),
+    dryRun: false,
+    complete: true,
+    profiles: 1,
+    oversizedFiles: { converted: 1, blocking: 0 },
+    totals: { restoredFiles: 2, "larger-than-older-release-limit": 1 },
+  };
+  const attempt = async (output: string, status: number) => {
+    await writeFile(path.join(home, "output"), output);
+    await writeFile(path.join(home, "status"), String(status));
+    await writeFile(calls, "");
+  };
+  const receiptFile = path.join(home, "releases/rollback-preparation.json");
+  const release = createProtectedPreparedRelease(home);
+
+  await declare("rollback-prepare-v2");
+  await attempt(JSON.stringify(receipt), 0);
+  await assert.rejects(release.recover(), /Unknown rollback preparation/u);
+  assert.equal(await readFile(calls, "utf8"), "");
+
+  await declare("rollback-prepare-v1");
+  await writeFile(receiptFile, "stale receipt");
+  await attempt("", 1);
+  await assert.rejects(release.recover(), /did not finish/u);
+  await assert.rejects(lstat(receiptFile), { code: "ENOENT" });
+  await attempt(`${JSON.stringify({ ...receipt, complete: false })}\n`, 0);
+  await assert.rejects(release.recover(), /incomplete receipt/u);
+  await assert.rejects(lstat(receiptFile), { code: "ENOENT" });
+  assert.equal(await readFile(path.join(service, "code"), "utf8"), "candidate code");
+
+  await attempt(`progress\n${JSON.stringify(receipt)}\n`, 0);
+  await release.recover();
+  assert.deepEqual((await readFile(calls, "utf8")).trimEnd().split("\n"), [
+    `${service}|rollback-prepare-v1|--import ${service}/scripts/tsx.mjs ${service}/grogu/protected/maintain.ts rollback-prepare --predecessor ${"a".repeat(40)}`,
+    `${previous}|rollback-prepare-v1|--import ${previous}/scripts/tsx.mjs ${previous}/grogu/protected/maintain.ts release-check`,
+  ]);
+  const record = JSON.parse(await readFile(receiptFile, "utf8"));
+  assert.equal(record.candidate, "b".repeat(40));
+  assert.deepEqual(record.receipt, receipt);
+  assert.equal((await lstat(receiptFile)).mode & 0o777, 0o600);
+  assert.equal(await readFile(path.join(service, "code"), "utf8"), "previous code");
 });

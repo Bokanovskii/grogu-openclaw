@@ -43,6 +43,8 @@ const pendingSchema = Type.Object(
     stagingBytes: Type.Optional(Type.Integer({ minimum: 0 })),
     // A rollback restore parked the bytes back at removeLocation for an older release.
     restored: Type.Optional(Type.Literal(true)),
+    // Content hash of the parked file. A rename keeps the bytes but not a content-hash version.
+    restoredSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
   },
   { additionalProperties: false },
 );

@@ -118,7 +118,7 @@ export function projectSparkyImageHistory(
   model: Pick<Model, "provider">,
   context: Context,
 ): Context {
-  if (model.provider !== "sparky" || !process.env.GROGU_PROFILE_FILE) {
+  if (model.provider !== "sparky") {
     return context;
   }
   const imageCount = (message: Context["messages"][number]) =>

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { readBrowserProcessEvidence } from "./browser-process.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -59,9 +60,7 @@ try {
     version.product.split("/")[1],
     browserPins.browsers.find((entry) => entry.name === "chromium").browserVersion,
   );
-  const command = await session.send("Browser.getBrowserCommandLine");
-  assert.ok(!command.arguments.includes("--no-sandbox"));
-  assert.ok(!command.arguments.includes("--disable-seccomp-filter-sandbox"));
+  const browserProcess = await readBrowserProcessEvidence(session);
   // Identity follows the existing browser owner's installed-browser derivation.
   const userAgent = version.userAgent.replace("HeadlessChrome/", "Chrome/");
   const context = await browser.newContext({ userAgent });
@@ -82,6 +81,7 @@ try {
       mcp: mcpVersion,
       playwright: require("playwright/package.json").version,
       chromium: version.product,
+      browserProcess,
       userAgent,
       featureReady: false,
     }),

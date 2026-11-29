@@ -64,7 +64,7 @@ COPY --from=build /tmp/node/bin/node /usr/local/bin/node
 COPY --from=build /opt/member-runtime /opt/member-runtime
 COPY --from=build /opt/python-site /opt/python-site
 COPY --from=build /opt/chromium /opt/chromium
-COPY smoke.py smoke.mjs /opt/member-runtime/
+COPY smoke.py smoke.mjs browser-process.mjs /opt/member-runtime/
 RUN groupadd --gid 10001 member \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /work/home --shell /bin/bash member \
     && mkdir /work \

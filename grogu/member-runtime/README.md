@@ -164,6 +164,16 @@ Chromium uses `chromiumSandbox: true`, its full pinned executable and private
 and seccomp-BPF, checks that disabling flags are absent, and derives Chrome
 identity from `Browser.getVersion` using the existing
 [browser owner's policy](../protected/browser/broker.ts), never a hardcoded UA.
+Browser argv comes from bounded, job-local procfs reads of the browser PID
+reported by `SystemInfo.getProcessInfo`. The check requires the pinned executable,
+the smoke process's UID and cgroup, and ancestry to that process. It rechecks
+ownership and process start time after reading argv to reject PID replacement.
+Each proc file is limited to 8 KiB and ancestry to 64 entries; missing, oversized,
+foreign or incomplete evidence fails rather than falling back to host inspection.
+`Browser.getBrowserCommandLine` is not used: the
+[exact Chromium source](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.6/content/browser/devtools/protocol/browser_handler.cc#671)
+requires `--enable-automation`, which the pinned stock launch does not supply.
+No browser flag is added to enable diagnostics.
 The later browser owner supplies production identity/lifecycle/protocol policy.
 This smoke check is not a new browser adapter.
 
@@ -231,6 +241,34 @@ Peak memory was 153,858,048 bytes with zero OOM events. Linux's task limit count
 threads as well as processes; this is not evidence of a memory-capacity failure.
 Usable Chromium, its sandbox-page/version checks and browser/MCP capacity still
 have not passed. More than 64 browser task slots are the evidenced minimum
-requirement; the exact higher minimum is unmeasured and needs approval before
-testing. No budget increase or sandbox/security disable was used. Keep this
-candidate and active input custody pending the coordinator's approved decision.
+requirement; the exact higher minimum remains unmeasured. The coordinator has
+approved only the proof-only 128-task trial described below, not a member limit
+change. No budget increase or sandbox/security disable was used in the 64-task
+run. Keep this candidate and active input custody pending the coordinator's
+approved decision.
+
+**Proof-only 128-task MCP diagnostic:** the coordinator reports that the single
+authorized trial on the unchanged candidate failed at real MCP
+`browser_navigate` with `Target crashed`. Sampled `pids.current` reached 128 and
+the leaf kernel recorded fork refusal. Parent `pids.events` remained `max 0`;
+that parent counter did not negate the leaf refusal. Peak memory was 282,464,256
+bytes with no OOM; all other caps remained unchanged. Browser/CDP/argv,
+sandbox-page and identity acceptance did not pass. The native run and disk were
+cleaned. No higher ceiling, replay, image change or member-limit change was
+authorized; browser capacity remains unresolved.
+
+**Source repair, not a repaired image:** the candidate above still contains the
+old unconditional `Browser.getBrowserCommandLine` assertion. That assertion
+would fail after browser startup succeeds; it was not reached in the 64-task
+run. The corrected source replaces it with the bounded process check described
+above and copies that module into future builds. Source regressions use synthetic
+procfs files and the tagged Chromium refusal contract; they are not Linux,
+Chromium, sandbox or resource acceptance.
+
+The active candidate and build inputs remain unchanged. A standalone corrected
+script against the old candidate does not repair its baked files. A corrected
+image build and acceptance remain separate work for the existing build owner
+after coordinator authorization: verify the new manifest, then run that image's
+baked smoke under the approved limits. The failed 128-task diagnostic does not
+authorize that work. Member/default limits remain 64 tasks, and this PR remains
+draft pending those gates.

@@ -32,7 +32,7 @@ OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity"
 LIMIT = 2 * 1024**3
 BROWSER_PROOF_BYTES = 30451
 BROWSER_PROOF_SHA256 = "385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087"
-RELAY_SOURCE_REVISION = "5c2ccc4783cbcbbf47aab6241f57836fa2709b42"
+RELAY_SOURCE_REVISION = "13ee47efe864034f33d235ed66c736e43506e0fe"
 RELAY_SOURCE_PINS = {
     "member_worker_resources.py": "bee9a1ce8a804c154d7879798bbba954641a7ce664a33d0d33d00fa65bc22240",
     "member_worker_relay.py": "b33b7e01910d5e8ed9659461e24f8e97681c6eb06f20eec14c8fee71600101d0",
@@ -42,7 +42,7 @@ RELAY_SOURCE_PINS = {
     "member_worker_relay_protocol.py": "ff57c3161db2eba33e8b90eefa64c13654bb675c6ed528e9bad4c8c882a4c197",
     "member_worker_relay_network.py": "224ff8fc176f52620316765ca140f85a832fd7167ece368759efe6cc2bbbfea6",
     "member_worker_relay_ipc.py": "448b8e00f67e15eed2c1c90b9b467a73f7c1a3e9c3963590ddde49d355caaf01",
-    "member_worker_relay_proof.py": "15bcf5fc8e0c46854ada2f46b5d4bee8a382c702575863146adf5b1d2a362de3",
+    "member_worker_relay_proof.py": "c9050e3adac29992b9fe804b0b01988d0c990afdb17d076becc8a43d1ac9c525",
 }
 
 

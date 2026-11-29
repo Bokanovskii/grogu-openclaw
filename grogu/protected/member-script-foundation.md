@@ -321,6 +321,11 @@ The image owner records candidate build and digest evidence.
 The controller accepts an explicit verified OCI digest, not a production image selection.
 Never use a mutable image tag as a release pin.
 
+The separate [member image recipe](../member-runtime/README.md) owns pinned
+source inputs, offline artifact staging and synthetic image-content acceptance.
+It is not a built image or an enabled worker; its guest build and runtime gates
+must complete before those pins become a verified release.
+
 Chromium must retain its own sandbox.
 Prove user, PID, and network namespace support under the actual non-root job and reviewed seccomp profile.
 Do not use `--no-sandbox`, `SYS_ADMIN`, or privileged containers.

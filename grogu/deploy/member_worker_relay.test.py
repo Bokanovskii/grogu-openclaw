@@ -187,6 +187,103 @@ class FramingTest(unittest.TestCase):
         with self.assertRaises(protocol.Refused):
             hook.local([opened], 8, protocol.Refused)
 
+    def test_terminal_stream_ignores_late_consumption_without_revoking_other_streams(self):
+        network = sys.modules["member_worker_relay_network"]
+        job = SimpleNamespace(cancel=threading.Event(), settled=False)
+        hook = network.JobNetwork(job)
+        with patch.object(hook.condition, "wait", return_value=False):
+            hook.exchange(REQUEST_ID, [], 8, protocol.Refused)
+        opens = [{"type": "open.browser", "streamId": identity,
+                  "hostname": "example.com", "port": 443}
+                 for identity in (TRANSFER_ID, WORKSPACE_ID)]
+        hook.local(opens, 8, protocol.Refused)
+        self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), opens)
+        opened = [{"type": "opened", "streamId": identity, "kind": "browser"}
+                  for identity in (TRANSFER_ID, WORKSPACE_ID)]
+        hook.exchange(REQUEST_ID, opened, 8, protocol.Refused)
+        self.assertEqual(hook.local([], 8, protocol.Refused), opened)
+        credits = [{"type": "credit", "streamId": identity, "bytes": size}
+                   for identity, size in ((TRANSFER_ID, 3), (WORKSPACE_ID, 1))]
+        upload_credit = {"type": "credit", "streamId": TRANSFER_ID, "bytes": 6}
+        hook.exchange(REQUEST_ID, [upload_credit], 8, protocol.Refused)
+        self.assertEqual(hook.local(credits, 8, protocol.Refused), [upload_credit])
+        self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), credits)
+        data = {"type": "data", "streamId": TRANSFER_ID, "base64": "YWJj"}
+        hook.exchange(REQUEST_ID, [data], 8, protocol.Refused)
+        self.assertEqual(hook.local([], 8, protocol.Refused), [data])
+        hook.local([data], 8, protocol.Refused)
+        outcome = {"type": "outcome", "streamId": TRANSFER_ID,
+                   "status": "complete", "reason": "complete"}
+        hook.exchange(REQUEST_ID, [outcome], 8, protocol.Refused)
+        late = [credits[0], data, {"type": "end", "streamId": TRANSFER_ID},
+                {"type": "cancel", "streamId": TRANSFER_ID}]
+        self.assertEqual(hook.local(late + [credits[1]], 8, protocol.Refused), [outcome])
+        self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [credits[1]])
+        other_data = {"type": "data", "streamId": WORKSPACE_ID, "base64": "eA=="}
+        hook.exchange(REQUEST_ID, [other_data], 8, protocol.Refused)
+        self.assertEqual(hook.local([], 8, protocol.Refused), [other_data])
+        self.assertFalse(job.cancel.is_set())
+        with self.assertRaises(protocol.Refused):
+            hook.local([opens[0]], 8, protocol.Refused)
+
+    def test_denied_streams_keep_bounded_lifetime_custody(self):
+        network = sys.modules["member_worker_relay_network"]
+        job = SimpleNamespace(cancel=threading.Event(), settled=False)
+        hook = network.JobNetwork(job)
+        with patch.object(hook.condition, "wait", return_value=False):
+            hook.exchange(REQUEST_ID, [], 8, protocol.Refused)
+        for index in range(52):
+            identity = f"{index + 1:08x}-1111-4111-8111-111111111111"
+            opened = ({"type": "open.browser", "streamId": identity,
+                       "hostname": "example.com", "port": 443} if index < 32 else
+                      {"type": "open.fetch", "streamId": identity,
+                       "recipeId": "fixture", "method": "GET"})
+            hook.local([opened], 8, protocol.Refused)
+            self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), [opened])
+            outcome = {"type": "outcome", "streamId": identity,
+                       "status": "policy_denied", "reason": "grant_inactive"}
+            hook.exchange(REQUEST_ID, [outcome], 8, protocol.Refused)
+            self.assertEqual(hook.local([], 8, protocol.Refused), [outcome])
+        self.assertEqual(hook.local([{"type": "cancel", "streamId":
+                                     "00000001-1111-4111-8111-111111111111"}], 8,
+                                    protocol.Refused), [])
+        with self.assertRaises(protocol.Refused):
+            hook.local([{"type": "open.fetch", "streamId": TRANSFER_ID,
+                         "recipeId": "fixture", "method": "GET"}], 8, protocol.Refused)
+
+    def test_retired_upload_allowance_cannot_mint_credit_or_accept_excess_data(self):
+        network = sys.modules["member_worker_relay_network"]
+        for violation in ("credit", "data"):
+            with self.subTest(violation=violation):
+                job = SimpleNamespace(cancel=threading.Event(), settled=False)
+                hook = network.JobNetwork(job)
+                with patch.object(hook.condition, "wait", return_value=False):
+                    hook.exchange(REQUEST_ID, [], 8, protocol.Refused)
+                opens = [{"type": "open.browser", "streamId": identity,
+                          "hostname": "example.com", "port": 443}
+                         for identity in (TRANSFER_ID, WORKSPACE_ID)]
+                hook.local(opens, 8, protocol.Refused)
+                self.assertEqual(hook.exchange(REQUEST_ID, [], 8, protocol.Refused), opens)
+                opened = [{"type": "opened", "streamId": identity, "kind": "browser"}
+                          for identity in (TRANSFER_ID, WORKSPACE_ID)]
+                hook.exchange(REQUEST_ID, opened + [{"type": "credit", "streamId":
+                                                   TRANSFER_ID, "bytes": 2}], 8, protocol.Refused)
+                hook.local([], 8, protocol.Refused)
+                hook.exchange(REQUEST_ID, [{"type": "outcome", "streamId": TRANSFER_ID,
+                                           "status": "complete", "reason": "complete"}],
+                              8, protocol.Refused)
+                hook.local([{"type": "credit", "streamId": TRANSFER_ID, "bytes": 65536}],
+                           8, protocol.Refused)
+                self.assertFalse(job.cancel.is_set())
+                with self.assertRaisesRegex(protocol.Refused, "^invalid-request$"):
+                    if violation == "credit":
+                        hook.exchange(REQUEST_ID, [{"type": "credit", "streamId":
+                                                   WORKSPACE_ID, "bytes": 65536}], 8,
+                                      protocol.Refused)
+                    else:
+                        hook.local([{"type": "data", "streamId": TRANSFER_ID,
+                                     "base64": "YWJj"}], 8, protocol.Refused)
+
 
 class FileBoundaryTest(unittest.TestCase):
     def setUp(self):

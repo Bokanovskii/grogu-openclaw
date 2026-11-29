@@ -123,6 +123,7 @@ class JobNetwork:
         self.lock = threading.RLock()
         self.condition = threading.Condition(self.lock)
         self.streams = {}
+        self.retired = {}
         self.to_host = deque()
         self.to_guest = deque()
         self.endpoint = None
@@ -139,6 +140,7 @@ class JobNetwork:
         with self.lock:
             self.closed = True
             self.streams.clear()
+            self.retired.clear()
             self.to_host.clear()
             self.to_guest.clear()
             self.condition.notify_all()
@@ -167,13 +169,23 @@ class JobNetwork:
         identity = packet["streamId"]
         kind = packet["type"]
         if not host and kind in ("open.fetch", "open.browser"):
-            if identity in self.streams or len(self.streams) >= 32:
+            # Host budgets allow 32 browser and 20 fetch attempts, with 34 active routes.
+            if (identity in self.streams or identity in self.retired
+                    or len(self.streams) + len(self.retired) >= 52 or len(self.streams) >= 34):
                 raise refused("invalid-request")
             self.streams[identity] = {"kind": kind[5:], "host": 0, "guest": 0,
                                       "opened": False, "ended": False}
         else:
             stream = self.streams.get(identity)
             if stream is None:
+                if identity in self.retired:
+                    if kind in ("credit", "end", "cancel"):
+                        return
+                    if not host and kind == "data":
+                        size = self.weight(packet)
+                        if size <= self.retired[identity]:
+                            self.retired[identity] -= size
+                            return
                 raise refused("invalid-request")
             if kind == "opened":
                 if stream["opened"] or packet["kind"] != stream["kind"]:
@@ -183,6 +195,8 @@ class JobNetwork:
                 side = "guest" if host else "host"
                 destination = self.to_host if host else self.to_guest
                 reserved = sum(s[side] for s in self.streams.values())
+                if host:
+                    reserved += sum(self.retired.values())
                 queued = sum(self.weight(p) for p in destination)
                 if (host and not stream["opened"]) or reserved + queued + packet["bytes"] > QUEUE_BYTES:
                     raise refused("invalid-request")
@@ -201,7 +215,10 @@ class JobNetwork:
             elif kind == "cancel":
                 stream["ended"] = True
             elif kind == "outcome":
+                # Already-authorized uploads can cross the terminal response in flight.
+                self.retired[identity] = stream["guest"]
                 del self.streams[identity]
+                self.to_host = deque(p for p in self.to_host if p["streamId"] != identity)
         self.queue(self.to_guest if host else self.to_host, packet, refused)
 
     def local(self, messages, max_messages, refused, deadline=None):

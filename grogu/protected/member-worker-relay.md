@@ -143,6 +143,16 @@ Network base64 chunks are at most 32 KiB. A batch contains at most 64 KiB of dec
 Each direction has a separate 64 KiB budget for outstanding credit plus queued data.
 The two directions therefore reserve at most 128 KiB combined.
 Control metadata is bounded by frame size and 128 queued packets per direction.
+The guest admits at most 52 unique stream IDs per Job and 34 active streams.
+These bounds match 32 lifetime browser attempts and 20 lifetime fetch attempts, with two fetches active.
+The host policy owns the individual kind budgets and destination admission.
+Terminal stream IDs remain used until Job settlement. They cannot reopen.
+Validated late credit, end, and cancel packets for a terminal ID are intentional no-ops.
+They do not create credit or routes.
+Retirement drops queued uploads and retains only unused, previously issued upload credit as a discard allowance.
+In-flight upload bytes consume that allowance without forwarding or a new grant.
+The allowance still counts toward the aggregate 64 KiB upload budget until consumed or Job settlement.
+Excess upload bytes, late host data, and unknown IDs refuse.
 Credits are integers from one through 65,536.
 The source defines the exact outcome and revocation enums.
 Packets cannot carry member identities, credentials, or grants.

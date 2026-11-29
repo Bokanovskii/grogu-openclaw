@@ -5,6 +5,7 @@ import type {
   ProtectedActivity,
   ProtectedTurnEvent,
   ProtectedTurnRequest,
+  ProtectedFileReference,
   ProtectedAttachment,
 } from "@openclaw/gateway-protocol/protected";
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
@@ -101,8 +102,14 @@ import {
 } from "./automations-chat/contract.js";
 import type { ProtectedBrowserBroker, ProtectedBrowserSession } from "./browser/broker.js";
 import type { StorageFiles } from "./capacity.js";
-import { chatFilesDirectory, chatWidgetsDirectory, restrictChatFiles } from "./chat-files.js";
+import {
+  chatFilesDirectory,
+  chatWidgetsDirectory,
+  chatWorkingFiles,
+  restrictChatFiles,
+} from "./chat-files.js";
 import { ProtectedError, providerTimeout } from "./errors.js";
+import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedCopilotModel } from "./models.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
@@ -188,6 +195,9 @@ export type ProtectedTurn = {
   sessionEntry?: SessionEntry;
   files: AuthorizedUserFiles;
   memoryFiles?: StorageFiles;
+  fileActions?: AlcoveFileBindings;
+  file?: (file: ProtectedFileReference) => Promise<void>;
+  retainWidget?: (widget: Widget) => Promise<void>;
   signal: AbortSignal;
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
@@ -203,6 +213,7 @@ export type ProtectedTurn = {
     text: string;
     timestamp: number;
     widgets?: Widget[];
+    files?: ProtectedFileReference[];
     status?: "complete" | "failed";
     usage?: SessionTranscriptUsageSnapshot;
   }) => Promise<void>;
@@ -214,7 +225,13 @@ export type ProtectedTurn = {
     event: Extract<
       ProtectedTurnEvent,
       {
-        type: "child-start" | "child-delta" | "child-widget-draft" | "child-widget" | "child-error";
+        type:
+          | "child-start"
+          | "child-delta"
+          | "child-widget-draft"
+          | "child-widget"
+          | "child-file"
+          | "child-error";
       }
     >,
   ) => void;
@@ -328,6 +345,7 @@ async function runMentionedAgent(
   });
   let spawnedRunId: string | undefined;
   const widgets: Widget[] = [];
+  const fileReferences = new Map<string, ProtectedFileReference>();
   const draftBytes = new Map<string, number>();
   let updates = Promise.resolve();
   let updateError: unknown;
@@ -380,27 +398,33 @@ async function runMentionedAgent(
         ...(turn.automationContextAccess === "isolated"
           ? { contextIsolation: "isolated" as const }
           : {}),
-        ...((memberMemory && child.memoryGrant) || turn.availableAttachments?.length
-          ? {
-              toolRuntimeBindings: {
-                ...(memberMemory && child.memoryGrant
-                  ? { "memory-core": memberMemory.bindDelegated(child.memoryGrant.audience) }
-                  : {}),
-                ...(turn.availableAttachments?.length
-                  ? {
-                      [ATTACHMENT_PLUGIN_ID]: createAttachmentBindings(
-                        child.files,
-                        turn.availableAttachments,
-                        turn.revalidate,
-                      ),
-                    }
-                  : {}),
-              },
-              assertInvocationCurrent: turn.assertCurrent,
-            }
-          : {}),
+        toolRuntimeBindings: {
+          ...(memberMemory && child.memoryGrant
+            ? { "memory-core": memberMemory.bindDelegated(child.memoryGrant.audience) }
+            : {}),
+          ...(turn.fileActions?.bindChild
+            ? {
+                [ALCOVE_FILES_PLUGIN_ID]: turn.fileActions.bindChild(() => {
+                  turn.assertCurrent();
+                  if (children.get(runId) !== child) {
+                    throw new Error("The specialist file grant is no longer current.");
+                  }
+                }),
+              }
+            : {}),
+          ...(turn.availableAttachments?.length
+            ? {
+                [ATTACHMENT_PLUGIN_ID]: createAttachmentBindings(
+                  child.files,
+                  turn.availableAttachments,
+                  turn.revalidate,
+                ),
+              }
+            : {}),
+        },
+        assertInvocationCurrent: turn.assertCurrent,
         userFileScope: {
-          files: child.files,
+          files: chatWorkingFiles(child.files),
           directory: chatFilesDirectory(sessionId),
           cacheKey: createHash("sha256")
             .update(`${turn.profileId}:${sessionId}:${runId}`)
@@ -423,6 +447,11 @@ async function runMentionedAgent(
         extraSystemPrompt: [
           turnAgentPrompt(turn, agent),
           ...(child.memoryGrant ? [memberMemoryGuidance] : []),
+          ...(turn.fileActions?.bindChild
+            ? [
+                "The file tool in this specialist invocation reaches only artifacts from the current parent run. It cannot read the member library or unrelated files. Requested files save under the member's visible parent chat, not this temporary specialist chat.",
+              ]
+            : []),
           attachmentGuidance(turn.availableAttachments ?? []),
         ]
           .filter(Boolean)
@@ -548,6 +577,18 @@ async function runMentionedAgent(
                   return;
                 }
                 const projected = projectToolResult(data.name, data.result.details);
+                for (const file of projected.files ?? []) {
+                  queueUpdate(async () => {
+                    turn.assertCurrent();
+                    fileReferences.set(file.id, file);
+                    turn.childEvent({
+                      type: "child-file",
+                      runId: child.runId,
+                      agentId: agent.id,
+                      file,
+                    });
+                  });
+                }
                 for (const widget of projected.widgets) {
                   queueUpdate(async () => {
                     if (widgets.some((item) => item.id === widget.id) || widgets.length >= 20) {
@@ -570,6 +611,7 @@ async function runMentionedAgent(
                       `${chatWidgetsDirectory(child.sessionId)}/${widget.id}`,
                       `${chatWidgetsDirectory(turn.id)}/${widget.id}`,
                     );
+                    await turn.retainWidget?.(widget);
                     turn.assertCurrent();
                     widgets.push(widget);
                     turn.childEvent({
@@ -620,6 +662,7 @@ async function runMentionedAgent(
                     text: child.resultText ?? "",
                     timestamp: Date.now(),
                     widgets,
+                    files: [...fileReferences.values()],
                     ...(usage ? { usage } : {}),
                   });
                   savedResult = true;
@@ -647,6 +690,7 @@ async function runMentionedAgent(
                   timestamp: Date.now(),
                   status: "failed",
                   widgets,
+                  files: [...fileReferences.values()],
                   ...(usage ? { usage } : {}),
                 });
                 savedFailure = true;
@@ -708,6 +752,7 @@ async function runMentionedAgent(
           timestamp: Date.now(),
           status: "failed",
           widgets,
+          files: [...fileReferences.values()],
         });
         turn.childEvent({
           type: "child-error",
@@ -936,7 +981,7 @@ export function createCanonicalProtectedTurns(options: {
           return;
         }
         const result = projectToolResult(toolName, raw.details);
-        if (result.sources.length || result.widgets.length) {
+        if (result.sources.length || result.widgets.length || result.files?.length) {
           updates = updates
             .then(async () => {
               if (result.sources.length) {
@@ -944,6 +989,9 @@ export function createCanonicalProtectedTurns(options: {
               }
               for (const item of result.widgets) {
                 await turn.widget(item);
+              }
+              for (const file of result.files ?? []) {
+                await turn.file?.(file);
               }
             })
             .catch((error: unknown) => {
@@ -1093,11 +1141,12 @@ export function createCanonicalProtectedTurns(options: {
           turn.markStep("childrenFinished");
           return;
         }
+        const runChatFiles =
+          turn.automationContextAccess === "isolated"
+            ? restrictChatFiles(turn.files, new Set([turn.id]))
+            : turn.files;
         const userFileScope = {
-          files:
-            turn.automationContextAccess === "isolated"
-              ? restrictChatFiles(turn.files, new Set([turn.id]))
-              : turn.files,
+          files: chatWorkingFiles(runChatFiles),
           directory: chatFilesDirectory(turn.id),
           cacheKey: createHash("sha256")
             .update(`${turn.profileId}:${turn.id}:${turn.runId}`)
@@ -1106,11 +1155,7 @@ export function createCanonicalProtectedTurns(options: {
         const attachmentBindings = turn.availableAttachments?.some(
           (item) => item.kind === "document",
         )
-          ? createAttachmentBindings(
-              userFileScope.files,
-              turn.availableAttachments,
-              turn.revalidate,
-            )
+          ? createAttachmentBindings(runChatFiles, turn.availableAttachments, turn.revalidate)
           : undefined;
         if (attachmentBindings) {
           allowedTools.push(ATTACHMENT_TOOL_NAME);
@@ -1318,6 +1363,7 @@ export function createCanonicalProtectedTurns(options: {
                   beforeCompaction,
                   ...(attachmentBindings ||
                   memberMemory ||
+                  turn.fileActions ||
                   turn.proposeNextCheck ||
                   turn.decideNotification
                     ? { assertInvocationCurrent: turn.assertCurrent }
@@ -1350,7 +1396,11 @@ export function createCanonicalProtectedTurns(options: {
                         },
                       }
                     : {}),
-                  ...(attachmentBindings || automationTools || memberMemory || browserSession
+                  ...(attachmentBindings ||
+                  automationTools ||
+                  memberMemory ||
+                  browserSession ||
+                  turn.fileActions
                     ? {
                         toolRuntimeBindings: {
                           ...(attachmentBindings
@@ -1362,6 +1412,9 @@ export function createCanonicalProtectedTurns(options: {
                           ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
                           ...(browserSession
                             ? { [ALCOVE_BROWSER_PLUGIN_ID]: browserSession.bindings }
+                            : {}),
+                          ...(turn.fileActions
+                            ? { [ALCOVE_FILES_PLUGIN_ID]: turn.fileActions }
                             : {}),
                         },
                       }

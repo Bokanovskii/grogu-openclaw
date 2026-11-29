@@ -17,6 +17,7 @@ import { createProtectedHttp } from "./http.js";
 import { protectedMaxFileBytes } from "./settings.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
+import { projectToolResult } from "./tool-events.js";
 
 void test("first turn admission at the member storage limit", async (t) => {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
@@ -37,6 +38,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const detachedSaved = createDeferred();
   const spendRemainder = createDeferred();
   const draftFile = Buffer.from("Retry these same bytes.");
+  const requestedFile = "Requested first-turn result.";
   let expireAfterUpload: string | undefined;
   const availableAfterHold = 68 * 1024;
   const app = createProtectedHttp({
@@ -118,6 +120,16 @@ void test("first turn admission at the member storage limit", async (t) => {
         assert.deepEqual(await turn.files.read(attachmentPath(attachment)), draftFile);
         entered.resolve();
         await resume.promise;
+        assert.ok(turn.fileActions && turn.file);
+        const committed = await turn.fileActions.execute({
+          action: "create",
+          filename: "result.txt",
+          encoding: "utf8",
+          content: requestedFile,
+        });
+        const [file] = projectToolResult("file", committed).files ?? [];
+        assert.ok(file);
+        await turn.file(file);
         await turn.saveChildResult({
           runId: randomUUID(),
           agentId: "travel",
@@ -142,7 +154,8 @@ void test("first turn admission at the member storage limit", async (t) => {
           origin,
           cookie: subject,
           "content-type": "application/json",
-          "x-alcove-capabilities": "chat-attachments-v1,first-turn-v1",
+          "x-alcove-capabilities":
+            "chat-attachments-v1,first-turn-v1,files-v1,artifacts-retention-v1,specialist-retry-v1",
           ...(profile ? { "x-grogu-profile": profile } : {}),
         },
         ...(data ? { body: JSON.stringify(data) } : {}),
@@ -154,7 +167,12 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(aliceMe.capabilities.firstTurn, true);
   const alice = aliceMe.user.id;
   const bob = (await (await call("bob", "/me")).json()).user.id;
-  const bobsChat = (await (await call("bob", "/chats", bob, { title: "Bob's chat" })).json()).chat;
+  assert.deepEqual((await (await call("alice", "/artifacts", alice)).json()).artifacts, []);
+  const bobsChatId = (await (await call("bob", "/chats", bob, { title: "Bob's chat" })).json()).chat
+    .id;
+  const readBobsChat = async () =>
+    (await (await call("bob", `/chats/${bobsChatId}`, bob)).json()).chat;
+  const bobsChat = await readBobsChat();
   const explicit = await call("alice", "/chats", alice, { title: "Keep" });
   assert.equal(explicit.status, 200, await explicit.clone().text());
   const retained = (await explicit.json()).chat;
@@ -199,7 +217,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(reloaded.title, "New chat");
   assert.deepEqual(reloaded.messages, []);
   assert.equal(dispatches, 0);
-  assert.deepEqual((await (await call("bob", `/chats/${bobsChat.id}`)).json()).chat, bobsChat);
+  assert.deepEqual(await readBobsChat(), bobsChat);
   // The attachment fits, but the transcript does not. No unowned file can survive rollback.
   await truncate(fill, 128);
   const usage = await (await call("alice", "/storage/chats", alice)).json();
@@ -265,8 +283,20 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal((await call("bob", recovery, bob)).status, 404);
   assert.equal((await call("bob", `/chats/${start.chatId}`, bob)).status, 404);
   resume.resolve();
-  assert.equal(JSON.parse(new TextDecoder().decode((await finished).value)).type, "done");
+  const event = JSON.parse(new TextDecoder().decode((await finished).value));
+  assert.equal(event.type, "file");
+  assert.equal(event.file.name, "result.txt");
+  assert.equal(JSON.parse(new TextDecoder().decode((await reader.read()).value)).type, "done");
   assert.equal((await reader.read()).done, true);
+  const artifactRoute = `/artifacts/${event.file.id}`;
+  const { artifact } = await (await call("alice", artifactRoute, alice)).json();
+  assert.deepEqual(artifact.chatIds, [start.chatId]);
+  assert.equal(artifact.source.runId, start.runId);
+  assert.equal(
+    await (await call("alice", `${artifactRoute}/download`, alice)).text(),
+    requestedFile,
+  );
+  assert.equal((await call("bob", `${artifactRoute}/download`, bob)).status, 404);
   const recovered = (await (await call("alice", recovery, alice)).json()).chat;
   assert.deepEqual(
     recovered.messages.map((m: { text: string }) => m.text),

@@ -136,6 +136,10 @@ Neither profile grants capabilities, disables no-new-privileges, or turns off Ch
 The ordinary job identity still cannot call `chroot`; Chromium uses it inside its nested user namespace to discard filesystem access.
 Preparation runs on the operator Mac and creates one additional read-only block medium.
 The guest checks every manifest entry, byte count, and hash before extraction or execution.
+The bootstrap copies admitted ordinary seccomp bytes into its private guest directory.
+The copy is root-owned, singly linked, and mode `0600`.
+Ordinary containers and the relay use this copy, not the operator-owned metadata inside the ISO.
+The profile bytes and reviewed relay ownership checks stay unchanged.
 The seed pins the manifest itself.
 The host checks the medium hash before boot.
 The seed also supplies the trusted operator clock because this VM has no RTC or network time.
@@ -225,6 +229,32 @@ For a source-only controller correction, `--refresh-seed` rebuilds the seed agai
 It refuses a live run or changed medium.
 Do not keep backups, completed caches, or guest disks.
 
+The fixed `relay-proof` operation accepts the same OCI-only inputs as `proof`.
+It packages nine exact-hash relay and resource modules from a published source revision.
+The read-only seed installs these files as root-owned mode `0600` without changing their bytes.
+The guest checks their hashes before relay admission.
+The canonical resource module owns the aggregate, workspace, and container limits.
+Its I/O verifier accepts the kernel's field order and optional unlimited IOPS fields.
+It still requires exactly one fixed-device record and both 10 MiB/sec byte limits.
+The relay production pin remains unset.
+
+The first single same-image relay run failed before workspace admission.
+It reported `Fixed relay proof refused: not-ready` and native exit 65 after 20.134 seconds.
+All nine source hashes, image import, engine bootstrap, and package inventory passed.
+The ISO stored ordinary seccomp metadata as operator UID 501, which violated relay root ownership.
+The source repair above preserves that ownership check.
+The run also exposed the kernel's extra `riops=max wiops=max` fields.
+The source-owned verifier repair handles these fields without changing the limits.
+Neither repair has a subsequent physical acceptance run.
+Both protected health endpoints returned 200 before and after the failed run.
+The native process stopped its VM and removed its reserved disk and run directory.
+
+The remaining relay campaign must prove charged staging, loop I/O, quota enforcement, and two resident workspaces.
+It must also prove normal retention, cancellation, execution deadlines, close, and orphan recovery.
+The harness injects a clock value over the 600-second idle threshold to test actual cleanup.
+That result cannot prove 600 seconds of elapsed idle or the installed native listener.
+Separate source tests cover the threshold and the timeout-driven cleanup scheduler.
+
 The production installer must add a fixed, reviewed worker bootstrap and lifecycle operation
 alongside the existing protected macOS deployment owner.
 That operation must create separate service ownership, reserve storage, and control the worker process.
@@ -291,6 +321,11 @@ The image owner records candidate build and digest evidence.
 The controller accepts an explicit verified OCI digest, not a production image selection.
 Never use a mutable image tag as a release pin.
 
+The separate [member image recipe](../member-runtime/README.md) owns pinned
+source inputs, offline artifact staging and synthetic image-content acceptance.
+It is not a built image or an enabled worker; its guest build and runtime gates
+must complete before those pins become a verified release.
+
 Chromium must retain its own sandbox.
 Prove user, PID, and network namespace support under the actual non-root job and reviewed seccomp profile.
 Do not use `--no-sandbox`, `SYS_ADMIN`, or privileged containers.
@@ -347,6 +382,9 @@ Reuse the existing [egress proxy](browser/egress-proxy.ts) and its core SSRF own
 HTTPS CONNECT cannot enforce read-only encrypted methods.
 MCP JavaScript can use the job proxy, so the grant is not enforceably browser-only.
 Do not enable either network path in this foundation.
+The source-only [private host network boundary](member-network/README.md)
+owns recipe fetches, pinned public streams, grants, and the job-bound exchange contract.
+It requires the protected broker, native producer, and guest adapter before egress can work.
 
 Scripts, profiles, downloads, screenshots, and intermediate files remain temporary.
 Use fresh unsigned-in browser profiles only.

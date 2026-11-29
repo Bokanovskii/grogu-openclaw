@@ -19,9 +19,11 @@ import {
   ProtectedProviderSchema,
   ProtectedCredentialSchema,
 } from "./protected-fields.js";
+import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 
 export * from "./protected-automation.js";
+export * from "./protected-files.js";
 export * from "./protected-attachments.js";
 export {
   ProtectedThinkLevelSchema,
@@ -145,6 +147,7 @@ const ProtectedWidgetDraftEventSchema = node({
   ),
 });
 export const ProtectedTurnEventSchema = Type.Union([
+  ProtectedFileEventSchema,
   node({ type: Type.Literal("specialist-task"), task: ProtectedSpecialistTaskSchema }),
   node({
     type: Type.Literal("start"),
@@ -216,6 +219,7 @@ export const ProtectedMessageSchema = node({
   durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
   sources: Type.Optional(Type.Array(ProtectedSourceSchema)),
   widgets: Type.Optional(Type.Array(ProtectedWidgetSchema)),
+  files: Type.Optional(Type.Array(ProtectedFileReferenceSchema)),
   status: Type.Optional(
     Type.Union([Type.Literal("complete"), Type.Literal("interrupted"), Type.Literal("failed")]),
   ),
@@ -311,6 +315,8 @@ export const ProtectedMeSchema = node({
     sharing: Type.Optional(Type.Boolean()),
     sideChats: Type.Optional(Type.Boolean()),
     firstTurn: Type.Optional(Type.Boolean()),
+    files: Type.Optional(Type.Boolean()),
+    artifactRetention: Type.Optional(Type.Boolean()),
     specialistRetry: Type.Optional(Type.Boolean()),
     attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   }),

@@ -192,7 +192,7 @@ async function waitForNormalizedSessionLifecycleMutationIdle(
   await racePromiseWithAbortSignal(idle, signal, sessionWorkAdmissionAbortError);
 }
 
-async function runExclusiveSessionLifecycle<T>(params: {
+export async function runExclusiveSessionLifecycle<T>(params: {
   scope: string;
   identities: Iterable<string | undefined>;
   signal?: AbortSignal;

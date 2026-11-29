@@ -1251,6 +1251,28 @@ deleted. The parent model sees the copied text on its next turn. A replayed
 without the capability, and recipients of a shared chat, read the message as
 plain parent text without `sideNote` or its widgets.
 
+### Provider load status
+
+Clients opt in with `x-alcove-capabilities: turn-progress-v1` on the turn request.
+The turn stream then can include `progress` events that tell the member why a reply
+has not started. Without the capability the stream is unchanged. Sparky does not
+expose a queue, queue position, or prefill progress, and its cached-token counts
+arrive only when a request ends. So every event reports a state the runtime
+observed, and only a scheduled retry carries a duration:
+
+- `{phase: "waiting", elapsedMs}`: a model request has had no output for 10 s, or
+  a new request started while another status was showing (`elapsedMs: 0`).
+- `{phase: "retrying", reason, attempt, maxAttempts, retryInMs}`: the runner
+  scheduled a retry. `reason` is `busy` when the provider refused admission or was
+  overloaded (Sparky answers HTTP 429 `prefill_budget_exceeded`), otherwise
+  `unavailable`. `attempt` is the next attempt number.
+- `{phase: "compacting"}` and `{phase: "saving-memory"}`: automatic compaction, and
+  the member memory save that runs before it.
+- `{phase: "responding"}`: output began after a status was shown.
+
+Each event replaces the previous status, and `done` or `error` ends it. Events hold
+only these fields, never prompt text. Specialist child runs do not report them.
+
 ### Public automations
 
 Automation definitions record `contextAccess` as `isolated` or `member`.

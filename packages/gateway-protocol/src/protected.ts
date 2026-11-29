@@ -6,8 +6,10 @@ import {
   ProtectedAutomationScheduleCatalogSchema,
 } from "./protected-automation.js";
 import { id, node, protectedAgentId, ProtectedThinkLevelSchema } from "./protected-fields.js";
+import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
 
 export * from "./protected-automation.js";
+export * from "./protected-files.js";
 export { ProtectedThinkLevelSchema } from "./protected-fields.js";
 
 export const ProtectedServiceStatusSchema = node({
@@ -134,6 +136,7 @@ const ProtectedWidgetDraftEventSchema = node({
   ),
 });
 export const ProtectedTurnEventSchema = Type.Union([
+  ProtectedFileEventSchema,
   node({ type: Type.Literal("start"), runId: id }),
   node({ type: Type.Literal("delta"), text: Type.String() }),
   node({ type: Type.Literal("child-start"), runId: id, agentId: protectedAgentId }),
@@ -195,6 +198,7 @@ export const ProtectedMessageSchema = node({
   durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
   sources: Type.Optional(Type.Array(ProtectedSourceSchema)),
   widgets: Type.Optional(Type.Array(ProtectedWidgetSchema)),
+  files: Type.Optional(Type.Array(ProtectedFileReferenceSchema)),
   status: Type.Optional(
     Type.Union([Type.Literal("complete"), Type.Literal("interrupted"), Type.Literal("failed")]),
   ),
@@ -287,6 +291,8 @@ export const ProtectedMeSchema = node({
     memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
     sharing: Type.Optional(Type.Boolean()),
     sideChats: Type.Optional(Type.Boolean()),
+    files: Type.Optional(Type.Boolean()),
+    artifactRetention: Type.Optional(Type.Boolean()),
   }),
 });
 const protectedAutomationCatalogFields = {

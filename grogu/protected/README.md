@@ -293,16 +293,21 @@ limit for one member; see "Member storage limits" below. The owner has no member
 limit and is not stopped by the shared budget, but the owner's data still counts
 toward it, and the free-space floor applies to everyone. When the shared budget
 is full, members get `413 quota_exceeded` with a message that names the server's
-shared storage, not their own limit. The runtime counts canonical chat/transcript bytes and files in
-each chat's directory, including widgets and fetched artifacts. It also counts
+shared storage, not their own limit. The runtime counts canonical chat/transcript bytes and
+independent member artifacts, including widgets and fetched files. Several chats
+can reference one artifact without duplicating its content charge. It also counts
 member memory notes, even after their chats are deleted, and counts
 each saved automation definition against its owner profile and the global
 budget. Automation storage uses its stored ciphertext bytes and the same 4 KiB
-entry overhead as stored files. The runtime limits growth per operation and
-reserves quota before writes so concurrent requests stay within the configured
+entry overhead as stored files. Generic file actions have no per-file storage
+ceiling or per-operation growth ceiling. Other operations keep their existing growth limits.
+File replacements reserve net growth and check space for temporary encrypted content.
+Committed shrink and deletion release their charges. Renaming does not charge content twice.
+The runtime reserves quota before writes so concurrent requests stay within the configured
 limits. If a quota is reached, delete a chat or reduce a saved automation
 definition to free space, or contact the server operator. The runtime does not
-evict chats or keep backups. A volume below its floor stops accepting writes
+evict chats or keep backups. Deleting a chat retains its artifacts by default.
+Delete unwanted artifacts separately to release their storage. A volume below its floor stops accepting writes
 until space is available. Chat deletion remains available.
 
 Member removal retires deleted response ratings, sharing links and grants in the warmed quota
@@ -335,9 +340,8 @@ Concurrent chat changes can change the order between pages.
 
 File entries use `id`, `name`, and `size`. Widget entries use `id` and `title`.
 Both include `kind`, `chatId`, `chatTitle`, `updatedAt`, and `version`. `version`
-is an opaque string that changes when the artifact's content changes: the
-SHA-256 digest of a file's bytes, and the id of a widget (saved widget documents
-are immutable, so a changed widget is a new id). Read files through
+is an opaque string. A file mutation changes its version. The legacy widget
+version remains its document ID because widget documents are immutable. Read files through
 `GET /api/protected/v1/files/:id` and widgets through
 `GET /api/protected/v1/chats/:chatId/widgets/:id`. These routes check chat
 ownership again. File responses are downloads, not HTML pages.
@@ -347,6 +351,82 @@ one chat. It needs `X-Grogu-Profile`, returns the same 404 as the chat for a
 foreign or missing chat, and also returns 404 for a side chat when the client
 did not negotiate `side-chats-v1`. `GET /shared/chats/:owner/:chat/artifacts`
 returns entries with `version` too, under the existing shared-chat checks.
+
+### Independent files and retained artifacts
+
+Clients negotiate `files-v1` and `artifacts-retention-v1` through the existing
+capability header. The negotiated `/me` response reports `capabilities.files`
+and `capabilities.artifactRetention`. Older clients keep their existing list,
+message, stream, and widget response shapes. Clients without a supporting backend
+must show these actions as unavailable.
+
+With `files-v1`, `/artifacts` returns member-owned artifacts with stable IDs,
+versions, `chatIds`, and optional source information. Files add `name` and `size`.
+Widgets add `title` and `widgetId`. A file or widget can have no chat reference.
+Pages contain at most 100 entries. Their order uses artifact update time and ID.
+The negotiated capability, not a guessed entry shape, selects this page contract.
+
+The plugin-backed `file` tool supports `list`, `read`, `create`, `update`,
+`rename`, `attach`, `detach`, and `delete`. It accepts no host path, member
+selector, target chat ID, URL, or execution argument. The server binds its member,
+chat, and run authority. A requested script file does not authorize execution.
+Only requested durable deliverables become files. Internal work stays internal.
+Recurring reports create separate final files instead of replacing earlier reports.
+
+Creation accepts a safe filename, `utf8` or canonical `base64`, and content.
+`attachToChat` defaults to true. Updates replace all bytes. Mutations of an
+existing artifact require its opaque ID and `expectedVersion`. A stale version
+fails without changes. Attach and detach affect only the bound current chat.
+Read returns exact base64 bytes, the file version, and an explicit continuation.
+Its 256 KiB read limit is a transport bound, not a stored-file ceiling.
+Raw file actions cannot edit widget content.
+The client can use the same actions at `POST /chats/:id/files`.
+HTTP requests retain the existing 48,000-byte JSON transport limit.
+Larger requests fail explicitly. The artifact owner has no per-file storage ceiling.
+
+The authenticated owner can read metadata at `/artifacts/:id`, download a file
+at `/artifacts/:id/download`, and view a widget at `/artifacts/:id/widget`.
+These routes do not require a live source chat. Downloads accept `If-Match`,
+return an ETag, and stream version-pinned reads. Widget viewing keeps the existing
+HTML limit and sandbox contract. Saved file references appear in negotiated
+messages and `file` or `child-file` stream events. Saving alone does not complete
+a reply. A failed reply publication does not delete a committed file.
+
+Shared routes use `/shared/chats/:owner/:chat/artifacts/:id` with optional
+`/download` or `/widget`. They require a surviving chat grant and a current
+artifact reference to that chat. Shared metadata exposes no other chat references
+or private source identifiers. Standalone artifacts are owner-private.
+Deleted-chat grants and aliases never authorize shared reads of retained content.
+
+With `artifacts-retention-v1`, `GET /chats/:id/delete-preview` returns the
+parent and side-chat versions, an opaque preview version, and affected counts.
+The delete body selects `artifactRetention: "retain"` or `"delete-exclusive"`.
+The exclusive choice requires `expectedPreviewVersion`. It deletes only artifacts
+referenced exclusively by the confirmed chat set. Artifacts used by surviving
+chats and already standalone artifacts remain. Legacy deletion safely retains.
+The native lifecycle fence checks all selected chat versions before cleanup.
+
+Existing retained files and complete widget directories move through an encrypted
+canonical journal. Their private aliases remain valid. Ownership is published
+only after the bytes exist at the new location. Interrupted moves resume from
+that journal. Incomplete file replacements roll back without replacing valid bytes.
+This migration uses no backup, sidecar registry, hidden chat, or new scheduler.
+Canonical migration completion survives restarts and empty libraries.
+Later fetched working files do not become artifacts through another migration.
+Native tools place new fetched content under the chat's `working/web-fetch`
+directory. This keeps isolated work out of legacy artifact discovery even before
+the member's first migration. Widgets keep their existing publication path.
+The completion marker contains no file or transcript content. It remains with
+the canonical profile after member removal, so readmission does not promote
+internal working files. Its metadata overhead remains in storage accounting.
+Member removal retires independent artifacts after its writer fence settles.
+Automation run-chat retirement retains requested outputs.
+
+Ordinary member agents can use their library. Isolated runs and delegated file
+grants reach only current-run artifacts, including their own standalone creations.
+Specialists save into the visible parent destination, not their temporary chat.
+Existing chats receive the shared file guidance on their next turn without a
+transcript rewrite or model change.
 
 A widget in a message and in the `widget` stream event may carry `replaces`, the
 id of the newest earlier widget with the same title in that chat. The runtime

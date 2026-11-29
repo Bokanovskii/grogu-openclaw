@@ -234,30 +234,66 @@ void test("Protected turns load skills on request and retain credentials during 
               message.role === "assistant" &&
               message.tool_calls?.some((tool) => tool.function.name === "notification_decision"),
           );
+      const isolatedFileProof = JSON.stringify(body.messages[lastUser]?.content).includes(
+        "Isolated saved-file proof",
+      );
+      const fileCalls = body.messages
+        .slice(lastUser + 1)
+        .flatMap(
+          (message: { tool_calls?: Array<{ function: { name: string } }> }) =>
+            message.tool_calls ?? [],
+        )
+        .filter((tool: { function: { name: string } }) => tool.function.name === "file");
+      const saveFile =
+        !summary &&
+        (isolatedFileProof ||
+          JSON.stringify(body.messages[lastUser]?.content).includes(
+            "Save a requested text file",
+          )) &&
+        fileCalls.length < (isolatedFileProof ? 3 : 1);
       if (proposeCheck) {
         proposedNextCheck = true;
       }
       const delta =
-        readSkill || proposeCheck || decideNotification
+        readSkill || proposeCheck || decideNotification || saveFile
           ? {
               role: "assistant",
               tool_calls: [
                 {
                   index: 0,
-                  id: proposeCheck
-                    ? "check-call"
-                    : decideNotification
-                      ? "notify-call"
-                      : "skill-call",
+                  id: saveFile
+                    ? `file-call-${fileCalls.length}`
+                    : proposeCheck
+                      ? "check-call"
+                      : decideNotification
+                        ? "notify-call"
+                        : "skill-call",
                   type: "function",
-                  function: proposeCheck
-                    ? { name: "next_check", arguments: '{"in":"4m"}' }
-                    : decideNotification
-                      ? {
-                          name: "notification_decision",
-                          arguments: JSON.stringify({ notify: notifyAutomation }),
-                        }
-                      : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
+                  function: saveFile
+                    ? {
+                        name: "file",
+                        arguments: JSON.stringify(
+                          isolatedFileProof && fileCalls.length === 1
+                            ? { action: "list", scope: "library" }
+                            : isolatedFileProof && fileCalls.length === 2
+                              ? { action: "read", id: ordinaryFileId }
+                              : {
+                                  action: "create",
+                                  filename: "requested.txt",
+                                  encoding: "utf8",
+                                  content: "requested\r\nsaved",
+                                  ...(isolatedFileProof ? { attachToChat: false } : {}),
+                                },
+                        ),
+                      }
+                    : proposeCheck
+                      ? { name: "next_check", arguments: '{"in":"4m"}' }
+                      : decideNotification
+                        ? {
+                            name: "notification_decision",
+                            arguments: JSON.stringify({ notify: notifyAutomation }),
+                          }
+                        : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
                 },
               ],
             }
@@ -283,7 +319,7 @@ void test("Protected turns load skills on request and retain credentials during 
               index: 0,
               delta: {},
               finish_reason:
-                readSkill || proposeCheck || decideNotification ? "tool_calls" : "stop",
+                readSkill || proposeCheck || decideNotification || saveFile ? "tool_calls" : "stop",
             },
           ],
         })}\n\n`,
@@ -462,6 +498,7 @@ void test("Protected turns load skills on request and retain credentials during 
   const toolNames = requests[firstTravel]?.tools?.map((tool) => tool.function.name);
   assert.ok(toolNames);
   assert.ok(toolNames.includes("skills_read"));
+  assert.ok(toolNames.includes("file"));
   assert.ok(!toolNames.includes("create_artifact"));
   assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => toolNames.includes(name)));
   const allowedTools = new Set<string>([
@@ -470,6 +507,33 @@ void test("Protected turns load skills on request and retain credentials during 
     ...ALCOVE_BROWSER_TOOL_NAMES,
   ]);
   assert.ok(toolNames.every((name) => allowedTools.has(name)));
+
+  const fileHeaders = { "x-grogu-profile": user.id, "x-alcove-capabilities": "files-v1" };
+  const requestedFile = await call(`/chats/${chat.id}/turns`, {
+    method: "POST",
+    headers: fileHeaders,
+    body: '{"provider":"sparky","text":"Save a requested text file"}',
+  });
+  const fileTrace = await requestedFile.text();
+  assert.match(fileTrace, /"type":"done"/u);
+  const fileEvents = fileTrace
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((event) => event.type === "file");
+  assert.equal(fileEvents.length, 1, fileTrace);
+  const ordinaryFileId = fileEvents[0].file.id;
+  const requestedDownload = await call(`/artifacts/${fileEvents[0].file.id}/download`, {
+    headers: { ...fileHeaders, "if-match": fileEvents[0].file.version },
+  });
+  assert.equal(requestedDownload.status, 200, await requestedDownload.clone().text());
+  assert.equal(await requestedDownload.text(), "requested\r\nsaved");
+  const legacyHistory = await (await call(`/chats/${chat.id}`)).json();
+  assert.ok(
+    legacyHistory.chat.messages.every(
+      (message: { files?: unknown }) => message.files === undefined,
+    ),
+  );
 
   const overflowStart = requests.length;
   const recovered = await call(`/chats/${chat.id}/turns`, {
@@ -535,7 +599,7 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.equal(automation.contextAccess, "member");
   const isolatedDraft: ProtectedAutomationDraft = {
     name: "Synthetic isolated automation",
-    instructions: "Summarize synthetic isolated material.",
+    instructions: "Isolated saved-file proof: save the requested final text report.",
     whenToNotify: "After each briefing.",
     agentId: "grogu",
     model: { provider: "sparky", id: "synthetic" },
@@ -710,7 +774,22 @@ void test("Protected turns load skills on request and retain credentials during 
   t.mock.timers.tick(60_000);
   const [scheduledRun, isolatedRun] = await Promise.all([scheduledDelivery, isolatedDelivery]);
   assert.equal(isolatedRun.status, "succeeded");
-  const isolatedDeletion = await automationCall(`/automations/${isolatedId}`, {
+  const isolatedFileRequests = requests
+    .slice(automationRequestStart)
+    .filter((request) => JSON.stringify(request.messages).includes(isolatedDraft.instructions));
+  const isolatedFileResults = JSON.stringify(isolatedFileRequests.at(-1)?.messages);
+  assert.match(isolatedFileResults, /The member library is unavailable in this isolated run/u);
+  assert.match(isolatedFileResults, /Artifact not found/u);
+  const libraryResponse = await automationCall("/artifacts", { headers: fileHeaders });
+  assert.equal(libraryResponse.status, 200, await libraryResponse.clone().text());
+  const library = await libraryResponse.json();
+  const isolatedFile = library.artifacts.find(
+    (artifact: { source?: { runId?: string } }) => artifact.source?.runId === isolatedRun.id,
+  );
+  assert.ok(isolatedFile);
+  assert.deepEqual(isolatedFile.chatIds, []);
+  assert.equal(isolatedFile.source.automationId, isolatedId);
+  const isolatedDeletion = await automationCall(`/automations/${isolatedId}?deleteRunChats=true`, {
     method: "DELETE",
     headers: {
       "x-alcove-capabilities": `${capabilities}, automation-delete-v1`,
@@ -718,6 +797,17 @@ void test("Protected turns load skills on request and retain credentials during 
     },
   });
   assert.equal(isolatedDeletion.status, 204, await isolatedDeletion.clone().text());
+  const retainedIsolatedFile = await (
+    await automationCall(`/artifacts/${isolatedFile.id}`, {
+      headers: fileHeaders,
+    })
+  ).json();
+  assert.equal(retainedIsolatedFile.artifact.source.chatId, undefined);
+  const retainedIsolatedBytes = await automationCall(`/artifacts/${isolatedFile.id}/download`, {
+    headers: fileHeaders,
+  });
+  assert.equal(retainedIsolatedBytes.status, 200);
+  assert.equal(await retainedIsolatedBytes.text(), "requested\r\nsaved");
   assert.equal(scheduledRun.status, "succeeded");
   assert.ok(scheduledRun.resultId);
   assert.ok(scheduledRun.runChatId);
@@ -739,6 +829,7 @@ void test("Protected turns load skills on request and retain credentials during 
     .slice(automationRequestStart)
     .find((request) => JSON.stringify(request.messages).includes(isolatedDraft.instructions));
   assert.ok(isolatedRequest?.tools?.some((tool) => tool.function.name === "browser_open"));
+  assert.ok(isolatedRequest?.tools?.some((tool) => tool.function.name === "file"));
   assert.equal(browserSessions.opened, browsersBeforeAutomation + 2);
   const accepted = (await (await automationCall(`/automations/${automation.id}`)).json())
     .automation;

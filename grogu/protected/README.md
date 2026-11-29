@@ -169,6 +169,21 @@ The installer prepares the entry and copies the installed client while runtime
 still runs. It drains user requests, then stops runtime through its fixed control
 helper. It retires legacy receive, install, update, dependencies, and toolchain
 provisioning commands. Native state maintenance and runtime control remain available.
+Service commands run with a clean environment and the isolated service account's
+home, never the operator's inherited `HOME`. Only this initial root installation
+requires native authentication. Ordinary releases use the fixed `sudo -n` helper
+below without a password prompt or unrestricted root access.
+Native control waits for confirmed unload before returning from stop or restart.
+Adoption also waits when using the reviewed older, asynchronous control helper;
+it never treats an accepted bootout request as completed shutdown.
+
+If adoption fails before runtime stops, inspect the installed helpers, listeners,
+deployment lock, and any newly created `entry/` and `client/` staging. The deployment
+owner may remove verified, settled staging from that failed attempt while leaving
+the running runtime and member state untouched. Do not blindly repeat the installer:
+it refuses preexisting paths, and artifacts from an active or completed adoption
+must remain with their owner.
+
 The runtime moves to loopback port 19791. The new entry keeps port 19789.
 It starts both listeners and waits up to ten minutes for runtime readiness.
 This startup wait is separate from the 120-second user drain.
@@ -614,6 +629,13 @@ Ordinary chats, itineraries, automation instructions, and run details do not
 need memory notes. Grogu saves short personal context only when it can help
 future chats. The memory tool rejects entries over 500 characters and skips
 exact duplicates. Existing notes remain unchanged.
+
+Before compaction, member memory examines the conversation with the selected
+model and request credential. Long conversations use consecutive bounded
+excerpts, including when a side chat inherits a larger parent history. Every
+excerpt must finish before the service records a successful flush. A failed
+excerpt still blocks compaction and reports an error. This does not change the
+saved parent transcript or switch providers.
 
 Clients opt in with `x-alcove-capabilities: memory-v1`; `/me` then reports
 `capabilities.memory.review`. To review notes, send `x-grogu-profile` with the
@@ -1482,6 +1504,31 @@ report `failed`. Proxy refusals identify the local network policy separately.
 Later snapshots keep the current document's HTTP result, including after a
 same-document history change. A new document response replaces that result.
 An error page never becomes a successful snapshot merely because it rendered.
+
+Navigation and fresh snapshots wait at most five seconds for observed loading
+to settle. The check observes current finite network requests, document loading,
+page changes, and busy or progress indicators. It does not wait a fixed delay
+or guarantee that the site will make no future updates.
+Open event streams and sockets do not count as unfinished document loads.
+If the budget expires, the result includes readable text with
+`readiness: "loading"`. An empty snapshot also reports loading.
+Request `browser_snapshot` without a cursor later to capture current content.
+Navigation operations stop within 20 seconds. Fresh snapshot operations stop
+within ten seconds. A hard deadline closes that browser session.
+Stopping the turn closes its context and discards captured content.
+
+Each result contains at most 20,000 snapshot characters. If more captured text
+exists, `nextCursor` identifies the next portion. Pass it as `cursor` to
+`browser_snapshot` until no cursor remains. These portions use one redacted
+capture, not live page updates. `snapshotOffset` and `snapshotTotalChars`
+describe the portion and retained length. A fresh capture or navigation
+invalidates every cursor from the previous capture, including same-document
+navigation. A cursor works only in its original member and turn session.
+Invalid or expired cursors report `invalid` and request a fresh capture.
+The broker retains at most one million redacted characters per session.
+`captureLimited: true` reports that additional page text is unavailable.
+Never infer that an item is absent from loading or truncated content,
+or from a capture that reached its memory limit.
 
 Authoring turns, follow-ups in stored automation run chats, and delegated
 children never get the tools. The browser holds no profile, memory, or session data, so isolated runs

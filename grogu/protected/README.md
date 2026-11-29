@@ -207,6 +207,11 @@ interruption outcomes. No command kills processes or writes member databases.
 The runtime has a private, mode 0600 deployment socket in its configuration
 directory. It exposes no drain operation on the public HTTP listener.
 
+The entry uses its own private socket for empty `begin`, `ready`, and `status`
+requests. Runtime control accepts only empty `drain` and
+`member-worker-acceptance` requests. Trusted startup code selects each socket
+target once. Request paths, headers, and bodies cannot change that target.
+
 ### Restricted worker acceptance
 
 The same private deployment socket supports the fixed, empty-request

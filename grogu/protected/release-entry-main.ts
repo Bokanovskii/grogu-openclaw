@@ -24,6 +24,7 @@ async function main() {
   const control = await createProtectedDeploymentControl(
     path.join(path.dirname(configPath), "entry-control.sock"),
     entry.control,
+    "entry",
   );
   server.on("error", () => {
     process.stderr.write("Protected release entry failed. Inspect its logs.\n");

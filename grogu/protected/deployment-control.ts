@@ -5,6 +5,19 @@ import path from "node:path";
 import { memberWorkerAcceptanceControlMs } from "./member-worker-acceptance.js";
 
 const acceptanceAction = "member-worker-acceptance";
+const actionsByTarget = {
+  runtime: ["drain", acceptanceAction],
+  entry: ["begin", "ready", "status"],
+};
+type DeploymentControlTarget = keyof typeof actionsByTarget;
+
+function controlActions(target: DeploymentControlTarget) {
+  const actions = actionsByTarget[target];
+  if (!actions) {
+    throw new Error("Unknown private deployment control target.");
+  }
+  return actions;
+}
 
 function operationTimeout(action: string) {
   return action === acceptanceAction ? memberWorkerAcceptanceControlMs : 130_000;
@@ -13,7 +26,9 @@ function operationTimeout(action: string) {
 export async function createProtectedDeploymentControl(
   socketPath: string,
   handle: (action: string, signal: AbortSignal) => Promise<unknown>,
+  target: DeploymentControlTarget = "runtime",
 ) {
+  const actions = controlActions(target);
   const directory = await lstat(path.dirname(socketPath));
   if (
     !directory.isDirectory() ||
@@ -60,7 +75,7 @@ export async function createProtectedDeploymentControl(
     if (
       closing ||
       request.method !== "POST" ||
-      !["drain", acceptanceAction].includes(action) ||
+      !actions.includes(action) ||
       request.headers["transfer-encoding"] !== undefined ||
       (request.headers["content-length"] !== undefined && request.headers["content-length"] !== "0")
     ) {
@@ -129,8 +144,12 @@ export async function createProtectedDeploymentControl(
   };
 }
 
-export function callProtectedDeploymentControl(socketPath: string, action: string) {
-  if (!["drain", acceptanceAction].includes(action)) {
+export function callProtectedDeploymentControl(
+  socketPath: string,
+  action: string,
+  target: DeploymentControlTarget = "runtime",
+) {
+  if (!controlActions(target).includes(action)) {
     throw new Error("Unknown private deployment operation.");
   }
   return new Promise<unknown>((resolve, reject) => {

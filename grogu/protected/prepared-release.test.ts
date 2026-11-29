@@ -1,23 +1,84 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { c as createArchive } from "tar";
 import {
+  callProtectedDeploymentControl,
+  createProtectedDeploymentControl,
+} from "./deployment-control.js";
+import {
   createProtectedPreparedRelease,
   extractProtectedRelease,
   publishProtectedClient,
 } from "./prepared-release.js";
+import { createProtectedReleaseEntry } from "./release-entry.js";
 
 async function fixture(t: TestContext) {
-  const directory = path.join(os.tmpdir(), `protected-release-${randomUUID()}`);
-  await mkdir(directory, { mode: 0o700 });
+  const directory = await mkdtemp(path.join(os.tmpdir(), "pr-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
+
+void test("prepared release controls the entry while runtime operations remain isolated", async (t) => {
+  const controls: Awaited<ReturnType<typeof createProtectedDeploymentControl>>[] = [];
+  t.after(async () => {
+    await Promise.all(controls.map((control) => control.close()));
+  });
+  const home = await fixture(t);
+  const config = path.join(home, "config");
+  await mkdir(config, { mode: 0o700 });
+  const entrySocket = path.join(config, "entry-control.sock");
+  const runtimeSocket = path.join(config, "runtime-control.sock");
+  const entry = createProtectedReleaseEntry({
+    origin: "https://entry.invalid",
+    runtimeUrl: "http://127.0.0.1:1",
+    fetch: async () => Response.json({ ready: true }),
+  });
+  controls.push(await createProtectedDeploymentControl(entrySocket, entry.control, "entry"));
+  const runtimeActions: string[] = [];
+  controls.push(
+    await createProtectedDeploymentControl(runtimeSocket, async (action) => {
+      runtimeActions.push(action);
+      return { drained: true };
+    }),
+  );
+  const release = createProtectedPreparedRelease(home);
+  assert.deepEqual(await callProtectedDeploymentControl(entrySocket, "status", "entry"), {
+    status: "ready",
+  });
+  await release.begin();
+  assert.deepEqual(runtimeActions, ["drain"]);
+  assert.deepEqual(await callProtectedDeploymentControl(entrySocket, "status", "entry"), {
+    status: "maintenance",
+  });
+  await release.ready();
+  assert.deepEqual(await callProtectedDeploymentControl(entrySocket, "status", "entry"), {
+    status: "ready",
+  });
+  for (const action of ["drain", "member-worker-acceptance"]) {
+    await assert.rejects(callProtectedDeploymentControl(entrySocket, action), /refused/u);
+  }
+  for (const action of ["begin", "ready", "status"]) {
+    await assert.rejects(
+      callProtectedDeploymentControl(runtimeSocket, action, "entry"),
+      /refused/u,
+    );
+  }
+  assert.deepEqual(runtimeActions, ["drain"]);
+});
 
 void test("exact artifacts reject a wrong revision or digest before publication", async (t) => {
   const directory = await fixture(t);

@@ -5,6 +5,8 @@ import { isDeepStrictEqual } from "node:util";
 import {
   isProtectedAgentSelection,
   isProtectedAutomationPatchRequest,
+  PROTECTED_AUTOMATION_INTRADAY_CAPABILITY,
+  protectedAutomationIntradayLimits,
   protectedAutomationPacingLimits,
   isProtectedCreateChat,
   isProtectedFirstTurnRequest,
@@ -27,6 +29,7 @@ import {
   type ProtectedAutomationCatalog,
   type ProtectedAutomationCatalogV1,
   type ProtectedAutomationDeletePreview,
+  type ProtectedAutomationDraft,
   type ProtectedAutomationListResponse,
   type ProtectedAutomationRecord,
   type ProtectedAutomationResponse,
@@ -167,7 +170,9 @@ import {
 } from "./automations-store.js";
 import {
   createProtectedAutomationCatalog,
+  isProtectedIntradaySchedule,
   validateProtectedAutomationDraft,
+  type AutomationValidationCatalog,
 } from "./automations.js";
 import {
   createStorageAdmission,
@@ -690,15 +695,36 @@ export function createProtectedHttp(options: {
     ...baseAutomationCatalog,
     schedule: { ...baseAutomationCatalog.schedule, pacing: protectedAutomationPacingLimits },
   };
-  const catalogFor = (request: Request) =>
-    hasClientCapability(request.headers, automationPacingCapability) &&
-    automationSchedulerStarted &&
-    !automationStorageRecovery.status().admissionClosed
-      ? pacingCatalog
-      : baseAutomationCatalog;
-  const assertDraftPacingAvailable = (
-    catalog: ProtectedAutomationCatalog | undefined,
-    draft: { pacing?: unknown } | undefined,
+  const catalogFor = (request: Request): AutomationValidationCatalog | undefined => {
+    const catalog =
+      hasClientCapability(request.headers, automationPacingCapability) &&
+      automationSchedulerStarted &&
+      !automationStorageRecovery.status().admissionClosed
+        ? pacingCatalog
+        : baseAutomationCatalog;
+    return catalog?.schedule.cron &&
+      hasClientCapability(request.headers, PROTECTED_AUTOMATION_INTRADAY_CAPABILITY)
+      ? {
+          ...catalog,
+          schedule: { ...catalog.schedule, intraday: protectedAutomationIntradayLimits },
+        }
+      : catalog;
+  };
+  const assertDraftIntradayAvailable = (
+    catalog: AutomationValidationCatalog | undefined,
+    draft: Pick<ProtectedAutomationDraft, "schedule"> | undefined,
+  ) => {
+    if (draft && !catalog?.schedule.intraday && isProtectedIntradaySchedule(draft.schedule)) {
+      throw new ProtectedError(
+        409,
+        "intraday_unavailable",
+        "Update Alcove to edit this intraday schedule.",
+      );
+    }
+  };
+  const assertDraftFeaturesAvailable = (
+    catalog: AutomationValidationCatalog | undefined,
+    draft: Pick<ProtectedAutomationDraft, "pacing" | "schedule"> | undefined,
   ) => {
     if (draft?.pacing && !catalog?.schedule.pacing) {
       throw new ProtectedError(
@@ -707,6 +733,7 @@ export function createProtectedHttp(options: {
         "Update Alcove before editing a model-chosen schedule.",
       );
     }
+    assertDraftIntradayAvailable(catalog, draft);
   };
   const bindSavedAutomation = (
     authority: ProtectedChatAuthority,
@@ -714,7 +741,9 @@ export function createProtectedHttp(options: {
     automation: StoredAutomationRecord,
   ) =>
     chats.bindAutomation(authority, chatId, automation.id, (draft) => {
-      const validated = pacingCatalog && validateProtectedAutomationDraft(draft, pacingCatalog);
+      const validated =
+        pacingCatalog &&
+        validateProtectedAutomationDraft(draft, pacingCatalog, undefined, { intraday: true });
       return (
         !automation.enabled && validated?.valid === true && savesDraft(automation, validated.draft)
       );
@@ -1232,7 +1261,7 @@ export function createProtectedHttp(options: {
         );
       }
       const automationId = entry.protectedAutomationId;
-      assertDraftPacingAvailable(automationCatalog, authoringInput.draft);
+      assertDraftFeaturesAvailable(automationCatalog, authoringInput.draft);
       if (automationId === undefined) {
         if (authoringInput.automationVersion !== undefined) {
           invalid();
@@ -1265,7 +1294,7 @@ export function createProtectedHttp(options: {
           "Pause this automation before editing it in chat.",
         );
       }
-      assertDraftPacingAvailable(automationCatalog, saved);
+      assertDraftFeaturesAvailable(automationCatalog, saved);
       if (saved.version !== authoringInput.automationVersion) {
         throw new ProtectedError(
           412,
@@ -5526,7 +5555,7 @@ export function createProtectedHttp(options: {
           if (!isProtectedAuthoringCreate(input)) {
             return invalid();
           }
-          assertDraftPacingAvailable(automationCatalog, input.draft);
+          assertDraftFeaturesAvailable(automationCatalog, input.draft);
           snapshot = { draft: input.draft, draftRevision: "1" };
         }
         if (creating.has(profile.id)) {
@@ -5554,6 +5583,7 @@ export function createProtectedHttp(options: {
                 "Pause this automation before editing it in chat.",
               );
             }
+            assertDraftIntradayAvailable(automationCatalog, automation);
             const owned = await chats.list(authority);
             let bound = owned.find((chat) => chat.authoring?.automationId === automationId);
             // A first save that stopped before binding left its record under the chat's own id.
@@ -6709,8 +6739,8 @@ export function createProtectedHttp(options: {
         if (!isProtectedAuthoringCheckpoint(input)) {
           return invalid();
         }
-        assertDraftPacingAvailable(automationCatalog, input.draft);
-        assertDraftPacingAvailable(automationCatalog, readAuthoringDraft(chatEntry)?.draft);
+        assertDraftFeaturesAvailable(automationCatalog, input.draft);
+        assertDraftFeaturesAvailable(automationCatalog, readAuthoringDraft(chatEntry)?.draft);
         if (runs.has(id) || mutations.has(id)) {
           throw new ProtectedError(
             409,
@@ -6765,6 +6795,7 @@ export function createProtectedHttp(options: {
           supportsDraftRecovery(request) && chat.authoring && !chat.authoring.automationId
             ? readAuthoringDraft(entry)
             : undefined;
+        assertDraftIntradayAvailable(automationCatalog, recoveredDraft?.draft);
         if (
           recoveredDraft?.draft.pacing &&
           !hasClientCapability(request.headers, automationPacingCapability)

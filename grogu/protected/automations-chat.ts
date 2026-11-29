@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedAuthoringTurnEvent } from "../../packages/gateway-protocol/src/protected-authoring.js";
 import type {
-  ProtectedAutomationCatalog,
   ProtectedAutomationDraft,
   ProtectedAutomationRecord,
 } from "../../packages/gateway-protocol/src/protected.js";
@@ -20,7 +19,11 @@ import {
   type ProtectedAutomationCreationSafety,
   type StoredAutomationRecord,
 } from "./automations-store.js";
-import { applyProtectedAutomationPatch, validateProtectedAutomationDraft } from "./automations.js";
+import {
+  applyProtectedAutomationPatch,
+  validateProtectedAutomationDraft,
+  type AutomationValidationCatalog,
+} from "./automations.js";
 
 type Authority = Parameters<typeof listProtectedAutomationRecords>[1];
 type AdmitStorage = () => Promise<
@@ -36,7 +39,7 @@ type AuthoringEvent = Extract<
 
 export function createProtectedAutomationsChatBindings(input: {
   stateDir: string;
-  catalog: ProtectedAutomationCatalog;
+  catalog: AutomationValidationCatalog;
   authority: Authority;
   revalidate: () => Promise<void>;
   present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord;
@@ -165,7 +168,7 @@ export function createProtectedAutomationsChatBindings(input: {
  */
 export function createProtectedAutomationAuthoringBindings(input: {
   stateDir: string;
-  catalog: ProtectedAutomationCatalog;
+  catalog: AutomationValidationCatalog;
   retainedAgent: (agentId: string) => { id: string } | undefined;
   authority: Authority;
   revalidate: () => Promise<void>;

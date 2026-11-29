@@ -38,6 +38,7 @@ import { Value } from "typebox/value";
 import {
   ProtectedDraftRecoveryCatalogSchema,
   ProtectedDraftRecoveryChatSchema,
+  ProtectedIntradayAutomationCatalogSchema,
   type ProtectedAuthoringTurnEvent,
 } from "../../packages/gateway-protocol/src/protected-authoring.js";
 import {
@@ -9968,7 +9969,7 @@ void test("automation authoring chats hold a server binding and save only the se
     agentExtensions: [protectedResearchAgent],
     maxChatsPerUser: 10,
     maxFileBytes: 64_000,
-    storageLimits: { globalBytes: 800_000, userBytes: 400_000, freeFloorBytes: 1 },
+    storageLimits: { globalBytes: 4_000_000, userBytes: 2_000_000, freeFloorBytes: 1 },
     turns: {
       models: [
         {
@@ -10539,4 +10540,149 @@ void test("automation authoring chats hold a server binding and save only the se
   const afterConflict = await read();
   assert.deepEqual(afterConflict.chat.authoring, { kind: "automation" });
   assert.deepEqual(afterConflict.authoringDraft, latest);
+
+  const intraday = `${recovery}, automations-intraday-v1, automation-runs-v1`;
+  const legacyIntraday = `${recovery}, automation-runs-v1`;
+  const legacyIntradayCatalog = await (
+    await call("alice", "/automations/catalog", {}, legacyIntraday)
+  ).json();
+  assert.ok(Value.Check(ProtectedDraftRecoveryCatalogSchema, legacyIntradayCatalog));
+  const intradayCatalog = await (await call("alice", "/automations/catalog", {}, intraday)).json();
+  assert.ok(Value.Check(ProtectedIntradayAutomationCatalogSchema, intradayCatalog));
+  assert.deepEqual(intradayCatalog.schedule.intraday, {
+    minuteList: { minimum: 0, maximum: 59 },
+    step: { minimum: 2, maximum: 59 },
+    hourRange: { minimum: 0, maximum: 23 },
+  });
+  const schedule: Extract<ProtectedAutomationDraft["schedule"], { kind: "cron" }> = {
+    kind: "cron",
+    expr: "30,05 * * * *",
+    tz: "America/Los_Angeles",
+  };
+  const intradayDraft = { ...draft, schedule };
+  const submit = (endpoint: string, capabilities: string, candidate = intradayDraft) =>
+    call("alice", endpoint, { method: "POST", body: JSON.stringify(candidate) }, capabilities);
+  const validate = async (capabilities: string, expr: string) =>
+    (
+      await submit("/automations/drafts/validate", capabilities, {
+        ...intradayDraft,
+        schedule: { ...schedule, expr },
+      })
+    ).json();
+  assert.equal((await validate(legacyIntraday, schedule.expr)).valid, false);
+  assert.equal((await validate(intraday, "*/1 * * * *")).errors[0].code, "unsupported_schedule");
+  assert.equal((await validate(intraday, "*/59 0-23 * * *")).valid, true);
+  assert.equal((await submit("/automations", legacyIntraday)).status, 422);
+  const direct = await submit("/automations", intraday);
+  assert.equal(direct.status, 201, await direct.clone().text());
+  const directAutomation = (await direct.json()).automation;
+  assert.deepEqual(directAutomation.schedule, { ...schedule, expr: "5,30 * * * *" });
+  const patch = (
+    subject: string,
+    id: string,
+    version: string | undefined,
+    fields: Record<string, unknown>,
+    capabilities = legacyIntraday,
+  ) =>
+    call(
+      subject,
+      `/automations/${id}`,
+      {
+        method: "PATCH",
+        headers: version === undefined ? {} : { "if-match": version },
+        body: JSON.stringify(fields),
+      },
+      capabilities,
+    );
+  const replacement = { ...schedule, expr: "*/15 8-17 * * *" };
+  assert.equal(
+    (await patch("alice", directAutomation.id, directAutomation.version, { schedule: replacement }))
+      .status,
+    422,
+  );
+  const replaced = await patch(
+    "alice",
+    directAutomation.id,
+    directAutomation.version,
+    { schedule: replacement },
+    intraday,
+  );
+  assert.equal(replaced.status, 200, await replaced.clone().text());
+  assert.deepEqual((await replaced.json()).automation.schedule, replacement);
+
+  // Seed the historic bytes so the pause assertion catches accidental normalization.
+  const historic = await createProtectedAutomationWithAdmission(
+    captureOpenClawStateWorkerContext({ env: { OPENCLAW_STATE_DIR: stateDir } }),
+    { profileId: profiles.alice!, definition: intradayDraft, now: Date.now() },
+    { profileId: profiles.alice!, assertCurrent() {} },
+  );
+  assert.ok(historic.status === "created");
+  const { id: historicId, definitionRevision } = historic.automation;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const enabled = await patch(
+    "alice",
+    historicId,
+    String(definitionRevision),
+    { enabled: true },
+    intraday,
+  );
+  assert.equal(enabled.status, 200, await enabled.clone().text());
+  const active = (await enabled.json()).automation;
+  assert.equal(active.state, "active");
+  assert.ok(active.nextCheckAt);
+  const activeLegacy = await (
+    await call("alice", `/automations/${historicId}`, {}, legacyIntraday)
+  ).json();
+  assert.deepEqual(activeLegacy.automation.schedule, schedule);
+  const pause = { enabled: false };
+  assert.equal((await patch("alice", historicId, undefined, pause)).status, 428);
+  assert.equal((await patch("bob", historicId, active.version, pause)).status, 404);
+  const stalePause = await patch("alice", historicId, String(definitionRevision), pause);
+  assert.equal(stalePause.status, 412);
+  assert.equal((await stalePause.json()).error.code, "version_mismatch");
+  assert.equal(
+    (await patch("alice", historicId, active.version, { ...pause, name: "Do not rename" })).status,
+    422,
+  );
+  const paused = await patch("alice", historicId, active.version, pause);
+  assert.equal(paused.status, 200, await paused.clone().text());
+  const pausedRecord = (await paused.json()).automation;
+  assert.equal(pausedRecord.state, "paused");
+  assert.equal(pausedRecord.nextCheckAt, null);
+  assert.deepEqual(pausedRecord.schedule, schedule);
+  assert.equal(
+    (await patch("alice", historicId, pausedRecord.version, { enabled: true })).status,
+    422,
+  );
+  t.mock.timers.reset();
+
+  const intradayAuthoring = { draft: intradayDraft, draftRevision: "1" };
+  const intradayChatCreate = await call(
+    "alice",
+    "/automations/authoring",
+    {
+      method: "POST",
+      headers: { "x-grogu-profile": profiles.alice! },
+      body: JSON.stringify({ draft: intradayDraft }),
+    },
+    intraday,
+  );
+  assert.equal(intradayChatCreate.status, 201, await intradayChatCreate.clone().text());
+  const { chat: intradayChat } = await intradayChatCreate.json();
+  assert.equal(
+    (await turn("alice", intradayChat.id, "Please save 1", intradayAuthoring, legacyIntraday)).code,
+    "intraday_unavailable",
+  );
+  const intradaySave = await turn(
+    "alice",
+    intradayChat.id,
+    "Please save 1",
+    intradayAuthoring,
+    intraday,
+  );
+  const intradaySaved = ofType(intradaySave.events, "automation-saved")[0]?.automation;
+  assert.ok(intradaySaved);
+  assert.equal(intradaySaved.id, intradayChat.id);
+  assert.equal(intradaySaved.enabled, false);
+  assert.deepEqual(intradaySaved.schedule, { ...schedule, expr: "5,30 * * * *" });
 });

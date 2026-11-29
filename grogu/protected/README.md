@@ -102,6 +102,8 @@ node grogu/protected/browser/build-guest.mjs
 
 The module is `.artifacts/member-runtime/member-tools/browser.mjs`.
 The exact backend release archive must explicitly include the reviewed module at
+`.artifacts/member-runtime/member-tools/browser.mjs`, relative to the archive root.
+After installation, its path relative to the protected home is
 `service/.artifacts/member-runtime/member-tools/browser.mjs`.
 Host and guest admission require 32910 bytes and SHA-256
 `5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.

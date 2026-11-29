@@ -56,6 +56,57 @@ credential custody and rotation, correct listener ownership, and broker
 authorization. This slice adds no bootstrap, configuration loader, listener
 installation, or privilege changes.
 
+### Personal Connections pilot host preflight
+
+The pilot proposes a LaunchAgent under `charlieward`, separate from
+`groguProtected`. The preflight does not select a launch label, domain, or port.
+Record the reviewed label, domain, account-to-UID mappings, and artifact paths
+in the deployment owner's handoff. Supply values from that handoff, not from
+member requests. The command-line flags are for inspection, not a service
+configuration format.
+
+Run this command from the reviewed checkout. Use an approved observer
+that can already inspect both sets of paths. Do not loosen permissions to run it.
+
+```sh
+python3 -B -I -S grogu/deploy/personal-mcp-host-preflight.py \
+  --host 127.0.0.1 --port "$REVIEWED_PORT" \
+  --service-uid "$SERVICE_UID" --runtime-uid "$RUNTIME_UID" \
+  --launch-agent "$LAUNCH_AGENT" --service-executable "$SERVICE_EXECUTABLE" \
+  --provider-executable "$PROVIDER_EXECUTABLE" --provider-state "$PROVIDER_STATE" \
+  --service-ca "$SERVICE_CA" --service-cert "$SERVICE_CERT" --service-key "$SERVICE_KEY" \
+  --runtime-ca "$RUNTIME_CA" --runtime-cert "$RUNTIME_CERT" --runtime-key "$RUNTIME_KEY"
+```
+
+Use absolute paths with no symbolic links. Each ancestor must belong to root
+or the artifact's account. Groups and other users cannot have write access
+under the mode bits. The service account must own the LaunchAgent file
+and the provider state directory. The state directory must use mode `0700`.
+Executables and public trust files can belong to root or their runtime account.
+Mode bits must permit traversal, reads, and execution where required.
+For root-owned paths, the observer must still confirm group access under the role.
+Each key must be a separate file with mode `0600` in a `0700` directory.
+The same role account must own the key and its directory.
+
+Exit `0` reports `stage: "host-metadata-only"` and `featureReady: false`.
+Exit `64` means the arguments are invalid. Exit `69` names the first failed
+check without printing the path or file contents. The command reads file
+metadata only. It does not open a network connection or reserve a port.
+
+Before activation, the deployment owner must complete these checks:
+
+1. Match the launch definition to the reviewed label, domain, account, and service artifact.
+2. Match the provider executable, arguments, environment, state, and tool names to the reviewed process manifest.
+3. Make sure that macOS access control lists do not grant extra access, and each role can read only its own key.
+4. Prove that the two keys differ and that each matches its certificate and the exact role DNS name above.
+5. Prove trust, credential rotation, native permissions, and ownership of the chosen listener under the actual accounts.
+6. Prove that only the admitted broker can use the listener for an authorized member operation.
+
+If any check fails, keep the pilot unavailable. Do not start a fallback listener
+or reuse the other role's key. Correct the reviewed inputs and run the preflight
+again. If a provider generation already exists, confirm that it stopped before
+admitting a replacement.
+
 ## Temporary member scripts
 
 The temporary script plugin is disabled in the production entrypoint.

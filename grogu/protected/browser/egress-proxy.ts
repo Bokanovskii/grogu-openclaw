@@ -22,6 +22,7 @@ export type EgressProxy = {
 };
 
 const allowedPorts = new Set([80, 443]);
+export const egressRefusalHeader = "x-alcove-egress-refusal";
 const maxSockets = 128;
 const connectTimeoutMs = 15_000;
 const idleTimeoutMs = 60_000;
@@ -50,7 +51,7 @@ function parseConnectTarget(authority: string): { host: string; port: number } |
 function forwardHeaders(source: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
   const headers: http.OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(source)) {
-    if (!hopByHopHeaders.has(name) && value !== undefined) {
+    if (!hopByHopHeaders.has(name) && name !== egressRefusalHeader && value !== undefined) {
       headers[name] = value;
     }
   }
@@ -105,7 +106,7 @@ export async function startEgressProxy(
     }
     const port = target.port ? Number(target.port) : 80;
     if (target.protocol !== "http:" || port !== 80 || target.username || target.password) {
-      response.writeHead(403).end();
+      response.writeHead(403, { [egressRefusalHeader]: "1" }).end();
       return;
     }
     const headers = forwardHeaders(request.headers);
@@ -135,7 +136,7 @@ export async function startEgressProxy(
         request.pipe(upstream);
       },
       () => {
-        response.writeHead(403).end();
+        response.writeHead(403, { [egressRefusalHeader]: "1" }).end();
       },
     );
   });

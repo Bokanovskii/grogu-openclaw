@@ -37,11 +37,15 @@ function isAlcoveBrowserBindings(value: unknown): value is AlcoveBrowserBindings
 
 function render(result: AlcoveBrowserResult): string {
   if (result.status !== "ok") {
-    return `Browser ${result.status}: ${result.reason}`;
+    const text = `Browser ${result.status}: ${result.reason}`;
+    return "url" in result
+      ? `${text}\n${wrapExternalContent(`URL: ${result.url}`, { source: "browser" })}`
+      : text;
   }
   return wrapExternalContent(
     [
       `URL: ${result.url}`,
+      `HTTP status: ${result.httpStatus}`,
       `Title: ${result.title}`,
       result.snapshot,
       ...(result.truncated ? ["[snapshot truncated]"] : []),
@@ -89,7 +93,7 @@ function createTools(context: OpenClawPluginToolContext<2>) {
       name: ALCOVE_BROWSER_TOOL_NAMES[2],
       label: "Follow link",
       description:
-        "Navigate to the target of a link ref (for example e12) from the latest snapshot. This only follows links; it does not click buttons or submit forms.",
+        "Navigate to the target of a link ref (for example f1e12) from the latest snapshot. This only follows links; it does not click buttons or submit forms.",
       parameters: AlcoveBrowserFollowLinkParametersSchema,
       async execute(_toolCallId: string, params: unknown) {
         return isAlcoveBrowserFollowLinkParameters(params)

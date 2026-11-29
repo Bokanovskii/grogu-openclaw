@@ -1,4 +1,10 @@
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type Page,
+  type Response,
+} from "playwright-core";
 import {
   resolvePinnedHostnameWithPolicy,
   SsrFBlockedError,
@@ -6,7 +12,7 @@ import {
   type SsrFPolicy,
 } from "../../../src/infra/net/ssrf.js";
 import type { AlcoveBrowserBindings, AlcoveBrowserResult } from "../alcove-browser/contract.js";
-import { startEgressProxy, type EgressProxy } from "./egress-proxy.js";
+import { egressRefusalHeader, startEgressProxy, type EgressProxy } from "./egress-proxy.js";
 
 const maxSessions = 4;
 const snapshotMaxChars = 20_000;
@@ -77,7 +83,14 @@ export type ProtectedBrowserBroker = {
   shutdown: () => Promise<void>;
 };
 
-type Runtime = { browser: Browser; proxy: EgressProxy };
+type Runtime = { browser: Browser; proxy: EgressProxy; userAgent: string };
+type NavigationResult = number | Exclude<AlcoveBrowserResult, { status: "ok" }>;
+
+function pageFailure(message: string): Exclude<AlcoveBrowserResult, { status: "ok" }> {
+  return /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY|ERR_HTTP_RESPONSE_CODE_FAILURE/.test(message)
+    ? { status: "blocked", reason: "That address is not reachable from Alcove." }
+    : { status: "failed", reason: "The page could not be loaded." };
+}
 
 export function createProtectedBrowserBroker(
   options: {
@@ -112,6 +125,7 @@ export function createProtectedBrowserBroker(
         policy: options.policy,
         lookupFn: options.lookupFn,
       });
+      let browser: Browser | undefined;
       try {
         const env: Record<string, string> = {};
         for (const name of ["HOME", "PATH", "TMPDIR"] as const) {
@@ -120,7 +134,7 @@ export function createProtectedBrowserBroker(
             env[name] = value;
           }
         }
-        const browser = await chromium.launch({
+        browser = await chromium.launch({
           headless: true,
           ...(options.executablePath ? { executablePath: options.executablePath } : {}),
           env,
@@ -135,7 +149,15 @@ export function createProtectedBrowserBroker(
             "--disable-features=DnsOverHttps",
           ],
         });
-        const started = { browser, proxy };
+        const devtools = await browser.newBrowserCDPSession();
+        let userAgent: string;
+        try {
+          const version = await devtools.send("Browser.getVersion");
+          userAgent = version.userAgent.replace("HeadlessChrome/", "Chrome/");
+        } finally {
+          await devtools.detach();
+        }
+        const started = { browser, proxy, userAgent };
         browser.once("disconnected", () => {
           void proxy.close().catch(() => undefined);
           void runtime?.then((current) => {
@@ -146,6 +168,7 @@ export function createProtectedBrowserBroker(
         });
         return started;
       } catch (error) {
+        await browser?.close().catch(() => undefined);
         await proxy.close().catch(() => undefined);
         throw error;
       }
@@ -166,6 +189,50 @@ export function createProtectedBrowserBroker(
       let opening: Promise<Page> | undefined;
       let sessionClosed = false;
       let queue: Promise<unknown> = Promise.resolve();
+      const navigationResults = new WeakMap<Page, NavigationResult>();
+      const recordResponse = (target: Page, response: Response) => {
+        const request = response.request();
+        if (!request.isNavigationRequest() || request.frame() !== target.mainFrame()) {
+          return;
+        }
+        const httpStatus = response.status();
+        const url = response.url();
+        let result: NavigationResult = httpStatus;
+        if (
+          httpStatus === 403 &&
+          new URL(url).protocol === "http:" &&
+          response.headers()[egressRefusalHeader] === "1"
+        ) {
+          result = {
+            status: "blocked",
+            reason: "Private and local network addresses or nonstandard ports are not allowed.",
+            url,
+            httpStatus,
+          };
+        } else if (httpStatus === 401 || httpStatus === 403) {
+          result = {
+            status: "blocked",
+            reason: `The site refused access (HTTP ${httpStatus}).`,
+            url,
+            httpStatus,
+          };
+        } else if (httpStatus === 429) {
+          result = {
+            status: "rate_limited",
+            reason: "The site rate limited this browser (HTTP 429). Try later.",
+            url,
+            httpStatus,
+          };
+        } else if (httpStatus >= 400) {
+          result = {
+            status: "failed",
+            reason: `The site returned an HTTP error (${httpStatus}).`,
+            url,
+            httpStatus,
+          };
+        }
+        navigationResults.set(target, result);
+      };
 
       let holdsSlot = false;
       const close = async () => {
@@ -201,8 +268,9 @@ export function createProtectedBrowserBroker(
           context = undefined;
           page = undefined;
           await stale?.close().catch(() => undefined);
-          const { browser } = await ensureRuntime();
+          const { browser, userAgent } = await ensureRuntime();
           context = await browser.newContext({
+            userAgent,
             acceptDownloads: false,
             serviceWorkers: "block",
             permissions: [],
@@ -215,6 +283,12 @@ export function createProtectedBrowserBroker(
           created.setDefaultNavigationTimeout(navigationTimeoutMs);
           created.setDefaultTimeout(snapshotTimeoutMs);
           const opened = await created.newPage();
+          opened.on("response", (response) => recordResponse(opened, response));
+          opened.on("requestfailed", (request) => {
+            if (request.isNavigationRequest() && request.frame() === opened.mainFrame()) {
+              navigationResults.set(opened, pageFailure(request.failure()?.errorText ?? ""));
+            }
+          });
           // One tab per session; popups and new windows are closed immediately.
           created.on("page", (extra) => {
             if (extra !== opened) {
@@ -232,12 +306,31 @@ export function createProtectedBrowserBroker(
         }
       };
       const describe = async (target: Page): Promise<AlcoveBrowserResult> => {
+        let navigation = navigationResults.get(target);
+        if (navigation === undefined) {
+          return { status: "failed", reason: "The page has no main-document HTTP response." };
+        }
+        if (typeof navigation !== "number") {
+          return navigation;
+        }
         const raw = await target.ariaSnapshot({ mode: "ai", timeout: snapshotTimeoutMs });
         const redacted = redactSnapshot(raw);
+        const title = (await target.title()).slice(0, 300);
+        // Page scripts can navigate while the snapshot is being read.
+        navigation = navigationResults.get(target);
+        if (typeof navigation !== "number") {
+          return (
+            navigation ?? {
+              status: "failed",
+              reason: "The page has no main-document HTTP response.",
+            }
+          );
+        }
         return {
           status: "ok",
+          httpStatus: navigation,
           url: target.url(),
-          title: (await target.title()).slice(0, 300),
+          title,
           snapshot: redacted.slice(0, snapshotMaxChars),
           truncated: redacted.length > snapshotMaxChars,
         };
@@ -257,12 +350,7 @@ export function createProtectedBrowserBroker(
             if (message === "closed") {
               return { status: "unavailable", reason: "This turn has ended." };
             }
-            if (
-              /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY|ERR_HTTP_RESPONSE_CODE_FAILURE/.test(message)
-            ) {
-              return { status: "blocked", reason: "That address is not reachable from Alcove." };
-            }
-            return { status: "failed", reason: "The page could not be loaded." };
+            return pageFailure(message);
           }
         });
         queue = next;
@@ -286,7 +374,10 @@ export function createProtectedBrowserBroker(
             : { status: "failed", reason: "The address could not be resolved." };
         }
         const target = await currentPage();
-        await target.goto(url.href, { waitUntil: "domcontentloaded" });
+        const response = await target.goto(url.href, { waitUntil: "domcontentloaded" });
+        if (response) {
+          recordResponse(target, response);
+        }
         return describe(target);
       };
 
@@ -318,8 +409,15 @@ export function createProtectedBrowserBroker(
               if (!page || page.isClosed()) {
                 return { status: "invalid", reason: "Open a page first." };
               }
+              const canGoBack = await page.evaluate(() => window.navigation.canGoBack);
+              if (!canGoBack) {
+                return { status: "invalid", reason: "No earlier page." };
+              }
               const previous = await page.goBack({ waitUntil: "domcontentloaded" });
-              return previous ? describe(page) : { status: "invalid", reason: "No earlier page." };
+              if (previous) {
+                recordResponse(page, previous);
+              }
+              return describe(page);
             }),
         },
       };

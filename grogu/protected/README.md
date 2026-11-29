@@ -1379,6 +1379,17 @@ give interactive member turns and automation runs, isolated ones included, four 
 `browser_snapshot`, `browser_follow_link`, and `browser_back`. Each turn gets a new,
 empty headless Chromium context that the turn closes when it ends. No cookies,
 storage, or history survive the turn or are shared between members or chats.
+The broker reads Chromium's browser identifier once per browser lifetime.
+It replaces only `HeadlessChrome/` with `Chrome/` for each context's User-Agent.
+The actual browser version and platform stay unchanged. Other browser signals
+stay unchanged. This does not guarantee access to sites that restrict automation.
+
+Results include the final main-document HTTP status and URL. HTTP 401 and 403
+report a site access refusal. HTTP 429 reports `rate_limited`. Other HTTP errors
+report `failed`. Proxy refusals identify the local network policy separately.
+Later snapshots keep the current document's HTTP result, including after a
+same-document history change. A new document response replaces that result.
+An error page never becomes a successful snapshot merely because it rendered.
 
 Authoring turns, follow-ups in stored automation run chats, and delegated
 children never get the tools. The browser holds no profile, memory, or session data, so isolated runs

@@ -20,6 +20,42 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
+## Local connection RPC (source only)
+
+`local-connection-rpc.ts` supplies a client and a listener for a future local
+connection service. Nothing in the protected runtime starts or calls either
+one. This transport does not authorize members, connections, or operations;
+the private broker must validate the payload and own those decisions.
+
+Both entry points take operator-provided `{ port, ca, cert, key }` with a fixed
+nonzero port and explicit PEM credentials. They dial and bind only
+`127.0.0.1`. TLS 1.3 validates the configured trust root and requires a single,
+exact DNS SAN: `protected-runtime.localhost` for the client and
+`connection-service.localhost` for the service. Neither hostname is resolved.
+The client uses a new direct connection per call; it does not follow redirects
+or use the system proxy.
+
+The only request is HTTP/1.1 `POST /rpc/v1` with
+`{ requestId, deadlineMs, payload }`.
+`deadlineMs` is absolute Unix time in milliseconds, at most 30 seconds ahead.
+The client generates a fresh UUIDv4 per call. HTTP 200 contains
+`{ requestId, result }` with the matching ID. Header and body limits are 8 KiB
+and 64 KiB in each direction. The listener accepts at most 32 concurrent
+connections and one request per connection. Bodies are length-delimited UTF-8
+JSON with `Content-Type: application/json`; compressed and chunked bodies
+are rejected.
+Invalid peers or envelopes are not dispatched or returned as success. The
+client aborts on timeout or caller cancellation. The handler receives an abort
+signal on deadline or disconnect and must cooperate; neither event proves an
+operation was rolled back or makes a retry safe.
+
+Before any activation, deployment must review port ownership and provision a
+dedicated trust root and role-separated credentials, with private keys readable
+only by their respective runtime accounts. Separate acceptance must prove
+credential custody and rotation, correct listener ownership, and broker
+authorization. This slice adds no bootstrap, configuration loader, listener
+installation, or privilege changes.
+
 ## Temporary member scripts
 
 The temporary script plugin is disabled in the production entrypoint.
@@ -1576,22 +1612,26 @@ not evidence that an automation can be saved or dispatched. Native Cron owns
 the DST behavior, and its isolated schedule tests cover the advertised
 `America/Los_Angeles` zone.
 
-Intraday validation is opt-in in the backend code. No API route enables or
-advertises it. It accepts a fixed minute or a list of distinct minutes with
-wildcard hours. It also accepts `*/N` with wildcard hours or an increasing,
-inclusive hour range. Minutes use 0 through 59, hours use 0 through 23, and
-steps use 2 through 59. Day, month, and weekday must all be `*`. The validator
-sorts minute lists and removes leading zeros. These schedules use the same
-time zone, daylight saving rules, and stored `expr` and `tz` fields as fixed
-calendar schedules. They do not support pacing.
+Clients that send `X-Alcove-Capabilities: automations-intraday-v1` receive
+`schedule.intraday` in the catalog. Its `minuteList`, `step`, and `hourRange`
+fields each contain inclusive `minimum` and `maximum` values. Without this
+capability the catalog keeps its existing shape. Draft validation, create,
+patch, and chat authoring use the same negotiated schedule choices.
 
-Before enabling intraday authoring, pair a new client capability with catalog
-metadata that describes these choices. Test draft validation, create, and patch
-with and without that capability. An older client must be able to read a saved
-intraday schedule and pause it without sending a replacement schedule. The server
-must preserve the stored expression and time zone when a patch omits the
-schedule. Today, even a pause-only patch revalidates the full saved draft with
-the caller's catalog, so the server must address that before enabling authoring.
+An intraday schedule accepts a fixed minute or distinct minutes with wildcard
+hours. It also accepts `*/N` with wildcard hours or an increasing, inclusive
+hour range. Minutes use 0 through 59, hours use 0 through 23, and steps use 2
+through 59. Day, month, and weekday must all be `*`. The validator sorts minute
+lists and removes leading zeros on authoring writes. Intraday schedules use the
+same time zone and daylight saving rules as fixed calendar schedules. They do
+not support pacing.
+
+Older clients can read the stored `expr` and `tz`. They can send only
+`{"enabled":false}` with the current `If-Match` version to pause a saved
+intraday automation. This leaves `expr` and `tz` unchanged and still requires
+the member's access and a writable automation. Older clients cannot submit an
+intraday schedule or resume one. Enabling still requires `automation-runs-v1`
+and an available scheduler.
 
 List, detail, create, and patch responses use the full record shape: the draft
 fields above plus `id`, opaque `version`, `enabled`, `state: "active" | "paused"`,
@@ -1919,9 +1959,30 @@ they cannot undo work already accepted by a remote server. Any future tool
 or UI integration must independently define how personal results can reach
 models, transcripts, or shared views before it enables access.
 
-Local connectors need a separately supervised service and mutually
-authenticated loopback transport. Hosted Gmail needs its own account-bound
-transport. This foundation configures neither.
+`personal-mcp-local.ts` owns one local provider launch attempt per connection
+generation on macOS and Linux. The installation owner supplies a reviewed
+absolute executable, fixed arguments, an exact environment, a private state
+directory, and the exact allowed tool names. The connector copies these values.
+It never reads process settings from a request. If the manifest omits
+`NODE_V8_COVERAGE`, the connector sets it to empty to block Node's automatic
+inheritance. Startup rejects extra, missing,
+duplicate, or paginated tool names. The connector accepts one call at a time
+and rejects overlapping calls instead of queueing them.
+
+Startup and calls each have a ten-second limit. A call can use a shorter
+limit and takes a JSON object as text, up to 32 KiB. Bound the text at the
+request entry point before handing it to the connector. The reader limits
+each response frame to 64 KiB. Active call cancellation, timeout, revocation,
+provider failure, or stop retires the generation and blocks late replies. `stop()`
+waits for the OpenClaw process owner to confirm cleanup. If it cannot confirm
+cleanup, `stop()` rejects. The caller must not create a replacement until
+cleanup succeeds and the operator admits a new generation.
+
+This source does not install or activate a provider. The installation owner
+must establish trust in the executable and state paths and confirm native
+permissions under the intended service identity. Local connectors still need
+a mutually authenticated loopback transport, a service that enforces generation
+ownership, and host tests. Hosted Gmail needs its own account-bound transport.
 
 ### Personal connection status
 

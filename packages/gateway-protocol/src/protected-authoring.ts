@@ -6,6 +6,7 @@ import {
   ProtectedAutomationCatalogV1Schema,
   ProtectedAutomationDraftSchema,
   ProtectedAutomationRecordSchema,
+  ProtectedIntradayAutomationScheduleCatalogSchema,
   ProtectedChatResponseSchema,
   ProtectedChatSchema,
   ProtectedTurnEventSchema,
@@ -34,6 +35,14 @@ export const ProtectedDraftRecoveryCatalogSchema = node({
     ProtectedAutomationCatalogV1Schema.properties.agents,
   ]),
   capabilities,
+});
+export const ProtectedIntradayAutomationCatalogSchema = node({
+  ...ProtectedDraftRecoveryCatalogSchema.properties,
+  capabilities: Type.Union([
+    ProtectedAutomationCatalogSchema.properties.capabilities,
+    capabilities,
+  ]),
+  schedule: ProtectedIntradayAutomationScheduleCatalogSchema,
 });
 export const ProtectedDraftRecoveryChatSchema = node({
   ...ProtectedChatResponseSchema.properties,

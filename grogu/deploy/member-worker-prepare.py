@@ -1,5 +1,6 @@
 """Prepare pinned offline boot artifacts in a new private operator directory."""
 
+import base64
 import gzip
 import hashlib
 import os
@@ -20,6 +21,12 @@ PINS = {
         "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
 }
 DISK_BYTES = 8 * 1024**3
+RELAY_FILES = (
+    "member_worker_relay.py", "member_worker_relay_protocol.py",
+    "member_worker_relay_files.py", "member_worker_relay_file_worker.py",
+    "member_worker_relay_engine.py", "member_worker_relay_network.py",
+    "member_worker_relay_ipc.py", "member_worker_relay_proof.py",
+)
 
 
 def copy_bounded(source, destination, limit):
@@ -62,18 +69,56 @@ def extract_root(archive_path, destination):
             copy_bounded(source, output, DISK_BYTES)
 
 
-def seed_user_data(probe, operation=None, manifest_sha=None):
+def relay_seed_files(sources, revision):
+    expected = set(RELAY_FILES)
+    if (not isinstance(sources, dict) or set(sources) != expected
+            or not isinstance(revision, str) or len(revision) != 40
+            or any(c not in "0123456789abcdef" for c in revision)):
+        raise ValueError("The fixed relay proof requires its exact published source set and revision.")
+    result = ""
+    total = 0
+    for name in sorted(expected):
+        source = sources[name]
+        if not isinstance(source, str) or not 0 < len(source.encode()) <= 65536:
+            raise ValueError("Relay proof source exceeds its per-file code budget.")
+        total += len(source.encode())
+        contents = base64.b64encode(source.encode()).decode("ascii")
+        result += f"""  - path: /usr/local/lib/{name}
+    owner: root:root
+    permissions: '0600'
+    encoding: b64
+    content: {contents}
+"""
+    if total > 512 * 1024:
+        raise ValueError("Relay proof source exceeds its combined code budget.")
+    return result
+
+
+def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None):
     # NoCloud reads this trusted material from a read-only block device, not a host mount.
+    if operation != "relay-proof" and (relay_sources is not None or relay_revision is not None):
+        raise ValueError("Only the fixed relay proof accepts published relay source.")
     contents = "\n".join("      " + line for line in probe.splitlines())
     control = ""
     if operation:
-        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity"):
+        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof"):
             raise ValueError("Unknown trusted control operation.")
         if len(manifest_sha or "") != 64 or any(c not in "0123456789abcdef" for c in manifest_sha):
             raise ValueError("The control manifest needs a SHA-256 pin.")
+        resources = Path(__file__).with_name("member_worker_resources.py").read_bytes()
+        if not 0 < len(resources) <= 65536:
+            raise ValueError("The shared resource source exceeds its code budget.")
         source = Path(__file__).with_name("member-worker-guest.py").read_text()
         source = (f"OPERATION = {operation!r}\nMANIFEST_SHA = {manifest_sha!r}\n"
                   f"OPERATOR_EPOCH = {int(time.time())!r}\n") + source
+        if operation == "relay-proof":
+            control += relay_seed_files(relay_sources, relay_revision)
+            pins = {name: hashlib.sha256(text.encode()).hexdigest()
+                    for name, text in relay_sources.items()}
+            pins["member_worker_resources.py"] = hashlib.sha256(resources).hexdigest()
+            source = (f"RELAY_SOURCE_REVISION = {relay_revision!r}\n"
+                      f"RELAY_SOURCE_SHA256 = {pins!r}\n") + source
+        relay_control = control
         control = "\n".join("      " + line for line in source.splitlines())
         control = f"""  - path: /usr/local/lib/member-worker-guest.py
     owner: root:root
@@ -81,14 +126,14 @@ def seed_user_data(probe, operation=None, manifest_sha=None):
     content: |
 {control}
 """
-        resources = Path(__file__).with_name("member_worker_resources.py").read_text()
-        resources = "\n".join("      " + line for line in resources.splitlines())
+        resource_content = base64.b64encode(resources).decode("ascii")
         control += f"""  - path: /usr/local/lib/member_worker_resources.py
     owner: root:root
     permissions: '0600'
-    content: |
-{resources}
+    encoding: b64
+    content: {resource_content}
 """
+        control += relay_control
         if operation == "capacity":
             probe_source = Path(__file__).with_name("member-worker-capacity.mjs").read_text()
             if len(probe_source.encode()) > 65536:
@@ -122,11 +167,12 @@ write_files:
 """
 
 
-def write_seed(stage, operation=None, manifest_sha=None):
+def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None):
     seed = stage / "seed"
     seed.mkdir(mode=0o700)
     probe = Path(__file__).with_name("member-worker-health.py").read_text()
-    (seed / "user-data").write_text(seed_user_data(probe, operation, manifest_sha))
+    (seed / "user-data").write_text(seed_user_data(
+        probe, operation, manifest_sha, relay_sources, relay_revision))
     (seed / "meta-data").write_text("instance-id: grogu-native-prototype-v1\n")
     (seed / "network-config").write_text("version: 2\nethernets: {}\n")
     # The operator can replace only the settled stage's named seed, never a live run.

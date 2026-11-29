@@ -161,14 +161,14 @@ def verify_media():
     require(manifest.stat().st_size <= TEXT_LIMIT and sha(manifest) == MANIFEST_SHA,
             "Read-only manifest differs from the trusted seed pin.")
     data = json.loads(manifest.read_bytes())
-    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity") else set())
+    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof") else set())
     require(set(data) == keys
             and data["kind"] == "grogu-trusted-build-v1" and data["operation"] == OPERATION,
             "Unknown control media kind or operation.")
     expected = {"docker.tgz", "buildkit.tgz", "seccomp.json"}
     if OPERATION in ("apt-plan", "runtime"):
         expected |= {"inputs.tar", "recipe.tar"}
-    elif OPERATION in ("proof", "sandbox", "capacity"):
+    elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof"):
         expected.add("inputs.tar")
         IMAGE_DIGEST = data["imageDigest"]
         require(isinstance(IMAGE_DIGEST, str) and len(IMAGE_DIGEST) == 71
@@ -226,7 +226,11 @@ def bootstrap():
     verify_media()
     EVIDENCE["mediaManifestSHA256"] = MANIFEST_SHA
     ROOT.mkdir(mode=0o700)
-    browser_profile = json.loads((MEDIA / "seccomp.json").read_bytes())
+    with (ROOT / "seccomp.json").open("xb") as profile:
+        os.fchmod(profile.fileno(), 0o600)
+        profile.write((MEDIA / "seccomp.json").read_bytes())
+    EVIDENCE["seccompSHA256"] = sha(ROOT / "seccomp.json")
+    browser_profile = json.loads((ROOT / "seccomp.json").read_bytes())
     # Chromium 159 uses user/pid/net clone flags, unshare(CLONE_NEWUSER),
     # and chroot inside its new user namespace to discard filesystem access.
     # Keep mount/cgroup/uts/ipc namespaces and clone3 blocked by the maintained profile.
@@ -386,7 +390,7 @@ def job(image, command, browser=False):
     task_limit = int(limits["pids.max"])
     group = create_leaf(name, capacity_trial)
     args = container_args(name, name, image, ROOT / "browser-seccomp.json" if browser
-                          else MEDIA / "seccomp.json", capacity_trial=capacity_trial)
+                          else ROOT / "seccomp.json", capacity_trial=capacity_trial)
     args += [image, "bash", "-c", 'mkdir -m 700 /work/home && exec "$@"',
              "grogu-synthetic", *command]
     created = False
@@ -599,6 +603,29 @@ def prove_jobs(image, sandbox_only=False):
     prove_browser()
 
 
+def prove_relay(image):
+    source_hashes = {name: sha(Path(__file__).with_name(name)) for name in RELAY_SOURCE_SHA256}
+    require(source_hashes == RELAY_SOURCE_SHA256, "The guest relay sources differ from the seed pins.")
+    EVIDENCE["relaySourceSHA256"] = source_hashes
+    from member_worker_relay import PRODUCTION_PINS
+    from member_worker_relay_engine import Engine
+    from member_worker_relay_protocol import Refused
+    from member_worker_relay_proof import run
+
+    require(PRODUCTION_PINS is None, "The operator proof must not enable production pins.")
+    engine = None
+    try:
+        engine = Engine(image, ROOT / "seccomp.json", sha(MEDIA / "seccomp.json"))
+        EVIDENCE["relaySourceRevision"] = RELAY_SOURCE_REVISION
+        EVIDENCE["relay"] = run(engine)
+        require(EVIDENCE["relay"].get("completed") is True, "The relay proof did not complete.")
+    except (AssertionError, RuntimeError, Refused) as error:
+        raise ValueError(f"Fixed relay proof refused: {error}") from error
+    finally:
+        if engine is not None:
+            engine.release()
+
+
 def main():
     global END
     END = time.monotonic() + 1200
@@ -624,13 +651,16 @@ def main():
                     artifact = build()
                     if artifact:
                         import_runtime(artifact, EVIDENCE["imageDigest"])
-                elif OPERATION in ("proof", "sandbox", "capacity"):
+                elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof"):
                     layout = ROOT / "proof-layout"
                     extract(MEDIA / "inputs.tar", layout)
                     EVIDENCE["imageDigest"] = inspect_oci(layout, IMAGE_DIGEST)
                     EVIDENCE["inputArchiveSHA256"] = sha(MEDIA / "inputs.tar")
                     image_ref = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST)
-                    prove_jobs(image_ref, sandbox_only=OPERATION != "proof")
+                    if OPERATION == "relay-proof":
+                        prove_relay(image_ref)
+                    else:
+                        prove_jobs(image_ref, sandbox_only=OPERATION != "proof")
                 report = {"ok": True, "operation": OPERATION, "evidence": EVIDENCE}
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError,
                     tarfile.TarError, KeyError, StopIteration) as error:

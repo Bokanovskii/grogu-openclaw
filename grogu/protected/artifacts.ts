@@ -20,12 +20,36 @@ type ArtifactKey = {
 
 // `version` changes exactly when the artifact's content does. Saved widget documents are immutable,
 // so a widget's version is its id, as in the widget response.
-type Artifact = ArtifactKey & { chatTitle: string; version: string } & (
+export type Artifact = ArtifactKey & { chatTitle: string; version: string } & (
     | { kind: "file"; name: string; size: number }
     | { kind: "widget"; title: string }
   );
 
 const pageSize = 100;
+
+export function pageProtectedArtifacts(artifacts: Artifact[], value: string | null) {
+  const cursor = parseCursor(value);
+  const ordered = artifacts
+    .toSorted(compareKeys)
+    .filter((artifact) => !cursor || compareKeys(artifact, cursor) > 0);
+  const page = ordered.slice(0, pageSize);
+  const last = page.at(-1);
+  return {
+    artifacts: page,
+    ...(ordered.length > pageSize && last
+      ? {
+          nextCursor: Buffer.from(
+            JSON.stringify({
+              updatedAt: last.updatedAt,
+              chatId: last.chatId,
+              kind: last.kind,
+              id: last.id,
+            }),
+          ).toString("base64url"),
+        }
+      : {}),
+  };
+}
 
 export function validFilename(name: string) {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name);
@@ -41,6 +65,11 @@ function generatedSlug(name: string) {
 
 export function validGeneratedFilename(name: string) {
   return generatedSlug(name) !== undefined;
+}
+
+export function generatedFileDisplayName(name: string) {
+  const slug = generatedSlug(name);
+  return slug === undefined ? undefined : `${slug.replaceAll("-", " ")}.html`;
 }
 
 function validFileId(chatId: string, id: string) {
@@ -124,14 +153,14 @@ export async function listProtectedChatFileCandidates(files: AuthorizedUserFiles
       directory: fileDirectory,
     })),
     ...(await listDirectory(files, generatedDirectory)).flatMap((name) => {
-      const slug = generatedSlug(name);
-      return slug
+      const displayName = generatedFileDisplayName(name);
+      return displayName
         ? [
             {
               kind: "file" as const,
               id: `generated~${chatId}~${name}`,
               name,
-              displayName: `${slug.replaceAll("-", " ")}.html`,
+              displayName,
               directory: generatedDirectory,
             },
           ]
@@ -144,7 +173,7 @@ export async function listProtectedArtifacts(options: {
   files: AuthorizedUserFiles;
   chats: ProtectedChatSummary[];
   cursor: string | null;
-  maxFileBytes: number;
+  maxFileBytes: number | null;
 }) {
   const cursor = parseCursor(options.cursor);
   const artifacts: Artifact[] = [];
@@ -174,7 +203,7 @@ export async function listProtectedArtifacts(options: {
       try {
         if (candidate.kind === "file") {
           const info = await options.files.stat(`${candidate.directory}/${candidate.name}`);
-          if (!info.isFile || info.size > options.maxFileBytes) {
+          if (!info.isFile) {
             continue;
           }
           artifacts.push({

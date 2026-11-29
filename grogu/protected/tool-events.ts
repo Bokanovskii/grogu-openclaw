@@ -1,7 +1,12 @@
 import { performance } from "node:perf_hooks";
-import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
+import {
+  ProtectedFileMutationResponseSchema,
+  type ProtectedActivity,
+  type ProtectedFileReference,
+} from "@openclaw/gateway-protocol/protected";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 
 export type Source = { url: string; title: string };
 export type Widget = { id: string; title: string; replaces?: string };
@@ -121,8 +126,21 @@ function source(value: unknown): Source[] {
 }
 
 export function projectToolResult(name: unknown, details: unknown) {
-  const empty: { sources: Source[]; widgets: Widget[] } = { sources: [], widgets: [] };
+  const empty: { sources: Source[]; widgets: Widget[]; files?: ProtectedFileReference[] } = {
+    sources: [],
+    widgets: [],
+  };
   if (!isRecord(details)) {
+    return empty;
+  }
+  if (name === "file") {
+    if (
+      Value.Check(ProtectedFileMutationResponseSchema, details) &&
+      details.artifact.kind === "file"
+    ) {
+      const { id, version, name: filename, size } = details.artifact;
+      return { ...empty, files: [{ id, version, name: filename, size }] };
+    }
     return empty;
   }
   if (name === "web_search") {

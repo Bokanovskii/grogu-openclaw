@@ -425,13 +425,14 @@ extension Prototype {
       let operation = arguments.count == 5 && arguments[3] == "--control" ? arguments[4] : nil
       guard arguments.count == 3 || operation != nil,
         operation == nil
-          || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity"].contains(
-            operation!),
+          || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof"]
+            .contains(
+              operation!),
         let deadline = Int(arguments[2]), (1...(operation == nil ? 120 : 1200)).contains(deadline)
       else {
         FileHandle.standardError.write(
           Data(
-            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity]\n"
+            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof]\n"
               .utf8))
         exit(64)
       }

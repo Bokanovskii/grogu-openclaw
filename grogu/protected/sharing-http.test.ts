@@ -18,6 +18,7 @@ import {
   ProtectedAutomationResponseSchema,
   ProtectedMeSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
+import { createCanvasDocument } from "../../src/canvas/documents.js";
 import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
@@ -34,18 +35,14 @@ import {
 } from "./admission-store.js";
 import { createProtectedAgentCatalog } from "./agents.js";
 import {
-  readProtectedAutomationLifecycleStorageUsage,
   writeProtectedAutomationLifecycle,
   type ProtectedAutomationLifecycleAuthority,
 } from "./automation-lifecycle-store.js";
-import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
-import { readProtectedAutomationStorageUsage } from "./automations-store.js";
 import { measureProtectedStorage, storageEntryOverheadBytes } from "./capacity.js";
-import { chatArtifactsDirectory, restrictChatFiles } from "./chat-files.js";
+import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
 import { createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
-import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
 import { createProtectedHttp } from "./http.js";
 import { createProtectedServer } from "./server.js";
 import {
@@ -60,6 +57,7 @@ import {
   prepareProtectedSharedState,
 } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
+import { protectedStorageMeasurement } from "./storage-measurement.js";
 
 function seedLegacyPublication(databasePath: string, automationId: string, followerId: string) {
   const db = new DatabaseSync(databasePath);
@@ -118,7 +116,7 @@ const subjects = {
 };
 type Member = keyof typeof subjects;
 
-async function createSharingFixture(t: TestContext) {
+async function createSharingFixture(t: TestContext, maxFileBytes: number | null = 4096) {
   const stateDir = path.resolve(".artifacts", `protected-sharing-test-${randomUUID()}`);
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
@@ -160,7 +158,7 @@ async function createSharingFixture(t: TestContext) {
       };
     },
     maxChatsPerUser: 5,
-    maxFileBytes: 4096,
+    maxFileBytes,
     storageLimits,
     turns: {
       models: [
@@ -200,7 +198,7 @@ async function createSharingFixture(t: TestContext) {
     maxChatsPerUser: 5,
     agentCatalog: createProtectedAgentCatalog(),
     usersRoot,
-    maxFileBytes: 4096,
+    maxFileBytes,
   });
   const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
   t.after(async () => {
@@ -265,29 +263,7 @@ async function createSharingFixture(t: TestContext) {
   const globalUsage = async () =>
     (
       await measureProtectedStorage(
-        {
-          chats,
-          usersRoot,
-          maxFileBytes: 4096,
-          encryption,
-          automationUsage: (profileId, assertCurrent) =>
-            readProtectedAutomationStorageUsage(stateDir, profileId, assertCurrent),
-          storedDataUsage: async (_profileId, assertCurrent) => [
-            ...(await readProtectedFeedbackStorageUsage(
-              stateDir,
-              storageEntryOverheadBytes,
-              assertCurrent,
-            )),
-            ...(await readProtectedAutomationResultStorageUsage(stateDir, assertCurrent)),
-            ...(await readProtectedAutomationLifecycleStorageUsage(stateDir, assertCurrent)),
-            ...(await runProtectedSharing(
-              stateDir,
-              "protectedSharing.storageUsage",
-              storageEntryOverheadBytes,
-              assertCurrent,
-            )),
-          ],
-        },
+        protectedStorageMeasurement({ stateDir, chats, usersRoot, maxFileBytes, encryption }),
         id("owner"),
         () => {},
         true,
@@ -309,6 +285,248 @@ async function createSharingFixture(t: TestContext) {
     removeMember,
   };
 }
+
+void test("requested files negotiate independent ownership, exact downloads, and surviving sharing grants", async (t) => {
+  const { call, ok, id, removeMember, usersRoot, encryption } = await createSharingFixture(t, null);
+  const capabilities = "sharing-v1,files-v1,artifacts-retention-v1";
+  const request = (
+    route: string,
+    init: Parameters<typeof call>[2] = {},
+    member: Parameters<typeof call>[0] = "owner",
+  ) => call(member, route, init, capabilities);
+  const me = await ok(await request("/me"));
+  assert.equal(me.capabilities.files, true);
+  assert.equal(me.capabilities.artifactRetention, true);
+  const inputMe = await ok(await call("owner", "/me", {}, "chat-attachments-v1"));
+  assert.equal(inputMe.capabilities.attachments.maxFileBytes, 2 * 1024 * 1024);
+  const legacyMe = await ok(await call("owner", "/me"));
+  assert.equal(legacyMe.capabilities.files, undefined);
+  const { chat: first } = await ok(await request("/chats", { method: "POST", body: {} }));
+  const { chat: second } = await ok(await request("/chats", { method: "POST", body: {} }));
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId: id("owner"),
+    assertCurrent() {},
+    maxBytes: null,
+    encryption,
+  });
+  t.after(() => files.dispose());
+  const widget = await createCanvasDocument(
+    { title: "Retained", html: "<p>Retained encrypted widget</p>" },
+    {
+      storage: { files, directory: `chats/${second.id}/widgets` },
+    },
+  );
+  const action = (chatId: string, body: object) =>
+    request(`/chats/${chatId}/files`, { method: "POST", body });
+  assert.equal(
+    (
+      await action(first.id, {
+        action: "create",
+        filename: "transport.bin",
+        encoding: "base64",
+        content: Buffer.alloc(2 * 1024 * 1024 + 17, 255).toString("base64"),
+      })
+    ).status,
+    413,
+  );
+  const bytes = Buffer.alloc(8193, 255);
+  const { artifact: saved } = await ok(
+    await action(first.id, {
+      action: "create",
+      filename: "report.bin",
+      encoding: "base64",
+      content: bytes.toString("base64"),
+    }),
+  );
+  const download = await request(`/artifacts/${saved.id}/download`, {
+    headers: { "if-match": `"${saved.version}"` },
+  });
+  assert.equal(download.status, 200, await download.clone().text());
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+  assert.equal(download.headers.get("etag"), `"${saved.version}"`);
+  assert.equal(
+    (await request(`/artifacts/${saved.id}/download`, { headers: { "if-match": "stale" } })).status,
+    412,
+  );
+  assert.equal((await request(`/artifacts/${saved.id}`, {}, "outsider")).status, 404);
+  assert.equal((await call("owner", `/artifacts/${saved.id}`)).status, 404);
+  assert.equal(
+    (await call("owner", `/chats/${first.id}/files`, { method: "POST", body: { action: "list" } }))
+      .status,
+    404,
+  );
+  const { artifact: renamed } = await ok(
+    await action(first.id, {
+      action: "rename",
+      id: saved.id,
+      expectedVersion: saved.version,
+      filename: "renamed.bin",
+    }),
+  );
+  assert.equal(
+    (
+      await action(first.id, {
+        action: "update",
+        id: saved.id,
+        expectedVersion: saved.version,
+        encoding: "utf8",
+        content: "stale",
+      })
+    ).status,
+    412,
+  );
+  const { artifact: attached } = await ok(
+    await action(second.id, {
+      action: "attach",
+      id: saved.id,
+      expectedVersion: renamed.version,
+    }),
+  );
+  const { artifact: standalone } = await ok(
+    await action(first.id, {
+      action: "create",
+      filename: "report.bin",
+      encoding: "utf8",
+      content: "standalone\r\n",
+      attachToChat: false,
+    }),
+  );
+  const { artifact: exclusive } = await ok(
+    await action(first.id, {
+      action: "create",
+      filename: "report.bin",
+      encoding: "utf8",
+      content: "exclusive",
+    }),
+  );
+  const library = await ok(await request("/artifacts"));
+  const widgetArtifact = library.artifacts.find(
+    (artifact: { kind: string; widgetId?: string }) =>
+      artifact.kind === "widget" && artifact.widgetId === widget.id,
+  );
+  assert.ok(widgetArtifact);
+  assert.equal(
+    (
+      await action(second.id, {
+        action: "update",
+        id: widgetArtifact.id,
+        expectedVersion: widgetArtifact.version,
+        encoding: "utf8",
+        content: "raw replacement",
+      })
+    ).status,
+    409,
+  );
+  for (const chat of [first, second]) {
+    const { share } = await ok(await request(`/chats/${chat.id}/share`, { method: "POST" }));
+    await ok(await request(`/shares/${share.id}/claim`, { method: "POST" }, "recipient"));
+  }
+  const sharedFirst = `/shared/chats/${id("owner")}/${first.id}/artifacts/${saved.id}`;
+  const sharedSecond = `/shared/chats/${id("owner")}/${second.id}/artifacts/${saved.id}`;
+  const { artifact: shared } = await ok(await request(sharedSecond, {}, "recipient"));
+  assert.deepEqual(shared.chatIds, [second.id]);
+  assert.equal(shared.source, undefined);
+  assert.equal((await request(`${sharedSecond}/download`, {}, "outsider")).status, 404);
+  assert.equal((await request(`/artifacts/${standalone.id}`, {}, "recipient")).status, 404);
+  const legacy = await ok(await call("owner", "/artifacts"));
+  assert.ok(
+    legacy.artifacts.every(
+      (artifact: { id: string; chatTitle?: string }) =>
+        !artifact.id.startsWith("artifact-") && artifact.chatTitle !== undefined,
+    ),
+  );
+  const preview = await ok(await request(`/chats/${first.id}/delete-preview`));
+  assert.equal(preview.exclusiveArtifacts, 1);
+  assert.equal(preview.sharedArtifacts, 1);
+  assert.equal(preview.standaloneArtifacts, 1);
+  assert.equal(
+    (
+      await request(`/chats/${first.id}`, {
+        method: "DELETE",
+        headers: { "if-match": preview.chats[0].version },
+        body: { artifactRetention: "delete-exclusive", expectedPreviewVersion: "stale" },
+      })
+    ).status,
+    412,
+  );
+  await ok(await request(`/artifacts/${exclusive.id}`));
+  const deleted = await ok(
+    await request(`/chats/${first.id}`, {
+      method: "DELETE",
+      headers: { "if-match": preview.chats[0].version },
+      body: { artifactRetention: "delete-exclusive", expectedPreviewVersion: preview.version },
+    }),
+  );
+  assert.equal(deleted.deletedArtifacts, 1);
+  assert.equal((await request(`/artifacts/${exclusive.id}`)).status, 404);
+  assert.equal((await request(sharedFirst, {}, "recipient")).status, 404);
+  const survivor = await request(
+    `${sharedSecond}/download`,
+    { headers: { "if-match": attached.version } },
+    "recipient",
+  );
+  assert.equal(survivor.status, 412);
+  const live = await ok(await request(sharedSecond, {}, "recipient"));
+  const survivingDownload = await request(
+    `${sharedSecond}/download`,
+    { headers: { "if-match": live.artifact.version } },
+    "recipient",
+  );
+  assert.equal(survivingDownload.status, 200);
+  assert.deepEqual(Buffer.from(await survivingDownload.arrayBuffer()), bytes);
+  const independent = await ok(await request(`/artifacts/${standalone.id}`));
+  assert.deepEqual(independent.artifact.chatIds, []);
+  assert.equal(independent.artifact.source?.chatId, undefined);
+  const { chat: currentSecond } = await ok(await request(`/chats/${second.id}`));
+  await ok(
+    await call("owner", `/chats/${second.id}`, {
+      method: "DELETE",
+      headers: { "if-match": currentSecond.version },
+    }),
+    204,
+  );
+  assert.equal((await request(sharedSecond, {}, "recipient")).status, 404);
+  const retained = await ok(await request(`/artifacts/${saved.id}`));
+  assert.deepEqual(retained.artifact.chatIds, []);
+  const retainedWidget = await ok(await request(`/artifacts/${widgetArtifact.id}/widget`));
+  assert.equal(retainedWidget.html, "<p>Retained encrypted widget</p>");
+  assert.equal(retainedWidget.version, widget.id);
+  const legacyWidget = await ok(await call("owner", `/chats/${second.id}/widgets/${widget.id}`));
+  assert.deepEqual(legacyWidget, retainedWidget);
+  await assert.rejects(files.stat(`chats/${second.id}`));
+  assert.deepEqual(
+    Buffer.from(await (await request(`/artifacts/${standalone.id}/download`)).arrayBuffer()),
+    Buffer.from("standalone\r\n"),
+  );
+  const retainedWidgetRecord = await ok(await request(`/artifacts/${widgetArtifact.id}`));
+  for (const artifact of [retained.artifact, retainedWidgetRecord.artifact]) {
+    const route = `/artifacts/${artifact.id}`;
+    assert.equal((await request(route, { method: "DELETE" })).status, 428);
+    assert.equal(
+      (await request(route, { method: "DELETE", headers: { "if-match": "stale" } })).status,
+      412,
+    );
+    assert.equal(
+      (
+        await request(
+          route,
+          { method: "DELETE", headers: { "if-match": artifact.version } },
+          "recipient",
+        )
+      ).status,
+      404,
+    );
+    const deletedArtifact = await ok(
+      await request(route, { method: "DELETE", headers: { "if-match": `"${artifact.version}"` } }),
+    );
+    assert.deepEqual(deletedArtifact, { deletedId: artifact.id, writeApplied: true });
+    assert.equal((await request(route)).status, 404);
+  }
+  assert.equal((await call("owner", `/chats/${second.id}/widgets/${widget.id}`)).status, 404);
+  await removeMember("owner");
+  assert.equal((await request(`/artifacts/${saved.id}`)).status, 401);
+});
 
 void test("isolated child files and widget promotion stay within their run", async (t) => {
   const { usersRoot, encryption, id } = await createSharingFixture(t);
@@ -343,6 +561,18 @@ void test("isolated child files and widget promotion stay within their run", asy
   );
   await promotionFiles.move(`chats/${child}/widget`, `chats/${run}/widget`);
   assert.equal(await files.readText(`chats/${run}/widget`), "widget");
+  const working = chatWorkingFiles(childFiles);
+  await working.write(`chats/${child}/web-fetch/source.txt`, "Internal fetched content");
+  assert.equal(
+    await files.readText(`chats/${child}/working/web-fetch/source.txt`),
+    "Internal fetched content",
+  );
+  await assert.rejects(files.stat(`chats/${child}/web-fetch/source.txt`));
+  assert.equal(
+    await working.readText(`chats/${child}/web-fetch/source.txt`),
+    "Internal fetched content",
+  );
+  assert.throws(() => working.readText(`chats/${other}/web-fetch/source.txt`), /unavailable/u);
 });
 
 void test("chat links grant live read-only access until revoked", async (t) => {
@@ -370,6 +600,18 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     assert.equal(response.status, 200);
     await response.text();
   };
+  const ownerFiles = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId: id("owner"),
+    assertCurrent() {},
+    maxBytes: 4096,
+    encryption,
+  });
+  try {
+    await ownerFiles.write(`${chatArtifactsDirectory(chat.id)}/notes.txt`, "Synthetic notes");
+  } finally {
+    ownerFiles.dispose();
+  }
   await turn("First synthetic question");
   const attachmentCaps = "sharing-v1,chat-attachments-v1";
   const attached = await call(
@@ -418,18 +660,6 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   assert.equal(quotaDenied.status, 413);
   assert.equal(await errorCode(quotaDenied), "quota_exceeded");
   storageLimits.userBytes = previousLimit;
-  const ownerFiles = await createAuthorizedUserFiles({
-    usersRoot,
-    profileId: id("owner"),
-    assertCurrent() {},
-    maxBytes: 4096,
-    encryption,
-  });
-  try {
-    await ownerFiles.write(`${chatArtifactsDirectory(chat.id)}/notes.txt`, "Synthetic notes");
-  } finally {
-    ownerFiles.dispose();
-  }
 
   // Old clients keep the current contract: every sharing route is absent.
   for (const [member, pathname, method] of [

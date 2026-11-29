@@ -1853,6 +1853,28 @@ migration can be retried with the same key. Startup resumes shared-state cleanup
 and repeats the idempotent file migration before opening the listener. Start the
 listener again only after maintenance succeeds.
 
+## Personal MCP connection foundation
+
+The protected HTTP owner can pass a private broker handle to an admitted
+ordinary human chat run. Production does not configure a broker or register
+any model tools. There is no client capability, status route, credential
+flow, or worker network access. Development identities, automation authoring
+and run chats, side chats, and specialist retries do not receive a handle.
+
+A future operator integration must supply an already-connected client bound
+to one member account, a revocation signal, and fixed read tool names with
+closed argument schemas. The broker never discovers or trusts upstream tool
+metadata. It checks live run authority before calls and before accepting
+results, stops waiting on revocation or after ten seconds, and accepts only
+up to 32 KiB of untrusted text. Timeouts and revocation suppress results;
+they cannot undo work already accepted by a remote server. Any future tool
+or UI integration must independently define how personal results can reach
+models, transcripts, or shared views before it enables access.
+
+Local connectors need a separately supervised service and mutually
+authenticated loopback transport. Hosted Gmail needs its own account-bound
+transport. This foundation configures neither.
+
 ## Protected chat agents
 
 `grogu/protected/agents.ts` owns the agent catalog. Agents share member-scoped

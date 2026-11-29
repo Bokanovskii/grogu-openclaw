@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
+import { Type } from "typebox";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
@@ -12,6 +13,8 @@ import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-d
 import { migrateProtectedSubjects } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
+import { resolveProtectedProfile, type VerifiedProtectedIdentity } from "./identity.js";
+import { createPersonalMcpBroker } from "./personal-mcp.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
 const originalStateDir = process.env.OPENCLAW_STATE_DIR;
@@ -53,7 +56,46 @@ for (const saveDrafts of [false, true]) {
     const allowed = new Set([ownerSubject, memberSubject]);
     const expiresAt = Date.now() + 60_000;
     const started = Promise.withResolvers<void>();
+    const transportStarted = Promise.withResolvers<AbortSignal>();
+    const lateRead = Promise.withResolvers<{ content: [{ type: "text"; text: string }] }>();
+    let pendingRead: Promise<string> | undefined;
+    const identity = (subject: string): VerifiedProtectedIdentity => ({
+      issuer,
+      subject,
+      kind: "human",
+      sessionId: `session-${subject}`,
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    });
     await migrateProtectedSubjects(stateDir, { issuer, subjects: [...allowed] });
+    const personalMcp = saveDrafts
+      ? undefined
+      : createPersonalMcpBroker([
+          {
+            id: "synthetic",
+            profileId: (
+              await resolveProtectedProfile(identity(memberSubject), {
+                env: {
+                  OPENCLAW_STATE_DIR: stateDir,
+                  OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
+                },
+                assertCurrent() {},
+              })
+            ).id,
+            client: {
+              async callTool(_request, _schema, options) {
+                assert.ok(options?.signal);
+                transportStarted.resolve(options.signal);
+                return lateRead.promise;
+              },
+            },
+            revoked: new AbortController().signal,
+            readTools: [
+              { name: "read_record", arguments: Type.Object({}, { additionalProperties: false }) },
+            ],
+          },
+        ]);
     const app = createProtectedHttp({
       origin: "https://alcove.example",
       accessIssuer: issuer,
@@ -67,20 +109,13 @@ for (const saveDrafts of [false, true]) {
       onRemoveSubject: (subject) => allowed.delete(subject),
       stateDir,
       usersRoot: await root(usersDir),
+      personalMcp,
       verifyIdentity: async (request) => {
         const subject = request.headers.get("x-test-subject") ?? "";
         if (!allowed.has(subject)) {
           throw new ProtectedError(401, "unauthorized", "Sign in.");
         }
-        return {
-          issuer,
-          subject,
-          kind: "human",
-          sessionId: `session-${subject}`,
-          expiresAt,
-          assertCurrent() {},
-          async revalidate() {},
-        };
+        return identity(subject);
       },
       maxChatsPerUser: 3,
       maxFileBytes: 1024,
@@ -97,7 +132,11 @@ for (const saveDrafts of [false, true]) {
           },
         ],
         async run(turn) {
+          pendingRead = turn.personalMcp?.read("synthetic", "read_record", {});
           started.resolve();
+          if (pendingRead) {
+            await pendingRead;
+          }
           await new Promise<void>((_resolve, reject) => {
             turn.signal.addEventListener("abort", () => reject(new Error("synthetic stop")), {
               once: true,
@@ -180,6 +219,18 @@ for (const saveDrafts of [false, true]) {
     );
     assert.equal(stream.status, 200);
     await started.promise;
+    let mcpAborted: Promise<void> | undefined;
+    let mcpSignal: AbortSignal | undefined;
+    if (saveDrafts) {
+      assert.equal(pendingRead, undefined, "Unconfigured turns must not receive the broker.");
+    } else {
+      assert.ok(pendingRead, "The admitted member's turn must receive its broker handle.");
+      mcpSignal = await Promise.race([
+        transportStarted.promise,
+        pendingRead.then(() => assert.fail("The synthetic read settled before revocation.")),
+      ]);
+      mcpAborted = assert.rejects(pendingRead, /has ended/u);
+    }
     const { people } = await (await call("/admin/people", "GET", ownerSubject)).json();
     const member = people.find((person: { subject?: string }) => person.subject === memberSubject);
     assert.ok(member);
@@ -202,6 +253,11 @@ for (const saveDrafts of [false, true]) {
     const removal = await call(`/admin/people/${member.id}/remove`, "POST", ownerSubject, {});
     assert.equal(removal.status, 200, await removal.clone().text());
     assert.equal((await removal.json()).policy, "identity_unavailable");
+    if (mcpAborted) {
+      await mcpAborted;
+      assert.equal(mcpSignal?.aborted, true);
+      lateRead.resolve({ content: [{ type: "text", text: "late synthetic read" }] });
+    }
     assert.match(await stream.text(), /"code":"interrupted"/u);
     assert.equal((await call("/me", "GET", memberSubject)).status, 401);
     if (saveDrafts) {

@@ -5,21 +5,28 @@ It does not install or control the protected listener, tunnel, or personal Gatew
 It does not grant membership, execute member scripts, or provide a broker.
 
 Installation and start are currently disabled.
-The production producer does not exist, and `PRODUCTION_PINS` is unset in the source.
+The native producer source exists, but production distribution and guest acceptance remain absent.
+`PRODUCTION_PINS` remains unset in the installer.
 `bootstrap`, `verify`, and `start` refuse before locks, account creation, storage reservation, or launchd operations.
 An operator digest, native approval, prototype binary, or installation receipt cannot satisfy the missing source pin.
 
 ## Required production cutover
 
-`member-worker-service-v1` is a proposed producer contract, not an existing executable or prototype flag.
-The producer must extend the [sole native VM owner](../deploy/member-worker.swift), not add another launcher.
+`member-worker-service-v1` has a [native entrypoint](../deploy/member-worker-service.swift), not a prototype flag.
+It reuses the configuration constructor and `VMOwner` stop owner in the [native foundation](../deploy/member-worker.swift).
 The current prototype reserves and deletes `run/disk.img` for each bounded invocation.
-The production producer must deliberately replace that ownership with the installer-owned disk lifecycle.
+The production producer borrows the installer-owned disk through an exclusive descriptor.
+It checks ownership, exact capacity, complete allocation, and an exclusive advisory lock.
+The VM attachment opens that descriptor through `/dev/fd`, not a guest-selected path.
+Production never calls prototype reservation or deletion.
 The coordinator must approve this cutover before a later reviewed change sets the production pins.
 
 The native worker must run without arguments at the fixed installed path.
 Its binary must be a signed arm64 Mach-O with only the public virtualization entitlement.
-The producer owns distribution identity, production boot admission, job protocol, and guest readiness.
+The producer owns native admission and the private transport contract.
+The guest relay owns workspace custody, constrained execution, resource enforcement, and guest readiness.
+The later protected broker owns member, session, turn, input, output, and network authority.
+Distribution identity and installed boot acceptance remain future gates.
 The installer checks the source pin, native file format, signature validity, and entitlement.
 Signature validity alone does not prove a distribution identity or member readiness.
 
@@ -39,6 +46,181 @@ It must settle guest descendants and temporary resources before shutdown complet
 Failed or unconfirmed shutdown retains disk custody.
 No ongoing root operation reads or recursively deletes the worker-owned control directory.
 The broker, grants, guest isolation, image proof, and production shutdown proof remain separate prerequisites.
+
+## Private host connection
+
+The installer adds one launchd socket named `Control`.
+Its fixed path is `/private/var/run/ai.grogu.member-worker.sock`.
+Launchd creates the socket under a root-owned parent with mode `0600`.
+Only the existing `groguProtected` account owns socket access.
+The installer reads that account's actual UID, GID, and DirectoryService UUID.
+It refuses missing, root, worker, or duplicate-UID identities.
+It creates no identity, group membership, sudo rule, or operator credential for the protected client.
+
+The root-owned receipt and `protected-peer.plist` bind that identity at installation.
+The peer metadata is mode `0440` for the exclusive worker group.
+`verify` and `start` refuse identity drift.
+`stop` checks the complete fixed daemon definition with its installed peer numbers.
+Changed protected accounts or missing peer metadata do not prevent this fixed service shutdown.
+The worker checks its activated socket and uses `getpeereid` before reading requests.
+This binds the actual protected account, not a claimed request field or an operator token.
+All processes under that account share this authority.
+The later broker must not expose the connection to member code.
+
+The worker never binds, unlinks, replaces, or changes socket permissions.
+It receives the socket descriptor through `launch_activate_socket("Control")`.
+Launchd owns socket creation and teardown.
+No root operation traverses worker-owned `state/control` after bootstrap.
+The installer refuses an existing socket during new installation.
+
+## Private client and guest contract
+
+This source implements `member-worker-private-v1`.
+It is private to the protected service, native worker, and production guest relay.
+It is not a public member API or a generic host command endpoint.
+The host initiates guest connections only to virtio port `4051`.
+The guest relay must accept only the host CID.
+Prototype port `4050` remains a separate finite diagnostic contract.
+
+Each connection carries one request and one response.
+A frame is a four-byte big-endian length followed by UTF-8 JSON.
+The length must be positive and at most 96 KiB before body allocation.
+At most four host requests remain active.
+Each host read, guest connection, guest exchange, and host response has a five-second deadline.
+These are transport deadlines, not the guest's separate 60-second limit for each execution.
+The worker does not replay requests or keep a competing workspace or job ledger.
+
+Every request contains `version`, a canonical lowercase nonzero UUID `requestId`, and `op`.
+Workspace operations also require a canonical `workspaceId`.
+Job operations also require a canonical `jobId`.
+These handles come from the protected broker, never a model-selected identity.
+`workspace.open` also receives opaque `memberKey` for independent guest scheduling.
+It is not an actor claim or a grant.
+Responses echo version, request ID, operation, and the workspace/job handles present in the request.
+They do not echo `memberKey`.
+Unknown fields, duplicate keys, and operations refuse.
+
+| Operation           | Additional request fields                                         | Success response fields                                                                             |
+| ------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `readiness`         | None                                                              | `ready: true`                                                                                       |
+| `workspace.open`    | `memberKey`                                                       | `opened: true`                                                                                      |
+| `workspace.write`   | `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
+| `workspace.read`    | `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.edit`    | `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
+| `workspace.execute` | `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
+| `workspace.status`  | `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
+| `workspace.cancel`  | `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
+| `workspace.output`  | `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.close`   | None                                                              | `closing: true`, `settled`                                                                          |
+| `network.exchange`  | `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`                                                                                          |
+
+`data` is canonical base64 with at most 48 KiB decoded bytes per chunk.
+Input images and CSV files use multiple chunks, not an execution-source field.
+Write offsets and total bytes cannot exceed 256 MiB.
+Writes use a canonical transfer UUID and lowercase SHA-256 for the complete exact file.
+Only a zero-length complete file accepts an empty write chunk.
+The guest must enforce sequential offsets, total storage including staging, and digest verification before atomic promotion.
+Read limits range from 1 through 49152 bytes.
+The response cannot exceed the requested limit or actual remaining file size.
+`eof` must match the end of that file.
+
+Paths are relative to the guest's server-owned workspace.
+They contain at most 1024 ASCII bytes and 16 components.
+Each component matches `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`.
+There are no absolute paths, empty components, dot components, links, hard links, or special files.
+The native validator checks syntax only.
+The guest filesystem owner must enforce path resolution and file custody.
+Edits replace an exact byte range atomically in a source file of at most 2 MiB.
+`writtenBytes` is the resulting file size, bounded by 2 MiB plus one chunk.
+Larger files use full chunked replacement.
+
+Execution selects only `bash`, `python`, or `node`.
+The guest reads a previously transferred nonempty script of at most 64 KiB.
+Execution returns admission promptly.
+Status reports `running`, `exited`, `cancelled`, or `failed`.
+Running executions cannot report `settled: true`.
+Terminal states can remain unsettled while their descendants or cancelled workspace scratch still exist.
+`executionSettled` records that Docker descendants are gone.
+`workspaceClosed` records that workspace scratch is gone.
+Normal exit settles execution but leaves `workspaceClosed: false`.
+Cancelled workspace settlement requires both facts before `settled: true`.
+`exitCode` is an integer from 0 through 255 or null.
+Returned execution text is at most 64 KiB, retrieved in output chunks.
+Selected output files use the separate file-read operation.
+Cancellation and close can acknowledge pending work with `settled: false`.
+Cancellation closes the workspace and removes its scratch.
+Normal execution completion retains turn scratch for output retrieval and later executions.
+The client must poll status or repeat close until whole-job and workspace cleanup settles.
+It must not infer cleanup from an acknowledgement or a closed connection.
+
+The guest must independently enforce two resident workspaces without waiting admission.
+Several resident workspaces can share a `memberKey`.
+Only one execution per `memberKey` can be active.
+Job IDs are single-use within a workspace.
+File mutation and reads require settled execution.
+Status, cancellation, and execution output remain available during execution.
+The guest closes idle workspaces after ten minutes without an active execution.
+An active execution still has its own 60-second limit.
+The protected broker must close each workspace at turn cleanup.
+No browser resource option, grant credential, resource override, engine socket, or host path enters this contract.
+
+`network.exchange` is the only network bridge operation.
+It carries `networkVersion: "member-network-private-v1"` on an existing broker-owned job and channel.
+`channelId` is a canonical opaque UUID, not authorization.
+The request contains zero through eight host-policy events.
+`maxMessages` ranges from one through eight and bounds returned guest events.
+There is no separate host TCP listener, fallback transport, or native network operation.
+Missing policy or guest adapter returns `not-ready`.
+
+Each event has a `type`.
+Stream events also have an opaque UUID `streamId`.
+Guest events are `open.fetch`, `open.browser`, `credit`, `data`, `end`, or `cancel`.
+Fetch opens contain bounded `recipeId` and method `GET` or `HEAD`.
+Browser opens contain bounded `hostname` and port 80 or 443.
+The protected policy owner must authorize, resolve, and pin each destination.
+Host events are `opened`, `credit`, `data`, `outcome`, or `revoked`.
+Host `opened` contains kind `fetch` or `browser`, optional bounded HTTP status, and only an optional content-type header.
+Host terminal outcomes replace guest `end` events.
+
+Network data uses canonical base64 with at most 32 KiB decoded bytes per event.
+A batch cannot carry more than 64 KiB decoded data.
+Channel queues and outstanding credit are each at most 64 KiB.
+Both directions start with zero credit.
+The guest and protected policy owners must debit data, replenish credit, reject fetch uploads, and settle revocation.
+The native bridge checks typed direction and bounds, not a competing credit or grant ledger.
+Revocation reasons are `stop`, `member_removed`, `job_complete`, `expired`, `turn_closed`, `broker_restart`, and `transport_lost`.
+Packet details follow the network policy owner's `member-network-private-v1` contract.
+This native source does not enable guest network adapters or prove live egress.
+
+Errors echo the request envelope and contain only `error` instead of success fields.
+The fixed codes are `invalid-request`, `capacity`, `not-found`, `conflict`, `not-ready`, `execution-failed`, and `internal-error`.
+An invalid host envelope receives only version and `error: "invalid-request"` because its bindings are not trusted.
+Unauthorized peers and excess connections close without parsing.
+Invalid or uncertain guest exchange stops the VM through the shared stop owner.
+The client must treat EOF, transport failure, and stop as an unknown outcome.
+It must not replay a write or execution.
+
+## Source build and remaining gates
+
+Use a new private source-output directory for a source build:
+
+```sh
+bash grogu/deploy/member-worker-build.sh /absolute/private/source-output --service
+```
+
+This builds an arm64 native `worker` with no arguments and the public virtualization entitlement.
+Its ad-hoc signature is local source evidence, not production distribution acceptance.
+The native `productionDistribution` gate is unset.
+The entrypoint refuses before opening installed paths, accepting sockets, or booting a VM.
+Arguments also refuse.
+The installer still refuses `bootstrap`, `verify`, and `start` before host writes.
+
+Production needs the reviewed guest relay, offline engine and image closure, workspace resource charging, expiry, and complete settlement proof.
+Finite synthetic guest jobs do not prove persistent workspace custody or readiness.
+Chromium capacity, host load/admission, signed distribution, exact six input pins, and installed native boot remain unready.
+No source test supplies these gates.
+Do not set either source gate from an operator digest, candidate image, prototype handshake, or passing parser test.
+Native installation, account creation, socket activation, and service lifecycle still need separate administrator approval.
 
 ## Native administrator operation
 

@@ -72,6 +72,12 @@ export type StorageAdmission = {
     updated: boolean,
   ): void;
   assertResult(): void;
+  assertStaging(bytes: number): void;
+  reserveChatArtifactRelocation(
+    chatId: string,
+    sourceBytes: number,
+    current: StoredDataEntry,
+  ): { settle(): void; release(): void };
   reserveStoredData(bytes: number): StoredDataReservation;
   // Await admission before the native transaction. Reserve synchronously against its
   // measured ledger; retain the receipt through commit/rollback, including unknown outcomes.
@@ -105,7 +111,7 @@ type StorageMeasurementOptions = {
   usersRoot: Parameters<typeof measureAuthorizedUserFileTrees>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   chats: Pick<ProtectedChats, "capacityEntries" | "transcriptBytes">;
-  maxFileBytes: number;
+  maxFileBytes: number | null;
   automationUsage?: (
     profileId: string,
     assertCurrent: () => void,
@@ -265,6 +271,7 @@ export function createStorageAdmission(
     retiredAutomations: Set<string>;
     memoryBytes: Map<string, number>;
     memoryAccounted: Set<string>;
+    postMeasurementChatFiles: Map<string, number>;
   };
   const entryKey = (entry: { profileId: string; id: string; sessionKey: string }) =>
     JSON.stringify([entry.profileId, entry.id, entry.sessionKey]);
@@ -294,6 +301,11 @@ export function createStorageAdmission(
   let storedDataChangesDuringScan: StoredDataScanChange[] | undefined;
   const fileWriters = new Map<string, Promise<void>>();
   const forgetChat = (account: Ledger, profileId: string, id: string) => {
+    const chatIdentity = chatKey(profileId, id);
+    const newFiles = account.postMeasurementChatFiles.get(chatIdentity) ?? 0;
+    account.postMeasurementChatFiles.delete(chatIdentity);
+    account.globalBytes -= newFiles;
+    account.users.set(profileId, (account.users.get(profileId) ?? 0) - newFiles);
     for (const [key, entry] of account.baseline) {
       if (entry.profileId === profileId && entry.id === id) {
         account.globalBytes -= entry.bytes;
@@ -378,6 +390,7 @@ export function createStorageAdmission(
         retiredAutomations: new Set<string>(),
         memoryBytes,
         memoryAccounted: new Set<string>(),
+        postMeasurementChatFiles: new Map<string, number>(),
         storedEntries,
         retiredStoredEntries: new Map<string, StoredDataEntry | null>(),
       };
@@ -409,7 +422,7 @@ export function createStorageAdmission(
   const admit = async (
     profileId: string,
     assertCurrent: () => void,
-    operation: "create" | "turn" | "automation" | "stored-data" | "delete",
+    operation: "create" | "turn" | "automation" | "stored-data" | "artifact" | "delete",
     // null exempts the caller (the owner) from member and shared budgets, not the disk floor.
     userLimitBytes: number | null = options.limits.userBytes,
   ): Promise<StorageAdmission> => {
@@ -441,12 +454,15 @@ export function createStorageAdmission(
         finishReservation();
       }
     };
-    const assertDisk = () => {
+    const assertDisk = (stagingBytes = 0) => {
       assertCurrent();
       if (!active) {
         throw new Error("Alcove storage admission closed");
       }
-      if (freeBytes(options.stateDir) < BigInt(options.limits.freeFloorBytes)) {
+      if (
+        freeBytes(options.stateDir) - BigInt(stagingBytes) <
+        BigInt(options.limits.freeFloorBytes)
+      ) {
         throw new ProtectedError(
           507,
           "storage_full",
@@ -528,7 +544,9 @@ export function createStorageAdmission(
       currentLedger = account;
       currentReservation = reservation;
       account.active.add(reservation);
-      let remaining = admissionByteLimit;
+      const admissionLimit =
+        operation === "artifact" ? Number.MAX_SAFE_INTEGER : admissionByteLimit;
+      let remaining = admissionLimit;
       let failure: ProtectedError | undefined;
       const charge = (bytes: number) => {
         try {
@@ -569,7 +587,7 @@ export function createStorageAdmission(
       const refund = (bytes: number) => {
         account.globalBytes -= bytes;
         account.users.set(profileId, (account.users.get(profileId) ?? 0) - bytes);
-        remaining = Math.min(admissionByteLimit, remaining + bytes);
+        remaining = Math.min(admissionLimit, remaining + bytes);
       };
       const storedDataOptions = {
         account,
@@ -683,9 +701,57 @@ export function createStorageAdmission(
             throw failure;
           }
         },
+        assertStaging(bytes: number) {
+          if (!Number.isSafeInteger(bytes) || bytes < 0) {
+            throw new Error("Invalid storage staging size.");
+          }
+          assertDisk(bytes);
+        },
+        reserveChatArtifactRelocation(chatId, sourceBytes, current) {
+          const key = chatKey(profileId, chatId);
+          const prior = [...account.baseline.values()].find(
+            (entry) => entry.profileId === profileId && entry.id === chatId,
+          );
+          const fresh = account.postMeasurementChatFiles.get(key) ?? 0;
+          if (
+            current.profileId !== profileId ||
+            (prior?.bytes ?? 0) + fresh < sourceBytes ||
+            account.storedEntries.has(storedDataEntryKey(current))
+          ) {
+            throw new Error("Artifact relocation lost its measured source.");
+          }
+          const growth = Math.max(0, current.bytes - sourceBytes);
+          charge(growth);
+          let settled = false;
+          return {
+            settle() {
+              if (settled) {
+                return;
+              }
+              settled = true;
+              const currentFresh = account.postMeasurementChatFiles.get(key) ?? 0;
+              const fromFresh = Math.min(currentFresh, sourceBytes);
+              account.postMeasurementChatFiles.set(key, currentFresh - fromFresh);
+              if (prior) {
+                prior.bytes -= sourceBytes - fromFresh;
+              }
+              account.storedEntries.set(storedDataEntryKey(current), current);
+              if (current.bytes < sourceBytes) {
+                refund(sourceBytes - current.bytes);
+              }
+            },
+            release() {
+              if (settled) {
+                return;
+              }
+              settled = true;
+              refund(growth);
+            },
+          };
+        },
         files(files: AuthorizedUserFiles): StorageFiles {
           const checked = (name: string, data: string | Buffer) => {
-            if (Buffer.byteLength(data) > options.maxFileBytes) {
+            if (options.maxFileBytes !== null && Buffer.byteLength(data) > options.maxFileBytes) {
               failure = new ProtectedError(
                 413,
                 "file_too_large",
@@ -743,7 +809,16 @@ export function createStorageAdmission(
             }
             const settle = async () => {
               const after = await pathSize(name);
-              refund(bytes - Math.min(bytes, Math.max(0, after - before)));
+              const growth = Math.max(0, after - before);
+              refund(bytes - Math.min(bytes, growth));
+              const [kind, chatId] = name.split("/");
+              if (kind === "chats" && chatId && growth) {
+                const key = chatKey(profileId, chatId);
+                account.postMeasurementChatFiles.set(
+                  key,
+                  (account.postMeasurementChatFiles.get(key) ?? 0) + growth,
+                );
+              }
             };
             try {
               await write();
@@ -912,6 +987,50 @@ export function createStorageAdmission(
     owner.track(work);
   }
   return Object.assign(admit, {
+    recoveredArtifact(
+      profileId: string,
+      id: string,
+      current?: StoredDataEntry,
+      source?: { chatId: string; bytes: number },
+    ) {
+      idle = undefined;
+      if (!ledger) {
+        return;
+      }
+      const key = storedDataEntryKey({ profileId, id: `artifact:${id}`, bytes: 0 });
+      const previous = ledger.storedEntries.get(key);
+      if (
+        !previous ||
+        (current && (storedDataEntryKey(current) !== key || current.bytes > previous.bytes))
+      ) {
+        throw new Error("Artifact recovery disagrees with measured storage.");
+      }
+      let released = previous.bytes - (current?.bytes ?? 0);
+      if (source) {
+        const chat = [...ledger.baseline.values()].find(
+          (entry) => entry.profileId === profileId && entry.id === source.chatId,
+        );
+        const chatIdentity = chatKey(profileId, source.chatId);
+        const fresh = ledger.postMeasurementChatFiles.get(chatIdentity) ?? 0;
+        if ((chat?.bytes ?? 0) + fresh < source.bytes) {
+          throw new Error("Artifact recovery lost its measured source.");
+        }
+        const fromFresh = Math.min(fresh, source.bytes);
+        ledger.postMeasurementChatFiles.set(chatIdentity, fresh - fromFresh);
+        if (chat) {
+          chat.bytes -= source.bytes - fromFresh;
+        }
+        released += source.bytes;
+      }
+      if (current) {
+        ledger.storedEntries.set(key, current);
+      } else {
+        ledger.storedEntries.delete(key);
+        ledger.retiredStoredEntries.set(key, null);
+      }
+      ledger.globalBytes -= released;
+      ledger.users.set(profileId, (ledger.users.get(profileId) ?? 0) - released);
+    },
     beginUntrackedMutation() {
       generation++;
       mutations++;

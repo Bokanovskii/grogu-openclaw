@@ -2985,6 +2985,24 @@ CREATE INDEX IF NOT EXISTS idx_protected_automation_owner_inbox_recipient
   ON protected_automation_owner_inbox(profile_id, sequence DESC);
 
 -- Live read-only chat links. Chats live in agent databases, so readers also verify the chat.
+CREATE TABLE IF NOT EXISTS protected_artifacts (
+  profile_id TEXT NOT NULL REFERENCES user_profiles(id),
+  id TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  current_json TEXT,
+  pending_json TEXT,
+  PRIMARY KEY (profile_id, id),
+  CHECK (current_json IS NOT NULL OR pending_json IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_protected_artifacts_profile
+  ON protected_artifacts(profile_id, id);
+
+CREATE TABLE IF NOT EXISTS protected_artifact_migrations (
+  profile_id TEXT PRIMARY KEY REFERENCES user_profiles(id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_protected_artifact_migrations_profile
+  ON protected_artifact_migrations(profile_id);
+
 CREATE TABLE IF NOT EXISTS protected_chat_shares (
   owner_profile_id TEXT NOT NULL REFERENCES user_profiles(id),
   chat_id TEXT NOT NULL CHECK (

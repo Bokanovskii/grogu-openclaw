@@ -16,6 +16,10 @@ import {
   isProtectedSteer,
   isProtectedSpecialistRetryRequest,
   isProtectedTurnRequest,
+  isProtectedChatDeleteRequest,
+  isProtectedFileAction,
+  PROTECTED_FILES_CAPABILITY,
+  PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
@@ -108,7 +112,6 @@ import {
 } from "./admission-store.js";
 import { createProtectedAgentCatalog, type ProtectedAgentExtension } from "./agents.js";
 import {
-  listProtectedArtifacts,
   listProtectedChatFileCandidates,
   validFilename,
   validGeneratedFilename,
@@ -169,8 +172,8 @@ import {
 } from "./capacity.js";
 import {
   chatArtifactsDirectory,
-  chatGeneratedArtifactsDirectory,
   chatWidgetsDirectory,
+  isChatAttachmentFilename,
   removeChatFilesDirectory,
 } from "./chat-files.js";
 import {
@@ -221,6 +224,7 @@ import {
   isProtectedMaintenanceControl,
   protectedMaintenanceResponse,
 } from "./maintenance.js";
+import { createProtectedMemberArtifacts } from "./member-artifacts.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
 import {
@@ -320,7 +324,7 @@ function noContent() {
 async function listChatArtifactFiles(
   files: Awaited<ReturnType<typeof createAuthorizedUserFiles>>,
   chatId: string,
-  maxFileBytes: number,
+  maxFileBytes: number | null,
 ): Promise<ProtectedProducedFile[]> {
   const result: ProtectedProducedFile[] = [];
   for (const candidate of await listProtectedChatFileCandidates(files, chatId)) {
@@ -329,7 +333,7 @@ async function listChatArtifactFiles(
       const info = await files.stat(`${candidate.directory}/${candidate.name}`);
       if (
         info.isFile &&
-        info.size <= maxFileBytes &&
+        (maxFileBytes === null || info.size <= maxFileBytes) &&
         id.length <= 200 &&
         redactFeedbackText(id) === id &&
         redactFeedbackText(name) === name
@@ -524,7 +528,7 @@ export function createProtectedHttp(options: {
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   memoryReview?: ReturnType<typeof createProtectedMemoryReview>;
   maxChatsPerUser: number;
-  maxFileBytes: number;
+  maxFileBytes: number | null;
   storageLimits?: StorageLimits;
   assertStorageHostCurrent?: () => void;
 }) {
@@ -565,6 +569,98 @@ export function createProtectedHttp(options: {
         }),
       })
     : undefined;
+  const memberArtifacts = createProtectedMemberArtifacts({
+    stateDir: options.stateDir,
+    chats,
+    async reserve(scope, previous, current, stagingBytes) {
+      const storage = await admitStorage?.(
+        scope.profileId,
+        scope.assertCurrent,
+        "artifact",
+        await scope.storageLimit?.(),
+      );
+      if (!storage) {
+        return { settle() {}, rollback() {} };
+      }
+      try {
+        storage.assertStaging(stagingBytes);
+        const next = { ...current, profileId: scope.profileId };
+        if (previous) {
+          const old = { ...previous, profileId: scope.profileId };
+          const reservation = storage.reserveStoredDataReplacement({
+            previous: old,
+            current: next,
+          });
+          return {
+            settle() {
+              reservation.settle(next);
+              storage.release();
+            },
+            rollback() {
+              reservation.release(old);
+              storage.release();
+            },
+          };
+        }
+        const reservation = storage.reserveStoredData(current.bytes);
+        return {
+          settle() {
+            reservation.settle({ created: true, entries: [next] });
+            storage.release();
+          },
+          rollback() {
+            reservation.release();
+            storage.release();
+          },
+        };
+      } catch (error) {
+        storage.release();
+        throw error;
+      }
+    },
+    async reserveRelocation(scope, chatId, sourceBytes, entry) {
+      const storage = await admitStorage?.(
+        scope.profileId,
+        scope.assertCurrent,
+        "artifact",
+        await scope.storageLimit?.(),
+      );
+      if (!storage) {
+        return { settle() {}, rollback() {} };
+      }
+      try {
+        storage.assertStaging(8192);
+        const receipt = storage.reserveChatArtifactRelocation(chatId, sourceBytes, {
+          ...entry,
+          profileId: scope.profileId,
+        });
+        return {
+          settle() {
+            receipt.settle();
+            storage.release();
+          },
+          rollback() {
+            receipt.release();
+            storage.release();
+          },
+        };
+      } catch (error) {
+        storage.release();
+        throw error;
+      }
+    },
+    deleted(scope, entry) {
+      admitStorage?.retiredStoredData([{ removed: { ...entry, profileId: scope.profileId } }]);
+    },
+    recovered(scope, id, current, source) {
+      admitStorage?.recoveredArtifact(
+        scope.profileId,
+        id,
+        current ? { ...current, profileId: scope.profileId } : undefined,
+        source,
+      );
+    },
+  });
   // The effective admit() member limit: null exempts the owner from member and shared budgets;
   // members use their override or the default.
   const storageLimitFor = (profile: { id: string; owner: boolean }, assertCurrent: () => void) =>
@@ -940,6 +1036,7 @@ export function createProtectedHttp(options: {
     timing: ProtectedTurnTimer;
     textLimit?: number;
     automationId?: string;
+    automationRunId?: string;
     automationContextAccess?: "isolated" | "member";
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
@@ -1447,7 +1544,10 @@ export function createProtectedHttp(options: {
     const parentSessionKey = chats.scope(runAuthority, id).sessionKey;
     const profileSessionPrefix = chats.scope(runAuthority, "").sessionKey;
     const ownedChildSessionKeys = new Set<string>();
-    const pendingChildResults = new Map<string, { agentId: string; widgets: Widget[] }>();
+    const pendingChildResults = new Map<
+      string,
+      { agentId: string; widgets: Widget[]; files: NonNullable<ProtectedMessage["files"]> }
+    >();
     const taskAttempts: StoredSpecialistTask[] = [];
     let activeTask: StoredSpecialistTask | undefined;
     let publishTask: ((task: StoredSpecialistTask) => void) | undefined;
@@ -1680,6 +1780,18 @@ export function createProtectedHttp(options: {
             );
             await files(
               async (owned) => {
+                const artifactContext = {
+                  profileId: profile.id,
+                  chatId: id,
+                  runId: context.automationRunId ?? run.id,
+                  isolated: context.automationContextAccess === "isolated",
+                  automationId: context.automationId,
+                  files: owned,
+                  assertCurrent: assertRun,
+                  revalidate: checkRun,
+                  storageLimit: () => storageLimit(assertRun),
+                };
+                await memberArtifacts.migrate(artifactContext);
                 const beforeArtifacts = await listChatArtifactFiles(
                   owned,
                   id,
@@ -1687,6 +1799,7 @@ export function createProtectedHttp(options: {
                 );
                 timing.at("artifactsListed");
                 const storageFiles = storage?.files(owned);
+                const requestedFiles = new Map<string, ProtectedProducedFile>();
                 if (originalTask) {
                   input.attachments = await Promise.all(
                     originalTask.images.map(async (metadata) => ({
@@ -1807,6 +1920,45 @@ export function createProtectedHttp(options: {
                     sessionEntry,
                     files: storageFiles ?? owned,
                     memoryFiles: storageFiles,
+                    fileActions: {
+                      execute: (fileAction) =>
+                        chats.withFileAction(runAuthority, id, () =>
+                          memberArtifacts.execute(artifactContext, fileAction),
+                        ),
+                      bindChild: (assertChildCurrent) => ({
+                        execute: (fileAction) =>
+                          chats.withFileAction(runAuthority, id, () =>
+                            memberArtifacts.execute(
+                              {
+                                ...artifactContext,
+                                isolated: true,
+                                assertCurrent() {
+                                  assertRun();
+                                  assertChildCurrent();
+                                },
+                                async revalidate() {
+                                  await checkRun();
+                                  assertChildCurrent();
+                                },
+                              },
+                              fileAction,
+                            ),
+                          ),
+                      }),
+                    },
+                    file: async (file) => {
+                      requestedFiles.set(file.id, {
+                        id: file.id,
+                        name: file.name,
+                        size: file.size,
+                        origin: "produced",
+                      });
+                      if (hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+                        send({ type: "file", file });
+                      }
+                    },
+                    retainWidget: (widget) =>
+                      memberArtifacts.importWidget(artifactContext, id, widget.id),
                     signal,
                     assertCurrent: assertRun,
                     revalidate: checkRun,
@@ -1841,16 +1993,27 @@ export function createProtectedHttp(options: {
                         pendingChildResults.set(event.runId, {
                           agentId: event.agentId,
                           widgets: [],
+                          files: [],
                         });
                       } else if (event.type === "child-widget") {
                         pendingChildResults.get(event.runId)?.widgets.push({
                           id: event.id,
                           title: event.title,
                         });
+                      } else if (event.type === "child-file") {
+                        pendingChildResults.get(event.runId)?.files.push(event.file);
+                        requestedFiles.set(event.file.id, {
+                          id: event.file.id,
+                          name: event.file.name,
+                          size: event.file.size,
+                          origin: "produced",
+                        });
                       }
                       if (
-                        hasClientCapability(request.headers, "specialist-stream-v1") ||
-                        hasClientCapability(request.headers, "specialist-retry-v1")
+                        (hasClientCapability(request.headers, "specialist-stream-v1") ||
+                          hasClientCapability(request.headers, "specialist-retry-v1")) &&
+                        (event.type !== "child-file" ||
+                          hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY))
                       ) {
                         send(event);
                       }
@@ -1886,6 +2049,7 @@ export function createProtectedHttp(options: {
                     },
                     widget: async (widget) => {
                       await owned.stat(`${chatWidgetsDirectory(id)}/${widget.id}/manifest.json`);
+                      await memberArtifacts.importWidget(artifactContext, id, widget.id);
                       send({ type: "widget", ...widgetChain(widget) });
                     },
                     widgetDraft: async (draft) => {
@@ -1896,9 +2060,9 @@ export function createProtectedHttp(options: {
                   ? withTranscriptWriteBudget(storage.charge, execute)
                   : execute());
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
-                producedFiles = (
-                  await listChatArtifactFiles(owned, id, options.maxFileBytes)
-                ).filter((file) => !beforeIds.has(file.id));
+                producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
+                  .filter((file) => !beforeIds.has(file.id))
+                  .concat([...requestedFiles.values()]);
                 return result;
               },
               assertRun,
@@ -2017,6 +2181,7 @@ export function createProtectedHttp(options: {
                       parentLifecycleRevision,
                       status: "failed",
                       widgets: child.widgets,
+                      files: child.files,
                     },
                   );
                 await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
@@ -2260,6 +2425,7 @@ export function createProtectedHttp(options: {
       timing: createProtectedTurnTiming(performance.now()),
       textLimit: 32_000,
       automationId: automation.id,
+      automationRunId: runId,
       automationContextAccess: admission.contextAccess,
       decideNotification: (decision) => {
         notify = decision;
@@ -3915,6 +4081,21 @@ export function createProtectedHttp(options: {
                 }
               : undefined,
           );
+          if (person && person !== "owner_protected" && person.profileId) {
+            const removedProfileId = person.profileId;
+            await withProtectedFiles(
+              removedProfileId,
+              (owned) =>
+                memberArtifacts.removeMember({
+                  profileId: removedProfileId,
+                  files: owned,
+                  assertCurrent,
+                  revalidate,
+                }),
+              assertCurrent,
+              request.signal,
+            );
+          }
         } finally {
           if (!uncertain) {
             clearFence();
@@ -3980,6 +4161,36 @@ export function createProtectedHttp(options: {
         signal = request.signal,
         profileId = profile.id,
       ) => withProtectedFiles(profileId, use, assert, signal);
+      const artifactScope = (
+        owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>,
+        chatId?: string,
+        owner = authority,
+        check = revalidate,
+      ) => ({
+        profileId: owner.profileId,
+        ...(chatId ? { chatId } : {}),
+        ...(owner.profileId !== authority.profileId && chatId ? { readChatId: chatId } : {}),
+        files: owned,
+        assertCurrent: owner.assertCurrent,
+        revalidate: check,
+        storageLimit: async () => {
+          if (owner.profileId === authority.profileId) {
+            return await storageLimit(owner.assertCurrent);
+          }
+          const member = await findAutomationMember(owner.profileId);
+          if (!member) {
+            return notFound();
+          }
+          return await storageLimitFor(
+            {
+              id: owner.profileId,
+              owner:
+                member.issuer === options.accessIssuer && member.subject === options.ownerSubject,
+            },
+            owner.assertCurrent,
+          );
+        },
+      });
       const visibleChats = async () => {
         const owned = await chats.list(authority);
         return supportsSideChats(request) ? owned : owned.filter((chat) => !chat.side);
@@ -4006,6 +4217,40 @@ export function createProtectedHttp(options: {
         ) {
           for (const message of chat.messages) {
             delete message.runId;
+          }
+          if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+            for (const message of chat.messages) {
+              delete message.files;
+            }
+          } else if (chat.messages.some((message) => message.files?.length)) {
+            await files(
+              async (owned) => {
+                for (const message of chat.messages) {
+                  const retained = [];
+                  for (const file of message.files ?? []) {
+                    try {
+                      const record = await memberArtifacts.resolve(
+                        artifactScope(owned, id, owner),
+                        file.id,
+                      );
+                      if (record.artifact.chatIds.includes(id)) {
+                        retained.push(file);
+                      }
+                    } catch (error) {
+                      if (!(error instanceof ProtectedError && error.status === 404)) {
+                        throw error;
+                      }
+                    }
+                  }
+                  if (message.files) {
+                    message.files = retained;
+                  }
+                }
+              },
+              owner.assertCurrent,
+              request.signal,
+              owner.profileId,
+            );
           }
         }
         if (
@@ -4048,14 +4293,15 @@ export function createProtectedHttp(options: {
                 const widgets = [];
                 for (const widget of message.widgets ?? []) {
                   try {
-                    const stat = await owned.stat(
-                      `${chatWidgetsDirectory(message.sideNote?.chatId ?? id)}/${widget.id}/manifest.json`,
+                    const record = await memberArtifacts.resolve(
+                      artifactScope(owned, id, owner),
+                      `${message.sideNote?.chatId ?? id}~${widget.id}`,
                     );
-                    if (stat.isFile) {
+                    if (record.artifact.chatIds.includes(message.sideNote?.chatId ?? id)) {
                       widgets.push(widget);
                     }
                   } catch (error) {
-                    if (!(error instanceof FsSafeError && error.code === "not-found")) {
+                    if (!(error instanceof ProtectedError && error.status === 404)) {
                       throw error;
                     }
                   }
@@ -4072,21 +4318,102 @@ export function createProtectedHttp(options: {
         }
         return { chat, usage, entry, page: paged?.page };
       };
-      const fileResponse = (
+      const artifactDownload = async (
+        artifactId: string,
+        owner = authority,
+        check = revalidate,
+        sharedChatId?: string,
+      ) => {
+        const record = await files(
+          (owned) =>
+            memberArtifacts.resolve(artifactScope(owned, sharedChatId, owner, check), artifactId),
+          owner.assertCurrent,
+          request.signal,
+          owner.profileId,
+        );
+        if (
+          record.artifact.kind !== "file" ||
+          (sharedChatId && !record.artifact.chatIds.includes(sharedChatId))
+        ) {
+          return notFound();
+        }
+        const file = record.artifact;
+        const expectedVersion = request.headers.get("if-match");
+        if (
+          expectedVersion !== null &&
+          expectedVersion !== file.version &&
+          expectedVersion !== `"${file.version}"`
+        ) {
+          throw new ProtectedError(
+            412,
+            "version_mismatch",
+            "The file changed. Read it before downloading.",
+          );
+        }
+        let offset = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              const result = await files(
+                (owned) =>
+                  memberArtifacts.execute(artifactScope(owned, sharedChatId, owner, check), {
+                    action: "read",
+                    id: file.id,
+                    expectedVersion: file.version,
+                    offset,
+                    length: 262144,
+                  }),
+                owner.assertCurrent,
+                request.signal,
+                owner.profileId,
+              );
+              if (!("encoding" in result) || result.encoding !== "base64") {
+                throw new Error("Artifact download did not return file bytes.");
+              }
+              await check();
+              controller.enqueue(Buffer.from(result.content, "base64"));
+              if (result.nextOffset === undefined) {
+                controller.close();
+              } else {
+                offset = result.nextOffset;
+              }
+            } catch (error) {
+              controller.error(error);
+            }
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            ...commonHeaders,
+            "content-type": "application/octet-stream",
+            "content-disposition": `attachment; filename="${file.name}"`,
+            "content-length": String(file.size),
+            etag: `"${file.version}"`,
+          },
+        });
+      };
+      const fileResponse = async (
         chatId: string,
         filename: string,
         generated: boolean,
         owner = authority,
         check = revalidate,
-      ) =>
-        files(
+      ) => {
+        if (generated || !isChatAttachmentFilename(filename)) {
+          return await artifactDownload(
+            generated ? `generated~${chatId}~${filename}` : `${chatId}~${filename}`,
+            owner,
+            check,
+            owner.profileId === authority.profileId ? undefined : chatId,
+          );
+        }
+        return await files(
           async (owned) => {
-            const directory = generated
-              ? chatGeneratedArtifactsDirectory(chatId)
-              : chatArtifactsDirectory(chatId);
+            await chats.readEntry(owner, chatId);
+            const directory = chatArtifactsDirectory(chatId);
             const bytes = await owned.read(`${directory}/${filename}`);
             let contentType = "application/octet-stream";
-            if (!generated && /^attachment-[a-f0-9-]{36}\.(?:png|jpg|webp|gif)$/u.test(filename)) {
+            if (/\.(?:png|jpg|webp|gif)$/u.test(filename)) {
               const mime = await detectMime({ buffer: bytes });
               if (
                 !mime ||
@@ -4109,6 +4436,7 @@ export function createProtectedHttp(options: {
           request.signal,
           owner.profileId,
         );
+      };
       const widgetResponse = (
         chatId: string,
         widgetId: string,
@@ -4117,10 +4445,24 @@ export function createProtectedHttp(options: {
       ) =>
         files(
           async (owned) => {
-            const storage = { files: owned, directory: chatWidgetsDirectory(chatId) };
-            const { html } = await readCanvasDocumentHtmlSource(widgetId, { storage });
+            const record = await memberArtifacts.resolve(
+              artifactScope(owned, chatId, owner, check),
+              `${chatId}~${widgetId}`,
+            );
+            if (
+              record.layout !== "widget" ||
+              (owner.profileId !== authority.profileId && !record.artifact.chatIds.includes(chatId))
+            ) {
+              return notFound();
+            }
+            const { html } = await readCanvasDocumentHtmlSource(widgetId, {
+              storage: {
+                files: owned,
+                directory: record.location.slice(0, -(widgetId.length + 1)),
+              },
+            });
             const manifest: unknown = JSON.parse(
-              await owned.readText(`${storage.directory}/${widgetId}/manifest.json`),
+              await owned.readText(`${record.location}/manifest.json`),
             );
             await check();
             const title =
@@ -4188,6 +4530,12 @@ export function createProtectedHttp(options: {
             ...(reportChatCapability ? { reportChat: true } : {}),
             ...(sharingCapability ? { sharing: identity.kind !== "development" } : {}),
             ...(supportsSideChats(request) ? { sideChats: true } : {}),
+            ...(hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)
+              ? { files: true }
+              : {}),
+            ...(hasClientCapability(request.headers, PROTECTED_ARTIFACT_RETENTION_CAPABILITY)
+              ? { artifactRetention: true }
+              : {}),
             ...(hasClientCapability(request.headers, "specialist-retry-v1")
               ? { specialistRetry: true }
               : {}),
@@ -4602,29 +4950,49 @@ export function createProtectedHttp(options: {
         chatId: string,
         chatVersion: string,
         sideChatIds?: readonly string[],
+        artifactDeletion?: {
+          chats: readonly { id: string; version: string }[];
+          retention: "retain" | "delete-exclusive";
+          expectedPreviewVersion?: string;
+        },
       ) => {
+        let retirement = { retainedArtifacts: 0, deletedArtifacts: 0 };
         await chats.delete(
           authority,
           chatId,
           chatVersion,
           async () => {
-            await files((owned) => removeChatFilesDirectory(owned, chatId));
-            await revalidate();
-            // Keep the entry discoverable until all dependent cleanup succeeds, so retries can finish.
-            await removeProtectedChatFeedback(options.stateDir, profile.id, chatId);
-            retireSharing(
-              await sharing("protectedSharing.delete", {
-                ownerProfileId: profile.id,
-                chatId,
-                storageOverheadBytes: storageEntryOverheadBytes,
-              }),
+            retirement = await files((owned) =>
+              memberArtifacts.retireChats(
+                artifactScope(owned),
+                artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId],
+                artifactDeletion?.retention ?? "retain",
+                artifactDeletion,
+              ),
             );
+            for (const selectedId of artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId]) {
+              await files((owned) => removeChatFilesDirectory(owned, selectedId));
+              await revalidate();
+              // Keep the entry discoverable until all dependent cleanup succeeds, so retries can finish.
+              await removeProtectedChatFeedback(options.stateDir, profile.id, selectedId);
+              retireSharing(
+                await sharing("protectedSharing.delete", {
+                  ownerProfileId: profile.id,
+                  chatId: selectedId,
+                  storageOverheadBytes: storageEntryOverheadBytes,
+                }),
+              );
+            }
             await revalidate();
           },
           sideChatIds,
+          artifactDeletion?.chats.filter((chat) => chat.id !== chatId),
         );
-        admitStorage?.deletedChat(profile.id, chatId);
+        for (const selectedId of artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId]) {
+          admitStorage?.deletedChat(profile.id, selectedId);
+        }
         await revalidate();
+        return retirement;
       };
       const requireSharing = () => {
         if (!sharingCapability) {
@@ -5726,48 +6094,107 @@ export function createProtectedHttp(options: {
       }
       const artifactPage = (artifactChats: ProtectedChatSummary[]) =>
         files(async (owned) => {
-          const result = await listProtectedArtifacts({
-            files: owned,
-            chats: artifactChats,
-            cursor: new URL(request.url).searchParams.get("cursor"),
-            maxFileBytes: options.maxFileBytes,
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+            const page = await memberArtifacts.legacyPage(
+              artifactScope(owned),
+              artifactChats,
+              cursor,
+            );
+            await revalidate();
+            return json(page);
+          }
+          const chatId = pathname === "/artifacts" ? undefined : artifactChats[0]?.id;
+          const all = await memberArtifacts.execute(artifactScope(owned, chatId), {
+            action: "list",
+            scope: chatId ? "chat" : "library",
+            ...(cursor ? { cursor } : {}),
           });
+          if (!("artifacts" in all)) {
+            throw new Error("Artifact listing is unavailable.");
+          }
           await revalidate();
-          return json(result);
+          return json(all);
         });
       if (pathname === "/artifacts" && method === "GET") {
         requireProfile();
         return await artifactPage(await visibleChats());
       }
+      const independentArtifact =
+        /^\/artifacts\/(artifact-[a-f0-9-]+)(?:\/(download|widget))?$/u.exec(pathname);
+      if (independentArtifact && !independentArtifact[2] && method === "DELETE") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          return notFound();
+        }
+        const expected = request.headers.get("if-match");
+        if (!expected) {
+          throw new ProtectedError(428, "version_required", "Reload the artifact before deleting.");
+        }
+        await revalidate();
+        return await files(async (owned) => {
+          const result = await memberArtifacts.execute(artifactScope(owned), {
+            action: "delete",
+            id: independentArtifact[1],
+            expectedVersion: expected.replace(/^"(.+)"$/u, "$1"),
+          });
+          await revalidate();
+          return json(result);
+        });
+      }
+      if (independentArtifact && method === "GET") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          return notFound();
+        }
+        const [, artifactId, action] = independentArtifact;
+        if (action === "download") {
+          return await artifactDownload(artifactId!);
+        }
+        return await files(async (owned) => {
+          const record = await memberArtifacts.resolve(artifactScope(owned), artifactId!);
+          if (!action) {
+            return json({ artifact: record.artifact });
+          }
+          if (record.artifact.kind !== "widget") {
+            return notFound();
+          }
+          const { html } = await readCanvasDocumentHtmlSource(record.artifact.widgetId, {
+            storage: {
+              files: owned,
+              directory: record.location.slice(0, -(record.artifact.widgetId.length + 1)),
+            },
+          });
+          await revalidate();
+          return json({
+            id: record.artifact.widgetId,
+            title: record.artifact.title,
+            html,
+            version: record.artifact.widgetId,
+          });
+        });
+      }
       if (pathname === "/files" && method === "GET") {
-        try {
-          return await files(async (owned) => {
-            const result = [];
-            for (const chat of await visibleChats()) {
-              const dir = chatArtifactsDirectory(chat.id);
-              try {
-                for (const name of (await owned.list(dir)).filter(validFilename)) {
-                  const info = await owned.stat(`${dir}/${name}`);
-                  if (info.isFile && info.size <= options.maxFileBytes) {
-                    result.push({ id: `${chat.id}~${name}`, name, size: info.size });
-                  }
-                }
-              } catch (error) {
-                if (!(error instanceof FsSafeError && error.code === "not-found")) {
-                  throw error;
-                }
+        return await files(async (owned) => {
+          const artifactChats = await visibleChats();
+          const result = [];
+          let cursor: string | null = null;
+          do {
+            const page = await memberArtifacts.legacyPage(
+              artifactScope(owned),
+              artifactChats,
+              cursor,
+            );
+            for (const artifact of page.artifacts) {
+              if (artifact.kind === "file") {
+                result.push({ id: artifact.id, name: artifact.name, size: artifact.size });
               }
             }
-            await revalidate();
-            return json({ files: result });
-          });
-        } catch (error) {
-          if (error instanceof ProtectedError && error.status === 404) {
-            await revalidate();
-            return json({ files: [] });
-          }
-          throw error;
-        }
+            cursor = page.nextCursor ?? null;
+          } while (cursor);
+          await revalidate();
+          return json({ files: result });
+        });
       }
       const generatedFileId = /^\/files\/generated~([^/~]+)~([^/~]+)$/u.exec(pathname);
       const fileId = /^\/files\/([^/~]+)~([^/~]+)$/u.exec(pathname);
@@ -5784,7 +6211,6 @@ export function createProtectedHttp(options: {
           requireProfile();
         }
         const [, chatId, filename] = selectedFile;
-        await chats.readEntry(authority, chatId);
         await revalidate();
         return await fileResponse(chatId, filename, Boolean(generatedFileId));
       }
@@ -5919,12 +6345,26 @@ export function createProtectedHttp(options: {
           }
           return await files(
             async (owned) => {
-              const result = await listProtectedArtifacts({
-                files: owned,
-                chats: [chat],
-                cursor: new URL(request.url).searchParams.get("cursor"),
-                maxFileBytes: options.maxFileBytes,
-              });
+              const scope = artifactScope(owned, chatId, owner, check);
+              const cursor = new URL(request.url).searchParams.get("cursor");
+              if (hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+                const result = await memberArtifacts.execute(scope, {
+                  action: "list",
+                  scope: "chat",
+                  ...(cursor ? { cursor } : {}),
+                });
+                if (!("artifacts" in result)) {
+                  throw new Error("Shared artifact listing is unavailable.");
+                }
+                await check();
+                return json({
+                  ...result,
+                  artifacts: result.artifacts.map((artifact) =>
+                    memberArtifacts.sharedView(artifact, chatId),
+                  ),
+                });
+              }
+              const result = await memberArtifacts.legacyPage(scope, [chat], cursor);
               await check();
               return json(result);
             },
@@ -5932,6 +6372,31 @@ export function createProtectedHttp(options: {
             request.signal,
             ownerProfileId,
           );
+        }
+        const sharedArtifact = /^artifacts\/(artifact-[a-f0-9-]+)(?:\/(download|widget))?$/u.exec(
+          sharedRest,
+        );
+        if (sharedArtifact && hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          const artifactId = sharedArtifact[1]!;
+          const action = sharedArtifact[2];
+          if (action === "download") {
+            return await artifactDownload(artifactId, owner, check, chatId);
+          }
+          const record = await files(
+            (owned) =>
+              memberArtifacts.resolve(artifactScope(owned, chatId, owner, check), artifactId),
+            owner.assertCurrent,
+            request.signal,
+            ownerProfileId,
+          );
+          await check();
+          if (!action) {
+            return json({ artifact: memberArtifacts.sharedView(record.artifact, chatId) });
+          }
+          if (record.artifact.kind !== "widget") {
+            return notFound();
+          }
+          return await widgetResponse(chatId, record.artifact.widgetId, owner, check);
         }
         const sharedFile = /^files\/(?:(generated)~)?([^/~]+)~([^/~]+)$/u.exec(sharedRest);
         if (
@@ -5946,6 +6411,18 @@ export function createProtectedHttp(options: {
           return await widgetResponse(chatId, sharedWidget, owner, check);
         }
         notFound();
+      }
+      const privateWidget = /^\/chats\/([^/]+)\/widgets\/([^/]+)$/u.exec(pathname);
+      if (
+        privateWidget?.[1] &&
+        privateWidget[2] &&
+        widgetIdPattern.test(privateWidget[2]) &&
+        method === "GET"
+      ) {
+        if (request.headers.has("x-grogu-profile")) {
+          requireProfile();
+        }
+        return await widgetResponse(privateWidget[1], privateWidget[2]);
       }
       const match = /^\/chats\/([^/]+)(?:\/(.*))?$/u.exec(pathname);
       if (!match?.[1]) {
@@ -6415,6 +6892,24 @@ export function createProtectedHttp(options: {
         notFound();
       }
       if (!rest && method === "DELETE") {
+        const retentionCapability = hasClientCapability(
+          request.headers,
+          PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
+        );
+        const requestedDeletion = await body(request, true);
+        const deleteInput = Object.keys(requestedDeletion).length
+          ? requestedDeletion
+          : { artifactRetention: "retain" as const };
+        if (!isProtectedChatDeleteRequest(deleteInput)) {
+          throw new ProtectedError(400, "invalid_request", "Invalid chat deletion request.");
+        }
+        if (deleteInput.artifactRetention !== "retain" && !retentionCapability) {
+          throw new ProtectedError(
+            409,
+            "capability_required",
+            "Update Alcove before deleting chats and their files together.",
+          );
+        }
         const version = request.headers.get("if-match");
         if (!version) {
           throw new ProtectedError(428, "version_required", "Reload the chat before deleting.");
@@ -6434,23 +6929,26 @@ export function createProtectedHttp(options: {
             mutations.add(sideChat.id);
             locked.push(sideChat.id);
           }
-          await deleteChat(
+          const retirement = await deleteChat(
             id,
             version,
             sideChats.map((side) => side.id),
+            {
+              chats: [
+                { id, version },
+                ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
+              ],
+              retention: deleteInput.artifactRetention,
+              expectedPreviewVersion: deleteInput.expectedPreviewVersion,
+            },
           );
-          // Side chats go with their parent. The parent's version check comes first, so a stale
-          // delete removes nothing. A side chat that is already gone or changed stays deletable alone.
-          const deletedSideChats: string[] = [];
-          for (const sideChat of sideChats) {
-            try {
-              await deleteChat(sideChat.id, sideChat.version);
-              deletedSideChats.push(sideChat.id);
-            } catch (error) {
-              if (!(error instanceof ProtectedError && [404, 409].includes(error.status))) {
-                throw error;
-              }
-            }
+          const deletedSideChats = sideChats.map((chat) => chat.id);
+          if (retentionCapability) {
+            return json({
+              deletedChatIds: [id, ...deletedSideChats],
+              artifactRetention: deleteInput.artifactRetention,
+              ...retirement,
+            });
           }
           if (!supportsSideChats(request)) {
             return noContent();
@@ -6462,6 +6960,49 @@ export function createProtectedHttp(options: {
             mutations.delete(chatId);
           }
         }
+      }
+      if (rest === "delete-preview" && method === "GET") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_ARTIFACT_RETENTION_CAPABILITY)) {
+          return notFound();
+        }
+        const entry = await chats.readEntry(authority, id);
+        const sideChats = await chats.sideChatsOf(authority, id);
+        return await files(async (owned) =>
+          json(
+            await memberArtifacts.preview(artifactScope(owned), [
+              { id, version: String(entry.updatedAt) },
+              ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
+            ]),
+          ),
+        );
+      }
+      if (rest === "files" && method === "POST") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          return notFound();
+        }
+        await chats.readEntry(authority, id);
+        const input = await body(request);
+        if (!isProtectedFileAction(input)) {
+          throw new ProtectedError(
+            400,
+            "invalid_request",
+            "Invalid file action. No changes were made.",
+          );
+        }
+        if (mutations.has(id)) {
+          throw new ProtectedError(
+            409,
+            "busy",
+            "Wait for the chat change before changing its files.",
+          );
+        }
+        return await chats.withFileAction(authority, id, () =>
+          files(async (owned) =>
+            json(await memberArtifacts.execute(artifactScope(owned, id), input)),
+          ),
+        );
       }
       if (rest === "title" && method === "PATCH") {
         const version = request.headers.get("if-match");
@@ -6520,13 +7061,6 @@ export function createProtectedHttp(options: {
         } finally {
           mutations.delete(id);
         }
-      }
-      const widgetId = rest?.startsWith("widgets/") ? rest.slice("widgets/".length) : undefined;
-      if (widgetId && widgetIdPattern.test(widgetId) && method === "GET") {
-        if (request.headers.has("x-grogu-profile")) {
-          requireProfile();
-        }
-        return widgetResponse(id, widgetId);
       }
       if (rest === "artifacts" && method === "GET") {
         requireProfile();

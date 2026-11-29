@@ -8,6 +8,7 @@ import {
   type StorageLimits,
 } from "./capacity.js";
 import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
+import { runProtectedArtifacts } from "./member-artifacts.js";
 import { runProtectedSharing } from "./sharing-store.js";
 
 /** The listener and offline maintenance must measure the same stored owners. */
@@ -33,6 +34,12 @@ export function protectedStorageMeasurement(
         options.stateDir,
         "protectedSharing.storageUsage",
         storageEntryOverheadBytes,
+        assertCurrent,
+      )),
+      ...(await runProtectedArtifacts(
+        options.stateDir,
+        "protectedArtifacts.usage",
+        undefined,
         assertCurrent,
       )),
     ],

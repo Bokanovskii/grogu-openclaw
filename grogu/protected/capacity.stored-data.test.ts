@@ -80,6 +80,49 @@ async function createFixture(
   });
 }
 
+void test("artifact admission uses overall quota, funds metadata-only rename, and refunds committed shrink", async (t) => {
+  const bytes = 9 * 1024 * 1024;
+  const admit = await createFixture(t, bytes + 10);
+  const file = { id: "artifact:synthetic", profileId: "owner", bytes };
+  const storage = await admit("owner", () => {}, "artifact");
+  const creation = storage.reserveStoredData(bytes);
+  creation.settle({ created: true, entries: [file] });
+  const renamed = { ...file, bytes: bytes + 5 };
+  const rename = storage.reserveStoredDataReplacement({ previous: file, current: renamed });
+  rename.settle(renamed);
+  assert.throws(() => storage.reserveStoredData(6), { code: "quota_exceeded" });
+  const shrunk = { ...renamed, bytes: 100 };
+  const shrink = storage.reserveStoredDataReplacement({ previous: renamed, current: shrunk });
+  assert.throws(() => storage.reserveStoredData(6), { code: "quota_exceeded" });
+  shrink.settle(shrunk);
+  const released = storage.reserveStoredData(bytes - 90);
+  released.release();
+  storage.release();
+
+  const ordinary = await admit("other", () => {}, "turn", null);
+  assert.throws(() => ordinary.reserveStoredData(bytes), { code: "quota_exceeded" });
+  ordinary.release();
+});
+
+void test("artifact recovery refunds staged bytes and restores the exact replacement baseline", async (t) => {
+  const pending = { id: "artifact:recovery", profileId: "owner", bytes: 100 };
+  const current = { ...pending, bytes: 60 };
+  const admit = await createFixture(t, 100, async () => [pending]);
+  const holder = await admit("owner", () => {}, "artifact");
+  assert.throws(() => holder.reserveStoredData(1), { code: "quota_exceeded" });
+  admit.recoveredArtifact("owner", "recovery", current);
+  const replacement = holder.reserveStoredDataReplacement({
+    previous: current,
+    current: { ...current, bytes: 70 },
+  });
+  replacement.settle({ ...current, bytes: 70 });
+  assert.throws(() => holder.reserveStoredData(31), { code: "quota_exceeded" });
+  admit.recoveredArtifact("owner", "recovery");
+  const refunded = holder.reserveStoredData(100);
+  refunded.release();
+  holder.release();
+});
+
 void test("result storage charges its owner once and retains replay metadata after cleanup", async (t) => {
   const measured = { id: "run:old", profileId: "owner", bytes: 10_000 };
   const created = { id: "run:new", profileId: "owner", bytes: 8192 };

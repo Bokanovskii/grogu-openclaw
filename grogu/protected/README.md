@@ -1038,10 +1038,17 @@ If recovery stops with an error, do not start the older release by hand. Run
 or the next start of the current release finishes each move.
 
 To roll forward, deploy a release that includes `rollback-prepare-v1` with the
-ordinary backend command. Its first start reopens each parked row under the same
-artifact ID and imports files that the older release saved. Earlier registry
-releases, such as `3b56d125`, cannot read the parked rows. They stop with
-`Stored artifact metadata is invalid.` No data is lost in that case.
+ordinary backend command. That release reopens the parked rows of a member at the
+first chat turn or artifact request of that member. Each row keeps its artifact
+ID, and the release imports files that the older release saved.
+
+Earlier registry releases, such as `3b56d125`, cannot read parked rows. They
+start and pass the readiness check. Then each request that reads a parked row
+fails with HTTP 500 and the error code `operation_failed`. The internal cause is
+`Stored artifact metadata is invalid.`, which the response does not include.
+These requests include the artifact requests of that member. They also include
+each request that measures storage, because a storage measurement reads the rows
+of all members. The failure occurs before any change, so no data is lost.
 
 Changes on the older release follow the files:
 

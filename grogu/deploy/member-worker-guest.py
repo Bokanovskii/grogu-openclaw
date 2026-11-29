@@ -8,12 +8,14 @@ from pathlib import Path
 import selectors
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 if __name__ == "__main__":
@@ -40,6 +42,10 @@ ACTIVE = set()
 ACTIVE_BROWSER = False
 JOB_SEQUENCE = 0
 JOB_LOCK = threading.Lock()
+COMMAND_LOCK = threading.Lock()
+COMMANDS = set()
+STOP_EXECUTION = threading.Event()
+BOOT = None
 
 
 def sha(path):
@@ -57,8 +63,11 @@ def require(condition, message):
 
 def execute(args, seconds=120, limit=256 * 1024, check=True):
     """Drain both streams with one total byte/deadline bound and own descendants."""
-    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               start_new_session=True, env=os.environ)
+    with COMMAND_LOCK:
+        require(not STOP_EXECUTION.is_set(), "Trusted initialization is stopping.")
+        process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   start_new_session=True, env=os.environ)
+        COMMANDS.add(process)
     output = bytearray()
     reason = None
     deadline = min(END, time.monotonic() + seconds)
@@ -66,7 +75,7 @@ def execute(args, seconds=120, limit=256 * 1024, check=True):
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while selector.get_map():
-                remaining = deadline - time.monotonic()
+                remaining = min(deadline, END) - time.monotonic()
                 if remaining <= 0:
                     reason = "deadline"
                     break
@@ -103,10 +112,16 @@ def execute(args, seconds=120, limit=256 * 1024, check=True):
         except ProcessLookupError:
             pass
         process.stdout.close()
+        with COMMAND_LOCK:
+            COMMANDS.discard(process)
 
 
-def extract(archive_path, destination, limit=ARTIFACT_LIMIT):
-    destination.mkdir(mode=0o755)
+def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
+    installed = reuse and destination.exists()
+    if installed:
+        require_root_path(destination, directory=True)
+    else:
+        destination.mkdir(mode=0o755)
     with tarfile.open(archive_path) as archive:
         names = set()
         total = 0
@@ -122,8 +137,26 @@ def extract(archive_path, destination, limit=ARTIFACT_LIMIT):
             total += entry.size
             require(total <= limit, "Expanded archive exceeds its budget.")
             entries.append(entry)
+        if installed:
+            parents = {parent for entry in entries
+                       for parent in (destination / entry.name).parents
+                       if parent != destination and parent.is_relative_to(destination)}
+            for parent in parents:
+                require_root_path(parent, directory=True, mode=0o755)
+        installed_paths = set()
         for entry in entries:
             path = destination / entry.name
+            installed_paths.add(path)
+            installed_paths.update(parent for parent in path.parents if parent.is_relative_to(destination))
+            if installed:
+                require_root_path(path, directory=entry.isdir(),
+                                  mode=0o755 if entry.isdir() or entry.mode & 0o111 else 0o644)
+                if entry.isfile():
+                    require(path.stat().st_size == entry.size, "Installed engine bytes changed.")
+                    with archive.extractfile(entry) as source, path.open("rb") as current:
+                        while chunk := source.read(CHUNK_LIMIT):
+                            require(current.read(len(chunk)) == chunk, "Installed engine bytes changed.")
+                continue
             if entry.isdir():
                 path.mkdir(mode=0o755, parents=True, exist_ok=True)
                 path.chmod(0o755)
@@ -133,6 +166,18 @@ def extract(archive_path, destination, limit=ARTIFACT_LIMIT):
                     while chunk := source.read(CHUNK_LIMIT):
                         output.write(chunk)
                 path.chmod(0o755 if entry.mode & 0o111 else 0o644)
+        if installed:
+            require(set(destination.rglob("*")) == installed_paths - {destination},
+                    "Installed engine contains unknown paths.")
+
+
+def require_root_path(path, directory=False, mode=None):
+    info = path.lstat()
+    require(path.resolve() == path and info.st_uid == 0
+            and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            and (directory or info.st_nlink == 1) and not info.st_mode & 0o022
+            and (mode is None or stat.S_IMODE(info.st_mode) == mode),
+            "Trusted guest path custody is unavailable.")
 
 
 def frame(connection, content):
@@ -155,20 +200,24 @@ def send_result(connection, report, artifact=None):
 
 def verify_media():
     global IMAGE_DIGEST
-    MEDIA.mkdir(mode=0o700)
+    production = OPERATION == "service"
+    MEDIA.mkdir(mode=0o700, exist_ok=production)
+    if production:
+        require_root_path(MEDIA, directory=True, mode=0o700)
     execute(["mount", "-t", "iso9660", "-o", "ro,nosuid,nodev,noexec", "/dev/vdc", str(MEDIA)])
     manifest = MEDIA / "manifest.json"
     require(manifest.stat().st_size <= TEXT_LIMIT and sha(manifest) == MANIFEST_SHA,
             "Read-only manifest differs from the trusted seed pin.")
     data = json.loads(manifest.read_bytes())
-    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof") else set())
+    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service") else set())
     require(set(data) == keys
-            and data["kind"] == "grogu-trusted-build-v1" and data["operation"] == OPERATION,
+            and data["kind"] == ("member-worker-service-v1" if production else "grogu-trusted-build-v1")
+            and data["operation"] == OPERATION,
             "Unknown control media kind or operation.")
     expected = {"docker.tgz", "buildkit.tgz", "seccomp.json"}
     if OPERATION in ("apt-plan", "runtime"):
         expected |= {"inputs.tar", "recipe.tar"}
-    elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof"):
+    elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service"):
         expected.add("inputs.tar")
         IMAGE_DIGEST = data["imageDigest"]
         require(isinstance(IMAGE_DIGEST, str) and len(IMAGE_DIGEST) == 71
@@ -209,12 +258,15 @@ def ctr(*args):
 
 def bootstrap():
     require(os.geteuid() == 0, "Only the trusted guest bootstrap runs as root.")
-    # This no-RTC VM cannot use NTP. The trusted seed carries the operator clock,
-    # so APT retains its real signature and release-date validation.
-    require(type(OPERATOR_EPOCH) is int and 1767225600 <= OPERATOR_EPOCH <= 4102444800,
-            "The trusted seed has an invalid operator clock.")
-    execute(["date", "--set", f"@{OPERATOR_EPOCH}"])
-    EVIDENCE["operatorEpoch"] = OPERATOR_EPOCH
+    production = globals().get("OPERATION") == "service"
+    if production:
+        require(BOOT is not None and BOOT.initializing(), "The native boot clock is not acknowledged.")
+    else:
+        # Only finite operator work uses a seed clock for offline APT date validation.
+        require(type(OPERATOR_EPOCH) is int and 1767225600 <= OPERATOR_EPOCH <= 4102444800,
+                "The trusted seed has an invalid operator clock.")
+        execute(["date", "--set", f"@{OPERATOR_EPOCH}"])
+        EVIDENCE["operatorEpoch"] = OPERATOR_EPOCH
     require(execute(["findmnt", "-n", "-o", "SOURCE", "/"])[1].strip() == b"/dev/vda",
             "The fixed raw ext4 device is not the root.")
     require(execute(["blockdev", "--getsize64", "/dev/vda"])[1].strip() == b"8589934592",
@@ -225,11 +277,59 @@ def bootstrap():
     require(Path("/sys/fs/cgroup/cgroup.controllers").is_file(), "Unified cgroup v2 is required.")
     verify_media()
     EVIDENCE["mediaManifestSHA256"] = MANIFEST_SHA
-    ROOT.mkdir(mode=0o700)
-    with (ROOT / "seccomp.json").open("xb") as profile:
-        os.fchmod(profile.fileno(), 0o600)
-        profile.write((MEDIA / "seccomp.json").read_bytes())
+    ROOT.mkdir(mode=0o700, exist_ok=production)
+    if production:
+        require_root_path(ROOT, directory=True, mode=0o700)
+        require({path.name for path in ROOT.iterdir()} <= {
+            "seccomp.json", "docker", "buildkit", "containerd", "docker-state",
+            "buildkit-state", "relay", "service-layout",
+        }, "The installed guest root contains unknown state.")
+        for name in ("containerd", "docker-state", "buildkit-state", "relay"):
+            path = ROOT / name
+            if path.exists() or path.is_symlink():
+                require_root_path(path, directory=True)
+    seccomp = ROOT / "seccomp.json"
+    if production and seccomp.exists():
+        require_root_path(seccomp, mode=0o600)
+        require(sha(seccomp) == sha(MEDIA / "seccomp.json"), "Installed seccomp bytes changed.")
+    else:
+        with seccomp.open("xb") as profile:
+            os.fchmod(profile.fileno(), 0o600)
+            profile.write((MEDIA / "seccomp.json").read_bytes())
     EVIDENCE["seccompSHA256"] = sha(ROOT / "seccomp.json")
+    if not production:
+        install_browser_profile()
+    os.environ["PATH"] = str(ROOT / "docker/docker") + ":" + str(ROOT / "buildkit/bin") + ":" + os.environ["PATH"]
+    extract(MEDIA / "docker.tgz", ROOT / "docker", limit=512 * 1024**2, reuse=production)
+    extract(MEDIA / "buildkit.tgz", ROOT / "buildkit", limit=512 * 1024**2, reuse=production)
+    Path("/run/grogu").mkdir(mode=0o700)
+    launch(["containerd", "--root", str(ROOT / "containerd"), "--state", "/run/grogu/containerd",
+            "--address", "/run/grogu/containerd.sock"], ctr("version"))
+    launch(["dockerd", "--host=unix:///run/grogu/docker.sock",
+            "--data-root=" + str(ROOT / "docker-state"), "--exec-root=/run/grogu/docker",
+            "--pidfile=/run/grogu/docker.pid", "--containerd=/run/grogu/containerd.sock",
+            "--containerd-namespace=grogu", "--containerd-plugins-namespace=grogu-plugins",
+            "--feature=containerd-snapshotter=true", "--exec-opt=native.cgroupdriver=cgroupfs",
+            "--bridge=none", "--iptables=false", "--ip6tables=false",
+            "--ip-forward=false", "--ip-masq=false", "--log-driver=none"], docker("info"))
+    if not production:
+        launch(["buildkitd", "--addr", "unix:///run/grogu/buildkit.sock",
+                "--root", str(ROOT / "buildkit-state"), "--oci-worker=false",
+                "--containerd-worker=true", "--containerd-worker-addr=/run/grogu/containerd.sock",
+                "--containerd-worker-namespace=grogu", "--containerd-worker-gc",
+                "--containerd-worker-gc-keepstorage=2048"], [
+                    "buildctl", "--addr", "unix:///run/grogu/buildkit.sock", "debug", "workers"])
+    EVIDENCE["versions"] = {
+        command: execute([command, "--version"])[1].decode().strip()
+        for command in ("docker", "containerd", "runc", "buildkitd", "buildctl")
+    }
+    device = install_aggregate()
+    EVIDENCE["aggregate"] = {name: (CGROUP / name).read_text().strip()
+                             for name in ("cpu.max", "memory.max", "memory.swap.max", "io.max")}
+    EVIDENCE["device"] = device
+
+
+def install_browser_profile():
     browser_profile = json.loads((ROOT / "seccomp.json").read_bytes())
     # Chromium 159 uses user/pid/net clone flags, unshare(CLONE_NEWUSER),
     # and chroot inside its new user namespace to discard filesystem access.
@@ -246,33 +346,6 @@ def bootstrap():
     browser_seccomp.write_text(json.dumps(browser_profile, sort_keys=True))
     browser_seccomp.chmod(0o600)
     EVIDENCE["browserSeccompSHA256"] = sha(browser_seccomp)
-    os.environ["PATH"] = str(ROOT / "docker/docker") + ":" + str(ROOT / "buildkit/bin") + ":" + os.environ["PATH"]
-    extract(MEDIA / "docker.tgz", ROOT / "docker", limit=512 * 1024**2)
-    extract(MEDIA / "buildkit.tgz", ROOT / "buildkit", limit=512 * 1024**2)
-    Path("/run/grogu").mkdir(mode=0o700)
-    launch(["containerd", "--root", str(ROOT / "containerd"), "--state", "/run/grogu/containerd",
-            "--address", "/run/grogu/containerd.sock"], ctr("version"))
-    launch(["dockerd", "--host=unix:///run/grogu/docker.sock",
-            "--data-root=" + str(ROOT / "docker-state"), "--exec-root=/run/grogu/docker",
-            "--pidfile=/run/grogu/docker.pid", "--containerd=/run/grogu/containerd.sock",
-            "--containerd-namespace=grogu", "--containerd-plugins-namespace=grogu-plugins",
-            "--feature=containerd-snapshotter=true", "--exec-opt=native.cgroupdriver=cgroupfs",
-            "--bridge=none", "--iptables=false", "--ip6tables=false",
-            "--ip-forward=false", "--ip-masq=false", "--log-driver=none"], docker("info"))
-    launch(["buildkitd", "--addr", "unix:///run/grogu/buildkit.sock",
-            "--root", str(ROOT / "buildkit-state"), "--oci-worker=false",
-            "--containerd-worker=true", "--containerd-worker-addr=/run/grogu/containerd.sock",
-            "--containerd-worker-namespace=grogu", "--containerd-worker-gc",
-            "--containerd-worker-gc-keepstorage=2048"], [
-                "buildctl", "--addr", "unix:///run/grogu/buildkit.sock", "debug", "workers"])
-    EVIDENCE["versions"] = {
-        command: execute([command, "--version"])[1].decode().strip()
-        for command in ("docker", "containerd", "runc", "buildkitd", "buildctl")
-    }
-    device = install_aggregate()
-    EVIDENCE["aggregate"] = {name: (CGROUP / name).read_text().strip()
-                             for name in ("cpu.max", "memory.max", "memory.swap.max", "io.max")}
-    EVIDENCE["device"] = device
 
 
 def inspect_oci(layout, expected=None):
@@ -366,13 +439,14 @@ def build():
     return output
 
 
-def import_runtime(archive, image_digest):
+def import_runtime(archive, image_digest, inventory=True):
     import_oci(archive, "docker.io/library/grogu-runtime")
     image_ref = "docker.io/library/grogu-runtime@" + image_digest
     execute(docker("image", "inspect", image_ref))
     EVIDENCE["imageRef"] = image_ref
-    EVIDENCE["systemPackages"] = job(image_ref, ["cat", "/opt/system-packages.tsv"])
-    require(EVIDENCE["systemPackages"]["exit"] == 0, "Installed image package inventory failed.")
+    if inventory:
+        EVIDENCE["systemPackages"] = job(image_ref, ["cat", "/opt/system-packages.tsv"])
+        require(EVIDENCE["systemPackages"]["exit"] == 0, "Installed image package inventory failed.")
     return image_ref
 
 
@@ -628,6 +702,206 @@ def prove_relay(image):
             engine.release()
 
 
+class GuestBoot:
+    """The sole guest clock, initialization, and admitted-engine lifecycle."""
+
+    def __init__(self, pins):
+        self.pins = pins
+        self.guest_id = str(uuid.uuid4())
+        self.boot_id = None
+        self.sample = None
+        self.phase = "hello"
+        self.lock = threading.RLock()
+        self.relay = None
+        self.thread = None
+        self.deadline = time.monotonic() + 120
+
+    def initializing(self):
+        with self.lock:
+            return self.phase == "initializing" and time.monotonic() < self.deadline
+
+    def live(self, boot_id, guest_id):
+        with self.lock:
+            return (self.phase == "ready" and self.boot_id == boot_id
+                    and self.guest_id == guest_id and self.relay is not None
+                    and not self.relay.stopping and self.relay.engine.available
+                    and all(process.poll() is None for process in DAEMONS))
+
+    def reply(self, request):
+        with self.lock:
+            require(os.geteuid() == 0 and self.phase not in ("failed", "stopping"),
+                    "Guest boot custody is unavailable.")
+            require(self.phase == "ready" or time.monotonic() < self.deadline,
+                    "Guest initialization exceeded its cold-start deadline.")
+            op = request["op"]
+            if op == "hello":
+                require(self.phase == "hello" and self.boot_id is None, "Guest hello was already consumed.")
+                self.boot_id = request["bootId"]
+                return {**request, "guestBootId": self.guest_id}
+            require(request["bootId"] == self.boot_id and request["guestBootId"] == self.guest_id,
+                    "Guest boot generation changed.")
+            if op == "clock":
+                require(self.phase == "hello" and self.boot_id is not None, "Guest clock was already consumed.")
+                self.phase = "clock-consumed"
+                self.sample = request["sampledUnixTimeNs"]
+                try:
+                    time.clock_settime_ns(time.CLOCK_REALTIME, self.sample)
+                    readback = time.time_ns()
+                    require(type(readback) is int and 0 < readback <= 2**63 - 1,
+                            "Guest clock readback is unavailable.")
+                except (OSError, OverflowError, ValueError):
+                    self.phase = "failed"
+                    raise
+                self.phase = "clock-ack"
+                return {**request, "readbackUnixTimeNs": readback}
+            require(op == "ready" and self.phase in ("initializing", "ready"),
+                    "Guest clock acknowledgement is incomplete.")
+            if self.phase == "ready":
+                require(self.live(self.boot_id, self.guest_id), "Guest engine custody is unavailable.")
+            readback = time.time_ns()
+            require(type(readback) is int and 0 < readback <= 2**63 - 1,
+                    "Guest clock readback is unavailable.")
+            return {**request, "ready": self.phase == "ready",
+                    "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": readback}
+
+    def reply_sent(self, request):
+        if request["op"] != "clock":
+            return
+        with self.lock:
+            require(self.phase == "clock-ack" and request["bootId"] == self.boot_id
+                    and request["guestBootId"] == self.guest_id
+                    and request["sampledUnixTimeNs"] == self.sample
+                    and time.monotonic() < self.deadline,
+                    "Guest clock acknowledgement changed.")
+            self.phase = "initializing"
+            self.thread = threading.Thread(target=self.initialize, daemon=True)
+            try:
+                self.thread.start()
+            except RuntimeError as error:
+                self.thread = None
+                self.phase = "failed"
+                raise ValueError("Guest initialization could not start.") from error
+
+    def initialize(self):
+        global END
+        from member_worker_relay import Relay
+        from member_worker_relay_engine import Engine
+        from member_worker_relay_protocol import Refused
+        engine = None
+        try:
+            END = self.deadline
+            bootstrap()
+            require(IMAGE_DIGEST == self.pins["image"].split("@", 1)[1]
+                    and EVIDENCE["seccompSHA256"] == self.pins["seccompSha256"],
+                    "Guest media differs from production admission.")
+            require(self.initializing(), "Guest initialization lost its boot authority.")
+            layout = ROOT / "service-layout"
+            extract(MEDIA / "inputs.tar", layout, reuse=True)
+            inspect_oci(layout, IMAGE_DIGEST)
+            require(self.initializing(), "Guest initialization lost its boot authority.")
+            image = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST, inventory=False)
+            require(image == self.pins["image"], "Imported image differs from production admission.")
+            require(self.initializing(), "Guest initialization lost its boot authority.")
+            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
+            with self.lock:
+                require(self.initializing(), "Guest initialization lost its boot authority.")
+                self.relay = Relay(engine)
+                self.phase = "ready"
+                engine = None
+        except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError,
+                tarfile.TarError, KeyError, StopIteration) as error:
+            with self.lock:
+                if self.phase != "stopping":
+                    self.phase = "failed"
+            print(f"Private guest initialization refused: {error}", file=sys.stderr)
+        finally:
+            if engine is not None:
+                engine.release()
+
+    def shutdown(self):
+        global END
+        with self.lock:
+            self.phase = "stopping"
+            END = time.monotonic()
+            STOP_EXECUTION.set()
+        with COMMAND_LOCK:
+            for process in COMMANDS:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                except OSError as error:
+                    print(f"Private initialization command remains unsettled: {error}", file=sys.stderr)
+                    return False
+        if self.thread is not None:
+            self.thread.join(timeout=15)
+            if self.thread.is_alive():
+                print("Private guest initializer remains unsettled.", file=sys.stderr)
+                return False
+        relay = self.relay
+        if relay is not None:
+            from member_worker_relay_protocol import Refused
+            try:
+                settled = relay.shutdown()
+            except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError) as error:
+                print(f"Private guest relay remains unsettled: {error}", file=sys.stderr)
+                return False
+            if settled is not True:
+                return False
+            try:
+                relay.engine.release()
+            except OSError as error:
+                print(f"Private guest engine custody remains unsettled: {error}", file=sys.stderr)
+                return False
+            self.relay = None
+        try:
+            stop_daemons()
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Private guest engine remains unsettled: {error}", file=sys.stderr)
+            return False
+        return True
+
+
+def stop_daemons():
+    for process in reversed(DAEMONS):
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=2)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    DAEMONS.clear()
+
+
+def service():
+    global BOOT
+    require(len(sys.argv) == 1, "The production guest accepts no arguments.")
+    source_hashes = {}
+    for name in RELAY_SOURCE_SHA256:
+        path = Path(__file__).with_name(name)
+        require_root_path(path, mode=0o600)
+        source_hashes[name] = sha(path)
+    require(source_hashes == RELAY_SOURCE_SHA256, "Production guest sources changed.")
+    from member_worker_relay import PRODUCTION_PINS, Service
+    require(isinstance(PRODUCTION_PINS, dict),
+            "Production guest admission is absent. Member execution remains disabled.")
+    BOOT = GuestBoot(PRODUCTION_PINS)
+    listener = Service(None, bootstrap=BOOT)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: listener.stop.set())
+    listener.run()
+
+
 def main():
     global END
     END = time.monotonic() + 1200
@@ -668,17 +942,12 @@ def main():
                     tarfile.TarError, KeyError, StopIteration) as error:
                 report = {"ok": False, "operation": OPERATION, "error": str(error), "evidence": EVIDENCE}
             finally:
-                for process in reversed(DAEMONS):
-                    try:
-                        os.killpg(process.pid, signal.SIGTERM)
-                        process.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(process.pid, signal.SIGKILL)
-                        process.wait(timeout=2)
-                    except ProcessLookupError:
-                        pass
+                stop_daemons()
             send_result(connection, report, artifact if report["ok"] else None)
 
 
 if __name__ == "__main__":
-    main()
+    if OPERATION == "service":
+        service()
+    else:
+        main()

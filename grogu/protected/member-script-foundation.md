@@ -286,6 +286,44 @@ Do not broaden operator sudo or reuse the protected service-account helper.
 The separate [fixed worker installation owner](member-worker-installation.md)
 defines source-only custody and lifecycle. Its production pin is unset, so installation and start remain disabled.
 
+## Prepare the disabled production closure
+
+The `service` preparation route requires literal production admission from the relay owner.
+That admission remains unset, so this route refuses before creating a stage.
+Preparation does not supply installation authority, distribution acceptance, or a ready member worker.
+
+The route requires a new private operator stage, never a renamed prototype.
+It consumes the [installer's six input slots](member-worker-installation.md#native-administrator-operation) and their source-owned size limits.
+The canonical native builder provides the explicit `--service` build that emits `worker`.
+The prototype builder does not supply this entrypoint.
+Production closure also requires the native owner's fixed pre-start masks for `dpkg-db-backup.service` and `dpkg-db-backup.timer`.
+The captured Noble timer starts before cloud-final, and its service finishes during final initialization.
+Disposable operator disks do not establish the no-backups policy for a persistent guest.
+The installer, native distribution, and guest production pins remain unset.
+Do not stage, boot, or install production artifacts from source tests.
+
+The guest initializer consumes the [reviewed boot contract](member-worker-relay.md) on the same private listener.
+The native owner supplies one live clock sample for each boot.
+The guest consumes that sample before `clock_settime_ns` and returns an actual clock readback.
+Only a successful acknowledgement write can start asynchronous engine initialization.
+Failed or unknown acknowledgements cannot replay the clock or start initialization.
+Production seeds contain no build-time `OPERATOR_EPOCH`.
+Seed refresh cannot replace the native clock owner.
+
+Cold startup keeps its separate 120-second readiness budget.
+Each readiness proof and its one private control exchange share the same five-second connection deadline.
+The normal client and execution budgets remain unchanged.
+Warm readiness is false only after an acknowledged clock, while initialization still runs.
+Failed initialization, stale generations, or lost engine custody close the connection without a success-shaped response.
+Shutdown invalidates readiness before it settles initialization, relay workspaces, and engine custody.
+Unsettled work returns failure and retains its custody.
+
+The same bootstrap admits immutable media and materializes root-owned seccomp.
+On a persistent boot, it compares installed engine paths, ownership, modes, and bytes against the admitted archives.
+Unknown or changed files stop startup instead of silently skipping installation or overwriting them.
+The relay owner still handles known orphan workspaces.
+Source tests do not establish real clock initialization, native listener readiness, elapsed idle cleanup, or production adoption.
+
 ## Keep one native VM owner
 
 Use a small Swift launcher built on Apple Virtualization.

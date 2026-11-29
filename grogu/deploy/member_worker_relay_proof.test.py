@@ -1,9 +1,11 @@
 """Trusted operator diagnostics with unavailable kernel boundaries, not VM acceptance."""
 
 from pathlib import Path
+import base64
 import hashlib
 import json
 import sys
+import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
@@ -142,6 +144,78 @@ class OperatorDiagnosticsTest(unittest.TestCase):
 
 
 class FiniteMcpProofTest(unittest.TestCase):
+    def test_actual_job_network_retirement_does_not_replace_failed_execution_status(self):
+        poll_started, cleanup_started, finish_cleanup = (
+            threading.Event(), threading.Event(), threading.Event())
+        original_exchange = network_module.JobNetwork.exchange
+
+        def exchange(network, *args):
+            if network.channel_id is not None:
+                poll_started.set()
+            return original_exchange(network, *args)
+
+        def socket_boundary(network):
+            network.endpoint = SimpleNamespace(
+                path=proof.ROOT / "channels" / network.job.identity / "network.sock",
+                close=lambda: None, settle=lambda: None)
+
+        def command_boundary(args, **kwargs):
+            if "create" in args:
+                if not poll_started.wait(timeout=2):
+                    raise AssertionError("The actual framed pump never polled.")
+                raise proof.Refused("not-ready")
+            if "rm" in args:
+                cleanup_started.set()
+                if not finish_cleanup.wait(timeout=2):
+                    raise AssertionError("The actual Job cleanup was not released.")
+            return b""
+
+        with tempfile.TemporaryDirectory() as directory, \
+                network_module.create_fixed_network_fixture() as fixture:
+            group = Path(directory) / ("grogu-relay-" + IDENTITY)
+            staging = group / "staging"
+            staging.mkdir(parents=True)
+            workspace = SimpleNamespace(
+                identity=IDENTITY, member_key=IDENTITY, name=group.name,
+                group=group, staging_group=staging, mount=proof.ROOT / "mounts" / IDENTITY,
+                used_jobs=set(), file_busy=False, closing=False, settled=False,
+                last_used=proof.time.monotonic(), job=None,
+                worker=SimpleNamespace(call=lambda request: {"complete": True}),
+            )
+            engine = SimpleNamespace(available=True, image="synthetic-image", seccomp=Path("/synthetic"))
+            relay = proof.Relay(engine)
+            relay.workspaces[IDENTITY] = workspace
+            client = proof.Client(proof.Service(relay), {})
+            with patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
+                    patch.object(network_module.JobNetwork, "exchange", new=exchange), \
+                    patch.object(network_module.JobNetwork, "start", new=socket_boundary), \
+                    patch.object(engine_module, "command", side_effect=command_boundary), \
+                    patch.object(engine_module.subprocess, "Popen",
+                                 side_effect=AssertionError("Docker must not execute locally.")):
+                try:
+                    identity = client.execute(IDENTITY, "node", "synthetic kernel boundary", network=fixture)
+                    self.assertTrue(cleanup_started.wait(timeout=2))
+                    self.assertTrue(workspace.job.network.closed)
+                    self.assertFalse(client.status(IDENTITY, identity)["settled"])
+                    pump = client.pumps[identity][1]
+                    pump.join(timeout=2)
+                    self.assertFalse(pump.is_alive())
+                    self.assertEqual(client.errors, [])
+                    finish_cleanup.set()
+                    workspace.job.thread.join(timeout=2)
+                    status = client.wait(IDENTITY, identity)
+                    self.assertEqual(status["state"], "failed")
+                    self.assertIsNone(status["exitCode"])
+                    self.assertTrue(status["executionSettled"])
+                finally:
+                    finish_cleanup.set()
+                    if workspace.job is not None:
+                        workspace.job.thread.join(timeout=2)
+                        self.assertFalse(workspace.job.thread.is_alive())
+                    client.stop_all()
+            self.assertTrue(fixture.close()["closed"])
+            self.assertEqual(fixture.snapshot()["openSockets"], 0)
+
     def test_wrapper_refuses_before_any_guest_work(self):
         with patch.object(proof.os, "geteuid", return_value=0), \
                 patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
@@ -268,12 +342,15 @@ class FiniteMcpProofTest(unittest.TestCase):
                 patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
                 patch("member_worker_relay.Workspace", side_effect=proof.Refused("not-ready")), \
                 patch.object(proof.Relay, "shutdown", return_value=True) as shutdown:
-            with self.assertRaisesRegex(RuntimeError, "fixture cleanup refused"):
+            with self.assertRaisesRegex(AssertionError, "finite MCP workspace was not admitted"):
                 proof.run_mcp(SimpleNamespace(image="synthetic-admitted-image", available=True), wrapper, evidence)
         self.assertFalse(evidence["completed"])
         self.assertFalse(evidence["fixtureBrowserAccepted"])
         self.assertEqual(evidence["refusal"]["stage"], "mcp-workspace")
         self.assertEqual(evidence["cleanupRefusal"]["stage"], "mcp-shutdown")
+        self.assertEqual(evidence["cleanupRefusal"]["type"], "RuntimeError")
+        self.assertEqual(evidence["refusal"]["message"], "The finite MCP workspace was not admitted.")
+        self.assertEqual(evidence["cleanupRefusal"]["message"], "Synthetic fixture cleanup refused.")
         shutdown.assert_called_once()
 
     def test_zero_exit_with_wrapper_failure_is_not_browser_acceptance(self):
@@ -283,6 +360,10 @@ class FiniteMcpProofTest(unittest.TestCase):
         fixture.__exit__.return_value = False
         fixture.open_channel.return_value.prepare.return_value = []
         finished = threading.Event()
+        failed_text = json.dumps({
+            "status": "unavailable", "reason": "destination_blocked", "network": [],
+            "detail": "x" * 8192,
+        }).encode()
 
         def workspace(identity, key):
             return SimpleNamespace(
@@ -294,9 +375,7 @@ class FiniteMcpProofTest(unittest.TestCase):
         def run(job):
             try:
                 job.network.wait_for_binding(job.started + proof.EXECUTION_SECONDS, proof.Refused)
-                job.text = bytearray(json.dumps({
-                    "status": "unavailable", "reason": "destination_blocked", "network": [],
-                }).encode())
+                job.text = bytearray(failed_text)
                 job.state, job.exit_code = "exited", 0
             finally:
                 job.network.close()
@@ -318,6 +397,16 @@ class FiniteMcpProofTest(unittest.TestCase):
         self.assertFalse(evidence["completed"])
         self.assertFalse(evidence["fixtureBrowserAccepted"])
         self.assertEqual(evidence["refusal"]["stage"], "mcp-result")
+        self.assertEqual(evidence["refusal"]["message"],
+                         "The maintained MCP returned no successful structured result.")
+        self.assertEqual(evidence["jobStatus"]["exitCode"], 0)
+        self.assertTrue(evidence["jobStatus"]["executionSettled"])
+        self.assertEqual(base64.b64decode(evidence["jobOutput"]["base64"]), failed_text[:8192])
+        self.assertEqual(evidence["jobOutput"]["totalBytes"], len(failed_text))
+        self.assertEqual(evidence["jobOutput"]["prefixBytes"], 8192)
+        self.assertTrue(evidence["jobOutput"]["prefixTruncated"])
+        self.assertFalse(evidence["jobOutput"]["eof"])
+        self.assertNotIn("diagnosticRefusal", evidence)
         fixture.snapshot.assert_not_called()
 
 

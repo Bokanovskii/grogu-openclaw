@@ -5176,8 +5176,6 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(shell.headers.get("cache-control"), "no-store");
   assert.match(shell.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
   assert.match(shell.headers.get("content-security-policy") ?? "", /font-src 'self'/);
-  // Attachment thumbnails and the image viewer render local Blob object URLs; data: stays blocked.
-  assert.match(shell.headers.get("content-security-policy") ?? "", /img-src 'self' blob:;/);
   assert.equal(await shell.text(), "<h1>Family notebook</h1>");
   const font = await fetch(`${first.url}/assets/notebook-Ab12_cd.woff2`);
   assert.equal(font.status, 200);

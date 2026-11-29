@@ -121,6 +121,7 @@ class BootstrapTests(unittest.TestCase):
 
                 with patch.object(media.sys, "platform", "darwin"), \
                         patch.object(media, "BROWSER_PROOF_SHA256", pin), \
+                        patch.object(media, "BROWSER_PROOF_BYTES", len(payload)), \
                         patch.object(media, "PINS", pins), \
                         patch.object(media, "fetch_relay_sources", return_value={
                             **sources, "member_worker_relay_proof.py":

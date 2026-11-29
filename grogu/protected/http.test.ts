@@ -5260,9 +5260,18 @@ void test("Family directory lists admitted people and isolates the development i
   );
 });
 
-void test("Family canonical turns save sources, widgets, and offline replies, then drain on shutdown", async (t) => {
-  await exerciseCanonicalTurns(t, "conversation");
-});
+// The conversation case runs the full canonical-turn script plus a shutdown and restart. Measured at
+// 141 s on this host under the heavy lane, so the launcher's 90 s default per-test limit cannot hold it.
+// Every synthetic identity in the script must outlive this deadline.
+const canonicalTurnsTimeoutMs = 300_000;
+
+void test(
+  "Family canonical turns save sources, widgets, and offline replies, then drain on shutdown",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "conversation");
+  },
+);
 
 void test("Family final widgets complete with or without a closing note", async (t) => {
   await exerciseCanonicalTurns(t, "final-widgets");
@@ -5924,7 +5933,7 @@ async function exerciseCanonicalTurns(
   const providerOrigin = await listen(provider);
   t.after(() => close(provider));
   const origin = "https://family.example";
-  const expiresAt = Date.now() + 120_000;
+  const expiresAt = Date.now() + canonicalTurnsTimeoutMs;
   const serviceConfig = protectedOpenClawConfig(
     stateDir,
     fileURLToPath(new URL("../..", import.meta.url)),

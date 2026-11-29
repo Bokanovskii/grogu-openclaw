@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   chromium,
   type Browser,
@@ -16,52 +15,17 @@ import {
 import {
   isAlcoveBrowserSnapshotParameters,
   type AlcoveBrowserBindings,
-  type AlcoveBrowserPage,
   type AlcoveBrowserResult,
 } from "../alcove-browser/contract.js";
+import { documentResponse, type DocumentResult } from "./document-result.js";
 import { egressRefusalHeader, startEgressProxy, type EgressProxy } from "./egress-proxy.js";
+import { waitForPageReadiness, type PageActivity } from "./readiness.js";
+import { createBrowserCapture, normalizeBrowserUserAgent } from "./snapshot.js";
 
 const maxSessions = 4;
-const snapshotMaxChars = 20_000;
-const captureMaxChars = 1_000_000;
-const readinessTimeoutMs = 5_000;
 const navigationTimeoutMs = 20_000;
 const snapshotTimeoutMs = 10_000;
 const idleBrowserCloseMs = 60_000;
-const redactedRoles = "textbox|searchbox|combobox|spinbutton";
-const fieldLine = new RegExp(
-  `^(\\s*)(- (?:${redactedRoles})(?: "(?:[^"\\\\]|\\\\.)*")?(?: \\[[^\\]]*\\])*)(:.*)?$`,
-);
-
-/**
- * Removes typed form values (including passwords and one-time codes) from an AI
- * snapshot. Page fields are never modified; only the text returned to the model is.
- */
-export function redactSnapshot(snapshot: string): string {
-  const output: string[] = [];
-  let blockIndent: number | undefined;
-  for (const line of snapshot.split("\n")) {
-    const indent = line.length - line.trimStart().length;
-    if (blockIndent !== undefined) {
-      if (line.trim() === "" || indent > blockIndent) {
-        continue;
-      }
-      blockIndent = undefined;
-    }
-    const match = fieldLine.exec(line);
-    const value = match?.[3];
-    if (!match || value === undefined || value === ":") {
-      output.push(line);
-      continue;
-    }
-    output.push(`${match[1]}${match[2]}: [redacted]`);
-    if (/^:\s*[|>][-+0-9]*\s*$/.test(value)) {
-      blockIndent = indent;
-    }
-  }
-  return output.join("\n");
-}
-
 function parseNavigationUrl(raw: string): URL | string {
   let url: URL;
   try {
@@ -93,8 +57,6 @@ export type ProtectedBrowserBroker = {
 };
 
 type Runtime = { browser: Browser; proxy: EgressProxy; userAgent: string };
-type NavigationResult = number | Exclude<AlcoveBrowserResult, { status: "ok" }>;
-type PageActivity = { pending: Set<Request>; changedAt: number; wake?: () => void };
 
 function pageFailure(message: string): Exclude<AlcoveBrowserResult, { status: "ok" }> {
   return /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY|ERR_HTTP_RESPONSE_CODE_FAILURE/.test(message)
@@ -163,7 +125,7 @@ export function createProtectedBrowserBroker(
         let userAgent: string;
         try {
           const version = await devtools.send("Browser.getVersion");
-          userAgent = version.userAgent.replace("HeadlessChrome/", "Chrome/");
+          userAgent = normalizeBrowserUserAgent(version.userAgent);
         } finally {
           await devtools.detach();
         }
@@ -200,59 +162,29 @@ export function createProtectedBrowserBroker(
       let sessionClosed = false;
       let queue: Promise<unknown> = Promise.resolve();
       let navigationRevision = 0;
-      let capture: { id: string; page: Page; result: AlcoveBrowserPage; text: string } | undefined;
-      const navigationResults = new WeakMap<Page, NavigationResult>();
+      const capture = createBrowserCapture();
+      const navigationResults = new WeakMap<Page, DocumentResult>();
       const pageActivity = new WeakMap<Page, PageActivity>();
       const recordResponse = (target: Page, response: Response) => {
         const request = response.request();
         if (!request.isNavigationRequest() || request.frame() !== target.mainFrame()) {
           return;
         }
-        capture = undefined;
+        capture.invalidate();
         navigationRevision += 1;
         const httpStatus = response.status();
         const url = response.url();
-        let result: NavigationResult = httpStatus;
-        if (
+        const policyDenied =
           httpStatus === 403 &&
           new URL(url).protocol === "http:" &&
-          response.headers()[egressRefusalHeader] === "1"
-        ) {
-          result = {
-            status: "blocked",
-            reason: "Private and local network addresses or nonstandard ports are not allowed.",
-            url,
-            httpStatus,
-          };
-        } else if (httpStatus === 401 || httpStatus === 403) {
-          result = {
-            status: "blocked",
-            reason: `The site refused access (HTTP ${httpStatus}).`,
-            url,
-            httpStatus,
-          };
-        } else if (httpStatus === 429) {
-          result = {
-            status: "rate_limited",
-            reason: "The site rate limited this browser (HTTP 429). Try later.",
-            url,
-            httpStatus,
-          };
-        } else if (httpStatus >= 400) {
-          result = {
-            status: "failed",
-            reason: `The site returned an HTTP error (${httpStatus}).`,
-            url,
-            httpStatus,
-          };
-        }
-        navigationResults.set(target, result);
+          response.headers()[egressRefusalHeader] === "1";
+        navigationResults.set(target, documentResponse(httpStatus, url, policyDenied));
       };
 
       let holdsSlot = false;
       const close = async () => {
         sessionClosed = true;
-        capture = undefined;
+        capture.invalidate();
         signal.removeEventListener("abort", onAbort);
         await opening?.catch(() => undefined);
         const current = context;
@@ -286,7 +218,7 @@ export function createProtectedBrowserBroker(
           const stale = context;
           context = undefined;
           page = undefined;
-          capture = undefined;
+          capture.invalidate();
           await stale?.close().catch(() => undefined);
           const { browser, userAgent } = await ensureRuntime();
           context = await browser.newContext({
@@ -316,7 +248,7 @@ export function createProtectedBrowserBroker(
             activity.changedAt = Date.now();
             activity.wake?.();
             if (request.isNavigationRequest() && request.frame() === opened.mainFrame()) {
-              capture = undefined;
+              capture.invalidate();
               navigationRevision += 1;
             }
           });
@@ -331,14 +263,14 @@ export function createProtectedBrowserBroker(
           opened.on("requestfailed", (request) => {
             finished(request);
             if (request.isNavigationRequest() && request.frame() === opened.mainFrame()) {
-              capture = undefined;
+              capture.invalidate();
               navigationRevision += 1;
               navigationResults.set(opened, pageFailure(request.failure()?.errorText ?? ""));
             }
           });
           opened.on("framenavigated", (frame) => {
             if (frame === opened.mainFrame()) {
-              capture = undefined;
+              capture.invalidate();
               navigationRevision += 1;
             }
           });
@@ -358,102 +290,8 @@ export function createProtectedBrowserBroker(
           opening = undefined;
         }
       };
-      const waitForNetworkQuiet = async (target: Page, until: number): Promise<boolean> => {
-        const activity = pageActivity.get(target);
-        if (!activity) {
-          throw new Error("The page has no request activity owner.");
-        }
-        while (Date.now() < until && !signal.aborted && !target.isClosed()) {
-          const quiet = Math.max(0, 500 - (Date.now() - activity.changedAt));
-          if (activity.pending.size === 0 && quiet === 0) {
-            return true;
-          }
-          const waiting = Promise.withResolvers<void>();
-          const wake = () => waiting.resolve();
-          activity.wake = wake;
-          signal.addEventListener("abort", wake, { once: true });
-          target.once("close", wake);
-          const remaining = until - Date.now();
-          const timer = setTimeout(
-            wake,
-            Math.max(1, activity.pending.size ? remaining : Math.min(remaining, quiet)),
-          );
-          try {
-            await waiting.promise;
-          } finally {
-            clearTimeout(timer);
-            activity.wake = undefined;
-            signal.removeEventListener("abort", wake);
-            target.off("close", wake);
-          }
-        }
-        return false;
-      };
-      const readiness = async (target: Page, deadline: number): Promise<"settled" | "loading"> => {
-        const until = Math.min(deadline - 1_000, Date.now() + readinessTimeoutMs);
-        if (!(await waitForNetworkQuiet(target, until))) {
-          return "loading";
-        }
-        const budget = until - Date.now();
-        if (budget <= 0) {
-          return "loading";
-        }
-        const quiet = await target.evaluate(
-          (timeout) =>
-            new Promise<boolean>((resolve) => {
-              let quietTimer: ReturnType<typeof setTimeout> | undefined;
-              const callbacks = {
-                finish(settled: boolean) {
-                  clearTimeout(quietTimer);
-                  clearTimeout(limit);
-                  observer.disconnect();
-                  window.removeEventListener("load", callbacks.changed);
-                  resolve(settled);
-                },
-                changed() {
-                  clearTimeout(quietTimer);
-                  if (
-                    document.readyState === "complete" &&
-                    !document.querySelector('[aria-busy="true"], [role="progressbar"], progress')
-                  ) {
-                    quietTimer = setTimeout(() => callbacks.finish(true), 500);
-                  }
-                },
-              };
-              const observer = new MutationObserver(callbacks.changed);
-              const limit = setTimeout(() => callbacks.finish(false), timeout);
-              observer.observe(document, {
-                subtree: true,
-                childList: true,
-                characterData: true,
-                attributes: true,
-              });
-              window.addEventListener("load", callbacks.changed);
-              callbacks.changed();
-            }),
-          budget,
-        );
-        if (!quiet || until <= Date.now()) {
-          return "loading";
-        }
-        // Page changes can start new work after the first quiet check.
-        return (await waitForNetworkQuiet(target, until)) ? "settled" : "loading";
-      };
-      const portion = (offset: number): AlcoveBrowserPage => {
-        if (!capture) {
-          throw new Error("No captured snapshot.");
-        }
-        const end = Math.min(offset + snapshotMaxChars, capture.text.length);
-        return {
-          ...capture.result,
-          snapshot: Buffer.from(capture.text.slice(offset, end), "utf16le").toString("utf16le"),
-          snapshotOffset: offset,
-          truncated: end < capture.text.length || capture.result.captureLimited,
-          ...(end < capture.text.length ? { nextCursor: `${capture.id}:${end}` } : {}),
-        };
-      };
       const describe = async (target: Page, deadline: number): Promise<AlcoveBrowserResult> => {
-        capture = undefined;
+        capture.invalidate();
         let navigation = navigationResults.get(target);
         if (navigation === undefined) {
           return { status: "failed", reason: "The page has no main-document HTTP response." };
@@ -461,13 +299,16 @@ export function createProtectedBrowserBroker(
         if (typeof navigation !== "number") {
           return navigation;
         }
-        const state = await readiness(target, deadline);
+        const activity = pageActivity.get(target);
+        if (!activity) {
+          throw new Error("The page has no request activity owner.");
+        }
+        const state = await waitForPageReadiness(target, activity, signal, deadline);
         const revision = navigationRevision;
         const raw = await target.ariaSnapshot({
           mode: "ai",
           timeout: Math.max(1, deadline - Date.now()),
         });
-        const redacted = redactSnapshot(raw);
         const title = (await target.title()).slice(0, 300);
         // Page scripts can navigate while the snapshot is being read.
         navigation = navigationResults.get(target);
@@ -485,33 +326,18 @@ export function createProtectedBrowserBroker(
             reason: "The page navigated during capture. Request a fresh browser_snapshot.",
           };
         }
-        const activity = pageActivity.get(target);
-        if (!activity) {
-          throw new Error("The page has no request activity owner.");
-        }
-        const result: AlcoveBrowserPage = {
-          status: "ok",
-          httpStatus: navigation,
-          url: target.url(),
-          title,
-          snapshot: "",
-          truncated: false,
-          readiness:
-            redacted.trim() && activity.pending.size === 0 && Date.now() - activity.changedAt >= 500
-              ? state
-              : "loading",
-          snapshotOffset: 0,
-          snapshotTotalChars: Math.min(redacted.length, captureMaxChars),
-          captureLimited: redacted.length > captureMaxChars,
-        };
-        capture = {
-          id: randomUUID(),
-          page: target,
-          result,
-          // Copy the prefix so a V8 substring cannot retain the unbounded source string.
-          text: Buffer.from(redacted.slice(0, captureMaxChars), "utf16le").toString("utf16le"),
-        };
-        return portion(0);
+        return capture.freeze(
+          {
+            httpStatus: navigation,
+            url: target.url(),
+            title,
+            readiness:
+              activity.pending.size === 0 && Date.now() - activity.changedAt >= 500
+                ? state
+                : "loading",
+          },
+          raw,
+        );
       };
       const serial = (
         run: (deadline: number) => Promise<AlcoveBrowserResult>,
@@ -578,7 +404,7 @@ export function createProtectedBrowserBroker(
             : { status: "failed", reason: "The address could not be resolved." };
         }
         const target = await currentPage();
-        capture = undefined;
+        capture.invalidate();
         const response = await target.goto(url.href, {
           waitUntil: "commit",
           timeout: Math.max(1, deadline - Date.now() - 1_000),
@@ -600,22 +426,10 @@ export function createProtectedBrowserBroker(
                 return { status: "invalid", reason: "Invalid snapshot parameters." };
               }
               if (input.cursor !== undefined) {
-                const [id, rawOffset] = input.cursor.split(":");
-                const offset = Number(rawOffset);
-                if (
-                  !capture ||
-                  capture.page !== page ||
-                  page?.isClosed() ||
-                  id !== capture.id ||
-                  offset % snapshotMaxChars !== 0 ||
-                  offset >= capture.text.length
-                ) {
-                  return {
-                    status: "invalid",
-                    reason: "Invalid or expired snapshot cursor. Capture a fresh browser_snapshot.",
-                  };
+                if (!page || page.isClosed()) {
+                  capture.invalidate();
                 }
-                return portion(offset);
+                return capture.continue(input.cursor);
               }
               return page && !page.isClosed()
                 ? describe(page, deadline)
@@ -642,7 +456,7 @@ export function createProtectedBrowserBroker(
               if (!canGoBack) {
                 return { status: "invalid", reason: "No earlier page." };
               }
-              capture = undefined;
+              capture.invalidate();
               const previous = await page.goBack({
                 waitUntil: "commit",
                 timeout: Math.max(1, deadline - Date.now() - 1_000),

@@ -21,7 +21,7 @@ export const sparkyRef = {
 } satisfies SecretRef;
 export const subjectPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 export const testClientIdPattern = /^[a-f0-9]{32}\.access$/u;
-export const protectedMaxFileBytes = 2 * 1024 * 1024;
+export const protectedMaxFileBytes = null;
 // Sparky streams long reasoning and large widget calls slowly when it shares its GPU; a two-minute
 // budget ended ordinary travel replies. Stop and identity revalidation still end a turn early.
 export const protectedTurnTimeoutMs = 15 * 60_000;
@@ -111,6 +111,7 @@ export function parseRuntimeSettings(value: unknown) {
 export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): OpenClawConfig {
   const automationsChatPluginPath = fileURLToPath(new URL("./automations-chat", import.meta.url));
   const browserPluginPath = fileURLToPath(new URL("./alcove-browser", import.meta.url));
+  const filesPluginPath = fileURLToPath(new URL("./files", import.meta.url));
   return {
     // Keyless public search only; the plugin is shipped as source because it has no bundled dist.
     // The provider cache is process-wide, so a hit would reveal another member's identical query.
@@ -133,6 +134,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         "alcove-attachments",
         "alcove-automations-chat",
         "alcove-browser",
+        "alcove-files",
         "anthropic",
         "duckduckgo",
         "github-copilot",
@@ -145,6 +147,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
           path.join(serviceRoot, "extensions", "duckduckgo"),
           automationsChatPluginPath,
           browserPluginPath,
+          filesPluginPath,
           path.join(serviceRoot, "extensions", "memory-core"),
         ],
       },
@@ -152,6 +155,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         "alcove-attachments": { enabled: true },
         "alcove-automations-chat": { enabled: true },
         "alcove-browser": { enabled: true },
+        "alcove-files": { enabled: true },
         anthropic: { enabled: true },
         duckduckgo: { enabled: true },
         "github-copilot": { enabled: true },

@@ -12,7 +12,8 @@ import {
   type AlcoveBrowserBindings,
 } from "../alcove-browser/contract.js";
 import browserPlugin from "../alcove-browser/index.js";
-import { createProtectedBrowserBroker, redactSnapshot } from "./broker.js";
+import { createProtectedBrowserBroker } from "./broker.js";
+import { redactSnapshot } from "./snapshot.js";
 
 function createBrowserTools(bindings: AlcoveBrowserBindings) {
   let factory: OpenClawPluginToolFactory<2> | undefined;

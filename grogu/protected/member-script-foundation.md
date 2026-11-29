@@ -269,7 +269,7 @@ For a source-only controller correction, `--refresh-seed` rebuilds the seed agai
 It refuses a live run or changed medium.
 Do not keep backups, completed caches, or guest disks.
 
-The fixed `relay-proof` operation accepts the same OCI-only inputs as `proof`.
+The default `relay-proof` operation accepts the same OCI-only inputs as `proof`.
 It packages nine exact-hash relay and resource modules from a published source revision.
 The read-only seed installs these files as root-owned mode `0600` without changing their bytes.
 The guest checks their hashes before relay admission.
@@ -277,6 +277,24 @@ The canonical resource module owns the aggregate, workspace, and container limit
 Its I/O verifier accepts the kernel's field order and optional unlimited IOPS fields.
 It still requires exactly one fixed-device record and both 10 MiB/sec byte limits.
 The relay production pin remains unset.
+
+For the separately admitted finite MCP browser proof, `relay-proof` also accepts `--browser-proof-artifact /absolute/private/browser.mjs`.
+That artifact must be a private single-link regular file of exactly 29905 bytes.
+Its SHA-256 must be `63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70`.
+The producer checks it before downloads and checks the copied bytes before it creates the manifest.
+It refuses a published relay closure without the fixed `run_mcp` entrypoint before it stages engine media.
+The guest independently enforces the same size and hash.
+Only this variant adds `browser.mjs` as a fifth read-only control payload.
+The artifact stays outside the OCI image and the Python seed closure.
+Its presence selects the pinned `run_mcp` harness, which stages the wrapper and fixed proof code through the existing actual Job workspace.
+Without this artifact, the existing relay campaign runs unchanged.
+Other operations, including `service`, reject the option.
+
+This proof uses the actual 64-task, 512 MiB, 60-second Job with its private proxy and a guest-contained controlled HTTP fixture.
+Fixture policy and host identity are synthetic.
+This result cannot establish production host policy, private native routing, or public egress.
+Preparation and execution each require separate admission of the complete published proof and network source closure.
+Source changes do not authorize a new candidate, browser run, runtime rebuild, or limit increase.
 
 The first single same-image relay run failed before workspace admission.
 It reported `Fixed relay proof refused: not-ready` and native exit 65 after 20.134 seconds.

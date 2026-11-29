@@ -18,7 +18,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 def load(name):
@@ -37,6 +37,203 @@ control = load("member-worker-guest")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_browser_artifact_refuses_wrong_pin_size_links_and_modes_before_fetch(self):
+        payload = b"a" * 29905
+        pin = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory).resolve()
+            directory.chmod(0o700)
+            artifact = directory / "browser.mjs"
+            for operation, content, linked in (
+                ("relay-proof", b"b" * 29905, False),
+                ("relay-proof", payload[:-1], False),
+                ("relay-proof", payload + b"a", False),
+                ("relay-proof", payload, True),
+                ("service", payload, False),
+                ("sandbox", payload, False),
+                ("runtime", payload, False),
+            ):
+                with self.subTest(operation=operation, size=len(content), linked=linked):
+                    artifact.write_bytes(content)
+                    artifact.chmod(0o600)
+                    if linked:
+                        os.link(artifact, directory / "linked")
+                    with patch.object(media.sys, "platform", "darwin"), \
+                            patch.object(media, "BROWSER_PROOF_SHA256", pin), \
+                            patch.object(media.urllib.request, "urlopen") as network:
+                        with self.assertRaises(ValueError):
+                            media.prepare(directory, operation, browser_proof_artifact=artifact)
+                    network.assert_not_called()
+                    self.assertFalse((directory / "control-media").exists())
+                    self.assertFalse((directory / "control.iso").exists())
+                    if linked:
+                        (directory / "linked").unlink()
+
+    def test_browser_artifact_composes_only_fixed_fifth_payload_and_rechecks_after_fetch(self):
+        payload = b"a" * 29905
+        pin = hashlib.sha256(payload).hexdigest()
+        sources = {name: "pass\n" for name in prepare.RELAY_FILES}
+        sources["member_worker_relay_proof.py"] = "def run_mcp(engine, wrapper, evidence=None): pass\n"
+        for browser, tamper, ready in ((False, False, True), (True, False, True),
+                                      (True, True, True), (True, False, False),
+                                      (True, "grow-at-copy", True)):
+            with self.subTest(browser=browser, tamper=tamper, ready=ready), \
+                    tempfile.TemporaryDirectory() as directory:
+                directory = Path(directory).resolve()
+                directory.chmod(0o700)
+                stage = directory / "stage"
+                stage.mkdir(mode=0o700)
+                artifact = directory / "browser.mjs"
+                artifact.write_bytes(payload)
+                artifact.chmod(0o600)
+                inputs = directory / "image.tar"
+                with tarfile.open(inputs, "w") as archive:
+                    entry = tarfile.TarInfo("index.json")
+                    entry.size = 2
+                    archive.addfile(entry, io.BytesIO(b"{}"))
+                inputs.chmod(0o600)
+                engine_bytes = b"synthetic engine input"
+                pins = {name: ("https://fixture.invalid/" + name,
+                               hashlib.sha256(engine_bytes).hexdigest()) for name in media.PINS}
+                captured = {}
+
+                def download(_request, **_kwargs):
+                    if tamper is True:
+                        artifact.write_bytes(b"b" * 29905)
+                    return io.BytesIO(engine_bytes)
+
+                original_open = Path.open
+
+                def open_path(path, *args, **kwargs):
+                    if (tamper == "grow-at-copy" and path == stage / "control-media" / "browser.mjs"
+                            and args == ("xb",)):
+                        with original_open(artifact, "ab") as source:
+                            source.write(b"changed after validation" * 3000)
+                    return original_open(path, *args, **kwargs)
+
+                def make_iso(args, **_kwargs):
+                    root = Path(args[-1])
+                    if root.name == "control-media":
+                        captured["manifest"] = json.loads((root / "manifest.json").read_bytes())
+                        if browser:
+                            captured["browser"] = (root / "browser.mjs").read_bytes()
+                    Path(args[args.index("-o") + 1]).write_bytes(b"synthetic ISO")
+
+                with patch.object(media.sys, "platform", "darwin"), \
+                        patch.object(media, "BROWSER_PROOF_SHA256", pin), \
+                        patch.object(media, "PINS", pins), \
+                        patch.object(media, "fetch_relay_sources", return_value={
+                            **sources, "member_worker_relay_proof.py":
+                            sources["member_worker_relay_proof.py"] if ready else "pass\n"}), \
+                        patch.object(Path, "open", open_path), \
+                        patch.object(media.urllib.request, "urlopen", side_effect=download) as network, \
+                        patch.object(media.subprocess, "run", side_effect=make_iso):
+                    if not ready:
+                        with self.assertRaisesRegex(ValueError, "lacks its finite run_mcp"):
+                            media.prepare(stage, "relay-proof", inputs, media.digest(inputs),
+                                          image_digest="sha256:" + "a" * 64,
+                                          browser_proof_artifact=artifact)
+                        network.assert_not_called()
+                        self.assertFalse((stage / "control-media").exists())
+                    elif tamper is True:
+                        with self.assertRaisesRegex(ValueError, "fixed size/hash admission|differs from the delivery hash"):
+                            media.prepare(stage, "relay-proof", inputs, media.digest(inputs),
+                                          image_digest="sha256:" + "a" * 64,
+                                          browser_proof_artifact=artifact)
+                        self.assertFalse((stage / "control.iso").exists())
+                    else:
+                        media.prepare(stage, "relay-proof", inputs, media.digest(inputs),
+                                      image_digest="sha256:" + "a" * 64,
+                                      browser_proof_artifact=artifact if browser else None)
+                        expected = set(pins) | {"inputs.tar"} | ({"browser.mjs"} if browser else set())
+                        self.assertEqual(set(captured["manifest"]["files"]), expected)
+                        if browser:
+                            self.assertEqual(captured["browser"], payload)
+                            self.assertEqual(captured["manifest"]["files"]["browser.mjs"],
+                                             {"bytes": 29905, "sha256": pin})
+                        self.assertFalse((stage / "control-media").exists())
+
+    def test_guest_media_accepts_only_fixed_browser_artifact_in_relay_proof(self):
+        payload = b"a" * 29905
+        pin = hashlib.sha256(payload).hexdigest()
+        for operation, content, accepted in (
+            ("relay-proof", None, True), ("relay-proof", payload, True),
+            ("relay-proof", b"b" * 29905, False), ("relay-proof", payload[:-1], False),
+            ("sandbox", payload, False), ("service", payload, False),
+        ):
+            with self.subTest(operation=operation, content=content is not None), \
+                    tempfile.TemporaryDirectory() as directory:
+                mounted = Path(directory).resolve() / "mounted"
+                files = {name: b"synthetic" for name in
+                         ("docker.tgz", "buildkit.tgz", "seccomp.json", "inputs.tar")}
+                if content is not None:
+                    files["browser.mjs"] = content
+                manifest = {"kind": "member-worker-service-v1" if operation == "service"
+                            else "grogu-trusted-build-v1", "operation": operation,
+                            "imageDigest": "sha256:" + "a" * 64,
+                            "files": {name: {"bytes": len(value),
+                                            "sha256": hashlib.sha256(value).hexdigest()}
+                                      for name, value in files.items()}}
+                encoded = json.dumps(manifest).encode()
+
+                def mount(_args):
+                    for name, value in files.items():
+                        (mounted / name).write_bytes(value)
+                    (mounted / "manifest.json").write_bytes(encoded)
+
+                with patch.object(control, "MEDIA", mounted), \
+                        patch.object(control, "OPERATION", operation, create=True), \
+                        patch.object(control, "MANIFEST_SHA", hashlib.sha256(encoded).hexdigest(), create=True), \
+                        patch.object(control, "BROWSER_PROOF_SHA256", pin, create=True), \
+                        patch.object(control, "IMAGE_DIGEST", None), \
+                        patch.object(control, "require_root_path"), \
+                        patch.object(control, "execute", side_effect=mount):
+                    if accepted:
+                        control.verify_media()
+                        self.assertEqual(control.IMAGE_DIGEST, manifest["imageDigest"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "browser proof artifact|Unexpected control media"):
+                            control.verify_media()
+
+    def test_verified_browser_payload_dispatches_optional_harness_and_always_releases_engine(self):
+        for browser, failure in ((False, False), (True, False), (True, True)):
+            with self.subTest(browser=browser, failure=failure), \
+                    tempfile.TemporaryDirectory() as directory:
+                mounted = Path(directory).resolve()
+                payload = b"synthetic verified wrapper"
+                if browser:
+                    (mounted / "browser.mjs").write_bytes(payload)
+                engine = SimpleNamespace(release=MagicMock())
+
+                def complete(_engine, evidence):
+                    evidence["completed"] = True
+
+                def mcp(_engine, wrapper, evidence):
+                    self.assertEqual(wrapper, payload)
+                    if failure:
+                        raise RuntimeError("synthetic MCP refusal")
+                    evidence["completed"] = True
+
+                default = MagicMock(side_effect=complete)
+                optional = MagicMock(side_effect=mcp)
+                modules = {"member_worker_relay": SimpleNamespace(PRODUCTION_PINS=None),
+                           "member_worker_relay_engine": SimpleNamespace(Engine=lambda *_: engine),
+                           "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
+                           "member_worker_relay_proof": SimpleNamespace(run=default, run_mcp=optional)}
+                with patch.dict(sys.modules, modules), patch.object(control, "MEDIA", mounted), \
+                        patch.object(control, "sha", return_value="a" * 64), \
+                        patch.object(control, "RELAY_SOURCE_SHA256", {"proof.py": "a" * 64}, create=True), \
+                        patch.object(control, "RELAY_SOURCE_REVISION", "b" * 40, create=True), \
+                        patch.object(control, "EVIDENCE", {}):
+                    if failure:
+                        with self.assertRaisesRegex(ValueError, "Fixed relay proof refused"):
+                            control.prove_relay("fixture-image")
+                    else:
+                        control.prove_relay("fixture-image")
+                self.assertEqual(default.call_count, 0 if browser else 1)
+                self.assertEqual(optional.call_count, 1 if browser else 0)
+                engine.release.assert_called_once_with()
+
     def test_guest_boot_clock_is_once_bound_and_reports_actual_readback(self):
         boot_id = "11111111-1111-4111-8111-111111111111"
         hello = {"version": "member-worker-boot-v1", "op": "hello", "bootId": boot_id}

@@ -19,7 +19,9 @@ from member_worker_relay import Relay, Service
 from member_worker_relay_engine import ROOT, CommandRefused, Engine, Workspace
 from member_worker_relay_engine import command, docker
 from member_worker_relay_network import VERSION as NETWORK_VERSION
-from member_worker_resources import CGROUP
+from member_worker_resources import (
+    CGROUP, EXECUTION_SECONDS, LEAF_LIMITS, TEXT_BYTES, verify_aggregate,
+)
 from member_worker_relay_protocol import VERSION, CHUNK_BYTES, Refused, send, receive_exact
 
 
@@ -28,12 +30,48 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+MCP_WRAPPER_BYTES = 29905
+MCP_WRAPPER_SHA256 = "63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70"
+MCP_CODE = """async (page, browser) => {
+  await page.goto('http://member-network-fixture.test/finite');
+  return {
+    title: await page.title(),
+    value: await page.getByText('finite-member-fixture-v1', {exact: true}).textContent(),
+    userAgent: await page.evaluate(() => navigator.userAgent)
+  };
+}"""
+MCP_LAUNCHER = """const fs = require('node:fs');
+(async () => {
+  const shm = fs.statfsSync('/dev/shm');
+  const job = {
+    uid: process.getuid(),
+    cgroup: fs.readFileSync('/proc/self/cgroup', 'utf8'),
+    shmBytes: shm.bsize * shm.blocks,
+    deadlineUnixMs: Number(process.env.GROGU_JOB_DEADLINE_UNIX_MS),
+    recordedAtUnixMs: Date.now()
+  };
+  const code = fs.readFileSync('browser-code.txt', 'utf8');
+  const {runGuestBrowserEpisode} = await import('./member-tools/browser.mjs');
+  const result = JSON.parse(await runGuestBrowserEpisode({
+    version: 'member-browser-episode-v1', code
+  }));
+  const text = JSON.stringify({...result, job});
+  if (Buffer.byteLength(text, 'utf8') > 65536) throw new Error('Returned-text limit.');
+  process.stdout.write(text);
+})().catch(() => {
+  process.stderr.write('Maintained MCP episode failed.');
+  process.exitCode = 1;
+});
+"""
+
+
 class Client:
     def __init__(self, service, evidence):
         self.service = service
         self.evidence = evidence
         self.stage("workspace-admission")
         self.pumps = {}
+        self.channels = {}
         self.errors = []
 
     def stage(self, name):
@@ -57,9 +95,14 @@ class Client:
             stop.set()
             thread.join(timeout=6)
             require(not thread.is_alive(), "Synthetic admission transport did not settle.")
+        channel = self.channels.pop(job, None)
+        if channel is not None:
+            channel.revoke("job_complete")
 
     def stop_all(self):
         for job in list(self.pumps):
+            self.stop_pump(job)
+        for job in list(self.channels):
             self.stop_pump(job)
 
     def call(self, op, delay_execute_reply=False, **fields):
@@ -119,7 +162,7 @@ class Client:
             require("error" not in result, "Exact-byte staging failed.")
         require(result["complete"], "Staging never promoted the complete input.")
 
-    def execute(self, workspace, language, code, delay_execute_reply=False):
+    def execute(self, workspace, language, code, delay_execute_reply=False, network=None):
         path = "script." + {"python": "py", "node": "js", "bash": "sh"}[language]
         self.write(workspace, path, code.encode())
         identity = str(uuid.uuid4())
@@ -127,24 +170,55 @@ class Client:
                            language=language, path=path, delay_execute_reply=delay_execute_reply)
         require(result.get("accepted"), "Real execution was not admitted.")
         channel = str(uuid.uuid4())
+        fixture_channel = None
+        if network is not None:
+            relay = self.service.relay
+            with relay.lock:
+                owned_workspace = relay.workspaces[workspace]
+                owned_job = owned_workspace.job
+                require(owned_job.identity == identity, "Fixture lacks its actual accepted Job.")
+
+            def current():
+                with relay.lock:
+                    return (relay.workspaces.get(workspace) is owned_workspace
+                            and owned_workspace.job is owned_job and not owned_workspace.closing
+                            and not relay.stopping and not owned_job.cancel.is_set()
+                            and not owned_job.status()["settled"])
+
+            fixture_channel = network.open_channel(current, owned_job.started + EXECUTION_SECONDS)
+            self.channels[identity] = fixture_channel
+            fixture_channel.grant_browser()
         result = self.call("network.exchange", workspaceId=workspace, jobId=identity,
                            channelId=channel, networkVersion=NETWORK_VERSION,
                            messages=[], maxMessages=1)
         require("error" not in result, "Owned execution admission did not bind before launch.")
+        if fixture_channel is not None:
+            require(not result["messages"], "The first fixture bind must be empty.")
         stop = threading.Event()
 
         def pump():
             try:
                 while not stop.is_set():
+                    if fixture_channel is not None and not current():
+                        return
+                    messages = fixture_channel.prepare(8) if fixture_channel is not None else []
                     result = self.call("network.exchange", workspaceId=workspace, jobId=identity,
                                        channelId=channel, networkVersion=NETWORK_VERSION,
-                                       messages=[], maxMessages=8)
+                                       messages=messages, maxMessages=8)
                     if result.get("error") in ("not-ready", "not-found", "conflict"):
+                        if fixture_channel is not None:
+                            require(not current(), "Fixture transport lost its live accepted Job.")
                         return
-                    require("error" not in result and not result["messages"],
-                            "Unexpected route request or failure in the guest-only admission proof.")
-            except (OSError, ValueError, Refused, AssertionError) as error:
-                self.errors.append(str(error))
+                    if fixture_channel is None:
+                        require("error" not in result and not result["messages"],
+                                "Unexpected route request or failure in the guest-only admission proof.")
+                    else:
+                        require("error" not in result, "Fixture transport refused its owned Job.")
+                        fixture_channel.accept(result["messages"])
+            except (OSError, ValueError, RuntimeError, Refused, AssertionError) as error:
+                if (fixture_channel is None or not owned_job.status()["settled"]
+                        or not isinstance(error, Refused) or error.code not in ("not-ready", "revoked")):
+                    self.errors.append(str(error))
 
         thread = threading.Thread(target=pump)
         self.pumps[identity] = (stop, thread)
@@ -167,10 +241,24 @@ class Client:
             time.sleep(0.05)
         raise AssertionError("Execution did not settle before the proof deadline.")
 
-    def text(self, workspace, job):
+    def text(self, workspace, job, complete=False):
         result = self.call("workspace.output", workspaceId=workspace, jobId=job,
                            offset=0, limit=CHUNK_BYTES)
-        return base64.b64decode(result["data"])
+        if not complete:
+            return base64.b64decode(result["data"])
+        data = base64.b64decode(result["data"], validate=True)
+        total = result["totalBytes"]
+        require(type(total) is int and 0 < total <= TEXT_BYTES, "Invalid complete returned-text size.")
+        require(len(data) == min(total, CHUNK_BYTES), "Returned text lost its first chunk.")
+        while len(data) < total:
+            result = self.call("workspace.output", workspaceId=workspace, jobId=job,
+                               offset=len(data), limit=CHUNK_BYTES)
+            chunk = base64.b64decode(result["data"], validate=True)
+            require(result["totalBytes"] == total and len(chunk) == min(CHUNK_BYTES, total - len(data)),
+                    "Returned text changed or lost a chunk.")
+            data += chunk
+        require(result["eof"], "Returned text did not reach settled EOF.")
+        return data
 
     def close(self, workspace):
         deadline = time.monotonic() + 15
@@ -381,5 +469,164 @@ def run(engine, evidence=None):
                 subprocess.SubprocessError) as error:
             client.failure(error, cleanup=True)
             raise
+    evidence["completed"] = True
+    return evidence
+
+
+def run_mcp(engine, wrapper, evidence=None):
+    """Finite guest-contained fixture proof, not production network acceptance."""
+    require(os.geteuid() == 0 and os.uname().machine == "aarch64", "Use the owned arm64 guest.")
+    require(type(wrapper) is bytes and len(wrapper) == MCP_WRAPPER_BYTES
+            and hashlib.sha256(wrapper).hexdigest() == MCP_WRAPPER_SHA256,
+            "The maintained MCP wrapper failed its exact byte/digest contract.")
+    require(evidence is None or type(evidence) is dict and not evidence,
+            "Operator progress requires a fresh owned evidence object.")
+    from member_worker_relay_network import create_fixed_network_fixture
+
+    if evidence is None:
+        evidence = {}
+    evidence.update({"image": engine.image, "transport": "real framed socketpair, synthetic host CID",
+                     "authority": "synthetic guest-contained fixture-only job scope",
+                     "browserAccepted": False, "networkAvailable": False,
+                     "fixtureBrowserAccepted": False, "completed": False,
+                     "wrapper": {"bytes": len(wrapper), "sha256": MCP_WRAPPER_SHA256}})
+    relay = Relay(engine)
+    client = Client(Service(relay), evidence)
+    identity, key = str(uuid.uuid4()), str(uuid.uuid4())
+    fixture = None
+    try:
+        client.stage("mcp-fixture")
+        fixture = create_fixed_network_fixture()
+        with fixture:
+            client.stage("mcp-workspace")
+            require(client.call("workspace.open", workspaceId=identity, memberKey=key).get("opened"),
+                    "The finite MCP workspace was not admitted.")
+            workspace = relay.workspaces[identity]
+            client.stage("mcp-staging")
+            client.write(identity, "member-tools/browser.mjs", wrapper)
+            client.write(identity, "browser-code.txt", MCP_CODE.encode())
+            client.stage("mcp-execution")
+            job_id = client.execute(identity, "node", MCP_LAUNCHER, network=fixture)
+            job = workspace.job
+            status = client.wait(identity, job_id)
+            require(status["state"] == "exited" and status["exitCode"] == 0
+                    and status["executionSettled"] and not status["workspaceClosed"]
+                    and not status["textTruncated"],
+                    "The maintained MCP Job did not exit successfully.")
+            client.stage("mcp-result")
+            text = client.text(identity, job_id, complete=True)
+            require(len(text) == status["textBytes"] and not text.endswith(b"\n"),
+                    "The maintained MCP result was not returned exactly.")
+            result = json.loads(text)
+            require(type(result) is dict and set(result) == {"result", "browser", "evidence", "network", "job"},
+                    "The maintained MCP returned no successful structured result.")
+            returned, browser, observed, receipt = (
+                result["result"], result["browser"], result["evidence"], result["job"])
+            require(type(returned) is dict and returned.get("title") == fixture.title
+                    and returned.get("value") == fixture.value,
+                    "The maintained browser did not read the actual fixture.")
+            require(type(browser) is dict and browser.get("status") == "ok"
+                    and browser.get("httpStatus") == 200 and browser.get("url") == fixture.url
+                    and browser.get("title") == fixture.title and browser.get("readiness") == "settled"
+                    and browser.get("truncated") is False and browser.get("captureLimited") is False
+                    and browser.get("snapshotOffset") == 0
+                    and type(browser.get("snapshot")) is str and fixture.value in browser["snapshot"]
+                    and browser.get("snapshotTotalChars") == len(browser["snapshot"]),
+                    "The maintained browser capture did not prove the fixture HTTP document.")
+            require(type(observed) is dict and type(observed.get("sandbox")) is dict
+                    and set(observed["sandbox"]) == {"pidNamespaces", "networkNamespaces", "seccompBpf"}
+                    and all(value is True for value in observed["sandbox"].values())
+                    and type(observed.get("product")) is str and observed["product"].startswith("Chrome/")
+                    and type(observed.get("rawUserAgent")) is str
+                    and type(observed.get("userAgent")) is str and observed["userAgent"]
+                    and "HeadlessChrome/" not in observed["userAgent"]
+                    and returned.get("userAgent") == observed["userAgent"],
+                    "The maintained browser sandbox or identity evidence is unavailable.")
+            require(type(result["network"]) is list and len(result["network"]) <= 32
+                    and all(type(item) is dict and item.get("status") == "complete"
+                            and item.get("reason") == "complete" for item in result["network"]),
+                    "The maintained browser reported a failed fixture network outcome.")
+            argv = observed.get("argv")
+            require(type(argv) is list and all(type(arg) is str for arg in argv)
+                    and argv and argv[0] == "/opt/chromium/chrome-linux-arm64/chrome"
+                    and all(flag in argv for flag in (
+                        "--headless=new", "--proxy-bypass-list=<-loopback>", "--disable-quic"))
+                    and any(arg.startswith("--proxy-server=http://127.0.0.1:") for arg in argv)
+                    and not any(arg.split("=")[0] in (
+                        "--no-sandbox", "--disable-setuid-sandbox", "--single-process",
+                        "--disable-dev-shm-usage") or "AutomationControlled" in arg for arg in argv),
+                    "The actual browser argv violates the maintained launch contract.")
+            require(type(receipt) is dict and receipt.get("uid") == 10001
+                    and receipt.get("shmBytes") == 64 * 1024**2
+                    and type(receipt.get("cgroup")) is str and receipt["cgroup"].strip() == "0::/"
+                    and type(receipt.get("deadlineUnixMs")) is int
+                    and type(receipt.get("recordedAtUnixMs")) is int
+                    and 0 < receipt["deadlineUnixMs"] - receipt["recordedAtUnixMs"] <= EXECUTION_SECONDS * 1000,
+                    "The actual Node Job receipt violates its private resource contract.")
+            client.stage("mcp-resources")
+            limits = {name: (workspace.group / name).read_text().strip() for name in LEAF_LIMITS}
+            require(limits == LEAF_LIMITS, "The actual MCP leaf violates the fixed policy.")
+            peak_tasks = int((workspace.group / "pids.peak").read_text())
+            peak_memory = int((workspace.group / "memory.peak").read_text())
+            memory_events = dict(line.split() for line in
+                                 (workspace.group / "memory.events").read_text().splitlines())
+            require(1 < peak_tasks <= int(LEAF_LIMITS["pids.max"])
+                    and 0 < peak_memory <= int(LEAF_LIMITS["memory.max"])
+                    and memory_events.get("oom") == "0" and memory_events.get("oom_kill") == "0",
+                    "The actual MCP processes escaped their quota or exhausted memory.")
+            verify_aggregate()
+            evidence["resources"] = {
+                "leaf": limits, "pidsPeak": peak_tasks, "memoryPeak": peak_memory,
+                "memoryEvents": memory_events,
+                "pidsEvents": (workspace.group / "pids.events").read_text().strip(),
+                "ioMax": (CGROUP / "io.max").read_text().strip(),
+                "executionElapsedSeconds": round(time.monotonic() - job.started, 3),
+            }
+            evidence["result"] = result
+        client.stage("mcp-network-close")
+        network = fixture.snapshot()
+        require(network["closed"] is True and network["openSockets"] == 0
+                and 0 < network["attempts"] <= 32
+                and network["uploadBytes"] > 0 and network["downloadBytes"] > 0,
+                "The actual fixture routes did not transfer and settle.")
+        require(any(item["path"] == "/finite" and item["status"] == 200
+                    and item["userAgent"] == observed["userAgent"] for item in network["origin"]),
+                "The actual HTTP origin did not observe the maintained browser identity.")
+        evidence["fixture"] = network
+        client.stage("mcp-workspace-close")
+        client.close(identity)
+        require(not any(path.exists() for path in
+                        (workspace.group, workspace.mount, workspace.image_path))
+                and not job.thread.is_alive() and job.network.closed
+                and not (ROOT / "channels" / job_id).exists()
+                and workspace.worker.process.poll() is not None,
+                "The MCP Job retained descendants, IPC, or scratch custody.")
+        require(not command(docker("ps", "--all", "--filter",
+                                   "name=^/" + job.name + "$", "--format={{.Names}}")).strip(),
+                "The MCP container remains after workspace settlement.")
+    except (OSError, ValueError, RuntimeError, Refused, AssertionError,
+            subprocess.SubprocessError) as error:
+        client.failure(error)
+        raise
+    finally:
+        client.stage("mcp-shutdown")
+        cleanup_error = None
+        for cleanup in (client.stop_all, fixture.close if fixture is not None else None, relay.shutdown):
+            if cleanup is None:
+                continue
+            try:
+                require(cleanup() is not False, "MCP proof retained unsettled custody. Do not remove its disk.")
+            except (OSError, ValueError, RuntimeError, Refused, AssertionError,
+                    subprocess.SubprocessError) as error:
+                client.failure(error, cleanup=True)
+                if cleanup_error is None:
+                    cleanup_error = error
+        if cleanup_error is not None:
+            raise cleanup_error
+        if client.errors:
+            error = AssertionError("Admission fixture failed: " + "; ".join(client.errors))
+            client.failure(error, cleanup=True)
+            raise error
+    evidence["fixtureBrowserAccepted"] = True
     evidence["completed"] = True
     return evidence

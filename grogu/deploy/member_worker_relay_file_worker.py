@@ -19,6 +19,27 @@ from member_worker_relay_protocol import Refused, handle, receive_exact
 from member_worker_resources import CGROUP, GUEST_ROOT
 
 
+def serve(connection, files):
+    ready = b'{"ready":true}'
+    connection.sendall(len(ready).to_bytes(4, "big") + ready)
+    while True:
+        header = receive_exact(connection, 4, time.monotonic() + 3600)
+        size = int.from_bytes(header, "big")
+        if not 0 < size <= 96 * 1024:
+            raise Refused("invalid_frame")
+        request = json.loads(receive_exact(connection, size, time.monotonic() + 5))
+        try:
+            result = files.operation(request)
+        except Refused as error:
+            result = {"error": error.code}
+        except OSError as error:
+            result = {"error": "scratch_full" if error.errno in
+                      (errno.ENOSPC, errno.EDQUOT) else "invalid_file"}
+        payload = json.dumps(result, separators=(",", ":")).encode()
+        connection.settimeout(4)
+        connection.sendall(len(payload).to_bytes(4, "big") + payload)
+
+
 def main():
     if len(sys.argv) != 3:
         raise Refused("invalid-request")
@@ -31,37 +52,7 @@ def main():
     files = Files(work_fd, stage_fd)
     try:
         with socket.socket(fileno=int(sys.argv[1])) as connection:
-            ready = b'{"ready":true}'
-            connection.sendall(len(ready).to_bytes(4, "big") + ready)
-            while True:
-                header = receive_exact(connection, 4, time.monotonic() + 3600)
-                size = int.from_bytes(header, "big")
-                if not 0 < size <= 96 * 1024:
-                    raise Refused("invalid_frame")
-                request = json.loads(receive_exact(connection, size, time.monotonic() + 5))
-                try:
-                    op = request["op"]
-                    if op == "workspace.write":
-                        result = files.write(request)
-                    elif op == "workspace.read":
-                        result = files.read(request["path"], request["offset"], request["limit"])
-                    elif op == "workspace.edit":
-                        result = files.edit(request)
-                    elif op == "script-check":
-                        if files.transfer is not None:
-                            raise Refused("conflict")
-                        files.script(request["path"])
-                        result = {}
-                    else:
-                        raise Refused("invalid-request")
-                except Refused as error:
-                    result = {"error": error.code}
-                except OSError as error:
-                    result = {"error": "scratch_full" if error.errno in
-                              (errno.ENOSPC, errno.EDQUOT) else "invalid_file"}
-                payload = json.dumps(result, separators=(",", ":")).encode()
-                connection.settimeout(4)
-                connection.sendall(len(payload).to_bytes(4, "big") + payload)
+            serve(connection, files)
     finally:
         files.abort()
         os.close(work_fd)

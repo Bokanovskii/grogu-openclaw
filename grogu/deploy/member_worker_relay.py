@@ -131,6 +131,13 @@ class Relay:
                         raise Refused("capacity")
                 workspace.used_jobs.add(request["jobId"])
                 workspace.job = Job(self.engine, workspace, request)
+                if request["language"] == "browser":
+                    try:
+                        workspace.job._admit_browser()
+                    except (OSError, ValueError, Refused):
+                        # No launch is possible; the normal Job finally block settles its inputs.
+                        workspace.job.thread.start()
+                        raise
                 workspace.job.thread.start()
                 return {"accepted": True}
             # File helper and execution admission are serialized per workspace.

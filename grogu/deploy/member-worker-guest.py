@@ -288,7 +288,7 @@ def bootstrap():
     if production:
         require_root_path(ROOT, directory=True, mode=0o700)
         require({path.name for path in ROOT.iterdir()} <= {
-            "seccomp.json", "docker", "buildkit", "containerd", "docker-state",
+            "seccomp.json", "browser-seccomp.json", "docker", "buildkit", "containerd", "docker-state",
             "buildkit-state", "relay", "service-layout",
         }, "The installed guest root contains unknown state.")
         for name in ("containerd", "docker-state", "buildkit-state", "relay"):
@@ -304,8 +304,7 @@ def bootstrap():
             os.fchmod(profile.fileno(), 0o600)
             profile.write((MEDIA / "seccomp.json").read_bytes())
     EVIDENCE["seccompSHA256"] = sha(ROOT / "seccomp.json")
-    if not production:
-        install_browser_profile()
+    install_browser_profile()
     os.environ["PATH"] = str(ROOT / "docker/docker") + ":" + str(ROOT / "buildkit/bin") + ":" + os.environ["PATH"]
     extract(MEDIA / "docker.tgz", ROOT / "docker", limit=512 * 1024**2, reuse=production)
     extract(MEDIA / "buildkit.tgz", ROOT / "buildkit", limit=512 * 1024**2, reuse=production)
@@ -350,8 +349,30 @@ def install_browser_profile():
         {"names": ["chroot"], "action": "SCMP_ACT_ALLOW"},
     ])
     browser_seccomp = ROOT / "browser-seccomp.json"
-    browser_seccomp.write_text(json.dumps(browser_profile, sort_keys=True))
-    browser_seccomp.chmod(0o600)
+    payload = json.dumps(browser_profile, sort_keys=True).encode()
+    require(hashlib.sha256(payload).hexdigest()
+            == "aad7d66c4d3bf181f4d659943e052a60cc3f103b2c9d211335bc1b8439ceb364",
+            "Generated browser policy differs from its fixed source contract.")
+    if browser_seccomp.exists() or browser_seccomp.is_symlink():
+        require_root_path(browser_seccomp, mode=0o600)
+        def identity(info):
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                    info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        fd = os.open(browser_seccomp, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as profile:
+            before = os.fstat(profile.fileno())
+            require(before.st_size == len(payload) and profile.read(len(payload) + 1) == payload
+                    and identity(os.fstat(profile.fileno())) == identity(before)
+                    and identity(browser_seccomp.lstat()) == identity(before),
+                    "Installed browser policy bytes or identity changed.")
+    else:
+        fd = os.open(browser_seccomp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600)
+        with os.fdopen(fd, "wb") as profile:
+            os.fchmod(profile.fileno(), 0o600)
+            profile.write(payload)
+            profile.flush()
+            os.fsync(profile.fileno())
     EVIDENCE["browserSeccompSHA256"] = sha(browser_seccomp)
 
 

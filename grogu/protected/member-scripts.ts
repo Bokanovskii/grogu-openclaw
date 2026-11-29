@@ -54,13 +54,14 @@ export type ScriptInvocation = {
 };
 type Job = {
   id: string;
-  input: { language: "bash" | "python" | "node"; path: string };
+  input: { language: "bash" | "python" | "node" | "browser"; path: string };
   browser: boolean;
   scope: Scope;
   status: ScriptStatus;
   startedAt?: number;
   refreshing?: Promise<ScriptStatus>;
   receipt?: ScriptStatus;
+  nativeSettlement?: ReturnType<typeof Promise.withResolvers<ScriptStatus>>;
   network?: ReturnType<typeof createMemberNetworkChannel>;
   networkControl?: AbortController;
   pump?: Promise<void>;
@@ -423,6 +424,9 @@ export function createProtectedScriptBroker(options: {
       }
       job.receipt = result;
       job.status = { ...result, settled: result.settled && !job.network };
+      if (result.executionSettled) {
+        job.nativeSettlement?.resolve(result);
+      }
       return { ...result };
     })();
     job.refreshing = refreshing;
@@ -549,10 +553,17 @@ export function createProtectedScriptBroker(options: {
               !job.networkClosing
             ) {
               const receipt = await poll(job);
-              if (receipt.executionSettled) {
-                await channel.job.revoke("job_complete");
-                throw new NetworkFailure("grant_inactive");
+              // A bound refusal retires this peer, not the execution. Stop its writes
+              // and host grants, then let the existing watcher obtain whole-Job facts.
+              controller.abort(new NetworkFailure("grant_inactive"));
+              await channel.job.revoke("transport_lost");
+              await check(scope);
+              if (!receipt.executionSettled && !job.receipt?.executionSettled) {
+                job.nativeSettlement = Promise.withResolvers<ScriptStatus>();
+                await job.nativeSettlement.promise;
+                await check(scope);
               }
+              throw new NetworkFailure("grant_inactive");
             }
             throw error;
           }
@@ -605,10 +616,18 @@ export function createProtectedScriptBroker(options: {
           job.startedAt !== undefined &&
           Date.now() - job.startedAt >= 65_000
         ) {
+          if (job.nativeSettlement && !job.receipt?.executionSettled) {
+            throw new ProtectedError(
+              503,
+              "script_cleanup_pending",
+              "The retired script peer's execution did not settle within its existing observation deadline.",
+            );
+          }
           await close(job.scope);
         }
       }
     } catch (error) {
+      job.nativeSettlement?.reject(error);
       if (job.scope.closed) {
         return;
       }
@@ -656,6 +675,7 @@ export function createProtectedScriptBroker(options: {
           if (job.browser) {
             job.network?.job.grantBrowser();
           }
+          void watch(job);
           try {
             await job.network?.exchange();
           } catch (error) {
@@ -677,7 +697,6 @@ export function createProtectedScriptBroker(options: {
               options.onCleanupError(error);
               void close(job.scope).catch(options.onCleanupError);
             });
-            void watch(job);
           }
         } catch (error) {
           job.status = emptyStatus("unknown");
@@ -697,6 +716,7 @@ export function createProtectedScriptBroker(options: {
     }
     scope.closed = true;
     scope.lifetime.abort();
+    scope.job?.nativeSettlement?.reject(new NetworkFailure("grant_inactive"));
     scope.removeAbort();
     const queued = pending.findIndex((job) => job.scope === scope);
     if (queued >= 0) {
@@ -1018,7 +1038,7 @@ export function createProtectedScriptBroker(options: {
               await write(scope, GUEST_BROWSER_MODULE_PATH, browserModule);
               await write(scope, codePath, Buffer.from(code.text, "utf8"));
               await write(scope, launcherPath, Buffer.from(guestBrowserLauncher(codePath), "utf8"));
-              executable = { language: "node", path: launcherPath };
+              executable = { language: "browser", path: launcherPath };
             } else {
               executable = { language: input.language, path: input.path };
             }

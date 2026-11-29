@@ -210,7 +210,7 @@ struct ControlRequest {
     case "workspace.execute":
       keys.formUnion(["jobId", "language", "path"])
       try require(
-        ["bash", "python", "node"].contains(object["language"] as? String ?? ""),
+        ["bash", "python", "node", "browser"].contains(object["language"] as? String ?? ""),
         "Execution requires a fixed guest language.")
     case "workspace.status", "workspace.cancel":
       keys.insert("jobId")

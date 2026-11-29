@@ -1545,6 +1545,23 @@ not evidence that an automation can be saved or dispatched. Native Cron owns
 the DST behavior, and its isolated schedule tests cover the advertised
 `America/Los_Angeles` zone.
 
+Intraday validation is opt-in in the backend code. No API route enables or
+advertises it. It accepts a fixed minute or a list of distinct minutes with
+wildcard hours. It also accepts `*/N` with wildcard hours or an increasing,
+inclusive hour range. Minutes use 0 through 59, hours use 0 through 23, and
+steps use 2 through 59. Day, month, and weekday must all be `*`. The validator
+sorts minute lists and removes leading zeros. These schedules use the same
+time zone, daylight saving rules, and stored `expr` and `tz` fields as fixed
+calendar schedules. They do not support pacing.
+
+Before enabling intraday authoring, pair a new client capability with catalog
+metadata that describes these choices. Test draft validation, create, and patch
+with and without that capability. An older client must be able to read a saved
+intraday schedule and pause it without sending a replacement schedule. The server
+must preserve the stored expression and time zone when a patch omits the
+schedule. Today, even a pause-only patch revalidates the full saved draft with
+the caller's catalog, so the server must address that before enabling authoring.
+
 List, detail, create, and patch responses use the full record shape: the draft
 fields above plus `id`, opaque `version`, `enabled`, `state: "active" | "paused"`,
 and `nextCheckAt: string | null`; records include the resolved effective

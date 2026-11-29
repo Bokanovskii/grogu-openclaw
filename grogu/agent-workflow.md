@@ -14,7 +14,7 @@ routing. It does not replace OpenClaw's contributor or safety instructions.
 | Shared client types and validators                                           | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                          |
 | Protected macOS installation and fixed service helpers                       | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/README.md#entrypoint) |
 | Personal Grogu Gateway, private profile, updates, and cleanup                | [Grogu maintenance](README.md)                                                                                                                            |
-| Member script worker feasibility and native host prerequisites              | [Member script foundation](protected/member-script-foundation.md), not an enabled runtime                                                                  |
+| Member script worker feasibility and offline native boot prototype           | [Member script foundation](protected/member-script-foundation.md), not an enabled runtime                                                                 |
 
 Alcove was previously named `Bokanovskii/grogu-protected`. A repository or
 product rename does not rename the installed service account or security

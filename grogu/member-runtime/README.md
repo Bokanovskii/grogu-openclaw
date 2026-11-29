@@ -14,7 +14,7 @@ The image recipe owner updates these inputs together in a reviewed rebuild:
 | --------------------------------- | ----------------------------------------------------------------------------------- |
 | Ubuntu Noble Linux arm64 manifest | `ubuntu@sha256:cd04f18ea6639206fcecf4c148bde909cd08098e1d0569117c2af59242059558`    |
 | System package repository         | Ubuntu snapshot `20261128T000000Z`, Noble/main + universe, updates + security       |
-| Node.js                           | `26.13.1`, official `linux-arm64.tar.xz`                                            |
+| Node.js                           | `26.13.1`, official `linux-arm64.tar.xz`, with snapshot `libatomic1`                |
 | MCP                               | `@playwright/mcp@0.0.86`                                                            |
 | Playwright + core                 | `1.66.0-alpha-2026-11-18`, the MCP release's exact dependencies                     |
 | Chromium                          | Matching Playwright revision `1255`, Chrome for Testing `159.0.8154.6`, Linux arm64 |
@@ -198,9 +198,11 @@ availability, offline npm installation on macOS, and exact-hash DEB retrieval
 using a synthetic plan. The guest owner subsequently completed real offline
 base resolution, signed/date-checked indexes and APT dependency resolution.
 The exported plan's SHA-256 is
-`0102b27be930d74f93796da59bcdcce69ec04a0575856312490fd2defdcb6d74`
-(19,727 bytes). Operator staging verified all 93 planned DEB hashes against the
-pinned indexes (75,487,418 bytes).
+`6c63abc1e3478aefd2f89799a24e4502ab85d49cf228041cc29d9243481f2b9a`
+(19,926 bytes), after the real Node entry point exposed the missing `libatomic1`
+runtime dependency. Operator staging verified all 94 corrected-plan DEB hashes
+against the pinned indexes (75,499,022 bytes), including the package's
+`libatomic.so.1` contents. No binary/package versions or locks changed.
 No completed runtime image, imported final image, Chromium sandbox run,
 MCP load/capacity or resource enforcement is claimed. There is no final image
 digest until a real runtime build completes. Do not merge on parsing or APT

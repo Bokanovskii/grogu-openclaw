@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -29,6 +30,8 @@ def load(name):
 health = load("member-worker-health")
 prepare = load("member-worker-prepare")
 media = load("member-worker-media")
+resources = load("member_worker_resources")
+sys.modules["member_worker_resources"] = resources
 control = load("member-worker-guest")
 
 
@@ -71,6 +74,33 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("      print('synthetic')", seed)
         self.assertIn("package_update: false", seed)
         self.assertIn("resize_rootfs: false", seed)
+        control_seed = prepare.seed_user_data("print('synthetic')", "capacity", "a" * 64)
+        self.assertIn("path: /usr/local/lib/member_worker_resources.py", control_seed)
+        self.assertIn("path: /usr/local/lib/member-worker-guest.py", control_seed)
+
+    def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):
+            for name, trial, tasks, shm in (
+                ("grogu-relay-ordinary", False, "64", "64"),
+                ("grogu-proof-default", False, "64", "64"),
+                ("grogu-proof-capacity", True, "128", "32"),
+            ):
+                group = resources.create_leaf(name, capacity_trial=trial)
+                self.assertEqual((group / "pids.max").read_text(), tasks)
+                self.assertEqual((group / "memory.max").read_text(), str(512 * 1024**2))
+                self.assertEqual((group / "memory.swap.max").read_text(), "0")
+                args = resources.container_args(name, name, "fixture-image", Path("/fixture"),
+                                                capacity_trial=trial)
+                for flag in ("--pids-limit=" + tasks, "--shm-size=" + shm + "m",
+                             "--network=none", "--read-only", "--cap-drop=ALL",
+                             "--memory=512m", "--memory-swap=512m"):
+                    self.assertIn(flag, args)
+            with self.assertRaises(ValueError):
+                resources.create_leaf("grogu-relay-forbidden", capacity_trial=True)
+            self.assertFalse((Path(directory) / "grogu-relay-forbidden").exists())
+            with self.assertRaises(ValueError):
+                resources.container_args("grogu-relay-forbidden", "grogu-proof-capacity",
+                                         "fixture-image", Path("/fixture"), capacity_trial=True)
 
     def test_refuse_unsafe_archive(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -84,6 +114,43 @@ class BootstrapTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prepare.extract_root(archive, Path(directory) / "root.img")
             self.assertFalse((Path(directory) / "root.img").exists())
+
+    def test_bootstrap_materializes_admitted_seccomp_in_private_guest_custody(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            root, inputs = directory / "root", directory / "media"
+            inputs.mkdir()
+            profile = b'{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}\n'
+            (inputs / "seccomp.json").write_bytes(profile)
+            controllers = directory / "controllers"
+            controllers.write_text("cpu memory pids io\n")
+
+            def execute(args, **kwargs):
+                return 0, {
+                    "findmnt": b"/dev/vda\n", "blockdev": b"8589934592\n",
+                }.get(args[0], b"")
+
+            with patch.multiple(control, ROOT=root, MEDIA=inputs, EVIDENCE={},
+                                OPERATOR_EPOCH=1795944128, MANIFEST_SHA="a" * 64, create=True):
+                with patch.object(control.os, "geteuid", return_value=0), \
+                        patch.object(control.os, "statvfs",
+                                     return_value=SimpleNamespace(f_blocks=8 * 1024**3, f_frsize=1)), \
+                        patch.object(control, "Path", side_effect=lambda value:
+                                     controllers if value == "/sys/fs/cgroup/cgroup.controllers"
+                                     else Path(value)), \
+                        patch.object(control, "execute", side_effect=execute), \
+                        patch.object(control, "verify_media"), \
+                        patch.object(control, "extract",
+                                     side_effect=RuntimeError("Stop before engine installation.")), \
+                        patch.dict(os.environ):
+                    with self.assertRaisesRegex(RuntimeError, "Stop before engine installation"):
+                        control.bootstrap()
+                installed = root / "seccomp.json"
+                self.assertEqual(installed.read_bytes(), profile)
+                self.assertEqual(installed.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(installed.stat().st_uid, os.getuid())
+                self.assertEqual(installed.stat().st_nlink, 1)
+                self.assertEqual(control.EVIDENCE["seccompSHA256"], hashlib.sha256(profile).hexdigest())
 
     def test_refuse_unpinned_download(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -124,6 +191,30 @@ class BootstrapTests(unittest.TestCase):
     def test_wrong_control_mode_cannot_be_seeded(self):
         with self.assertRaises(ValueError):
             prepare.seed_user_data("", "member-shell", "a" * 64)
+
+    def test_relay_seed_refuses_unknown_source_and_utf8_over_budget(self):
+        sources = {name: "pass" for name in prepare.RELAY_FILES}
+        with self.assertRaisesRegex(ValueError, "exact published source"):
+            prepare.seed_user_data("", "relay-proof", "a" * 64,
+                                   {"../escape.py": "pass"}, "b" * 40)
+        with self.assertRaisesRegex(ValueError, "Only the fixed relay proof"):
+            prepare.seed_user_data("", relay_sources=sources, relay_revision="b" * 40)
+        sources[prepare.RELAY_FILES[0]] = "\u20ac" * 21846
+        with self.assertRaisesRegex(ValueError, "per-file code budget"):
+            prepare.seed_user_data("", "relay-proof", "a" * 64, sources, "b" * 40)
+
+    def test_relay_download_refuses_changed_source_before_seeding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            resource = Path(directory) / "member_worker_resources.py"
+            resource.write_bytes(b"synthetic resource owner\n")
+            pins = {name: hashlib.sha256(b"pinned source\n").hexdigest()
+                    for name in prepare.RELAY_FILES}
+            pins[resource.name] = hashlib.sha256(resource.read_bytes()).hexdigest()
+            with patch.object(media, "__file__", str(Path(directory) / "member-worker-media.py")):
+                with patch.object(media.urllib.request, "urlopen",
+                                  return_value=io.BytesIO(b"changed source\n")):
+                    with self.assertRaisesRegex(ValueError, "byte/digest contract"):
+                        media.fetch_relay_sources(prepare, "a" * 40, pins)
 
     def test_plan_export_refuses_failed_or_active_guest_result(self):
         with tempfile.TemporaryDirectory() as directory:

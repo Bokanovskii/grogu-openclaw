@@ -1,8 +1,10 @@
 """Prepare pinned offline boot artifacts in a new private operator directory."""
 
 import base64
+import ast
 import gzip
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -29,6 +31,50 @@ RELAY_FILES = (
 )
 
 
+def source_owner(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def service_limits():
+    installer = source_owner("member-worker-install")
+    if installer.CONTRACT != "member-worker-service-v1":
+        raise ValueError("The production installer contract is unavailable.")
+    return installer.LIMITS
+
+
+def production_relay_pins(sources):
+    if not isinstance(sources, dict) or set(sources) != set(RELAY_FILES):
+        raise ValueError("Production composition needs its exact admitted relay closure.")
+    try:
+        tree = ast.parse(sources["member_worker_relay.py"])
+    except (SyntaxError, TypeError) as error:
+        raise ValueError("The relay production source is invalid.") from error
+    assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id == "PRODUCTION_PINS"
+                           for target in node.targets)]
+    if len(assignments) != 1:
+        raise ValueError("The relay owner must supply one literal production admission.")
+    try:
+        pins = ast.literal_eval(assignments[0].value)
+    except (ValueError, TypeError) as error:
+        raise ValueError("The relay production admission must be literal data.") from error
+    root = source_owner("member_worker_resources").GUEST_ROOT
+    if (not isinstance(pins, dict) or set(pins) != {"image", "seccomp", "seccompSha256"}
+            or not all(isinstance(value, str) for value in pins.values())
+            or pins["seccomp"] != str(root / "seccomp.json")
+            or not pins["image"].startswith("docker.io/library/grogu-runtime@sha256:")
+            or len(pins["image"].removeprefix("docker.io/library/grogu-runtime@sha256:")) != 64
+            or any(c not in "0123456789abcdef" for c in
+                   pins["image"].removeprefix("docker.io/library/grogu-runtime@sha256:"))
+            or len(pins["seccompSha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in pins["seccompSha256"])):
+        raise ValueError("Production relay admission is absent or invalid. Composition remains disabled.")
+    return pins
+
+
 def copy_bounded(source, destination, limit):
     total = 0
     while chunk := source.read(1024 * 1024):
@@ -53,7 +99,7 @@ def download(name, destination):
         raise ValueError("The official artifact does not match its source pin.")
 
 
-def extract_root(archive_path, destination):
+def extract_root(archive_path, destination, limit=DISK_BYTES):
     with tarfile.open(archive_path, "r:gz") as archive:
         entries = archive.getmembers()
         if len(entries) != 2 or {entry.name for entry in entries} != {
@@ -63,10 +109,10 @@ def extract_root(archive_path, destination):
         if any(not entry.isfile() for entry in entries):
             raise ValueError("The official archive contains a link or special file.")
         entry = archive.getmember("noble-server-cloudimg-arm64.img")
-        if not 0 < entry.size <= DISK_BYTES:
+        if not 0 < entry.size <= limit:
             raise ValueError("The root filesystem exceeds the fixed disk.")
         with archive.extractfile(entry) as source, destination.open("xb") as output:
-            copy_bounded(source, output, DISK_BYTES)
+            copy_bounded(source, output, limit)
 
 
 def relay_seed_files(sources, revision):
@@ -96,12 +142,12 @@ def relay_seed_files(sources, revision):
 
 def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None):
     # NoCloud reads this trusted material from a read-only block device, not a host mount.
-    if operation != "relay-proof" and (relay_sources is not None or relay_revision is not None):
+    if operation not in ("relay-proof", "service") and (relay_sources is not None or relay_revision is not None):
         raise ValueError("Only the fixed relay proof accepts published relay source.")
     contents = "\n".join("      " + line for line in probe.splitlines())
     control = ""
     if operation:
-        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof"):
+        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof", "service"):
             raise ValueError("Unknown trusted control operation.")
         if len(manifest_sha or "") != 64 or any(c not in "0123456789abcdef" for c in manifest_sha):
             raise ValueError("The control manifest needs a SHA-256 pin.")
@@ -109,9 +155,13 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
         if not 0 < len(resources) <= 65536:
             raise ValueError("The shared resource source exceeds its code budget.")
         source = Path(__file__).with_name("member-worker-guest.py").read_text()
-        source = (f"OPERATION = {operation!r}\nMANIFEST_SHA = {manifest_sha!r}\n"
-                  f"OPERATOR_EPOCH = {int(time.time())!r}\n") + source
-        if operation == "relay-proof":
+        prefix = f"OPERATION = {operation!r}\nMANIFEST_SHA = {manifest_sha!r}\n"
+        if operation != "service":
+            prefix += f"OPERATOR_EPOCH = {int(time.time())!r}\n"
+        source = prefix + source
+        if operation in ("relay-proof", "service"):
+            if operation == "service":
+                production_relay_pins(relay_sources)
             control += relay_seed_files(relay_sources, relay_revision)
             pins = {name: hashlib.sha256(text.encode()).hexdigest()
                     for name, text in relay_sources.items()}
@@ -146,6 +196,26 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
 {probe_source}
 """
     command = "member-worker-guest.py" if operation else "member-worker-health.py"
+    run = f"  - [python3, -I, -S, /usr/local/lib/{command}]\n"
+    if operation == "service":
+        control += """  - path: /etc/systemd/system/grogu-member-worker.service
+    owner: root:root
+    permissions: '0600'
+    content: |
+      [Unit]
+      Description=Grogu private member worker
+      After=local-fs.target
+      [Service]
+      Type=simple
+      ExecStart=/usr/bin/python3 -B -I -S /usr/local/lib/member-worker-guest.py
+      KillMode=control-group
+      TimeoutStopSec=15
+      Restart=no
+      [Install]
+      WantedBy=multi-user.target
+"""
+        run = ("  - [systemctl, daemon-reload]\n"
+               "  - [systemctl, enable, --now, grogu-member-worker.service]\n")
     return f"""#cloud-config
 users: []
 disable_root: true
@@ -163,7 +233,7 @@ write_files:
 {contents}
 {control}runcmd:
   - [modprobe, vmw_vsock_virtio_transport]
-  - [python3, -I, -S, /usr/local/lib/{command}]
+{run}
 """
 
 
@@ -173,7 +243,8 @@ def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, rel
     probe = Path(__file__).with_name("member-worker-health.py").read_text()
     (seed / "user-data").write_text(seed_user_data(
         probe, operation, manifest_sha, relay_sources, relay_revision))
-    (seed / "meta-data").write_text("instance-id: grogu-native-prototype-v1\n")
+    instance = "member-worker-service-v1" if operation == "service" else "grogu-native-prototype-v1"
+    (seed / "meta-data").write_text(f"instance-id: {instance}\n")
     (seed / "network-config").write_text("version: 2\nethernets: {}\n")
     # The operator can replace only the settled stage's named seed, never a live run.
     if (stage / "run").exists():
@@ -189,7 +260,7 @@ def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, rel
     seed.rmdir()
 
 
-def prepare(stage):
+def prepare(stage, production=False):
     if sys.platform != "darwin" or os.uname().machine != "arm64" or os.getuid() == 0:
         raise ValueError("Prepare as the operator on an arm64 Mac, without sudo.")
     if not stage.is_absolute() or stage.exists() or stage.is_symlink():
@@ -202,12 +273,17 @@ def prepare(stage):
     # Failed preparation retains its named private directory for inspection, never a backup.
     for index, name in enumerate(PINS):
         download(name, stage / f"download-{index}")
-    extract_root(stage / "download-0", stage / "root.img")
+    limits = service_limits() if production else None
+    extract_root(stage / "download-0", stage / "root.img",
+                 limits["root.img"] if production else DISK_BYTES)
     with gzip.open(stage / "download-1", "rb") as source:
         with (stage / "kernel").open("xb") as output:
-            copy_bounded(source, output, 128 * 1024**2)
+            copy_bounded(source, output, limits["kernel"] if production else 128 * 1024**2)
+    if production and (stage / "download-2").stat().st_size > limits["initrd"]:
+        raise ValueError("The production initrd exceeds its installer slot.")
     (stage / "download-2").rename(stage / "initrd")
-    write_seed(stage)
+    if not production:
+        write_seed(stage)
     for item in stage.iterdir():
         if item.is_file():
             item.chmod(0o600)

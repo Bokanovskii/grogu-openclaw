@@ -110,8 +110,13 @@ def fetch_relay_sources(owner, revision, pins):
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise ValueError("Use the native operator Mac without sudo.")
-    private(stage, directory=True)
-    if operation not in OPERATIONS:
+    production = operation == "service"
+    if production:
+        if not stage.is_absolute() or stage.exists() or stage.is_symlink():
+            raise ValueError("Production composition requires a new private stage, never a prototype.")
+    else:
+        private(stage, directory=True)
+    if operation not in OPERATIONS and not production:
         raise ValueError("Unknown trusted operation.")
     if operation == "bootstrap" and (inputs or inputs_sha or recipe or image_digest):
         raise ValueError("Bootstrap does not accept image build inputs.")
@@ -119,10 +124,10 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         raise ValueError("A live run owns this stage.")
     if operation in ("apt-plan", "runtime") and not (inputs and inputs_sha and recipe):
         raise ValueError("This operation requires exact-hash inputs and a reviewed recipe archive.")
-    if operation in ("proof", "sandbox", "capacity", "relay-proof"):
-        if not (inputs and inputs_sha and image_digest) or recipe:
+    if operation in ("proof", "sandbox", "capacity", "relay-proof") or production:
+        if not (inputs and inputs_sha and (image_digest or production)) or recipe:
             raise ValueError("Proof requires only a verified OCI archive and its image digest.")
-        if (not image_digest.startswith("sha256:") or len(image_digest) != 71
+        if image_digest and (not image_digest.startswith("sha256:") or len(image_digest) != 71
                 or any(c not in "0123456789abcdef" for c in image_digest[7:])):
             raise ValueError("Proof requires a canonical SHA-256 image digest.")
     elif image_digest:
@@ -134,7 +139,23 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
     relay_sources = (fetch_relay_sources(owner, RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
-                     if operation == "relay-proof" else None)
+                     if operation in ("relay-proof", "service") else None)
+    limits = owner.service_limits() if production else None
+    media_limit = limits["control.iso"] if production else LIMIT
+    if production:
+        pins = owner.production_relay_pins(relay_sources)
+        admitted_digest = pins["image"].removeprefix("docker.io/library/grogu-runtime@")
+        if image_digest and image_digest != admitted_digest:
+            raise ValueError("A candidate cannot replace the relay owner's admitted image.")
+        if pins["seccompSha256"] != PINS["seccomp.json"][1]:
+            raise ValueError("Production composition differs from the admitted ordinary seccomp profile.")
+        image_digest = admitted_digest
+        private(inputs)
+        if inputs.stat().st_size > media_limit or digest(inputs) != inputs_sha:
+            raise ValueError("Production image differs from its bounded delivery hash.")
+        with tarfile.open(inputs) as archive:
+            safe_entries(archive, media_limit)
+        owner.prepare(stage, production=True)
     directory = stage / "control-media"
     directory.mkdir(mode=0o700)
     files = {}
@@ -158,7 +179,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         if source is None:
             continue
         private(source)
-        limit = 2 * 1024**2 if name == "recipe.tar" else LIMIT
+        limit = 2 * 1024**2 if name == "recipe.tar" else media_limit
         if source.stat().st_size > limit or (expected and digest(source) != expected):
             raise ValueError("Build input exceeds its budget or differs from the delivery hash.")
         with tarfile.open(source) as archive:
@@ -167,10 +188,11 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
             while chunk := incoming.read(1024 * 1024):
                 outgoing.write(chunk)
         files[name] = {"sha256": digest(directory / name), "bytes": source.stat().st_size}
-    if sum(item["bytes"] for item in files.values()) > LIMIT:
-        raise ValueError("Combined control media exceeds 2 GiB.")
+    if sum(item["bytes"] for item in files.values()) > media_limit:
+        raise ValueError("Combined control media exceeds its fixed composition limit.")
     manifest = directory / "manifest.json"
-    data = {"kind": "grogu-trusted-build-v1", "operation": operation, "files": files}
+    data = {"kind": "member-worker-service-v1" if production else "grogu-trusted-build-v1",
+            "operation": operation, "files": files}
     if image_digest:
         data["imageDigest"] = image_digest
     manifest.write_text(json.dumps(data, sort_keys=True))
@@ -189,10 +211,36 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     for path in directory.iterdir():
         path.unlink()
     directory.rmdir()
+    if production:
+        subprocess.run(["bash", str(Path(__file__).with_name("member-worker-build.sh")),
+                        str(stage), "--service"], check=True, timeout=300)
+        (stage / "worker").chmod(0o600)
+        for name in ("control.sha256", "control-manifest.sha256"):
+            (stage / name).unlink()
+        print(json.dumps({"contract": "member-worker-service-v1", "featureReady": False,
+                          "inputs": service_payload(stage, limits)}, sort_keys=True))
+        return
     print(f"Read-only media ready for {operation}; member execution remains disabled.")
 
 
+def service_payload(stage, limits):
+    private(stage, directory=True)
+    if {path.name for path in stage.iterdir()} != set(limits):
+        raise ValueError("Production composition must contain exactly the installer's six inputs.")
+    receipt = {}
+    for name, limit in limits.items():
+        path = stage / name
+        private(path)
+        size = path.stat().st_size
+        if not 0 < size <= limit:
+            raise ValueError("Production input exceeds its installer slot: " + name)
+        receipt[name] = {"bytes": size, "sha256": digest(path)}
+    return receipt
+
+
 def refresh_seed(stage, operation):
+    if operation == "service":
+        raise ValueError("Production boot time comes from the native owner, never a refreshed seed.")
     private(stage, directory=True)
     for name in ("control.iso", "control.sha256", "control-manifest.sha256"):
         private(stage / name)
@@ -229,7 +277,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path)
-    parser.add_argument("operation", choices=OPERATIONS)
+    parser.add_argument("operation", choices=OPERATIONS + ("service",))
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--inputs-sha256")
     parser.add_argument("--recipe", type=Path)

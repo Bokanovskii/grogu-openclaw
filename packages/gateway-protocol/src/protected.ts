@@ -500,6 +500,15 @@ export const ProtectedChatStorageSchema = node({
 export const ProtectedExportSchema = node({ chats: Type.Array(ProtectedChatSchema) });
 export const ProtectedChatResponseSchema = node({
   chat: ProtectedChatSchema,
+  // Sent only to chat-pages-v1 clients that asked for a page; `start` indexes the chat's messages.
+  page: Type.Optional(
+    node({
+      start: Type.Integer({ minimum: 0 }),
+      total: Type.Integer({ minimum: 0 }),
+      // The requested anchor message is gone, so this is the newest page instead.
+      reset: Type.Optional(Type.Literal(true)),
+    }),
+  ),
   usage: Type.Optional(
     node({
       contextTokens: Type.Integer({ minimum: 0 }),

@@ -245,9 +245,27 @@ The ISO stored ordinary seccomp metadata as operator UID 501, which violated rel
 The source repair above preserves that ownership check.
 The run also exposed the kernel's extra `riops=max wiops=max` fields.
 The source-owned verifier repair handles these fields without changing the limits.
-Neither repair has a subsequent physical acceptance run.
 Both protected health endpoints returned 200 before and after the failed run.
 The native process stopped its VM and removed its reserved disk and run directory.
+
+The next single same-image run completed Engine admission with both repairs.
+Its report recorded the admitted relay revision and the full kernel I/O record.
+The harness then returned `Fixed relay proof refused: not-ready`.
+Native exit 65 followed after 134.107 seconds.
+The report contains no completed or partial relay results, so the failing stage remains unknown.
+Both protected endpoints returned 200 before and after this run.
+The VM stopped, and the native process removed its reserved disk and run directory.
+This result does not establish successful workspace, cancellation, I/O, quota, or recovery behavior.
+
+The next source revision selects the reviewed relay closure `6343bb216334a0754a98fb493473f323821ae956`.
+The producer stores a fresh evidence object before the harness call.
+Failed calls retain the current stage, first refusal, and separate control or cleanup failures in the bounded report.
+Trusted command deadlines retain only the program basename, effective budget, and elapsed time.
+They retain no arguments, paths, scripts, or output.
+The relay owner also repairs mounted scratch-root permissions before creating workspace directories.
+That independent repair does not identify the first failure of the 134.107-second run.
+No new VM run or media preparation follows from this source update.
+Both historical evidence files and the frozen `11f`/`c28` media remain unchanged.
 
 The remaining relay campaign must prove charged staging, loop I/O, quota enforcement, and two resident workspaces.
 It must also prove normal retention, cancellation, execution deadlines, close, and orphan recovery.

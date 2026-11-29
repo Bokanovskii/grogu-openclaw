@@ -29,17 +29,17 @@ PINS = {
 }
 OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof")
 LIMIT = 2 * 1024**3
-RELAY_SOURCE_REVISION = "c28f73a8f88c81174c37a85d8e4d1246b59de8df"
+RELAY_SOURCE_REVISION = "6343bb216334a0754a98fb493473f323821ae956"
 RELAY_SOURCE_PINS = {
     "member_worker_resources.py": "bee9a1ce8a804c154d7879798bbba954641a7ce664a33d0d33d00fa65bc22240",
-    "member_worker_relay.py": "35272b6d6a5fa522ad76006662328d0232aefc89b00bbc6c1eac98d397fb4b96",
-    "member_worker_relay_engine.py": "196ae34534d75c0d3213fe8e4452ca7c1ae1a483fa228e29755ac1e0171cf4db",
+    "member_worker_relay.py": "d0db9ab924e6983ed5726a6e210aff119d0893a5efd8c84f76503056fef28230",
+    "member_worker_relay_engine.py": "c3128e631bb838d1a3d32fcbe8f3d2568fd02de46ce03ceef448b4dffd06931d",
     "member_worker_relay_files.py": "d0341b7d7505fd83325067ce191e0e8377e07b815b39c346587261730f30366a",
     "member_worker_relay_file_worker.py": "832dd7e68c001b6a6212aaa02d543977c1b79d3d2604ad7c14d88638f2062914",
-    "member_worker_relay_protocol.py": "30e75599c769e1c77f7afdbe767e425d2ea637a6f5f467c3eeaa8f18bc9715d8",
+    "member_worker_relay_protocol.py": "8ba340e6c2a0167887054c1c537195ae2bece921836b9a473447494291f96de6",
     "member_worker_relay_network.py": "eda0617ce99a753bef3e36710be13a8952ba0377e58126d6fa73f78192c33992",
     "member_worker_relay_ipc.py": "448b8e00f67e15eed2c1c90b9b467a73f7c1a3e9c3963590ddde49d355caaf01",
-    "member_worker_relay_proof.py": "7249b3b7141ba5722916c4c16f4e9613c5cc0d7dc66f462f4c70f5f379f8930a",
+    "member_worker_relay_proof.py": "d662c64faba08717f6cb4c7d02492df1ebac315d225e42b274a15e6d992d114a",
 }
 
 

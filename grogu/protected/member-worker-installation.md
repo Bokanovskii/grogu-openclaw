@@ -5,8 +5,8 @@ It does not install or control the protected listener, tunnel, or personal Gatew
 It does not grant membership, execute member scripts, or provide a broker.
 
 Installation and start are currently disabled.
-The native producer source exists, but production distribution and guest acceptance remain absent.
-`PRODUCTION_PINS` remains unset in the installer.
+The native producer source exists, but both source-owned qualification gates remain unset:
+`productionDistribution` in the native producer and `PRODUCTION_PINS` in the installer.
 `bootstrap`, `verify`, and `start` refuse before locks, account creation, storage reservation, or launchd operations.
 An operator digest, native approval, prototype binary, or installation receipt cannot satisfy the missing source pin.
 
@@ -45,7 +45,8 @@ The producer cannot reserve another disk, grow the disk, snapshot it, or create 
 It must settle guest descendants and temporary resources before shutdown completes.
 Failed or unconfirmed shutdown retains disk custody.
 No ongoing root operation reads or recursively deletes the worker-owned control directory.
-The broker, grants, guest isolation, image proof, and production shutdown proof remain separate prerequisites.
+The broker, grants, guest isolation, and image qualification remain separate prerequisites.
+Installed boot and shutdown acceptance follows stopped installation, before member enablement.
 
 ## Private host connection
 
@@ -314,6 +315,85 @@ Chromium capacity, host load/admission, signed distribution, exact six input pin
 No source test supplies these gates.
 Do not set either source gate from an operator digest, candidate image, prototype handshake, or passing parser test.
 Native installation, account creation, socket activation, and service lifecycle still need separate administrator approval.
+
+## First qualification and installed acceptance
+
+Installed proof is not a prerequisite for the first artifact pins. Use this order:
+
+1. Review and qualify the native/guest candidate and its image, resource, and private-wire contracts. Candidate or source evidence is not installed acceptance.
+2. Admit the final six artifacts in a separate reviewed source change. The proposed `productionDistribution` marker must already be part of the reviewed candidate Swift source used to produce the final worker; changing that source afterward changes its hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Promote that exact candidate source and its six pins only after separate artifact admission. Both canonical gates remain unset until then.
+3. Obtain separate administrator approval for the exact pinned source and artifacts. Run the fixed `bootstrap` below; it creates custody and the receipt but leaves launchd unloaded. Neither the receipt nor a source test enables member execution.
+4. Under separate lifecycle and acceptance authority, use the fixed helper to verify and start the installed service. A protected-service-owned acceptance driver must exercise the actual installed producer and guest, not substitute the prototype or relax identity, socket, path, allocation, or pin guards.
+5. Require complete bounded installed evidence before separately enabling member use. A loaded label, `verify`, or `status` is not acceptance. Failure retains evidence and disk custody; it does not start, install, reset, retry execution, or enable anything.
+
+The native marker is currently an optional source constant checked for presence.
+It does not contain or calculate the worker's own hash.
+The native build compiles only the Swift producer files, not the Python installer.
+After the final worker is produced, the installer can pin its hash without
+changing those worker bytes. Its receipt records installer/helper hashes at
+bootstrap, rather than embedding an installer's hash into its own source.
+Do not introduce a self-referential worker hash, caller-supplied pin, operator
+qualification flag, or UID exception.
+
+Installed evidence must include an ordinary owned `4051` Python job reporting
+actual `time_ns`, monotonic time, and `/proc/sys/kernel/random/boot_id` with
+a fresh probe nonce, compared with the host request/result window.
+The kernel boot ID is not a boot-v1 native or guest-initializer generation ID.
+Readiness alone does not supply these facts.
+
+For the existing guest workspace expiry, retain the owned inactive workspace
+after confirmed execution settlement without closing it. Measure at least
+601 seconds of actual host monotonic time with no workspace or scope-refresh
+traffic, then observe the standard expired, not-found, or closed result and
+confirmed cleanup. A test with an injected clock is only source proof.
+Closing the workspace before this interval invalidates the idle evidence.
+There is no native VM-idle-stop policy; guest workspace expiry does not imply
+VM shutdown or a new boot.
+
+The driver retires only its own broker scope and uses the existing reviewed
+broker/private-wire client and live authority. It owns no parallel transport,
+VM, clock initializer, resource policy, or member-enablement decision.
+Member limits remain 60 seconds, 64 tasks, and 512 MiB. The initial disabled
+worker cold start and all administrator lifecycle transitions remain separate
+operations outside the driver.
+
+The maintained source entrypoint is
+[`runMemberWorkerAcceptance`](member-worker-acceptance.ts). It takes the
+protected service's already-ready `ProtectedScriptBroker`, a dedicated current
+`ScriptInvocation` with no parent, inputs, or file-publication capability, and
+an evidence-retention callback owned by the existing artifact store.
+The caller must obtain approved synthetic authority from its actual service
+owner; arbitrary member/session/run strings and an operator CLI process cannot
+replace that authority. The runner revalidates it at awaited boundaries and
+honors cancellation. There is no standalone root/operator acceptance command.
+Actual composition must use the final reviewed published broker/client revision,
+not a source-preview archive.
+
+The runner uses only fixed ordinary Python jobs. It validates bounded output,
+the probe nonce, exact clock fields, positive Int64 nanoseconds, and guest wall
+time within the host request/result window. The final host millisecond is
+included because `Date.now()` is millisecond-granular, not as a clock-skew
+allowance. After the traffic-free interval, a successful scratch read fails
+acceptance. A bound `conflict` can be observed again during a bounded closing
+window, but only `not-found` establishes expiry; it never establishes cleanup.
+The existing broker must then acknowledge settled close. A second ordinary
+probe must report the same kernel boot ID and at least 601 seconds of guest
+monotonic progression, excluding a reboot that merely erased scratch.
+Both owned scopes must close and refuse subsequent file reads.
+
+Each probe is bounded to 90 seconds, expiry observation to 45 seconds, each
+cleanup join to 180 seconds, and evidence retention to five seconds. The
+active workflow has a 1,186-second cancellation bound. A failed workflow can
+then spend up to 180 additional seconds joining its remaining owned scope,
+followed by the final retention observation and a five-second final authority
+check before a passing receipt. These are driver observation bounds, not changes to
+member execution or resource limits. A failed cleanup is not retried by the
+runner, and its existing broker retains ownership of unsettled work.
+Failure throws bounded stage/reason/cleanup evidence without raw output,
+credentials, or another storage owner. Persisted observations carry
+`retention: pending`; only the successful returned receipt confirms retention.
+A late or failed retention callback is not a passing workflow receipt.
+Neither stored observations nor a returned receipt grants member enablement.
 
 ## Native administrator operation
 

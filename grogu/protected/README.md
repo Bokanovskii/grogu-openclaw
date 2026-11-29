@@ -1599,11 +1599,19 @@ The JSON result separates the script result, browser document result,
 actual browser evidence, and job network outcomes.
 MCP errors, missing results, malformed JSON, and oversized output are failures.
 The helper does not return raw MCP snapshots, code echoes, images, or error stacks.
-Before Chromium's private endpoint becomes ready, failures include
-`diagnostics.chromium` with the observed exit code, signal, and last 4 KiB of stderr.
+Before Chromium's browser evidence is validated, failures include
+`diagnostics.chromium` with the observed exit code, signal, process state, and last 4 KiB of stderr.
 The receipt records observed stderr bytes, truncation, stream completion, and read failure.
 It captures process status before cleanup, so a cleanup signal is not the startup cause.
-An incomplete stderr receipt does not establish the cause of a Chromium failure.
+Running means no exit has been observed, not a separate kernel liveness check.
+Sandbox validation requires distinct `#sandbox-status` label/value rows for PID namespaces,
+Network namespaces, and Seccomp-BPF sandbox, each with the exact value `Yes`.
+Chromium 159.0.8154.6 creates adjacent cells without text separators;
+concatenated body text is not a reliable status parser.
+Failure-only sandbox diagnostics retain bounded internal-page text, required rows,
+URL, readiness, and explicit capture failure or truncation.
+Neither incomplete stderr nor missing diagnostic rows establish a Chromium failure's cause.
+Diagnostic capture stops before member page or code execution.
 Treat diagnostic text as untrusted data. The complete result remains limited to 64 KiB.
 It requests only `browser_run_code_unsafe`; it does not register MCP's other
 tools as member tools.

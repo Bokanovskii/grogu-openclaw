@@ -279,14 +279,21 @@ It still requires exactly one fixed-device record and both 10 MiB/sec byte limit
 The relay production pin remains unset.
 
 For the separately admitted finite MCP browser proof, `relay-proof` also accepts `--browser-proof-artifact /absolute/private/browser.mjs`.
-That artifact must be a private single-link regular file of exactly 29905 bytes.
-Its SHA-256 must be `63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70`.
+That artifact must be a private single-link regular file of exactly 30451 bytes.
+Its SHA-256 must be `385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087`.
 The producer checks it before downloads and checks the copied bytes before it creates the manifest.
 It refuses a published relay closure without the fixed `run_mcp` entrypoint before it stages engine media.
 The guest independently enforces the same size and hash.
 Only this variant adds `browser.mjs` as a fifth read-only control payload.
 The artifact stays outside the OCI image and the Python seed closure.
 Its presence selects the pinned `run_mcp` harness, which stages the wrapper and fixed proof code through the existing actual Job workspace.
+After wrapper admission, only this fixed harness binds the boot owner's browser seccomp profile to its exact accepted Job, before the first network bind can release container creation.
+The private one-shot binding admits only `browser-seccomp.json` with SHA-256 `aad7d66c4d3bf181f4d659943e052a60cc3f103b2c9d211335bc1b8439ceb364`.
+It holds and rechecks root-owned mode `0600`, single-link file identity and exact bytes at launch, and refuses stale, cancelled, closing, settled, reused, or already launched Jobs.
+The selected profile freezes with container argument assembly; a failed browser admission cannot fall back to the ordinary profile.
+Ordinary Jobs retain the Engine's ordinary seccomp profile.
+No request field, Node/path inference, network grant, or Engine-wide policy swap selects the browser profile.
+This wiring preserves both existing policy byte sets and does not prove Chromium startup or kernel/AppArmor admission.
 Without this artifact, the existing relay campaign runs unchanged.
 Other operations, including `service`, reject the option.
 

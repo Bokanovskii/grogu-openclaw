@@ -31,6 +31,7 @@ LANGUAGES = {
     "python": ("/usr/bin/python3", "-B"),
     "node": ("/usr/local/bin/node",),
 }
+BROWSER_SECCOMP_SHA256 = "aad7d66c4d3bf181f4d659943e052a60cc3f103b2c9d211335bc1b8439ceb364"
 
 
 ENVIRONMENT = {
@@ -90,6 +91,31 @@ def private_directory(path):
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
             or stat.S_IMODE(info.st_mode) != 0o700):
         raise Refused("not-ready")
+
+
+def browser_profile_custody():
+    """Read only the boot owner's fixed browser policy, never a request-supplied path."""
+    private_directory(GUEST_ROOT)
+    path = GUEST_ROOT / "browser-seccomp.json"
+    if path.resolve(strict=True) != path:
+        raise Refused("not-ready")
+
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 256 * 1024):
+            raise Refused("not-ready")
+        payload = stream.read(256 * 1024 + 1)
+        if (len(payload) != info.st_size or identity(os.fstat(stream.fileno())) != identity(info)
+                or identity(path.lstat()) != identity(info)
+                or hashlib.sha256(payload).hexdigest() != BROWSER_SECCOMP_SHA256):
+            raise Refused("not-ready")
+    return identity(info), payload
 
 
 def wait_empty(group, seconds=4):
@@ -242,9 +268,53 @@ class Job:
         self.text = bytearray()
         self.truncated = False
         self.lock = threading.Lock()
+        self._profile_binding_attempted = False
+        self._browser_profile = None
+        self._launch_started = False
         self.started = time.monotonic()
         self.network = JobNetwork(self)
         self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def _require_current(self, workspace, identity):
+        if (workspace is not self.workspace or workspace.job is not self
+                or identity != self.identity or identity != self.request["jobId"]
+                or workspace.closing or workspace.settled or self.cancel.is_set()
+                or self.settled or self.state != "running" or not self.engine.available
+                or time.monotonic() >= self.started + EXECUTION_SECONDS):
+            raise Refused("not-ready")
+
+    def _bind_browser_profile(self, workspace, identity):
+        """Trusted fixed-proof call only; no private wire request exposes this binding."""
+        # Network binding and profile admission share this ordering lock, not authority.
+        with self.network.lock, self.lock:
+            self._require_current(workspace, identity)
+            if (self._profile_binding_attempted or self._launch_started
+                    or self.network.closed or self.network.channel_id is not None):
+                raise Refused("conflict")
+            self._profile_binding_attempted = True
+            held = browser_profile_custody()
+            self._require_current(workspace, identity)
+            self._browser_profile = workspace, identity, held
+
+    def _container_args(self):
+        with self.network.lock, self.lock:
+            self._require_current(self.workspace, self.identity)
+            if self._launch_started:
+                raise Refused("conflict")
+            self._launch_started = True
+            seccomp = self.engine.seccomp
+            if self._profile_binding_attempted:
+                if self._browser_profile is None:
+                    raise Refused("not-ready")
+                workspace, identity, held = self._browser_profile
+                self._require_current(workspace, identity)
+                if browser_profile_custody() != held:
+                    raise Refused("not-ready")
+                seccomp = GUEST_ROOT / "browser-seccomp.json"
+            self._require_current(self.workspace, self.identity)
+            return container_args(self.name, self.workspace.name, self.engine.image,
+                                  seccomp, self.workspace.mount / "work",
+                                  self.network.endpoint.path)
 
     def run(self):
         process = None
@@ -255,15 +325,15 @@ class Job:
             self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
             self.network.start()
             interpreter, *flags = LANGUAGES[self.request["language"]]
-            args = container_args(self.name, self.workspace.name, self.engine.image,
-                                  self.engine.seccomp, self.workspace.mount / "work",
-                                  self.network.endpoint.path)
+            args = self._container_args()
             wall = time.time()
             remaining = max(0, self.started + EXECUTION_SECONDS - time.monotonic())
             deadline_ms = int((wall + remaining) * 1000)
             args += ["--env=GROGU_JOB_DEADLINE_UNIX_MS=" + str(deadline_ms),
                      "--label", LABEL, "--entrypoint", interpreter, self.engine.image,
                      *flags, "/work/" + self.request["path"]]
+            with self.lock:
+                self._require_current(self.workspace, self.identity)
             create_attempted = True
             command(args, deadline=self.started + EXECUTION_SECONDS)
             if time.monotonic() - self.started >= EXECUTION_SECONDS:

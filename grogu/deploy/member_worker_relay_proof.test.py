@@ -1,6 +1,7 @@
 """Trusted operator diagnostics with unavailable kernel boundaries, not VM acceptance."""
 
 from pathlib import Path
+from contextlib import contextmanager, ExitStack
 import base64
 import hashlib
 import json
@@ -21,6 +22,299 @@ IDENTITY = "11111111-1111-4111-8111-111111111111"
 
 
 class OperatorDiagnosticsTest(unittest.TestCase):
+    @contextmanager
+    def browser_policy_fixture(self):
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory).resolve()
+            root.chmod(0o700)
+            payload = b'{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}'
+            policy = root / "browser-seccomp.json"
+            policy.write_bytes(payload)
+            policy.chmod(0o600)
+            original_fstat, original_lstat = engine_module.os.fstat, engine_module.os.lstat
+
+            def root_metadata(info):
+                fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+                fields["st_uid"] = 0
+                return SimpleNamespace(**fields)
+
+            stack.enter_context(patch.object(engine_module, "GUEST_ROOT", root))
+            stack.enter_context(patch("member_worker_resources.GUEST_ROOT", root))
+            stack.enter_context(patch.object(engine_module, "BROWSER_SECCOMP_SHA256",
+                                             hashlib.sha256(payload).hexdigest(), create=True))
+            stack.enter_context(patch.object(engine_module.os, "fstat",
+                                             side_effect=lambda fd: root_metadata(original_fstat(fd))))
+            stack.enter_context(patch.object(engine_module.os, "lstat",
+                                             side_effect=lambda *a, **k: root_metadata(original_lstat(*a, **k))))
+            yield root, policy
+
+    def profile_workspace(self, root, identity=IDENTITY, key=IDENTITY):
+        group = root / ("grogu-relay-" + identity)
+        staging = group / "staging"
+        staging.mkdir(parents=True)
+        return SimpleNamespace(
+            identity=identity, member_key=key, name=group.name, group=group, staging_group=staging,
+            mount=root / "relay/mounts" / identity, closing=False, settled=False, job=None,
+            used_jobs=set(), file_busy=False, last_used=proof.time.monotonic(),
+            worker=SimpleNamespace(call=lambda _: {"complete": True}),
+        )
+
+    def profile_job(self, root):
+        workspace = self.profile_workspace(root)
+        engine = SimpleNamespace(image="synthetic-admitted-image", available=True,
+                                 seccomp=root / "ordinary-seccomp.json")
+        job = engine_module.Job(engine, workspace,
+                                {"jobId": IDENTITY, "language": "node", "path": "script.js"})
+        workspace.job = job
+        job.network.endpoint = SimpleNamespace(path=root / "relay/channels" / job.identity / "network.sock",
+                                                close=lambda: None,
+                                                settle=lambda: None)
+        return job
+
+    def test_fixed_mcp_selects_browser_policy_without_changing_ordinary_jobs(self):
+        fixture = MagicMock()
+        fixture.__enter__.return_value = fixture
+        fixture.open_channel.return_value.prepare.return_value = []
+        finished = threading.Event()
+        created = []
+        workspaces = []
+        wrapper = b"x" * proof.MCP_WRAPPER_BYTES
+
+        with self.browser_policy_fixture() as (root, policy):
+            engine = SimpleNamespace(image="synthetic-admitted-image", available=True,
+                                     seccomp=root / "ordinary-seccomp.json")
+
+            def workspace(identity, key):
+                owned = self.profile_workspace(root, identity, key)
+                workspaces.append(owned)
+                return owned
+
+            def endpoint(network):
+                network.endpoint = SimpleNamespace(
+                    path=root / "relay/channels" / network.job.identity / "network.sock", close=lambda: None,
+                                                   settle=lambda: finished.set())
+
+            def unavailable_engine(args, **_):
+                if "create" in args:
+                    created.append(args)
+                    raise proof.Refused("not-ready")
+                return b""
+
+            with patch.object(proof.os, "geteuid", return_value=0), \
+                    patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
+                    patch.object(proof, "MCP_WRAPPER_SHA256", hashlib.sha256(wrapper).hexdigest()), \
+                    patch.object(network_module, "create_fixed_network_fixture", return_value=fixture, create=True), \
+                    patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
+                    patch("member_worker_relay.Workspace", side_effect=workspace), \
+                    patch.object(engine_module.JobNetwork, "start", endpoint), \
+                    patch.object(engine_module, "command", side_effect=unavailable_engine), \
+                    patch.object(engine_module.subprocess, "Popen", side_effect=AssertionError("No kernel launch.")), \
+                    patch.object(proof.time, "sleep", side_effect=lambda _: finished.wait(timeout=1)), \
+                    patch.object(proof.Relay, "shutdown", return_value=True):
+                with self.assertRaisesRegex(AssertionError, "Job did not exit successfully"):
+                    proof.run_mcp(engine, wrapper)
+                for owned in workspaces:
+                    owned.job.thread.join(timeout=1)
+                    self.assertFalse(owned.job.thread.is_alive())
+                self.assertEqual(len(created), 1)
+                self.assertIn("--security-opt=seccomp=" + str(policy), created[0])
+                self.assertEqual(engine.seccomp, root / "ordinary-seccomp.json")
+
+                relay = proof.Relay(engine)
+                ordinary = workspace("22222222-2222-4222-8222-222222222222", IDENTITY)
+                relay.workspaces[ordinary.identity] = ordinary
+                client = proof.Client(proof.Service(relay), {})
+                finished.clear()
+                try:
+                    identity = client.execute(ordinary.identity, "node", "unused synthetic script")
+                    ordinary.job.thread.join(timeout=1)
+                    self.assertFalse(ordinary.job.thread.is_alive())
+                    client.stop_all()
+                finally:
+                    ordinary.job.cancel.set()
+                    ordinary.job.network.close()
+                    ordinary.job.thread.join(timeout=1)
+                    client.stop_all()
+                self.assertEqual(identity, ordinary.job.identity)
+                self.assertEqual(len(created), 2)
+                self.assertIn("--security-opt=seccomp=" + str(engine.seccomp), created[1])
+                for args in created:
+                    for flag in ("--network=none", "--user=10001:10001", "--cap-drop=ALL",
+                                 "--security-opt=no-new-privileges", "--cpus=1", "--memory=512m",
+                                 "--memory-swap=512m", "--pids-limit=64", "--shm-size=64m"):
+                        self.assertIn(flag, args)
+
+    def test_browser_binding_refuses_stale_identity_lifecycle_and_reuse(self):
+        mutations = {
+            "wrong-workspace": lambda job: SimpleNamespace(),
+            "wrong-job": lambda job: "22222222-2222-4222-8222-222222222222",
+            "replaced-job": lambda job: setattr(job.workspace, "job", object()),
+            "closing": lambda job: setattr(job.workspace, "closing", True),
+            "workspace-settled": lambda job: setattr(job.workspace, "settled", True),
+            "cancelled": lambda job: job.cancel.set(),
+            "job-settled": lambda job: setattr(job, "settled", True),
+            "exited": lambda job: setattr(job, "state", "exited"),
+            "expired": lambda job: setattr(job, "started", job.started - proof.EXECUTION_SECONDS),
+            "engine-unavailable": lambda job: setattr(job.engine, "available", False),
+            "network-bound": lambda job: job.network.exchange(IDENTITY, [], 1, proof.Refused),
+            "launched": lambda job: job._container_args(),
+            "reuse": lambda job: job._bind_browser_profile(job.workspace, IDENTITY),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name), self.browser_policy_fixture() as (root, _):
+                job = self.profile_job(root)
+                result = mutate(job)
+                workspace = result if name == "wrong-workspace" else job.workspace
+                identity = result if name == "wrong-job" else IDENTITY
+                with self.assertRaises(proof.Refused):
+                    job._bind_browser_profile(workspace, identity)
+
+    def test_browser_custody_changes_refuse_launch_without_ordinary_fallback(self):
+        def replace(policy):
+            replacement = policy.with_suffix(".replacement")
+            replacement.write_bytes(policy.read_bytes())
+            replacement.chmod(0o600)
+            replacement.replace(policy)
+
+        def symlink(policy):
+            replacement = policy.with_suffix(".replacement")
+            replacement.write_bytes(policy.read_bytes())
+            replacement.chmod(0o600)
+            policy.unlink()
+            policy.symlink_to(replacement)
+
+        mutations = {
+            "bytes": lambda policy: policy.write_bytes(b"changed"),
+            "mode": lambda policy: policy.chmod(0o644),
+            "parent-mode": lambda policy: policy.parent.chmod(0o755),
+            "hardlink": lambda policy: engine_module.os.link(policy, policy.with_suffix(".link")),
+            "replacement-inode": replace,
+            "symlink": symlink,
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name), self.browser_policy_fixture() as (root, policy):
+                job = self.profile_job(root)
+                job._bind_browser_profile(job.workspace, IDENTITY)
+                mutate(policy)
+                job.network.exchange(IDENTITY, [], 1, proof.Refused)
+                with patch.object(engine_module.JobNetwork, "start"), \
+                        patch.object(engine_module, "command") as command, \
+                        patch.object(engine_module.subprocess, "Popen") as process:
+                    job.run()
+                command.assert_not_called()
+                process.assert_not_called()
+                self.assertEqual(job.status()["state"], "failed")
+                self.assertTrue(job.status()["settled"])
+                with self.assertRaises(proof.Refused):
+                    job._bind_browser_profile(job.workspace, IDENTITY)
+        with self.browser_policy_fixture() as (root, policy):
+            job = self.profile_job(root)
+            policy.write_bytes(b"unadmitted")
+            with self.assertRaises(proof.Refused):
+                job._bind_browser_profile(job.workspace, IDENTITY)
+            with self.assertRaises(proof.Refused):
+                job._container_args()
+            with self.assertRaises(proof.Refused):
+                job._bind_browser_profile(job.workspace, IDENTITY)
+        with self.browser_policy_fixture() as (root, _):
+            job = self.profile_job(root)
+            job._bind_browser_profile(job.workspace, IDENTITY)
+            job.identity = job.request["jobId"] = "22222222-2222-4222-8222-222222222222"
+            with self.assertRaises(proof.Refused):
+                job._container_args()
+        with self.browser_policy_fixture() as (root, _):
+            job = self.profile_job(root)
+            original = engine_module.browser_profile_custody
+
+            def cancelled_read():
+                held = original()
+                job.cancel.set()
+                return held
+
+            with patch.object(engine_module, "browser_profile_custody", side_effect=cancelled_read):
+                with self.assertRaises(proof.Refused):
+                    job._bind_browser_profile(job.workspace, IDENTITY)
+            with patch.object(engine_module, "command") as command, \
+                    patch.object(engine_module.subprocess, "Popen") as process:
+                job.run()
+            command.assert_not_called()
+            process.assert_not_called()
+            self.assertEqual(job.status()["state"], "cancelled")
+
+    def test_browser_binding_races_are_one_shot_and_ordered_before_network_launch(self):
+        with self.browser_policy_fixture() as (root, policy):
+            job = self.profile_job(root)
+            barrier = threading.Barrier(3)
+            results = []
+
+            def bind():
+                barrier.wait(timeout=1)
+                try:
+                    job._bind_browser_profile(job.workspace, IDENTITY)
+                    results.append("bound")
+                except proof.Refused:
+                    results.append("refused")
+
+            threads = [threading.Thread(target=bind) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            barrier.wait(timeout=1)
+            for thread in threads:
+                thread.join(timeout=1)
+                self.assertFalse(thread.is_alive())
+            self.assertCountEqual(results, ["bound", "refused"])
+            self.assertIn("--security-opt=seccomp=" + str(policy), job._container_args())
+
+        with self.browser_policy_fixture() as (root, policy):
+            job = self.profile_job(root)
+            reading, release, exchanging = threading.Event(), threading.Event(), threading.Event()
+            original = engine_module.browser_profile_custody
+            calls, errors = [], []
+
+            def held_read():
+                reading.set()
+                if not release.wait(timeout=1):
+                    raise AssertionError("Policy admission was never released.")
+                return original()
+
+            def bind():
+                try:
+                    job._bind_browser_profile(job.workspace, IDENTITY)
+                    calls.append("profile-bound")
+                except BaseException as error:
+                    errors.append(error)
+
+            def exchange_and_launch():
+                try:
+                    exchanging.set()
+                    job.network.exchange(IDENTITY, [], 1, proof.Refused)
+                    calls.append(job._container_args())
+                except BaseException as error:
+                    errors.append(error)
+
+            with patch.object(engine_module, "browser_profile_custody", side_effect=held_read):
+                first, second = threading.Thread(target=bind), threading.Thread(target=exchange_and_launch)
+                first.start()
+                try:
+                    self.assertTrue(reading.wait(timeout=1))
+                    second.start()
+                    self.assertTrue(exchanging.wait(timeout=1))
+                    self.assertEqual(calls, [])
+                    release.set()
+                finally:
+                    release.set()
+                    first.join(timeout=1)
+                    if second.ident is not None:
+                        second.join(timeout=1)
+                self.assertFalse(first.is_alive())
+                self.assertFalse(second.is_alive())
+            self.assertEqual(errors, [])
+            self.assertIn("profile-bound", calls)
+            args = next(call for call in calls if isinstance(call, list))
+            self.assertIn("--security-opt=seccomp=" + str(policy), args)
+            with self.assertRaises(proof.Refused):
+                job._bind_browser_profile(job.workspace, IDENTITY)
+
     def test_wait_refuses_pump_failure_during_final_settled_status(self):
         client = proof.Client(None, {})
         status_requested = threading.Event()
@@ -386,6 +680,8 @@ class FiniteMcpProofTest(unittest.TestCase):
         with patch.object(proof.os, "geteuid", return_value=0), \
                 patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
                 patch.object(proof, "MCP_WRAPPER_SHA256", hashlib.sha256(wrapper).hexdigest()), \
+                patch.object(engine_module, "browser_profile_custody",
+                             return_value=("synthetic-root-custody", b"synthetic-policy")), \
                 patch.object(network_module, "create_fixed_network_fixture", return_value=fixture, create=True), \
                 patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
                 patch("member_worker_relay.Workspace", side_effect=workspace), \

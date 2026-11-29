@@ -162,7 +162,8 @@ class Client:
             require("error" not in result, "Exact-byte staging failed.")
         require(result["complete"], "Staging never promoted the complete input.")
 
-    def execute(self, workspace, language, code, delay_execute_reply=False, network=None):
+    def execute(self, workspace, language, code, delay_execute_reply=False, network=None,
+                *, _bind_job=None):
         path = "script." + {"python": "py", "node": "js", "bash": "sh"}[language]
         self.write(workspace, path, code.encode())
         identity = str(uuid.uuid4())
@@ -171,13 +172,18 @@ class Client:
         require(result.get("accepted"), "Real execution was not admitted.")
         channel = str(uuid.uuid4())
         fixture_channel = None
-        if network is not None:
+        if network is not None or _bind_job is not None:
             relay = self.service.relay
             with relay.lock:
                 owned_workspace = relay.workspaces[workspace]
                 owned_job = owned_workspace.job
                 require(owned_job.identity == identity, "Fixture lacks its actual accepted Job.")
+                require(not relay.stopping and not owned_workspace.closing
+                        and not owned_workspace.settled, "The accepted Job owner is closing.")
+                if _bind_job is not None:
+                    _bind_job(owned_workspace, owned_job, identity)
 
+        if network is not None:
             def current():
                 with relay.lock:
                     return (relay.workspaces.get(workspace) is owned_workspace
@@ -510,7 +516,10 @@ def run_mcp(engine, wrapper, evidence=None):
             client.write(identity, "member-tools/browser.mjs", wrapper)
             client.write(identity, "browser-code.txt", MCP_CODE.encode())
             client.stage("mcp-execution")
-            job_id = client.execute(identity, "node", MCP_LAUNCHER, network=fixture)
+            job_id = client.execute(
+                identity, "node", MCP_LAUNCHER, network=fixture,
+                _bind_job=lambda workspace, job, job_id: job._bind_browser_profile(workspace, job_id),
+            )
             job = workspace.job
             status = client.wait(identity, job_id)
             require(status["state"] == "exited" and status["exitCode"] == 0

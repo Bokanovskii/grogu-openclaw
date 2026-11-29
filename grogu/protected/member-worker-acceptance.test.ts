@@ -28,13 +28,31 @@ async function fixture(
     readinessError?: string;
     readinessGate?: Promise<void>;
     readinessEntered?: () => void;
+    runtimeFailure?: {
+      language: "bash" | "node" | "python";
+      kind: "execution" | "output" | "file";
+      cleanup?: boolean;
+    };
+    runtimeGate?: Promise<void>;
+    runtimeEntered?: () => void;
   } = {},
 ) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: epoch });
   let monotonic = 0n;
   t.mock.method(process.hrtime, "bigint", () => monotonic);
-  const calls: { op: string; at: number; workspaceId?: string }[] = [];
-  const workspaces = new Map<string, { source: string; output: string; closed: boolean }>();
+  const calls: { op: string; at: number; workspaceId?: string; language?: string }[] = [];
+  const workspaces = new Map<
+    string,
+    {
+      source: string;
+      sourcePath: string;
+      output: string;
+      resultFile?: string;
+      exitCode: number;
+      cleanupFailure?: boolean;
+      closed: boolean;
+    }
+  >();
   const errors: unknown[] = [];
   const reports: MemberWorkerAcceptanceEvidence[] = [];
   let sequence = 0;
@@ -63,7 +81,12 @@ async function fixture(
     async exchange(request: MemberWorkerRequest, current) {
       current();
       const workspaceId = "workspaceId" in request ? request.workspaceId : undefined;
-      calls.push({ op: request.op, at: Date.now(), workspaceId });
+      calls.push({
+        op: request.op,
+        at: Date.now(),
+        workspaceId,
+        ...("language" in request ? { language: request.language } : {}),
+      });
       const envelope = {
         version: request.version,
         requestId: request.requestId,
@@ -83,21 +106,31 @@ async function fixture(
         return { ...envelope, ready: true };
       }
       if (request.op === "workspace.open") {
-        workspaces.set(request.workspaceId, { source: "", output: "", closed: false });
+        workspaces.set(request.workspaceId, {
+          source: "",
+          sourcePath: "",
+          output: "",
+          exitCode: 0,
+          closed: false,
+        });
         return { ...envelope, opened: true };
       }
       assert.ok(workspaceId);
       const workspace = workspaces.get(workspaceId);
       assert.ok(workspace);
       if (request.op === "workspace.close") {
-        if (options.cleanupError) {
-          return { ...envelope, error: options.cleanupError };
+        if (
+          workspace.cleanupFailure ||
+          (options.cleanupError && workspace.sourcePath === "installed_acceptance.py")
+        ) {
+          return { ...envelope, error: options.cleanupError ?? "not-found" };
         }
         workspace.closed = true;
         return { ...envelope, closing: true, settled: true };
       }
       if (request.op === "workspace.write") {
         const data = Buffer.from(request.data, "base64");
+        workspace.sourcePath = request.path;
         workspace.source += data.toString("utf8");
         return {
           ...envelope,
@@ -106,6 +139,24 @@ async function fixture(
         };
       }
       if (request.op === "workspace.execute") {
+        if (request.path !== "installed_acceptance.py") {
+          assert.ok(["bash", "node", "python"].includes(request.language));
+          const output =
+            request.language === "bash"
+              ? "bash:42\n"
+              : request.language === "node"
+                ? "node:42\n"
+                : "python-packages:38\n";
+          const failure =
+            options.runtimeFailure?.language === request.language
+              ? options.runtimeFailure
+              : undefined;
+          workspace.output = failure?.kind === "output" ? "wrong result\n" : output;
+          workspace.resultFile = failure?.kind === "file" ? "wrong file\n" : output;
+          workspace.exitCode = failure?.kind === "execution" ? 1 : 0;
+          workspace.cleanupFailure = failure?.cleanup;
+          return { ...envelope, accepted: true };
+        }
         assert.equal(request.language, "python");
         const nonceLine = workspace.source.split("\n").find((line) => line.startsWith("nonce = "));
         assert.ok(nonceLine);
@@ -132,20 +183,37 @@ async function fixture(
           settled: true,
           executionSettled: true,
           workspaceClosed: false,
-          exitCode: 0,
+          exitCode: workspace.exitCode,
           textBytes: Buffer.byteLength(workspace.output),
           textTruncated: false,
         };
       }
       if (request.op === "workspace.output" || request.op === "workspace.read") {
-        if (request.op === "workspace.read" && expired && sequence === 1) {
+        if (
+          request.op === "workspace.read" &&
+          request.path === "runtime-result.txt" &&
+          workspace.sourcePath === "runtime-node.mjs"
+        ) {
+          options.runtimeEntered?.();
+          await options.runtimeGate;
+        }
+        if (
+          request.op === "workspace.read" &&
+          workspace.sourcePath === "installed_acceptance.py" &&
+          expired &&
+          sequence === 1
+        ) {
           return { ...envelope, error: options.expiryError ?? "not-found" };
         }
         const bytes = Buffer.from(
-          request.op === "workspace.output" ? workspace.output : workspace.source,
+          request.op === "workspace.output"
+            ? workspace.output
+            : request.path === "runtime-result.txt"
+              ? (workspace.resultFile ?? "")
+              : workspace.source,
         );
         const data = bytes.subarray(request.offset, request.offset + request.limit);
-        if (request.op === "workspace.read") {
+        if (request.op === "workspace.read" && workspace.sourcePath === "installed_acceptance.py") {
           notifyIdle();
         }
         return {
@@ -220,6 +288,10 @@ async function fixture(
 test("service-held test readiness never publishes member bindings and retains a private receipt", async (t) => {
   const f = await fixture(t, { restricted: true });
   await f.idle();
+  assert.deepEqual(
+    f.calls.filter((call) => call.op === "workspace.execute").map((call) => call.language),
+    ["bash", "node", "python", "python"],
+  );
   assert.deepEqual(f.broker.availability(), { available: false, reason: "disabled" });
   assert.throws(() => f.broker.openSession(f.invocation), /unavailable/u);
   assert.throws(() => f.owner.run(new AbortController().signal), /unavailable/u);
@@ -232,13 +304,74 @@ test("service-held test readiness never publishes member bindings and retains a 
   assert.equal(result.value.scopesRetired, true);
   const receipt = f.owner.currentResult();
   assert.equal(receipt?.ownership, "operator-synthetic");
-  assert.equal(receipt?.scope, "clock-idle-expiry");
+  assert.equal(receipt?.scope, "ordinary-runtime-clock-idle-expiry");
+  assert.deepEqual(receipt?.evidence.runtimeChecks, ["bash", "node", "python-packages"]);
+  assert.deepEqual(
+    f.calls.filter((call) => call.op === "workspace.execute").map((call) => call.language),
+    ["bash", "node", "python", "python", "python"],
+  );
   assert.equal(receipt?.evidence.retention, "confirmed");
   assert.ok(Buffer.byteLength(JSON.stringify(receipt)) < 8192);
   assert.throws(() => f.broker.openSession(f.invocation), /unavailable/u);
   assert.ok([...f.workspaces.values()].every((workspace) => workspace.closed));
   await f.owner.shutdown();
   assert.equal(f.owner.currentResult(), undefined);
+  await f.broker.shutdown();
+});
+
+for (const [language, kind, reason, cleanup] of [
+  ["bash", "execution", "program-settlement", false],
+  ["node", "output", "runtime-output", false],
+  ["python", "file", "runtime-file", true],
+] as const) {
+  test(`ordinary ${language} ${kind} failure cannot qualify clock/idle acceptance`, async (t) => {
+    const f = await fixture(t, {
+      restricted: true,
+      runtimeFailure: { language, kind, cleanup },
+    });
+    const result = await f.observed;
+    assert.ok("value" in result);
+    assert.equal(result.value.outcome, "failed");
+    assert.equal(result.value.failure, reason);
+    assert.equal(result.value.idleElapsedNs, undefined);
+    assert.equal(result.value.cleanup, cleanup ? "unconfirmed" : "confirmed");
+    assert.ok(Buffer.byteLength(JSON.stringify(f.owner.currentResult())) < 8192);
+    assert.equal(f.broker.availability().available, false);
+    if (cleanup) {
+      await assert.rejects(f.owner.shutdown(), /cleanup/u);
+      await assert.rejects(f.broker.shutdown(), /cleanup/u);
+    } else {
+      await f.owner.shutdown();
+      await f.broker.shutdown();
+    }
+  });
+}
+
+test("revocation during Node scratch read joins cleanup before any clock probe", async (t) => {
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const f = await fixture(t, {
+    restricted: true,
+    runtimeEntered: entered.resolve,
+    runtimeGate: gate.promise,
+  });
+  await entered.promise;
+  f.controller.abort();
+  gate.resolve();
+  const result = await f.observed;
+  assert.ok("value" in result);
+  assert.equal(result.value.outcome, "failed");
+  assert.equal(result.value.failure, "aborted");
+  assert.deepEqual(result.value.runtimeChecks, ["bash"]);
+  assert.equal(result.value.cleanup, "confirmed");
+  assert.ok([...f.workspaces.values()].every((workspace) => workspace.closed));
+  assert.equal(
+    [...f.workspaces.values()].some(
+      (workspace) => workspace.sourcePath === "installed_acceptance.py",
+    ),
+    false,
+  );
+  await f.owner.shutdown();
   await f.broker.shutdown();
 });
 
@@ -377,7 +510,7 @@ test("requires traffic-free elapsed idle, bound expiry, same resident guest, and
   assert.equal(result.value.retention, "confirmed");
   assert.equal(f.reports[0]?.retention, "pending");
   assert.equal(f.calls.filter((call) => call.op === "readiness").length, 1);
-  assert.equal(f.workspaces.size, 2);
+  assert.equal(f.workspaces.size, 5);
   assert.ok([...f.workspaces.values()].every((workspace) => workspace.closed));
   assert.deepEqual(f.errors, []);
 });
@@ -404,7 +537,7 @@ test("not-found is not accepted as cleanup and a guest reboot is not idle-expiry
   assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
   assert.equal(result.error.evidence.failure, "guest-reboot-or-short-idle");
   assert.equal(result.error.evidence.cleanup, "confirmed");
-  assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 2);
+  assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 5);
 });
 
 for (const [name, probe] of [
@@ -431,8 +564,19 @@ test("uncertain cleanup retains custody and is not retried by the runner", async
   assert.equal(result.error.evidence.expired, false);
   assert.equal(result.error.evidence.cleanup, "unconfirmed");
   assert.equal(result.error.evidence.outcome, "failed");
-  assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 1);
-  assert.equal(f.workspaces.values().next().value?.closed, false);
+  assert.equal(
+    f.calls.filter(
+      (call) =>
+        call.op === "workspace.close" &&
+        f.workspaces.get(call.workspaceId ?? "")?.sourcePath === "installed_acceptance.py",
+    ).length,
+    1,
+  );
+  assert.ok(
+    [...f.workspaces.values()].some(
+      (workspace) => workspace.sourcePath === "installed_acceptance.py" && !workspace.closed,
+    ),
+  );
 });
 
 test("cancellation joins one failed cleanup rather than replaying automatic close", async (t) => {
@@ -443,7 +587,14 @@ test("cancellation joins one failed cleanup rather than replaying automatic clos
   assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
   assert.equal(result.error.evidence.failure, "aborted");
   assert.equal(result.error.evidence.cleanup, "unconfirmed");
-  assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 1);
+  assert.equal(
+    f.calls.filter(
+      (call) =>
+        call.op === "workspace.close" &&
+        f.workspaces.get(call.workspaceId ?? "")?.sourcePath === "installed_acceptance.py",
+    ).length,
+    1,
+  );
 });
 
 test("late evidence retention cannot produce a passing workflow receipt", async (t) => {
@@ -477,7 +628,7 @@ test("late evidence retention cannot produce a passing workflow receipt", async 
 
 test("a stalled authority callback is bounded before any workspace admission", async (t) => {
   const f = await fixture(t, { revalidate: () => new Promise<void>(() => {}) });
-  f.advance(1_186_000);
+  f.advance(1_996_000);
   const result = await f.observed;
   assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
   assert.equal(result.error.evidence.failure, "aborted");

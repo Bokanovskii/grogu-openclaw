@@ -10,17 +10,26 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tarfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+if __name__ == "__main__":
+    library = Path(__file__).resolve().parent
+    if os.geteuid() != 0 or library.stat().st_uid != 0 or library.stat().st_mode & 0o022:
+        sys.exit("Trusted guest source custody is unavailable.")
+    sys.path.insert(0, str(library))
+
+from member_worker_resources import (
+    CGROUP, GUEST_ROOT as ROOT, TEXT_BYTES as TEXT_LIMIT, EXECUTION_SECONDS,
+    install_aggregate, create_leaf, container_args, job_policy, docker,
+)
+
 BASE_DIGEST = "sha256:cd04f18ea6639206fcecf4c148bde909cd08098e1d0569117c2af59242059558"
 BASE_REF = "docker.io/library/ubuntu@" + BASE_DIGEST
-ROOT = Path("/var/lib/grogu-worker")
 MEDIA = Path("/mnt/grogu-inputs")
-CGROUP = Path("/sys/fs/cgroup/grogu-jobs")
-TEXT_LIMIT = 64 * 1024
 ARTIFACT_LIMIT = 2 * 1024**3
 CHUNK_LIMIT = 1024**2
 END = 0
@@ -152,14 +161,14 @@ def verify_media():
     require(manifest.stat().st_size <= TEXT_LIMIT and sha(manifest) == MANIFEST_SHA,
             "Read-only manifest differs from the trusted seed pin.")
     data = json.loads(manifest.read_bytes())
-    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity") else set())
+    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof") else set())
     require(set(data) == keys
             and data["kind"] == "grogu-trusted-build-v1" and data["operation"] == OPERATION,
             "Unknown control media kind or operation.")
     expected = {"docker.tgz", "buildkit.tgz", "seccomp.json"}
     if OPERATION in ("apt-plan", "runtime"):
         expected |= {"inputs.tar", "recipe.tar"}
-    elif OPERATION in ("proof", "sandbox", "capacity"):
+    elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof"):
         expected.add("inputs.tar")
         IMAGE_DIGEST = data["imageDigest"]
         require(isinstance(IMAGE_DIGEST, str) and len(IMAGE_DIGEST) == 71
@@ -198,10 +207,6 @@ def ctr(*args):
     return ["ctr", "--address", "/run/grogu/containerd.sock", "--namespace", "grogu", *args]
 
 
-def docker(*args):
-    return ["docker", "--host", "unix:///run/grogu/docker.sock", *args]
-
-
 def bootstrap():
     require(os.geteuid() == 0, "Only the trusted guest bootstrap runs as root.")
     # This no-RTC VM cannot use NTP. The trusted seed carries the operator clock,
@@ -221,7 +226,11 @@ def bootstrap():
     verify_media()
     EVIDENCE["mediaManifestSHA256"] = MANIFEST_SHA
     ROOT.mkdir(mode=0o700)
-    browser_profile = json.loads((MEDIA / "seccomp.json").read_bytes())
+    with (ROOT / "seccomp.json").open("xb") as profile:
+        os.fchmod(profile.fileno(), 0o600)
+        profile.write((MEDIA / "seccomp.json").read_bytes())
+    EVIDENCE["seccompSHA256"] = sha(ROOT / "seccomp.json")
+    browser_profile = json.loads((ROOT / "seccomp.json").read_bytes())
     # Chromium 159 uses user/pid/net clone flags, unshare(CLONE_NEWUSER),
     # and chroot inside its new user namespace to discard filesystem access.
     # Keep mount/cgroup/uts/ipc namespaces and clone3 blocked by the maintained profile.
@@ -260,18 +269,7 @@ def bootstrap():
         command: execute([command, "--version"])[1].decode().strip()
         for command in ("docker", "containerd", "runc", "buildkitd", "buildctl")
     }
-    controllers = Path("/sys/fs/cgroup/cgroup.controllers").read_text().split()
-    require(all(c in controllers for c in ("cpu", "memory", "pids", "io")), "Required cgroup controllers are missing.")
-    Path("/sys/fs/cgroup/cgroup.subtree_control").write_text("+cpu +memory +pids +io")
-    CGROUP.mkdir()
-    (CGROUP / "cpu.max").write_text("100000 100000")
-    (CGROUP / "memory.max").write_text(str(1024**3))
-    (CGROUP / "memory.swap.max").write_text("0")
-    (CGROUP / "cgroup.subtree_control").write_text("+cpu +memory +pids +io")
-    device = Path("/sys/class/block/vda/dev").read_text().strip()
-    require(device == f"{os.major(os.stat('/dev/vda').st_rdev)}:{os.minor(os.stat('/dev/vda').st_rdev)}",
-            "The I/O device does not match the fixed backing disk.")
-    (CGROUP / "io.max").write_text(f"{device} rbps=10485760 wbps=10485760")
+    device = install_aggregate()
     EVIDENCE["aggregate"] = {name: (CGROUP / name).read_text().strip()
                              for name in ("cpu.max", "memory.max", "memory.swap.max", "io.max")}
     EVIDENCE["device"] = device
@@ -386,25 +384,15 @@ def job(image, command, browser=False):
         name = f"grogu-proof-{JOB_SEQUENCE}"
         ACTIVE.add(name)
         ACTIVE_BROWSER |= browser
-    group = CGROUP / name
-    group.mkdir()
     # This fixed, trusted predeployment measurement never changes the member/default policy.
     capacity_trial = browser and OPERATION == "capacity"
-    task_limit = 128 if capacity_trial else 64
-    shm_mib = 32 if capacity_trial else 64
-    for key, value in (("cpu.max", "100000 100000"), ("memory.max", str(512 * 1024**2)),
-                       ("memory.swap.max", "0"), ("pids.max", str(task_limit))):
-        (group / key).write_text(value)
-    (group / "cgroup.subtree_control").write_text("+cpu +memory +pids +io")
-    args = docker("create", "--name", name, "--network=none", "--user=10001:10001",
-                  "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                  "--security-opt=seccomp=" + str(ROOT / "browser-seccomp.json" if browser
-                                                else MEDIA / "seccomp.json"),
-                  f"--cgroup-parent=/grogu-jobs/{name}", "--cpus=1", "--memory=512m",
-                  "--memory-swap=512m", f"--pids-limit={task_limit}", "--log-driver=none",
-                  "--tmpfs=/work:rw,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001",
-                  f"--shm-size={shm_mib}m", "--env=HOME=/work/home", "--env=TMPDIR=/work",
-                  image, "bash", "-c", 'mkdir -m 700 /work/home && exec "$@"', "grogu-synthetic", *command)
+    limits, shm_mib = job_policy(name, capacity_trial)
+    task_limit = int(limits["pids.max"])
+    group = create_leaf(name, capacity_trial)
+    args = container_args(name, name, image, ROOT / "browser-seccomp.json" if browser
+                          else ROOT / "seccomp.json", capacity_trial=capacity_trial)
+    args += [image, "bash", "-c", 'mkdir -m 700 /work/home && exec "$@"',
+             "grogu-synthetic", *command]
     created = False
     sample_stop = threading.Event()
     sample_peak = [0]
@@ -427,7 +415,8 @@ def job(image, command, browser=False):
             sampler.start()
         reason = None
         try:
-            _, output = execute(docker("start", "--attach", name), seconds=60, limit=TEXT_LIMIT, check=False)
+            _, output = execute(docker("start", "--attach", name), seconds=EXECUTION_SECONDS,
+                                limit=TEXT_LIMIT, check=False)
         except ValueError as error:
             reason = str(error)
             output = b""
@@ -614,6 +603,29 @@ def prove_jobs(image, sandbox_only=False):
     prove_browser()
 
 
+def prove_relay(image):
+    source_hashes = {name: sha(Path(__file__).with_name(name)) for name in RELAY_SOURCE_SHA256}
+    require(source_hashes == RELAY_SOURCE_SHA256, "The guest relay sources differ from the seed pins.")
+    EVIDENCE["relaySourceSHA256"] = source_hashes
+    from member_worker_relay import PRODUCTION_PINS
+    from member_worker_relay_engine import Engine
+    from member_worker_relay_protocol import Refused
+    from member_worker_relay_proof import run
+
+    require(PRODUCTION_PINS is None, "The operator proof must not enable production pins.")
+    engine = None
+    try:
+        engine = Engine(image, ROOT / "seccomp.json", sha(MEDIA / "seccomp.json"))
+        EVIDENCE["relaySourceRevision"] = RELAY_SOURCE_REVISION
+        EVIDENCE["relay"] = run(engine)
+        require(EVIDENCE["relay"].get("completed") is True, "The relay proof did not complete.")
+    except (AssertionError, RuntimeError, Refused) as error:
+        raise ValueError(f"Fixed relay proof refused: {error}") from error
+    finally:
+        if engine is not None:
+            engine.release()
+
+
 def main():
     global END
     END = time.monotonic() + 1200
@@ -639,15 +651,19 @@ def main():
                     artifact = build()
                     if artifact:
                         import_runtime(artifact, EVIDENCE["imageDigest"])
-                elif OPERATION in ("proof", "sandbox", "capacity"):
+                elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof"):
                     layout = ROOT / "proof-layout"
                     extract(MEDIA / "inputs.tar", layout)
                     EVIDENCE["imageDigest"] = inspect_oci(layout, IMAGE_DIGEST)
                     EVIDENCE["inputArchiveSHA256"] = sha(MEDIA / "inputs.tar")
                     image_ref = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST)
-                    prove_jobs(image_ref, sandbox_only=OPERATION != "proof")
+                    if OPERATION == "relay-proof":
+                        prove_relay(image_ref)
+                    else:
+                        prove_jobs(image_ref, sandbox_only=OPERATION != "proof")
                 report = {"ok": True, "operation": OPERATION, "evidence": EVIDENCE}
-            except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError, KeyError, StopIteration) as error:
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError,
+                    tarfile.TarError, KeyError, StopIteration) as error:
                 report = {"ok": False, "operation": OPERATION, "error": str(error), "evidence": EVIDENCE}
             finally:
                 for process in reversed(DAEMONS):

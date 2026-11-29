@@ -1,0 +1,855 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
+import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
+import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
+import { loadGuestBrowserModule, validateGuestBrowserModule } from "./member-script-browser.js";
+import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
+import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-contract.js";
+import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
+import scriptPlugin from "./script-tools/index.js";
+import { projectToolResult } from "./tool-events.js";
+
+function fixture(
+  reply?: (request: MemberWorkerRequest) => Promise<object | undefined>,
+  makeBroker = createProtectedScriptBroker,
+) {
+  const calls: MemberWorkerRequest[] = [];
+  const statuses = new Map<string, "running" | "exited">();
+  const errors: unknown[] = [];
+  const control: MemberWorkerControl = {
+    async exchange(request, assertCurrent) {
+      assertCurrent();
+      calls.push(request);
+      let result: object;
+      const override = await reply?.(request);
+      if (override !== undefined) {
+        result = override;
+      } else {
+        switch (request.op) {
+          case "readiness":
+            result = { ready: true };
+            break;
+          case "workspace.open":
+            result = { opened: true };
+            break;
+          case "workspace.write":
+            result = {
+              nextOffset: request.offset + Buffer.from(request.data, "base64").length,
+              complete:
+                request.offset + Buffer.from(request.data, "base64").length === request.totalBytes,
+            };
+            break;
+          case "workspace.read":
+          case "workspace.output": {
+            const bytes = Buffer.from('<script>alert("inert")</script>\n', "utf8");
+            result = { data: bytes.toString("base64"), eof: true, totalBytes: bytes.length };
+            break;
+          }
+          case "workspace.edit":
+            result = { writtenBytes: 3 };
+            break;
+          case "workspace.execute":
+            result = { accepted: true };
+            break;
+          case "workspace.status":
+            result = {
+              state: statuses.get(request.jobId) ?? "running",
+              settled: statuses.get(request.jobId) === "exited",
+              executionSettled: statuses.get(request.jobId) === "exited",
+              workspaceClosed: false,
+              exitCode: statuses.get(request.jobId) === "exited" ? 0 : null,
+              textBytes: 32,
+              textTruncated: false,
+            };
+            break;
+          case "workspace.cancel":
+            result = { cancelRequested: true, settled: true };
+            break;
+          case "workspace.close":
+            result = { closing: true, settled: true };
+            break;
+          case "network.exchange":
+            result = { messages: [] };
+            break;
+        }
+      }
+      assertCurrent();
+      return {
+        version: request.version,
+        requestId: request.requestId,
+        op: request.op,
+        ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+        ...("jobId" in request ? { jobId: request.jobId } : {}),
+        ...(request.op === "network.exchange"
+          ? { channelId: request.channelId, networkVersion: request.networkVersion }
+          : {}),
+        ...result,
+      };
+    },
+  };
+  const broker = makeBroker({
+    enabled: true,
+    control,
+    onCleanupError: (error) => errors.push(error),
+  });
+  return { broker, calls, statuses, errors };
+}
+
+function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = []) {
+  const controller = new AbortController();
+  let current = true;
+  const assertCurrent = () => {
+    if (!current) {
+      throw new Error("Current invocation revoked.");
+    }
+  };
+  return {
+    controller,
+    revoke: () => {
+      current = false;
+    },
+    scope: {
+      memberId,
+      sessionId: randomUUID(),
+      runId: randomUUID(),
+      inputs,
+      signal: controller.signal,
+      assertCurrent,
+      revalidate: async () => assertCurrent(),
+    } satisfies ScriptInvocation,
+  };
+}
+
+function tools(bindings: unknown, assertInvocationCurrent = () => {}) {
+  let factory: OpenClawPluginToolFactory<2> | undefined;
+  scriptPlugin.register(
+    createTestPluginApi({
+      registerTool(tool) {
+        if (typeof tool === "object" && "create" in tool) {
+          factory = tool;
+        }
+      },
+    }),
+  );
+  assert.ok(factory);
+  return factory.create({
+    assertInvocationCurrent,
+    toolRuntimeBindings: { [SCRIPT_PLUGIN_ID]: bindings },
+  });
+}
+
+test("maintained browser jobs stage trusted bytes and share one browser admission slot", async (t) => {
+  const module = process.env.GROGU_BROWSER_MODULE_FIXTURE
+    ? validateGuestBrowserModule(await readFile(process.env.GROGU_BROWSER_MODULE_FIXTURE))
+    : await loadGuestBrowserModule();
+  const code = Buffer.from("async (page) => ({ title: await page.title() })");
+  const f = fixture(
+    async (request) =>
+      request.op === "workspace.read"
+        ? { data: code.toString("base64"), totalBytes: code.length, eof: true }
+        : undefined,
+    (options) => createProtectedScriptBroker({ ...options, loadBrowserModule: async () => module }),
+  );
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const first = f.broker.openSession(invocation("browser-a").scope);
+  const second = f.broker.openSession(invocation("browser-b").scope);
+  const registered = tools(first.bindings);
+  assert.ok(Array.isArray(registered));
+  const execute = registered.find((tool) => tool.name === "script_execute");
+  assert.ok(execute);
+  await execute.execute("browser", { language: "browser", path: "browse.js" });
+  const staged = f.calls.find(
+    (call) => call.op === "workspace.write" && call.path === GUEST_BROWSER_MODULE_PATH,
+  );
+  assert.ok(staged?.op === "workspace.write");
+  assert.deepEqual(Buffer.from(staged.data, "base64"), module);
+  const accepted = f.calls.find((call) => call.op === "workspace.execute");
+  assert.ok(accepted?.op === "workspace.execute");
+  assert.equal(accepted.language, "browser");
+  assert.notEqual(accepted.path, "browse.js");
+  assert.equal(
+    (await second.bindings.execute({ language: "browser", path: "browse.js" })).state,
+    "queued",
+  );
+  assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 1);
+  f.statuses.set(accepted.jobId, "exited");
+  await first.bindings.status();
+  assert.equal((await second.bindings.status()).state, "running");
+  assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 2);
+  assert.deepEqual(f.errors, []);
+});
+
+test("an enabled maintained-browser binding refuses an unverified guest module", async (t) => {
+  const f = fixture(undefined, (options) =>
+    createProtectedScriptBroker({
+      ...options,
+      loadBrowserModule: async () => Buffer.alloc(30451),
+    }),
+  );
+  t.after(() => f.broker.shutdown());
+  await assert.rejects(f.broker.start(), /maintained browser script runtime is unavailable/u);
+  assert.deepEqual(f.broker.availability(), { available: false, reason: "unavailable" });
+  assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 0);
+});
+
+test("a bound not-ready peer closes only after its actual terminal job receipt", async (t) => {
+  const f = fixture(async (request) => {
+    if (request.op === "network.exchange") {
+      f.statuses.set(request.jobId, "exited");
+      return { error: "not-ready" };
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  const result = await session.bindings.execute({ language: "node", path: "script.js" });
+  assert.equal(result.state, "exited");
+  assert.equal(result.settled, true);
+  const exchanges = f.calls.filter((call) => call.op === "network.exchange");
+  assert.equal(exchanges.length, 1, "The closed peer must not receive a fabricated ack or retry.");
+  assert.equal(f.calls.filter((call) => call.op === "workspace.status").length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test("an early bound peer refusal waits for the existing native watcher without network retries", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const observed = Promise.withResolvers<void>();
+  const f = fixture(async (request) => {
+    if (request.op === "network.exchange") {
+      return { error: "not-ready" };
+    }
+    if (request.op === "workspace.status") {
+      observed.resolve();
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  const execution = session.bindings.execute({ language: "node", path: "script.js" });
+  await observed.promise;
+  await setImmediate();
+  const accepted = f.calls.find((call) => call.op === "workspace.execute");
+  assert.ok(accepted?.op === "workspace.execute");
+  assert.equal((await session.bindings.status()).settled, false);
+  f.statuses.set(accepted.jobId, "exited");
+  t.mock.timers.tick(250);
+  const result = await execution;
+  assert.equal(result.state, "exited");
+  assert.equal(result.settled, true);
+  assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test("a bound refused peer with unavailable native status stays unavailable", async (t) => {
+  const f = fixture(async (request) => {
+    if (request.op === "network.exchange") {
+      return { error: "not-ready" };
+    }
+    if (request.op === "workspace.status") {
+      return { error: "not-found" };
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await assert.rejects(
+    session.bindings.execute({ language: "node", path: "script.js" }),
+    /unavailable/u,
+  );
+  assert.equal(f.broker.availability().available, false);
+  assert.equal(f.calls.filter((call) => call.op === "workspace.status").length, 1);
+  assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
+  assert.equal(f.errors.length, 1);
+  await session.close();
+});
+
+test("a refused peer cannot turn its existing observation timeout into successful settlement", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const observed = Promise.withResolvers<void>();
+  const f = fixture(async (request) => {
+    if (request.op === "network.exchange") {
+      return { error: "not-ready" };
+    }
+    if (request.op === "workspace.status") {
+      observed.resolve();
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    await assert.rejects(f.broker.shutdown(), /cleanup did not settle/u);
+  });
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  const execution = session.bindings.execute({ language: "node", path: "script.js" });
+  const rejected = assert.rejects(execution, /unavailable/u);
+  await observed.promise;
+  await setImmediate();
+  t.mock.timers.tick(65_000);
+  await rejected;
+  assert.equal(f.broker.availability().available, false);
+  assert.equal((await session.bindings.status()).settled, false);
+  assert.ok(
+    f.errors.some(
+      (error) => error instanceof Error && error.message.includes("existing observation deadline"),
+    ),
+  );
+  assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
+});
+
+test("a genuine closing network write failure remains reported despite a whole-workspace receipt", async (t) => {
+  const f = fixture(async (request) => {
+    if (
+      request.op === "network.exchange" &&
+      request.messages.some((message) => message.type === "revoked")
+    ) {
+      throw new Error("Genuine closing network write failure.");
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    await assert.rejects(f.broker.shutdown(), /cleanup did not settle/u);
+  });
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await session.bindings.execute({ language: "node", path: "script.js" });
+  await assert.rejects(session.bindings.stop(), /unconfirmed operation/u);
+  assert.equal((await session.bindings.status()).settled, false);
+  assert.ok(f.calls.some((call) => call.op === "workspace.close"));
+});
+
+test("uncertain network transport is not reclassified by probing a terminal status", async (t) => {
+  const f = fixture(async (request) => {
+    if (request.op === "network.exchange") {
+      throw new Error("Native transport EOF.");
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await assert.rejects(
+    session.bindings.execute({ language: "node", path: "script.js" }),
+    /unavailable/u,
+  );
+  assert.equal(f.calls.filter((call) => call.op === "workspace.status").length, 0);
+  assert.equal(f.broker.availability().available, false);
+  assert.equal(f.errors.length, 1);
+  await session.close();
+  assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 1);
+  assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
+});
+
+test("requested binary publication uses the held file owner and canonical file projection", async (t) => {
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255, 13, 10]);
+  let totalBytes = bytes.length;
+  const f = fixture(async (request) => {
+    if (request.op === "workspace.read") {
+      const end = Math.min(bytes.length, request.offset + request.limit);
+      return {
+        data: bytes.subarray(request.offset, end).toString("base64"),
+        totalBytes,
+        eof: end === totalBytes,
+      };
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  let committed = 0;
+  const artifact = {
+    id: `artifact-${randomUUID()}`,
+    version: "committed-version",
+    name: "requested.bin",
+    kind: "file",
+    size: bytes.length,
+    updatedAt: 1,
+    chatIds: [],
+  } as const;
+  const session = f.broker.openSession({
+    ...invocation().scope,
+    files: {
+      async execute(input) {
+        assert.equal(input.action, "create");
+        assert.ok(input.action === "create" && input.encoding === "base64");
+        assert.equal(input.filename, artifact.name);
+        assert.deepEqual(Buffer.from(input.content, "base64"), bytes);
+        committed++;
+        return { artifact, writeApplied: true };
+      },
+    },
+  });
+  const registered = tools(session.bindings);
+  assert.ok(Array.isArray(registered));
+  const publish = registered.find((tool) => tool.name === "script_publish");
+  assert.ok(publish, "Only a held current file owner can expose publication.");
+  const result = await publish.execute("publish", {
+    path: "requested.bin",
+    filename: "requested.bin",
+  });
+  assert.equal(committed, 1);
+  assert.deepEqual(projectToolResult("script_publish", result.details).files, [
+    {
+      id: artifact.id,
+      version: artifact.version,
+      name: artifact.name,
+      size: artifact.size,
+    },
+  ]);
+  const reads = f.calls.filter((call) => call.op === "workspace.read");
+  assert.ok(reads[0]?.op === "workspace.read" && reads[0].limit === 1);
+  totalBytes = 9 * 1024 * 1024;
+  await assert.rejects(
+    publish.execute("oversize", { path: "requested.bin", filename: "requested.bin" }),
+    /8MiB/u,
+  );
+  assert.equal(f.calls.filter((call) => call.op === "workspace.read").length, reads.length + 1);
+  assert.equal(committed, 1);
+});
+
+test("owned jobs bind the network and revoke it before native cancellation", async (t) => {
+  const f = fixture();
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await session.bindings.execute({ language: "node", path: "script.js" });
+  const execution = f.calls.findIndex((call) => call.op === "workspace.execute");
+  const binding = f.calls.findIndex((call) => call.op === "network.exchange");
+  assert.ok(binding > execution, "The accepted Job must bind before execution is exposed.");
+  const first = f.calls[binding];
+  assert.ok(first?.op === "network.exchange");
+  assert.deepEqual(first.messages, []);
+  await session.bindings.stop();
+  const revocation = f.calls.findIndex(
+    (call) =>
+      call.op === "network.exchange" && call.messages.some((message) => message.type === "revoked"),
+  );
+  const cancellation = f.calls.findIndex((call) => call.op === "workspace.cancel");
+  assert.ok(revocation > binding && cancellation > revocation);
+  assert.deepEqual(f.errors, []);
+});
+
+test("disabled or missing native runtime exposes no script tools or fallback", async () => {
+  let calls = 0;
+  const disabled = createProtectedScriptBroker({
+    enabled: false,
+    control: {
+      exchange: async () => {
+        calls++;
+        throw new Error("Must not contact worker.");
+      },
+    },
+    onCleanupError: (error) => assert.fail(String(error)),
+  });
+  await disabled.start();
+  assert.equal(calls, 0);
+  assert.deepEqual(disabled.availability(), { available: false, reason: "disabled" });
+  assert.throws(() => disabled.openSession(invocation().scope), /unavailable/u);
+  const missing = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+  });
+  await assert.rejects(missing.start(), /unavailable/u);
+  assert.deepEqual(missing.availability(), { available: false, reason: "unavailable" });
+  assert.throws(() => missing.openSession(invocation().scope), /unavailable/u);
+  assert.equal(tools(undefined), null);
+  let handshakes = 0;
+  const failed = fixture(async (request) => {
+    assert.equal(request.op, "readiness");
+    if (++handshakes === 1) {
+      throw new Error("Readiness transport EOF.");
+    }
+    return { ready: true };
+  });
+  await assert.rejects(failed.broker.start(), /EOF/u);
+  await assert.rejects(failed.broker.start(), /unavailable/u);
+  assert.equal(handshakes, 1);
+  assert.deepEqual(failed.broker.availability(), { available: false, reason: "unavailable" });
+  const malformed = fixture(async () => ({ ready: true, constructor: "unexpected-field" }));
+  try {
+    await assert.rejects(malformed.broker.start(), /invalid operation result/u);
+    assert.deepEqual(malformed.broker.availability(), { available: false, reason: "unavailable" });
+  } finally {
+    await malformed.broker.shutdown();
+  }
+  await Promise.all([disabled.shutdown(), missing.shutdown(), failed.broker.shutdown()]);
+});
+
+test("tool entrypoint rejects actor selectors and stages only exact current input bytes", async (t) => {
+  const f = fixture();
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255, 13, 10]);
+  const expected = Buffer.from(bytes);
+  const a = f.broker.openSession(invocation("member-a", [{ id: "current-image", bytes }]).scope);
+  bytes.fill(0);
+  const registered = tools(a.bindings);
+  assert.ok(Array.isArray(registered));
+  const inputTool = registered.find((tool) => tool.name === "script_input");
+  assert.ok(inputTool);
+  await assert.rejects(
+    inputTool.execute("forged", {
+      attachmentId: "current-image",
+      path: "input.png",
+      memberId: "member-b",
+    }),
+    /Invalid/u,
+  );
+  await assert.rejects(
+    inputTool.execute("foreign", {
+      attachmentId: "old-or-foreign-image",
+      path: "input.png",
+    }),
+    /not an admitted current/u,
+  );
+  await inputTool.execute("owned", { attachmentId: "current-image", path: "input.png" });
+  const writes = f.calls.filter((request) => request.op === "workspace.write");
+  assert.equal(writes.length, 1);
+  const staged = writes[0];
+  assert.ok(staged?.op === "workspace.write");
+  assert.deepEqual(Buffer.from(staged.data, "base64"), expected);
+  const b = f.broker.openSession(invocation("member-b").scope);
+  await assert.rejects(
+    b.bindings.input({ attachmentId: "current-image", path: "input.png" }),
+    /not an admitted/u,
+  );
+  await assert.rejects(a.bindings.write({ path: "../host.txt", text: "bad" }), /Invalid/u);
+  await assert.rejects(
+    a.bindings.write({ path: "large.txt", text: "😀".repeat(16000) }),
+    /Invalid/u,
+  );
+  assert.equal(f.calls.filter((request) => request.op === "workspace.write").length, 1);
+  await Promise.all([a.close(), b.close()]);
+});
+
+test("input staging admission releases copied-byte reservations after cancellation", async (t) => {
+  const f = fixture();
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const bytes = new Uint8Array(2 * 1024 * 1024);
+  const opened: {
+    controller: AbortController;
+    session: ReturnType<typeof f.broker.openSession>;
+  }[] = [];
+  let refused = false;
+  for (let index = 0; index < 16; index++) {
+    const current = invocation("member-a", [{ id: "current-input", bytes }]);
+    try {
+      opened.push({
+        controller: current.controller,
+        session: f.broker.openSession({ ...current.scope, runId: randomUUID() }),
+      });
+    } catch (error) {
+      assert.match(String(error), /input staging budget/u);
+      refused = true;
+      break;
+    }
+  }
+  assert.ok(refused, "Copied input admission must preserve transfer headroom.");
+  assert.equal(f.calls.length, 1);
+  const first = opened.shift();
+  assert.ok(first);
+  first.controller.abort();
+  await first.session.close();
+  const next = invocation("member-a", [{ id: "current-input", bytes }]);
+  const replacement = f.broker.openSession({ ...next.scope, runId: randomUUID() });
+  await replacement.close();
+});
+
+test("a parent and specialist keep separate scratch and share one member execution slot", async (t) => {
+  const f = fixture();
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const parentInvocation = invocation().scope;
+  const parent = f.broker.openSession(parentInvocation);
+  const specialist = f.broker.openSession({
+    ...invocation().scope,
+    parentRunId: parentInvocation.runId,
+  });
+  await parent.bindings.write({ path: "main.py", text: "print(1)" });
+  await specialist.bindings.write({ path: "main.py", text: "print(2)" });
+  const opened = f.calls.filter((request) => request.op === "workspace.open");
+  assert.equal(opened.length, 2);
+  assert.ok(opened[0]?.op === "workspace.open" && opened[1]?.op === "workspace.open");
+  assert.equal(opened[0].memberKey, opened[1].memberKey);
+  assert.notEqual(opened[0].workspaceId, opened[1].workspaceId);
+  assert.equal(
+    (await parent.bindings.execute({ language: "python", path: "main.py" })).state,
+    "running",
+  );
+  assert.equal(
+    (await specialist.bindings.execute({ language: "python", path: "main.py" })).state,
+    "queued",
+  );
+  const executions = () => f.calls.filter((request) => request.op === "workspace.execute");
+  assert.equal(executions().length, 1);
+  const first = executions()[0];
+  assert.ok(first?.op === "workspace.execute");
+  f.statuses.set(first.jobId, "exited");
+  const status = await parent.bindings.status();
+  assert.equal(status.settled, true);
+  assert.equal(status.workspaceClosed, false);
+  assert.equal(executions().length, 2);
+  assert.notEqual(executions()[0]?.workspaceId, executions()[1]?.workspaceId);
+  await f.broker.closeTurn(parentInvocation);
+  assert.equal((await parent.bindings.status()).workspaceClosed, true);
+  assert.equal((await specialist.bindings.status()).workspaceClosed, true);
+  assert.equal(f.calls.filter((request) => request.op === "workspace.close").length, 2);
+});
+
+test("only two resident workspaces fit and independent members can both execute", async (t) => {
+  const f = fixture();
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const a = f.broker.openSession(invocation("member-a").scope);
+  const b = f.broker.openSession(invocation("member-b").scope);
+  const c = f.broker.openSession(invocation("member-c").scope);
+  await a.bindings.write({ path: "a.js", text: "console.log(1)" });
+  await b.bindings.write({ path: "b.js", text: "console.log(2)" });
+  await assert.rejects(c.bindings.write({ path: "c.js", text: "console.log(3)" }), /resident/u);
+  await a.bindings.execute({ language: "node", path: "a.js" });
+  await b.bindings.execute({ language: "node", path: "b.js" });
+  assert.equal(f.calls.filter((request) => request.op === "workspace.execute").length, 2);
+  const opened = f.calls.filter((request) => request.op === "workspace.open");
+  assert.ok(opened[0]?.op === "workspace.open" && opened[1]?.op === "workspace.open");
+  assert.notEqual(opened[0].memberKey, opened[1].memberKey);
+  await Promise.all([a.close(), b.close(), c.close()]);
+});
+
+test("concurrent status readers join the same native poll", async (t) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const f = fixture(async (request) => {
+    if (request.op === "workspace.status") {
+      await gate;
+    }
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await session.bindings.execute({ language: "node", path: "main.js" });
+  const polling = Promise.all([session.bindings.status(), session.bindings.status()]);
+  try {
+    await setImmediate();
+    assert.equal(f.calls.filter((request) => request.op === "workspace.status").length, 1);
+  } finally {
+    release();
+    await polling;
+  }
+});
+
+test("a sleeping monitor never queries a retired job after its terminal receipt", async (t) => {
+  const wakes: (() => void)[] = [];
+  t.mock.module("node:timers/promises", {
+    namedExports: {
+      setImmediate,
+      setTimeout: (_delay: number, _value: unknown, options: { signal: AbortSignal }) =>
+        new Promise<void>((resolve, reject) => {
+          const abort = () => reject(options.signal.reason);
+          options.signal.addEventListener("abort", abort, { once: true });
+          wakes.push(() => {
+            options.signal.removeEventListener("abort", abort);
+            resolve();
+          });
+        }),
+    },
+  });
+  const moduleUrl = new URL("./member-scripts.ts", import.meta.url);
+  moduleUrl.search = "retired-monitor";
+  const monitored: typeof import("./member-scripts.js") = await import(moduleUrl.href);
+  const f = fixture(undefined, monitored.createProtectedScriptBroker);
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await session.bindings.execute({ language: "node", path: "first.js" });
+  const first = f.calls.find((request) => request.op === "workspace.execute");
+  assert.ok(first?.op === "workspace.execute");
+  f.statuses.set(first.jobId, "exited");
+  const receipt = await session.bindings.status();
+  assert.equal(receipt.executionSettled, true);
+  await session.bindings.execute({ language: "node", path: "second.js" });
+  const pollsBeforeWake = f.calls.filter(
+    (request) => request.op === "workspace.status" && request.jobId === first.jobId,
+  ).length;
+  const wakeFirst = wakes[0];
+  assert.ok(wakeFirst);
+  wakeFirst();
+  await setImmediate();
+  assert.equal(
+    f.calls.filter((request) => request.op === "workspace.status" && request.jobId === first.jobId)
+      .length,
+    pollsBeforeWake,
+  );
+  assert.deepEqual(f.errors, []);
+  assert.equal((await session.bindings.status()).state, "running");
+});
+
+test("revocation during awaited native I/O denies later writes and retains cleanup authority", async () => {
+  const actor = invocation();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const f = fixture(async (request) => {
+    if (request.op === "readiness") {
+      return { ready: true };
+    }
+    if (request.op === "workspace.open") {
+      entered();
+      await gate;
+      return { opened: true };
+    }
+    if (request.op === "workspace.close") {
+      return { closing: true, settled: true };
+    }
+    assert.fail("A stale invocation reached file or execution I/O.");
+  });
+  await f.broker.start();
+  const session = f.broker.openSession(actor.scope);
+  const writing = session.bindings.write({ path: "a.sh", text: "echo 1" });
+  await opened;
+  actor.revoke();
+  release();
+  await assert.rejects(writing, /revoked/u);
+  await session.close();
+  assert.equal(f.calls.filter((request) => request.op === "workspace.write").length, 0);
+  await f.broker.shutdown();
+});
+
+test("an uncertain execute is not replayed and unconfirmed cleanup never becomes settled", async () => {
+  const f = fixture(async (request) => {
+    if (request.op === "readiness") {
+      return { ready: true };
+    }
+    if (request.op === "workspace.open") {
+      return { opened: true };
+    }
+    if (request.op === "workspace.execute") {
+      throw new Error("Transport EOF after sending.");
+    }
+    if (request.op === "workspace.close") {
+      throw new Error("Cleanup outcome unknown.");
+    }
+    assert.fail("Unexpected I/O.");
+  });
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await assert.rejects(
+    session.bindings.execute({ language: "bash", path: "prepared.sh" }),
+    /unavailable/u,
+  );
+  const status = await session.bindings.status();
+  assert.equal(status.state, "unknown");
+  assert.equal(status.settled, false);
+  await assert.rejects(
+    session.bindings.execute({ language: "bash", path: "prepared.sh" }),
+    /settle/u,
+  );
+  assert.equal(f.calls.filter((request) => request.op === "workspace.execute").length, 1);
+  await assert.rejects(session.close(), /unknown/u);
+  assert.equal((await session.bindings.status()).settled, false);
+  await assert.rejects(f.broker.shutdown(), /did not settle/u);
+});
+
+test("script output stays inert and is never projected as an artifact", async (t) => {
+  const f = fixture();
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await session.bindings.execute({ language: "node", path: "prepared.js" });
+  const execution = f.calls.find((request) => request.op === "workspace.execute");
+  assert.ok(execution?.op === "workspace.execute");
+  f.statuses.set(execution.jobId, "exited");
+  await session.bindings.status();
+  const registered = tools(session.bindings);
+  assert.ok(Array.isArray(registered));
+  const output = registered.find((tool) => tool.name === "script_output");
+  assert.ok(output);
+  const result = await output.execute("output", {});
+  assert.deepEqual(projectToolResult("script_output", result.details), {
+    sources: [],
+    widgets: [],
+  });
+  assert.ok(
+    result.content.some(
+      (part) => part.type === "text" && part.text.includes("EXTERNAL_UNTRUSTED_CONTENT"),
+    ),
+  );
+  assert.ok(result.content.every((part) => part.type === "text"));
+  await session.close();
+});
+
+test("UTF-8 output paging preserves exact bytes at chunk and retention boundaries", async () => {
+  for (const source of [
+    Buffer.from(`${"a".repeat(49151)}€tail`),
+    Buffer.from(`${"a".repeat(65533)}€`),
+    Buffer.concat([Buffer.from("a".repeat(65535)), Buffer.from([0xe2])]),
+  ]) {
+    const f = fixture(async (request) => {
+      switch (request.op) {
+        case "readiness":
+          return { ready: true };
+        case "workspace.open":
+          return { opened: true };
+        case "workspace.execute":
+          return { accepted: true };
+        case "workspace.status":
+          return {
+            state: "exited",
+            settled: true,
+            executionSettled: true,
+            workspaceClosed: false,
+            exitCode: 0,
+            textBytes: source.length,
+            textTruncated: source.at(-1) === 0xe2,
+          };
+        case "workspace.output": {
+          const end = Math.min(source.length, request.offset + request.limit);
+          return {
+            data: source.subarray(request.offset, end).toString("base64"),
+            eof: end === source.length,
+            totalBytes: source.length,
+          };
+        }
+        case "workspace.close":
+          return { closing: true, settled: true };
+        case "network.exchange":
+          return { messages: [] };
+        default:
+          assert.fail("Unexpected I/O.");
+      }
+    });
+    await f.broker.start();
+    const session = f.broker.openSession(invocation().scope);
+    await session.bindings.execute({ language: "node", path: "prepared.js" });
+    await session.bindings.status();
+    const first = await session.bindings.output({});
+    assert.equal(first.nextOffset, source.length === 49158 ? 49151 : 49152);
+    if (source.at(-1) === 0xe2) {
+      await assert.rejects(
+        session.bindings.output({ offset: first.nextOffset }),
+        /not UTF-8 text/u,
+      );
+    } else {
+      const second = await session.bindings.output({ offset: first.nextOffset });
+      assert.equal(second.nextOffset, undefined);
+      assert.deepEqual(Buffer.from(first.text + second.text, "utf8"), source);
+      assert.equal(second.offset + Buffer.byteLength(second.text), source.length);
+    }
+    await session.close();
+    await f.broker.shutdown();
+  }
+});

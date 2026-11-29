@@ -18,7 +18,7 @@ import { formatCliCommand } from "../command-format.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { createGatewayHostLifecycle } from "./host-lifecycle.js";
 import { installGatewayHostLifeline } from "./host-lifeline.js";
-import { drainGatewayActiveWork } from "./run-loop-drain.js";
+import { drainGatewayActiveWork, usesUserTurnRestartDrain } from "./run-loop-drain.js";
 import * as loopExit from "./run-loop-exit.js";
 import {
   isUpdateProcessRestartReason,
@@ -898,7 +898,13 @@ export async function runGatewayLoop(params: {
             server?.close({
               reason: isRestart ? "gateway restarting" : "gateway stopping",
               restartExpectedMs: isRestart ? 1500 : null,
-              ...(isRestart ? { drainTimeoutMs: drainBudget.closeDrainTimeoutMs() } : {}),
+              ...(isRestart
+                ? {
+                    drainTimeoutMs: usesUserTurnRestartDrain(acceptedRequest)
+                      ? 0
+                      : drainBudget.closeDrainTimeoutMs(),
+                  }
+                : {}),
               ...loopExit.shutdownExitOptions({
                 request: acceptedRequest,
                 drainCutShort,

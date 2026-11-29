@@ -1,0 +1,275 @@
+import { lstat } from "node:fs/promises";
+import { createConnection } from "node:net";
+import process from "node:process";
+import { ProtectedError } from "./errors.js";
+import type { MemberWorkerControl } from "./member-worker-contract.js";
+
+const endpoint = "/private/var/run/ai.grogu.member-worker.sock";
+const frameLimit = 96 * 1024;
+const phaseMilliseconds = 5000;
+const responseMilliseconds = 3 * phaseMilliseconds;
+
+function unavailable(message: string): never {
+  throw new ProtectedError(503, "script_transport_unavailable", message);
+}
+
+async function inspectEndpoint(uid: number, gid: number, assertCurrent: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      (async () => {
+        for (const path of ["/", "/private", "/private/var", "/private/var/run"]) {
+          const directory = await lstat(path);
+          assertCurrent();
+          if (!directory.isDirectory() || directory.uid !== 0 || (directory.mode & 0o022) !== 0) {
+            unavailable("The script worker endpoint has unconfirmed directory custody.");
+          }
+        }
+        const stat = await lstat(endpoint);
+        assertCurrent();
+        if (
+          !stat.isSocket() ||
+          stat.uid !== uid ||
+          stat.gid !== gid ||
+          (stat.mode & 0o777) !== 0o600
+        ) {
+          unavailable("The script worker endpoint has unconfirmed protected-service custody.");
+        }
+        return stat;
+      })(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new ProtectedError(
+                503,
+                "script_transport_unavailable",
+                "Script worker endpoint custody timed out.",
+              ),
+            ),
+          phaseMilliseconds,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseFrame(bytes: Buffer): unknown {
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const value: unknown = JSON.parse(text);
+  const objects: (Set<string> | null)[] = [];
+  let key = false;
+  const tokens = /"(?:[^"\\]|\\.)*"|[{}[\],:]|[^{}[\],:\s"]+/gu;
+  for (const token of text.matchAll(tokens)) {
+    const part = token[0];
+    if (part === "{" || part === "[") {
+      if (objects.length >= 16) {
+        throw new Error("The script worker response is too deeply nested.");
+      }
+      objects.push(part === "{" ? new Set() : null);
+      key = part === "{";
+    } else if (part === "}" || part === "]") {
+      objects.pop();
+      key = false;
+    } else if (part === ",") {
+      key = objects.at(-1) instanceof Set;
+    } else if (part === ":") {
+      key = false;
+    } else if (key) {
+      const name: unknown = JSON.parse(part);
+      if (typeof name !== "string") {
+        throw new Error("The script worker returned an invalid key.");
+      }
+      const names = objects.at(-1);
+      if (!names || names.has(name)) {
+        throw new Error("The script worker returned duplicate keys.");
+      }
+      names.add(name);
+      key = false;
+    }
+  }
+  return value;
+}
+
+/** Fixed launchd endpoint custody is separate from native getpeereid authentication. */
+export function createMemberWorkerControl(): MemberWorkerControl {
+  const uid = process.getuid?.();
+  const gid = process.getgid?.();
+  let active = 0;
+  return {
+    async exchange(request, assertCurrent, signal) {
+      const admitted = () => {
+        signal?.throwIfAborted();
+        assertCurrent();
+      };
+      admitted();
+      if (
+        uid === undefined ||
+        gid === undefined ||
+        uid === 0 ||
+        process.geteuid?.() !== uid ||
+        process.getegid?.() !== gid
+      ) {
+        unavailable("The script worker requires the existing protected service identity.");
+      }
+      if (active >= 4) {
+        unavailable("The script worker control budget is full.");
+      }
+      active++;
+      try {
+        const before = await inspectEndpoint(uid, gid, admitted);
+        admitted();
+        const body = Buffer.from(JSON.stringify(request), "utf8");
+        if (!body.length || body.length > frameLimit) {
+          unavailable("The script request is too large.");
+        }
+        const frame = Buffer.allocUnsafe(4 + body.length);
+        frame.writeUInt32BE(body.length);
+        body.copy(frame, 4);
+        return await new Promise<unknown>((resolve, reject) => {
+          const socket = createConnection({ path: endpoint });
+          let timer = setTimeout(
+            () => fail(new Error("The script worker connection timed out.")),
+            phaseMilliseconds,
+          );
+          const header = Buffer.alloc(4);
+          let headerBytes = 0;
+          let response: Buffer | undefined;
+          let responseBytes = 0;
+          let finished = false;
+          function fail(error: unknown) {
+            if (finished) {
+              return;
+            }
+            finished = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            if (socket.closed) {
+              reject(error);
+            } else {
+              socket.once("close", () => reject(error));
+            }
+            socket.destroy();
+          }
+          function onAbort() {
+            try {
+              signal?.throwIfAborted();
+            } catch (error) {
+              fail(error);
+            }
+          }
+          socket.once("error", fail);
+          signal?.addEventListener("abort", onAbort, { once: true });
+          onAbort();
+          socket.once("connect", () => {
+            void (async () => {
+              const after = await lstat(endpoint);
+              admitted();
+              if (
+                after.dev !== before.dev ||
+                after.ino !== before.ino ||
+                after.uid !== before.uid ||
+                after.gid !== before.gid ||
+                after.mode !== before.mode
+              ) {
+                unavailable("The script worker endpoint changed during connection.");
+              }
+              if (finished) {
+                return;
+              }
+              clearTimeout(timer);
+              timer = setTimeout(
+                () => fail(new Error("The script worker request write timed out.")),
+                phaseMilliseconds,
+              );
+              admitted();
+              socket.write(frame, (error) => {
+                try {
+                  if (error) {
+                    throw error;
+                  }
+                  admitted();
+                  if (finished) {
+                    return;
+                  }
+                  clearTimeout(timer);
+                  timer = setTimeout(
+                    () => fail(new Error("The script worker response timed out.")),
+                    responseMilliseconds,
+                  );
+                } catch (failure) {
+                  fail(failure);
+                }
+              });
+            })().catch(fail);
+          });
+          socket.on("data", (chunk: Buffer) => {
+            try {
+              admitted();
+              let offset = 0;
+              if (headerBytes < 4) {
+                const length = Math.min(4 - headerBytes, chunk.length);
+                chunk.copy(header, headerBytes, 0, length);
+                headerBytes += length;
+                offset += length;
+                if (headerBytes === 4) {
+                  const size = header.readUInt32BE();
+                  if (!size || size > frameLimit) {
+                    throw new Error("The script worker returned an invalid frame size.");
+                  }
+                  response = Buffer.alloc(size);
+                }
+              }
+              if (response) {
+                const length = chunk.length - offset;
+                if (length > response.length - responseBytes) {
+                  throw new Error("The script worker returned trailing frame bytes.");
+                }
+                chunk.copy(response, responseBytes, offset);
+                responseBytes += length;
+              }
+            } catch (error) {
+              fail(error);
+            }
+          });
+          socket.once("end", () => {
+            try {
+              admitted();
+              if (!response || responseBytes !== response.length) {
+                throw new Error("The script worker closed before confirming the operation.");
+              }
+              const result = parseFrame(response);
+              admitted();
+              if (finished) {
+                return;
+              }
+              finished = true;
+              clearTimeout(timer);
+              signal?.removeEventListener("abort", onAbort);
+              socket.once("close", () => {
+                try {
+                  admitted();
+                  resolve(result);
+                } catch (error) {
+                  reject(error);
+                }
+              });
+              socket.destroy();
+            } catch (error) {
+              fail(error);
+            }
+          });
+          socket.once("close", () => {
+            if (!finished) {
+              fail(new Error("The script worker connection closed without a confirmed result."));
+            }
+          });
+        });
+      } finally {
+        active--;
+      }
+    },
+  };
+}

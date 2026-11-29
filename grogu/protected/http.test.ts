@@ -14,15 +14,24 @@ import {
   ProtectedAgentCatalogV1Schema,
   ProtectedAutomationCatalogSchema,
   ProtectedAutomationCatalogV1Schema,
+  ProtectedAutomationDeletePreviewSchema,
   ProtectedAutomationDraftValidationSchema,
   ProtectedAutomationListResponseSchema,
   ProtectedAutomationResponseSchema,
+  ProtectedChatSchema,
+  ProtectedChatResponseSchema,
   ProtectedMeSchema,
+  ProtectedMemberArtifactsSchema,
+  type ProtectedMemberArtifact,
+  type ProtectedActivity,
+  type ProtectedFileReference,
   type ProtectedAutomationDraft,
   ProtectedMemoryListResponseSchema,
   ProtectedMemoryReadResponseSchema,
   type ProtectedModel,
+  type ProtectedMessage,
   type ProtectedPeople,
+  ProtectedTurnEventSchema,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
@@ -85,10 +94,14 @@ import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import type { ProtectedIdentityVerifier } from "./identity.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
+import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-contract.js";
 import { createProtectedMemoryReview } from "./memory-review.js";
 import { withThinking } from "./models.js";
 import { createProviderRelay } from "./provider-relay.js";
-import { closeProtectedServer, createProtectedServer } from "./server.js";
+import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
+import { closeProtectedServer } from "./server-close.js";
+import { createProtectedServer } from "./server.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import {
   captureProtectedStateWorkerContext,
@@ -150,6 +163,7 @@ void test("Protected turns load skills on request and retain credentials during 
     tools?: Array<{ function: { name: string } }>;
   }> = [];
   let overflow = false;
+  let blockedAttachmentKey: { entered: () => void; wait: Promise<void> } | undefined;
   let blockedAutomation: { entered: () => void; wait: Promise<void> } | undefined;
   let proposedNextCheck = false;
   let notifyAutomation: boolean | undefined = true;
@@ -187,6 +201,43 @@ void test("Protected turns load skills on request and retain credentials during 
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       requests.push({ ...body, authorization: request.headers.authorization });
+      if (request.url === "/v1/messages") {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        const event = (type: string, data: unknown) =>
+          response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+        event("message_start", {
+          type: "message_start",
+          message: {
+            id: "synthetic-anthropic",
+            type: "message",
+            role: "assistant",
+            content: [],
+            model: body.model,
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 0 },
+          },
+        });
+        event("content_block_start", {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        });
+        event("content_block_delta", {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "Synthetic image answer" },
+        });
+        event("content_block_stop", { type: "content_block_stop", index: 0 });
+        event("message_delta", {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn", stop_sequence: null },
+          usage: { output_tokens: 1 },
+        });
+        event("message_stop", { type: "message_stop" });
+        response.end();
+        return;
+      }
       const messages = JSON.stringify(body.messages);
       if (blockedAutomation && messages.includes("Summarize synthetic public news.")) {
         blockedAutomation.entered();
@@ -219,6 +270,46 @@ void test("Protected turns load skills on request and retain credentials during 
       const lastUser = body.messages.findLastIndex(
         (message: { role: string }) => message.role === "user",
       );
+      const scriptSteps = [
+        { name: "temporary_file_write", arguments: '{"path":"calc.py","text":"print(6 * 7)"}' },
+        { name: "script_execute", arguments: '{"language":"python","path":"calc.py"}' },
+        { name: "script_status", arguments: "{}" },
+        { name: "script_output", arguments: "{}" },
+        ...(JSON.stringify(body.messages[lastUser]?.content).includes("requested binary output")
+          ? [
+              {
+                name: "script_publish",
+                arguments: '{"path":"requested.bin","filename":"requested-script.bin"}',
+              },
+            ]
+          : []),
+      ];
+      const completedScriptSteps = new Set(
+        body.messages
+          .slice(lastUser + 1)
+          .flatMap(
+            (message: { tool_calls?: Array<{ function: { name: string } }> }) =>
+              message.tool_calls?.map((call) => call.function.name) ?? [],
+          ),
+      );
+      const scriptStep =
+        !summary &&
+        JSON.stringify(body.messages[lastUser]?.content ?? "").includes(
+          "Prove temporary script delivery",
+        )
+          ? scriptSteps.find((step) => !completedScriptSteps.has(step.name))
+          : undefined;
+      const attachmentId = body.messages
+        .map((message: { content?: unknown }) =>
+          typeof message.content === "string" ? message.content : "",
+        )
+        .join("\n")
+        .match(/"id":"([^"]+)","name":"synthetic-contract.txt"/u)?.[1];
+      const readAttachment =
+        attachmentId &&
+        !body.messages
+          .slice(lastUser + 1)
+          .some((message: { role: string }) => message.role === "tool");
       const decideNotification =
         notifyAutomation !== undefined &&
         body.tools?.some(
@@ -231,30 +322,79 @@ void test("Protected turns load skills on request and retain credentials during 
               message.role === "assistant" &&
               message.tool_calls?.some((tool) => tool.function.name === "notification_decision"),
           );
+      const isolatedFileProof = JSON.stringify(body.messages[lastUser]?.content).includes(
+        "Isolated saved-file proof",
+      );
+      const fileCalls = body.messages
+        .slice(lastUser + 1)
+        .flatMap(
+          (message: { tool_calls?: Array<{ function: { name: string } }> }) =>
+            message.tool_calls ?? [],
+        )
+        .filter((tool: { function: { name: string } }) => tool.function.name === "file");
+      const saveFile =
+        !summary &&
+        (isolatedFileProof ||
+          JSON.stringify(body.messages[lastUser]?.content).includes(
+            "Save a requested text file",
+          )) &&
+        fileCalls.length < (isolatedFileProof ? 3 : 1);
       if (proposeCheck) {
         proposedNextCheck = true;
       }
-      const delta =
-        readSkill || proposeCheck || decideNotification
+      const delta = scriptStep
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: `script-${scriptStep.name}`,
+                type: "function",
+                function: scriptStep,
+              },
+            ],
+          }
+        : readSkill || proposeCheck || decideNotification || saveFile || readAttachment
           ? {
               role: "assistant",
               tool_calls: [
                 {
                   index: 0,
-                  id: proposeCheck
-                    ? "check-call"
-                    : decideNotification
-                      ? "notify-call"
-                      : "skill-call",
+                  id: saveFile
+                    ? `file-call-${fileCalls.length}`
+                    : proposeCheck
+                      ? "check-call"
+                      : decideNotification
+                        ? "notify-call"
+                        : "skill-call",
                   type: "function",
-                  function: proposeCheck
-                    ? { name: "next_check", arguments: '{"in":"4m"}' }
-                    : decideNotification
-                      ? {
-                          name: "notification_decision",
-                          arguments: JSON.stringify({ notify: notifyAutomation }),
-                        }
-                      : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
+                  function: saveFile
+                    ? {
+                        name: "file",
+                        arguments: JSON.stringify(
+                          isolatedFileProof && fileCalls.length === 1
+                            ? { action: "list", scope: "library" }
+                            : isolatedFileProof && fileCalls.length === 2
+                              ? { action: "read", id: ordinaryFileId }
+                              : {
+                                  action: "create",
+                                  filename: "requested.txt",
+                                  encoding: "utf8",
+                                  content: "requested\r\nsaved",
+                                  ...(isolatedFileProof ? { attachToChat: false } : {}),
+                                },
+                        ),
+                      }
+                    : readAttachment
+                      ? { name: "attachment_read", arguments: JSON.stringify({ id: attachmentId }) }
+                      : proposeCheck
+                        ? { name: "next_check", arguments: '{"in":"4m"}' }
+                        : decideNotification
+                          ? {
+                              name: "notification_decision",
+                              arguments: JSON.stringify({ notify: notifyAutomation }),
+                            }
+                          : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
                 },
               ],
             }
@@ -280,7 +420,14 @@ void test("Protected turns load skills on request and retain credentials during 
               index: 0,
               delta: {},
               finish_reason:
-                readSkill || proposeCheck || decideNotification ? "tool_calls" : "stop",
+                scriptStep ||
+                readSkill ||
+                proposeCheck ||
+                decideNotification ||
+                saveFile ||
+                readAttachment
+                  ? "tool_calls"
+                  : "stop",
             },
           ],
         })}\n\n`,
@@ -316,7 +463,32 @@ void test("Protected turns load skills on request and retain credentials during 
               id: "synthetic",
               name: "Synthetic",
               reasoning: false,
+              input: ["text", "image"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 32_000,
+              maxTokens: 1024,
+            },
+            {
+              id: "synthetic-text",
+              name: "Synthetic text",
+              reasoning: false,
               input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 32_000,
+              maxTokens: 1024,
+            },
+          ],
+        },
+        anthropic: {
+          baseUrl: providerOrigin,
+          api: "anthropic-messages",
+          request: { allowPrivateNetwork: true },
+          models: [
+            {
+              id: "synthetic-images",
+              name: "Synthetic images",
+              reasoning: false,
+              input: ["text", "image"],
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               contextWindow: 32_000,
               maxTokens: 1024,
@@ -360,9 +532,105 @@ void test("Protected turns load skills on request and retain credentials during 
     },
     async shutdown() {},
   };
+  const scriptOutput = '<script>alert("inert")</script>\n';
+  const scriptFileBytes = Buffer.from([0, 255, 0x89, 0x50, 0x4e, 0x47, 13, 10]);
+  const scripts = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        let fields: object;
+        switch (request.op) {
+          case "readiness":
+            fields = { ready: true };
+            break;
+          case "workspace.open":
+            fields = { opened: true };
+            break;
+          case "workspace.write":
+            fields = { nextOffset: request.totalBytes, complete: true };
+            break;
+          case "workspace.execute":
+            fields = { accepted: true };
+            break;
+          case "workspace.status":
+            fields = {
+              state: "exited",
+              settled: true,
+              executionSettled: true,
+              workspaceClosed: false,
+              exitCode: 0,
+              textBytes: Buffer.byteLength(scriptOutput),
+              textTruncated: false,
+            };
+            break;
+          case "workspace.output":
+            fields = {
+              data: Buffer.from(scriptOutput).toString("base64"),
+              eof: true,
+              totalBytes: Buffer.byteLength(scriptOutput),
+            };
+            break;
+          case "workspace.read": {
+            assert.equal(request.path, "requested.bin");
+            const end = Math.min(scriptFileBytes.length, request.offset + request.limit);
+            fields = {
+              data: scriptFileBytes.subarray(request.offset, end).toString("base64"),
+              eof: end === scriptFileBytes.length,
+              totalBytes: scriptFileBytes.length,
+            };
+            break;
+          }
+          case "workspace.close":
+            fields = { closing: true, settled: true };
+            break;
+          case "network.exchange":
+            fields = { messages: [] };
+            break;
+          default:
+            assert.fail("Unexpected synthetic script worker operation.");
+        }
+        assertCurrent();
+        return {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+          ...("jobId" in request ? { jobId: request.jobId } : {}),
+          ...(request.op === "network.exchange"
+            ? { channelId: request.channelId, networkVersion: request.networkVersion }
+            : {}),
+          ...fields,
+        };
+      },
+    },
+  });
+  t.after(() => scripts.shutdown());
+  await scripts.start();
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");
   await publishConfiguredModelRuntimeSnapshots({ cfg: config, workspaceDir });
+  const canonicalTurnOptions = {
+    config,
+    workspaceDir,
+    agentDir,
+    browser,
+    models: [
+      withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" }),
+      withThinking({ provider: "sparky", id: "synthetic-text", label: "Synthetic text" }),
+      withThinking({ provider: "anthropic", id: "synthetic-images", label: "Synthetic images" }),
+    ],
+    resolveSparkyKey: async () => {
+      const blocked = blockedAttachmentKey;
+      blockedAttachmentKey = undefined;
+      if (blocked) {
+        blocked.entered();
+        await blocked.wait;
+      }
+      return "synthetic-request-only-key";
+    },
+  } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
   const appOptions = {
     origin,
     accessIssuer: "https://synthetic.example",
@@ -390,12 +658,8 @@ void test("Protected turns load skills on request and retain credentials during 
       };
     },
     turns: createCanonicalProtectedTurns({
-      config,
-      workspaceDir,
-      agentDir,
-      browser,
-      models: [withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" })],
-      resolveSparkyKey: async () => "synthetic-request-only-key",
+      ...canonicalTurnOptions,
+      scripts,
     }),
   } satisfies Parameters<typeof createProtectedHttp>[0];
   let app = createProtectedHttp(appOptions);
@@ -423,9 +687,10 @@ void test("Protected turns load skills on request and retain credentials during 
   const created = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(created.status, 200, await created.clone().text());
   const { chat } = await created.json();
+  const historicalRequestId = randomUUID();
   const sibling = await call(`/chats/${chat.id}/turns`, {
     method: "POST",
-    body: '{"provider":"sparky","text":"Hello"}',
+    body: JSON.stringify({ provider: "sparky", text: "Hello", requestId: historicalRequestId }),
     headers: { "x-grogu-profile": user.id },
   });
   assert.match(await sibling.text(), /"type":"done"/u);
@@ -459,14 +724,316 @@ void test("Protected turns load skills on request and retain credentials during 
   const toolNames = requests[firstTravel]?.tools?.map((tool) => tool.function.name);
   assert.ok(toolNames);
   assert.ok(toolNames.includes("skills_read"));
+  assert.ok(toolNames.includes("file"));
   assert.ok(!toolNames.includes("create_artifact"));
-  assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => toolNames.includes(name)));
+  assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => !toolNames.includes(name)));
   const allowedTools = new Set<string>([
     "route_to_agent",
     ...protectedAgentTools,
-    ...ALCOVE_BROWSER_TOOL_NAMES,
+    ...SCRIPT_TOOL_NAMES,
   ]);
   assert.ok(toolNames.every((name) => allowedTools.has(name)));
+
+  const fileHeaders = { "x-grogu-profile": user.id, "x-alcove-capabilities": "files-v1" };
+  const requestedFile = await call(`/chats/${chat.id}/turns`, {
+    method: "POST",
+    headers: fileHeaders,
+    body: '{"provider":"sparky","text":"Save a requested text file"}',
+  });
+  const fileTrace = await requestedFile.text();
+  assert.match(fileTrace, /"type":"done"/u);
+  const fileEvents = fileTrace
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((event) => event.type === "file");
+  assert.equal(fileEvents.length, 1, fileTrace);
+  const ordinaryFileId = fileEvents[0].file.id;
+  const requestedDownload = await call(`/artifacts/${fileEvents[0].file.id}/download`, {
+    headers: { ...fileHeaders, "if-match": fileEvents[0].file.version },
+  });
+  assert.equal(requestedDownload.status, 200, await requestedDownload.clone().text());
+  assert.equal(await requestedDownload.text(), "requested\r\nsaved");
+  const legacyHistory = await (await call(`/chats/${chat.id}`)).json();
+  assert.ok(
+    legacyHistory.chat.messages.every(
+      (message: { files?: unknown }) => message.files === undefined,
+    ),
+  );
+  const attachmentHeaders = {
+    "x-grogu-profile": user.id,
+    "x-alcove-capabilities": "chat-attachments-v1,side-chats-v1,sharing-v1",
+  };
+  const attachmentCall = (route: string, init?: RequestInit) =>
+    call(route, {
+      ...init,
+      headers: { ...attachmentHeaders, ...init?.headers },
+    });
+  const attachmentMe = await (await attachmentCall("/me")).json();
+  assert.equal(attachmentMe.capabilities.attachments.maxTotalBytes, 64_000);
+  assert.equal(
+    attachmentMe.models.find((model: ProtectedModel) => model.id === "synthetic").attachments
+      .maxImages,
+    2,
+  );
+  const attachmentCreated = await attachmentCall("/chats", { method: "POST", body: "{}" });
+  assert.equal(attachmentCreated.status, 200);
+  const attachmentChat = (await attachmentCreated.json()).chat.id;
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
+  const image = { name: "synthetic.png", mimeType: "image/png", data: png };
+  const sendAttachments = (
+    attachments: unknown[],
+    extra: Record<string, unknown> = {},
+    headers: Record<string, string> = {},
+  ) =>
+    attachmentCall(`/chats/${attachmentChat}/turns`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        requestId: randomUUID(),
+        text: "",
+        provider: "sparky",
+        model: "synthetic",
+        attachments,
+        ...extra,
+      }),
+    });
+  const requestId = randomUUID();
+  const firstImages = requests.length;
+  const twoImages = await sendAttachments([image, image], { requestId });
+  assert.match(await twoImages.text(), /"type":"done"/u);
+  const wireImages = JSON.stringify(requests[firstImages]?.messages);
+  assert.equal(wireImages.split(`data:image/png;base64,${png}`).length - 1, 2);
+  const savedImages = (await (await attachmentCall(`/chats/${attachmentChat}`)).json()).chat;
+  const imageMessage = savedImages.messages.find(
+    (message: { requestId?: string }) => message.requestId === requestId,
+  );
+  assert.equal(imageMessage.text, "");
+  assert.equal(imageMessage.attachments.length, 2);
+  const savedImage = await attachmentCall(`/files/${imageMessage.attachments[0].id}`);
+  assert.equal(savedImage.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await savedImage.arrayBuffer()), Buffer.from(png, "base64"));
+  assert.deepEqual(
+    await (await attachmentCall(`/chats/${attachmentChat}/turns/${requestId}`)).json(),
+    {
+      requestId,
+      state: "saved",
+      messageId: imageMessage.id,
+    },
+  );
+  const deniedStart = requests.length;
+  assert.equal((await sendAttachments([image, image], { requestId })).status, 409);
+  assert.equal((await sendAttachments([image, image, image])).status, 422);
+  assert.equal((await sendAttachments([image], { model: "synthetic-text" })).status, 422);
+  assert.equal((await sendAttachments([{ ...image, data: "AAAA" }])).status, 422);
+  assert.equal(
+    (
+      await sendAttachments([
+        { ...image, data: Buffer.from(png, "base64").subarray(0, 33).toString("base64") },
+      ])
+    ).status,
+    422,
+  );
+  assert.equal((await sendAttachments([{ ...image, data: `${png}!` }])).status, 422);
+  assert.equal((await sendAttachments([{ ...image, mimeType: "image/jpeg" }])).status, 422);
+  assert.equal(
+    (
+      await sendAttachments([
+        { name: "program.exe", mimeType: "text/plain", data: Buffer.from("MZ").toString("base64") },
+      ])
+    ).status,
+    422,
+  );
+  assert.equal(
+    (
+      await sendAttachments([
+        {
+          name: "binary.txt",
+          mimeType: "text/plain",
+          data: Buffer.from([0, 1]).toString("base64"),
+        },
+      ])
+    ).status,
+    422,
+  );
+  assert.equal(
+    (
+      await sendAttachments([
+        {
+          name: "large.txt",
+          mimeType: "text/plain",
+          data: Buffer.alloc(64_001, 65).toString("base64"),
+        },
+      ])
+    ).status,
+    413,
+  );
+  assert.equal((await sendAttachments([image], {}, { "x-grogu-profile": "foreign" })).status, 403);
+  assert.equal(requests.length, deniedStart, "rejected attachments never dispatch providers");
+  const otherStart = requests.length;
+  const otherImages = await sendAttachments([image, image, image], {
+    provider: "anthropic",
+    model: "synthetic-images",
+    credential: { accessToken: "synthetic-other-key" },
+  });
+  assert.match(await otherImages.text(), /"type":"done"/u);
+  const anthropicImages = requests[otherStart]?.messages.findLast(
+    (message) => message.role === "user",
+  )?.content;
+  assert.ok(Array.isArray(anthropicImages));
+  assert.equal(
+    anthropicImages.filter((part) => part.type === "image" && part.source.data === png).length,
+    3,
+  );
+  const laterStart = requests.length;
+  const laterImages = await sendAttachments([image]);
+  assert.match(await laterImages.text(), /"type":"done"/u);
+  assert.equal(
+    JSON.stringify(requests[laterStart]?.messages).split(`data:image/png;base64,${png}`).length - 1,
+    2,
+  );
+  const documentStart = requests.length;
+  const document = {
+    name: "synthetic-contract.txt",
+    mimeType: "text/plain",
+    data: Buffer.from("ONLY_INSIDE_ENCRYPTED_DOCUMENT_42").toString("base64"),
+  };
+  const documentResponse = await sendAttachments([document]);
+  assert.match(await documentResponse.text(), /"type":"done"/u);
+  assert.ok(
+    requests
+      .slice(documentStart)
+      .some((request) =>
+        request.messages.some(
+          (message) =>
+            message.role === "tool" &&
+            JSON.stringify(message.content).includes("ONLY_INSIDE_ENCRYPTED_DOCUMENT_42"),
+        ),
+      ),
+    "real encrypted attachment read reaches the provider",
+  );
+  const attachedSaved = (await (await attachmentCall(`/chats/${attachmentChat}`)).json()).chat;
+  assert.equal(
+    attachedSaved.messages.find(
+      (message: { requestId?: string }) => message.requestId === requestId,
+    ).attachments.length,
+    2,
+    "provider projection never mutates transcript",
+  );
+  const documentMessage = attachedSaved.messages.find(
+    (message: { attachments?: Array<{ kind: string }> }) =>
+      message.attachments?.some((attachment) => attachment.kind === "document"),
+  );
+  assert.equal(documentMessage.text, "", "document-only input never fabricates user text");
+  const fileRef = documentMessage.attachments[0].id;
+  assert.equal(
+    await (await attachmentCall(`/files/${fileRef}`)).text(),
+    "ONLY_INSIDE_ENCRYPTED_DOCUMENT_42",
+  );
+  const foreignMe = await (
+    await call("/me", { headers: { "x-synthetic-subject": "synthetic-other" } })
+  ).json();
+  assert.equal(
+    (
+      await attachmentCall(`/files/${fileRef}`, {
+        headers: { "x-synthetic-subject": "synthetic-other", "x-grogu-profile": foreignMe.user.id },
+      })
+    ).status,
+    404,
+  );
+  assert.ok(
+    (await (await attachmentCall(`/chats/${attachmentChat}/artifacts`)).json()).artifacts.some(
+      (artifact: { id: string }) => artifact.id === fileRef,
+    ),
+  );
+  const legacyAttachmentChat = (await (await call(`/chats/${attachmentChat}`)).json()).chat;
+  assert.ok(
+    legacyAttachmentChat.messages.every(
+      (message: { attachments?: unknown; requestId?: unknown }) =>
+        !message.attachments && !message.requestId,
+    ),
+  );
+  assert.ok(Value.Check(ProtectedChatResponseSchema, { chat: legacyAttachmentChat }));
+  const artifactCount = (await (await attachmentCall(`/chats/${attachmentChat}/artifacts`)).json())
+    .artifacts.length;
+  const keyEntered = Promise.withResolvers<void>();
+  const keyRelease = Promise.withResolvers<void>();
+  blockedAttachmentKey = { entered: keyEntered.resolve, wait: keyRelease.promise };
+  const canceledRequestId = randomUUID();
+  const canceledStart = requests.length;
+  const canceled = await sendAttachments([image], { requestId: canceledRequestId });
+  await keyEntered.promise;
+  assert.equal(
+    (await (await attachmentCall(`/chats/${attachmentChat}/turns/${canceledRequestId}`)).json())
+      .state,
+    "running",
+  );
+  const stopped = await attachmentCall(`/chats/${attachmentChat}/runs/${canceledRequestId}/stop`, {
+    method: "POST",
+    body: "{}",
+  });
+  assert.equal(stopped.status, 200);
+  keyRelease.resolve();
+  assert.match(await canceled.text(), /"code":"interrupted"/u);
+  assert.equal(requests.length, canceledStart, "canceled input never reached the provider");
+  assert.equal(
+    (await (await attachmentCall(`/chats/${attachmentChat}/turns/${canceledRequestId}`)).json())
+      .state,
+    "not-admitted",
+  );
+  assert.equal(
+    (await (await attachmentCall(`/chats/${attachmentChat}/artifacts`)).json()).artifacts.length,
+    artifactCount,
+    "unattached canceled files are removed",
+  );
+  const sideResponse = await attachmentCall(`/chats/${attachmentChat}/side`, {
+    method: "POST",
+    body: JSON.stringify({ requestId: randomUUID() }),
+  });
+  assert.equal(sideResponse.status, 201);
+  const sideChat = (await sideResponse.json()).chat.id;
+  const sideTurn = await attachmentCall(`/chats/${sideChat}/turns`, {
+    method: "POST",
+    body: JSON.stringify({
+      requestId: randomUUID(),
+      provider: "sparky",
+      model: "synthetic",
+      text: "",
+      attachments: [image],
+    }),
+  });
+  assert.match(await sideTurn.text(), /"type":"done"/u);
+  const namedStart = requests.length;
+  const named = await sendAttachments([image, document], {
+    mentions: [{ agentId: "travel" }],
+  });
+  assert.match(await named.text(), /"type":"done"/u);
+  assert.ok(
+    requests
+      .slice(namedStart)
+      .some((request) => JSON.stringify(request.messages).includes(`data:image/png;base64,${png}`)),
+    "specialists receive actual images",
+  );
+  assert.ok(
+    requests
+      .slice(namedStart)
+      .some((request) =>
+        request.messages.some(
+          (message) =>
+            message.role === "tool" &&
+            JSON.stringify(message.content).includes("ONLY_INSIDE_ENCRYPTED_DOCUMENT_42"),
+        ),
+      ),
+    "specialists use the protected document reader",
+  );
+  const beforeDeleting = (await (await attachmentCall(`/chats/${attachmentChat}`)).json()).chat;
+  const deletedAttachments = await attachmentCall(`/chats/${attachmentChat}`, {
+    method: "DELETE",
+    headers: { "if-match": beforeDeleting.version },
+  });
+  assert.equal(deletedAttachments.status, 200);
+  assert.equal((await attachmentCall(`/files/${fileRef}`)).status, 404);
 
   const overflowStart = requests.length;
   const recovered = await call(`/chats/${chat.id}/turns`, {
@@ -485,12 +1052,17 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.equal(summaryRequest.authorization, "Bearer synthetic-request-only-key");
   assert.equal(summaryRequest.model, "synthetic");
   assert.match(recoveredTrace, /"type":"done"/u);
+  assert.equal(
+    (await (await attachmentCall(`/chats/${chat.id}/turns/${historicalRequestId}`)).json()).state,
+    "saved",
+    "compaction preserves admission receipts",
+  );
 
   const scheduleNow = Math.floor(Date.now() / 60_000) * 60_000;
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: scheduleNow });
   await app.startAutomations(() => {});
   const capabilities =
-    "automation-runs-v1, automation-results-v1, automations-context-v1, automations-pacing-v1";
+    "automation-runs-v1, automation-results-v1, automations-context-v1, automations-pacing-v1, automation-delete-run-chats-v1";
   const automationCall = (route: string, init?: RequestInit) =>
     call(route, {
       ...init,
@@ -532,7 +1104,7 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.equal(automation.contextAccess, "member");
   const isolatedDraft: ProtectedAutomationDraft = {
     name: "Synthetic isolated automation",
-    instructions: "Summarize synthetic isolated material.",
+    instructions: "Isolated saved-file proof: save the requested final text report.",
     whenToNotify: "After each briefing.",
     agentId: "grogu",
     model: { provider: "sparky", id: "synthetic" },
@@ -597,7 +1169,9 @@ void test("Protected turns load skills on request and retain credentials during 
     method: "POST",
   });
   assert.equal(pausedRunNow.status, 202, await pausedRunNow.clone().text());
+  t.diagnostic("Paused manual automation admitted; waiting for actual delivery.");
   const firstManualRun = await pausedDelivery;
+  t.diagnostic("Paused manual automation delivery verified.");
   assert.equal(firstManualRun.status, "succeeded");
   const stillPaused = (await (await automationCall(`/automations/${automation.id}`)).json())
     .automation;
@@ -707,7 +1281,22 @@ void test("Protected turns load skills on request and retain credentials during 
   t.mock.timers.tick(60_000);
   const [scheduledRun, isolatedRun] = await Promise.all([scheduledDelivery, isolatedDelivery]);
   assert.equal(isolatedRun.status, "succeeded");
-  const isolatedDeletion = await automationCall(`/automations/${isolatedId}`, {
+  const isolatedFileRequests = requests
+    .slice(automationRequestStart)
+    .filter((request) => JSON.stringify(request.messages).includes(isolatedDraft.instructions));
+  const isolatedFileResults = JSON.stringify(isolatedFileRequests.at(-1)?.messages);
+  assert.match(isolatedFileResults, /The member library is unavailable in this isolated run/u);
+  assert.match(isolatedFileResults, /Artifact not found/u);
+  const libraryResponse = await automationCall("/artifacts", { headers: fileHeaders });
+  assert.equal(libraryResponse.status, 200, await libraryResponse.clone().text());
+  const library = await libraryResponse.json();
+  const isolatedFile = library.artifacts.find(
+    (artifact: { source?: { runId?: string } }) => artifact.source?.runId === isolatedRun.id,
+  );
+  assert.ok(isolatedFile);
+  assert.deepEqual(isolatedFile.chatIds, []);
+  assert.equal(isolatedFile.source.automationId, isolatedId);
+  const isolatedDeletion = await automationCall(`/automations/${isolatedId}?deleteRunChats=true`, {
     method: "DELETE",
     headers: {
       "x-alcove-capabilities": `${capabilities}, automation-delete-v1`,
@@ -715,10 +1304,24 @@ void test("Protected turns load skills on request and retain credentials during 
     },
   });
   assert.equal(isolatedDeletion.status, 204, await isolatedDeletion.clone().text());
+  const retainedIsolatedFile = await (
+    await automationCall(`/artifacts/${isolatedFile.id}`, {
+      headers: fileHeaders,
+    })
+  ).json();
+  assert.equal(retainedIsolatedFile.artifact.source.chatId, undefined);
+  const retainedIsolatedBytes = await automationCall(`/artifacts/${isolatedFile.id}/download`, {
+    headers: fileHeaders,
+  });
+  assert.equal(retainedIsolatedBytes.status, 200);
+  assert.equal(await retainedIsolatedBytes.text(), "requested\r\nsaved");
   assert.equal(scheduledRun.status, "succeeded");
   assert.ok(scheduledRun.resultId);
   assert.ok(scheduledRun.runChatId);
   assert.equal(scheduledRun.runChatId, firstManualRun.runChatId);
+  const reusedChatPreview = await automationCall(`/automations/${automation.id}/delete-preview`);
+  assert.equal(reusedChatPreview.status, 200);
+  assert.equal((await reusedChatPreview.json()).runChatCount, 1);
   const automationRequest = requests
     .slice(automationRequestStart)
     .find((request) =>
@@ -727,13 +1330,21 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.match(JSON.stringify(automationRequest?.messages), /Summarize synthetic public news/u);
   assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "web_search"));
   assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "web_fetch"));
-  // Automation runs get the same fresh, disposable browser as interactive turns.
-  assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "browser_open"));
+  assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "script_execute"));
+  assert.equal(
+    automationRequest?.tools?.some((tool) => tool.function.name === "browser_open"),
+    false,
+  );
   const isolatedRequest = requests
     .slice(automationRequestStart)
     .find((request) => JSON.stringify(request.messages).includes(isolatedDraft.instructions));
-  assert.ok(isolatedRequest?.tools?.some((tool) => tool.function.name === "browser_open"));
-  assert.equal(browserSessions.opened, browsersBeforeAutomation + 2);
+  assert.equal(
+    isolatedRequest?.tools?.some((tool) => tool.function.name === "browser_open"),
+    false,
+  );
+  assert.ok(isolatedRequest?.tools?.some((tool) => tool.function.name === "file"));
+  assert.ok(isolatedRequest?.tools?.some((tool) => tool.function.name === "script_execute"));
+  assert.equal(browserSessions.opened, browsersBeforeAutomation);
   const accepted = (await (await automationCall(`/automations/${automation.id}`)).json())
     .automation;
   assert.equal(accepted.nextCheckReason, "model");
@@ -744,6 +1355,11 @@ void test("Protected turns load skills on request and retain credentials during 
   app = createProtectedHttp(appOptions);
   server = createProtectedServer(origin, app.fetch);
   url = await listen(server);
+  assert.equal(
+    (await (await attachmentCall(`/chats/${chat.id}/turns/${historicalRequestId}`)).json()).state,
+    "saved",
+    "restart preserves admission receipts",
+  );
   await app.startAutomations(() => {});
   t.mock.timers.tick(0);
   const restored = (await (await automationCall(`/automations/${automation.id}`)).json())
@@ -883,6 +1499,8 @@ void test("Protected turns load skills on request and retain credentials during 
     );
   }
   notifyAutomation = true;
+  await scripts.shutdown();
+  const unavailableRequestStart = requests.length;
   const foreignHeaders = { "x-synthetic-subject": "synthetic-other" };
   assert.equal((await call("/me", { headers: foreignHeaders })).status, 200);
   assert.equal(
@@ -912,7 +1530,7 @@ void test("Protected turns load skills on request and retain credentials during 
   const activeRun = await automationCall(`/automations/${automation.id}/run`, { method: "POST" });
   assert.equal(activeRun.status, 202);
   await entered.promise;
-  const busyDelete = await automationCall(`/automations/${automation.id}`, {
+  const busyDelete = await automationCall(`/automations/${automation.id}?deleteRunChats=true`, {
     method: "DELETE",
     headers: { "if-match": (await paused.clone().json()).automation.version },
   });
@@ -947,6 +1565,18 @@ void test("Protected turns load skills on request and retain credentials during 
     body: JSON.stringify({ enabled: true }),
   });
   assert.equal(memberEnabled.status, 200, await memberEnabled.clone().text());
+  const unavailableRequests = requests.slice(unavailableRequestStart);
+  assert.ok(unavailableRequests.length > 0);
+  assert.ok(
+    unavailableRequests.every(
+      (request) =>
+        !request.tools?.some(
+          (tool) =>
+            tool.function.name === "browser_open" || tool.function.name === "script_execute",
+        ),
+    ),
+  );
+  assert.equal(browserSessions.opened, 0, "Unavailable scripts do not fall back to host browsing.");
   await close(server);
   await app.shutdown();
   assert.ok(pushDeliveries.length > 0, "eligible HTTP runs start owner push delivery");
@@ -960,8 +1590,14 @@ void test("Protected turns load skills on request and retain credentials during 
     });
   }
   t.mock.timers.tick(5 * 60_000);
+  const disabledScripts = createProtectedScriptBroker({
+    enabled: false,
+    onCleanupError: (error) => assert.fail(String(error)),
+  });
+  t.after(() => disabledScripts.shutdown());
   app = createProtectedHttp({
     ...appOptions,
+    turns: createCanonicalProtectedTurns({ ...canonicalTurnOptions, scripts: disabledScripts }),
     storageLimits: { ...appOptions.storageLimits, userBytes: 280_000 },
   });
   server = createProtectedServer(origin, app.fetch);
@@ -971,6 +1607,7 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.equal(beforeStart.enabled, true);
   assert.equal(beforeStart.nextCheckAt, null);
   const overdueDelivery = waitForDelivery("scheduled", [scheduledRun.id]);
+  const disabledRequestStart = requests.length;
   const quotaRefusal = (async () => {
     for await (const event of watch(stateDir, { recursive: true })) {
       void event;
@@ -993,6 +1630,18 @@ void test("Protected turns load skills on request and retain credentials during 
   await app.startAutomations(() => {});
   t.mock.timers.tick(0);
   const overdue = await overdueDelivery;
+  const disabledRequests = requests.slice(disabledRequestStart);
+  assert.ok(
+    disabledRequests.some((request) =>
+      request.tools?.some((tool) => tool.function.name === "browser_open"),
+    ),
+    "Default-disabled scripts preserve the existing disposable browser.",
+  );
+  assert.ok(
+    disabledRequests.every(
+      (request) => !request.tools?.some((tool) => tool.function.name === "script_execute"),
+    ),
+  );
   assert.equal((await quotaRefusal).errorCode, "quota_exceeded");
   assert.notEqual(overdue.id, scheduledRun.id);
   t.mock.timers.tick(0);
@@ -1045,6 +1694,606 @@ void test("Protected turns load skills on request and retain credentials during 
   t.mock.timers.reset();
 });
 
+const scriptHttpCleanup: Array<() => Promise<void>> = [];
+let scriptHttpFixture: ReturnType<typeof createScriptHttpFixture> | undefined;
+
+function getScriptHttpFixture() {
+  return (scriptHttpFixture ??= createScriptHttpFixture((cleanup) => {
+    scriptHttpCleanup.push(cleanup);
+  }));
+}
+
+async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<void>) => void) {
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  assert.ok(stateDir);
+  protectedTestStateDirs.add(stateDir);
+  const usersDir = path.join(stateDir, "script-users");
+  const workspaceDir = path.join(stateDir, "script-workspace");
+  const agentDir = path.join(stateDir, "agents", "protected", "agent");
+  await Promise.all(
+    [usersDir, workspaceDir, agentDir].map((directory) =>
+      mkdir(directory, { recursive: true, mode: 0o700 }),
+    ),
+  );
+  const requests: Array<{
+    messages: Array<{ role: string; content?: unknown }>;
+    tools?: Array<{ function: { name: string } }>;
+  }> = [];
+  const scriptOutput = '<script>alert("inert")</script>\n';
+  const scriptFileBytes = Buffer.from([0, 255, 0x89, 0x50, 0x4e, 0x47, 13, 10]);
+  const provider = createServer((request, response) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) {
+        chunks.push(Buffer.from(chunk));
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      requests.push(body);
+      const messages = body.messages as Array<{ role: string; content?: unknown }>;
+      const userIndex = messages.findLastIndex((message) => message.role === "user");
+      const currentMessages = messages.slice(userIndex);
+      const script = JSON.stringify(currentMessages[0]?.content).includes(
+        "Prove temporary script delivery",
+      );
+      const toolResults = currentMessages.filter((message) => message.role === "tool");
+      const steps = [
+        { name: "temporary_file_write", input: { path: "proof.py", text: "print(6 * 7)" } },
+        { name: "script_execute", input: { language: "python", path: "proof.py" } },
+        { name: "script_status", input: {} },
+        { name: "script_output", input: {} },
+        {
+          name: "script_publish",
+          input: {
+            path: "requested.bin",
+            filename: "requested-script.bin",
+            attachToChat: true,
+          },
+        },
+      ];
+      const step = script ? steps[toolResults.length] : undefined;
+      const toolCalls = script
+        ? step
+          ? [{ id: `script-${step.name}`, name: step.name, input: step.input }]
+          : []
+        : toolResults.length === 0
+          ? [
+              {
+                id: "script-exposure-write",
+                name: "temporary_file_write",
+                input: { path: "proof.py", text: "print(42)" },
+              },
+              {
+                id: "script-exposure-notification",
+                name: "notification_decision",
+                input: { notify: false },
+              },
+            ]
+          : [];
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        `data: ${JSON.stringify({
+          id: "synthetic-script-exposure",
+          object: "chat.completion.chunk",
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              delta: toolCalls.length
+                ? {
+                    role: "assistant",
+                    tool_calls: toolCalls.map((tool, index) => ({
+                      index,
+                      id: tool.id,
+                      type: "function",
+                      function: {
+                        name: tool.name,
+                        arguments: JSON.stringify(tool.input),
+                      },
+                    })),
+                  }
+                : {
+                    role: "assistant",
+                    content: script ? "Synthetic answer." : "Temporary file staged.",
+                  },
+              finish_reason: null,
+            },
+          ],
+        })}\n\ndata: ${JSON.stringify({
+          id: "synthetic-script-exposure",
+          object: "chat.completion.chunk",
+          model: body.model,
+          choices: [
+            { index: 0, delta: {}, finish_reason: toolCalls.length ? "tool_calls" : "stop" },
+          ],
+        })}\n\ndata: [DONE]\n\n`,
+      );
+    })().catch(() => response.destroy());
+  });
+  const providerOrigin = await listen(provider);
+  registerCleanup(() => close(provider));
+  const serviceConfig = protectedOpenClawConfig(
+    stateDir,
+    fileURLToPath(new URL("../..", import.meta.url)),
+  );
+  const config: OpenClawConfig = {
+    ...serviceConfig,
+    agents: {
+      ...serviceConfig.agents,
+      entries: { protected: { workspace: workspaceDir, agentDir } },
+    },
+    models: {
+      mode: "replace",
+      providers: {
+        sparky: {
+          baseUrl: `${providerOrigin}/v1`,
+          api: "openai-completions",
+          request: { allowPrivateNetwork: true },
+          models: [
+            {
+              id: "synthetic",
+              name: "Synthetic",
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 32_000,
+              maxTokens: 1024,
+            },
+          ],
+        },
+      },
+    },
+  };
+  await prepareProtectedSharedState(stateDir, () => {});
+  const issuer = "https://script-automation.example";
+  await addProtectedSubject(stateDir, { issuer, subject: "script-member" });
+  const workerCalls: MemberWorkerRequest[] = [];
+  const scripts = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        workerCalls.push(request);
+        let fields: object;
+        switch (request.op) {
+          case "readiness":
+            fields = { ready: true };
+            break;
+          case "workspace.open":
+            fields = { opened: true };
+            break;
+          case "workspace.write":
+            fields = { nextOffset: request.totalBytes, complete: true };
+            break;
+          case "workspace.execute":
+            fields = { accepted: true };
+            break;
+          case "workspace.status":
+            fields = {
+              state: "exited",
+              settled: true,
+              executionSettled: true,
+              workspaceClosed: false,
+              exitCode: 0,
+              textBytes: Buffer.byteLength(scriptOutput),
+              textTruncated: false,
+            };
+            break;
+          case "workspace.output":
+            fields = {
+              data: Buffer.from(scriptOutput).toString("base64"),
+              eof: true,
+              totalBytes: Buffer.byteLength(scriptOutput),
+            };
+            break;
+          case "workspace.read": {
+            assert.equal(request.path, "requested.bin");
+            const end = Math.min(scriptFileBytes.length, request.offset + request.limit);
+            fields = {
+              data: scriptFileBytes.subarray(request.offset, end).toString("base64"),
+              eof: end === scriptFileBytes.length,
+              totalBytes: scriptFileBytes.length,
+            };
+            break;
+          }
+          case "network.exchange":
+            fields = { messages: [] };
+            break;
+          case "workspace.close":
+            fields = { closing: true, settled: true };
+            break;
+          default:
+            assert.fail("Unexpected script fixture control operation.");
+        }
+        assertCurrent();
+        return {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+          ...("jobId" in request ? { jobId: request.jobId } : {}),
+          ...(request.op === "network.exchange"
+            ? { channelId: request.channelId, networkVersion: request.networkVersion }
+            : {}),
+          ...fields,
+        };
+      },
+    },
+  });
+  await scripts.start();
+  registerCleanup(() => scripts.shutdown());
+  const { publishConfiguredModelRuntimeSnapshots } =
+    await import("../../src/gateway/server-startup-model-runtime.js");
+  await publishConfiguredModelRuntimeSnapshots({ cfg: config, workspaceDir });
+  const browserSessions = { opened: 0 };
+  const browser: ProtectedBrowserBroker = {
+    openSession() {
+      browserSessions.opened++;
+      assert.fail("Enabled scripts must not bind the legacy host browser.");
+    },
+    async shutdown() {},
+  };
+  const turns = createCanonicalProtectedTurns({
+    config,
+    workspaceDir,
+    agentDir,
+    models: [withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" })],
+    resolveSparkyKey: async () => "synthetic-script-key",
+    browser,
+    scripts,
+  });
+  const completed = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const origin = "https://client.example";
+  const expiresAt = Date.now() + 3_600_000;
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: issuer,
+    ownerSubject: "script-member",
+    stateDir,
+    usersRoot: await root(usersDir),
+    maxChatsPerUser: 3,
+    maxFileBytes: 64_000,
+    storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
+    directory: { issuer, allowedSubjects: ["script-member"] },
+    verifyIdentity: async () => ({
+      issuer,
+      subject: "script-member",
+      kind: "human",
+      sessionId: "synthetic-script-member",
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    turns: {
+      ...turns,
+      async run(turn) {
+        if (turn.automationContextAccess === undefined) {
+          return turns.run(turn);
+        }
+        const completion = completed.get(turn.automationContextAccess ?? "");
+        assert.ok(completion, "Only server-admitted automation runs enter this fixture.");
+        try {
+          await turns.run(turn);
+          completion.resolve();
+        } catch (error) {
+          completion.reject(error);
+          throw error;
+        }
+      },
+    },
+  });
+  const server = createProtectedServer(origin, app.fetch);
+  const url = await listen(server);
+  registerCleanup(async () => {
+    await closeProtectedServer(server, app, stateDir);
+  });
+  const capabilities = "automation-runs-v1,automation-results-v1,automations-context-v1";
+  const call = (route: string, init?: RequestInit) =>
+    fetch(`${url}/api/protected/v1${route}`, {
+      ...init,
+      headers: {
+        origin,
+        "content-type": "application/json",
+        "x-alcove-capabilities": capabilities,
+        ...init?.headers,
+      },
+    });
+  const me = await call("/me");
+  assert.equal(me.status, 200);
+  const { user } = await me.json();
+  return {
+    app,
+    call,
+    completed,
+    requests,
+    workerCalls,
+    user,
+    scriptOutput,
+    scriptFileBytes,
+    browserSessions,
+  };
+}
+
+let ordinaryScriptProof: ReturnType<typeof proveOrdinaryScriptOutput> | undefined;
+
+function getOrdinaryScriptProof() {
+  return (ordinaryScriptProof ??= proveOrdinaryScriptOutput());
+}
+
+async function proveOrdinaryScriptOutput() {
+  const { call, requests, workerCalls, user, scriptOutput, scriptFileBytes, browserSessions } =
+    await getScriptHttpFixture();
+  const created = await call("/chats", { method: "POST", body: "{}" });
+  assert.equal(created.status, 200, await created.clone().text());
+  const { chat } = await created.json();
+  const selectedTravel = await call(`/chats/${chat.id}/agent`, {
+    method: "PATCH",
+    headers: { "if-match": chat.version },
+    body: '{"selectedAgentId":"travel"}',
+  });
+  assert.equal(selectedTravel.status, 200, await selectedTravel.clone().text());
+  const scriptRequestStart = requests.length;
+  const scriptRun = await call(`/chats/${chat.id}/turns`, {
+    method: "POST",
+    headers: {
+      "x-grogu-profile": user.id,
+      "x-alcove-capabilities": "member-scripts-v1,files-v1",
+    },
+    body: '{"provider":"sparky","text":"Prove temporary script delivery and save the requested binary output"}',
+  });
+  assert.equal(scriptRun.status, 200, scriptRun.status === 200 ? "" : await scriptRun.text());
+  const scriptEvents = (await scriptRun.text())
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  await captureScriptFixture("ordinary-script-attempt", {
+    stream: scriptEvents.filter((event) => event.type !== "reasoning"),
+  });
+  assert.ok(scriptEvents.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+  const outputEvent = scriptEvents.find(
+    (event) => event.type === "activity" && event.script?.kind === "output",
+  );
+  assert.ok(outputEvent?.type === "activity", JSON.stringify(scriptEvents));
+  assert.deepEqual(outputEvent.script, {
+    kind: "output",
+    text: scriptOutput,
+    offset: 0,
+    totalBytes: Buffer.byteLength(scriptOutput),
+  });
+  assert.equal(scriptEvents.at(-1)?.type, "done");
+  const published = scriptEvents.find((event) => event.type === "file");
+  assert.ok(published?.type === "file", "The script file must use canonical file presentation.");
+  const download = await call(`/artifacts/${published.file.id}/download`, {
+    headers: {
+      "x-grogu-profile": user.id,
+      "x-alcove-capabilities": "files-v1",
+      "if-match": published.file.version,
+    },
+  });
+  assert.equal(download.status, 200);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), scriptFileBytes);
+  const scriptRequest = requests[scriptRequestStart];
+  assert.ok(scriptRequest?.tools?.some((tool) => tool.function.name === "script_execute"));
+  assert.match(
+    JSON.stringify(scriptRequest?.messages),
+    /VM with no network interface or host shares/u,
+  );
+  const stagedScript = workerCalls.find((request) => request.op === "workspace.write");
+  assert.ok(stagedScript?.op === "workspace.write");
+  assert.equal(Buffer.from(stagedScript.data, "base64").toString(), "print(6 * 7)");
+  const savedScript = await call(`/chats/${chat.id}`, {
+    headers: { "x-alcove-capabilities": "member-scripts-v1,files-v1" },
+  });
+  const savedScriptChat = (await savedScript.json()).chat;
+  assert.equal(Value.Check(ProtectedChatSchema, savedScriptChat), true);
+  assert.ok(
+    savedScriptChat.messages.some((message: ProtectedMessage) =>
+      message.files?.some((file) => file.id === published.file.id),
+    ),
+  );
+  assert.ok(
+    savedScriptChat.messages.some((message: ProtectedMessage) =>
+      message.activity?.some(
+        (item) => item.script?.kind === "output" && item.script.text === scriptOutput,
+      ),
+    ),
+  );
+  const legacyScriptChat = (
+    await (
+      await call(`/chats/${chat.id}`, {
+        headers: { "x-alcove-capabilities": "chat-attachments-v1" },
+      })
+    ).json()
+  ).chat;
+  assert.ok(
+    legacyScriptChat.messages.every(
+      (message: ProtectedMessage) =>
+        message.activity?.every((item) => item.script === undefined) ?? true,
+    ),
+  );
+  await captureScriptFixture("stream-history", {
+    stream: scriptEvents.filter((event) => event.type !== "reasoning"),
+    history: savedScriptChat,
+    legacyHistory: legacyScriptChat,
+  });
+  assert.equal(browserSessions.opened, 0, "Enabled scripts never bind the legacy host browser.");
+  return { chat, savedScriptChat, outputEvent };
+}
+
+void test("protected script files preserve ordinary output", async () => {
+  await getOrdinaryScriptProof();
+});
+
+void test("protected script files preserve selected-child output", async () => {
+  const { call, user, browserSessions } = await getScriptHttpFixture();
+  const { chat, savedScriptChat, outputEvent } = await getOrdinaryScriptProof();
+  const selectedGrogu = await call(`/chats/${chat.id}/agent`, {
+    method: "PATCH",
+    headers: { "if-match": savedScriptChat.version },
+    body: '{"selectedAgentId":"grogu"}',
+  });
+  assert.equal(selectedGrogu.status, 200, await selectedGrogu.clone().text());
+  const specialistRun = await call(`/chats/${chat.id}/turns`, {
+    method: "POST",
+    headers: {
+      "x-grogu-profile": user.id,
+      "x-alcove-capabilities": "member-scripts-v1,specialist-stream-v1,files-v1",
+    },
+    body: JSON.stringify({
+      provider: "sparky",
+      text: "Prove temporary script delivery and save the requested binary output",
+      mentions: [{ agentId: "travel" }],
+    }),
+  });
+  assert.equal(
+    specialistRun.status,
+    200,
+    specialistRun.status === 200 ? "" : await specialistRun.text(),
+  );
+  const specialistEvents = (await specialistRun.text())
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  await captureScriptFixture("specialist-script-attempt", {
+    stream: specialistEvents.filter((event) => event.type !== "reasoning"),
+  });
+  assert.ok(specialistEvents.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+  const childStart = specialistEvents.find((event) => event.type === "child-start");
+  const childOutput = specialistEvents.find(
+    (event) => event.type === "activity" && event.script?.kind === "output",
+  );
+  assert.ok(childStart);
+  assert.ok(childOutput?.type === "activity");
+  assert.ok(childOutput.id.startsWith(`${childStart.runId}:`));
+  assert.notEqual(childOutput.id, outputEvent.id);
+  const childFile = specialistEvents.find((event) => event.type === "child-file");
+  assert.ok(childFile?.type === "child-file");
+  assert.equal(childFile.runId, childStart.runId);
+  const selectedHistory = (
+    await (
+      await call(`/chats/${chat.id}`, {
+        headers: { "x-alcove-capabilities": "member-scripts-v1,specialist-stream-v1,files-v1" },
+      })
+    ).json()
+  ).chat;
+  const selected = selectedHistory.messages.find(
+    (message: ProtectedMessage) => message.runId === childStart.runId,
+  );
+  assert.equal(selected?.text, "Synthetic answer.");
+  assert.ok(selected.files?.some((file: ProtectedFileReference) => file.id === childFile.file.id));
+  assert.deepEqual(
+    selected.activity?.find((item: ProtectedActivity) => item.id === childOutput.id)?.script,
+    childOutput.script,
+    "The selected child keeps its current run's projected script output after reload.",
+  );
+  assert.ok(
+    selected.activity?.every((item: ProtectedActivity) =>
+      item.id.startsWith(`${childStart.runId}:`),
+    ),
+    "Other runs' script work must not enter the selected child result.",
+  );
+  assert.equal(browserSessions.opened, 0, "Enabled scripts never bind the legacy host browser.");
+  await captureScriptFixture("specialist-history", {
+    stream: specialistEvents.filter((event) => event.type !== "reasoning"),
+    selectedHistory,
+  });
+});
+
+void test("protected manual and isolated scheduled runs materialize script tools", async (t) => {
+  const { app, call, completed, requests, workerCalls, user } = await getScriptHttpFixture();
+  t.after(() => t.mock.timers.reset());
+  const writtenStart = workerCalls.filter((request) => request.op === "workspace.write").length;
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  assert.ok(stateDir);
+  await app.startAutomations(() => {});
+  for (const [trigger, contextAccess] of [
+    ["manual", "member"],
+    ["scheduled", "isolated"],
+  ] as const) {
+    if (trigger === "scheduled") {
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    }
+    const completion = Promise.withResolvers<void>();
+    completed.set(contextAccess, completion);
+    const created = await call("/automations", {
+      method: "POST",
+      body: JSON.stringify({
+        name: `${trigger} script tools`,
+        instructions: `Stage a temporary script for this ${trigger} tool-exposure check.`,
+        whenToNotify: "After the check.",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        contextAccess,
+        schedule: { kind: "every", everyMs: 60_000 },
+      }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    const automation = (await created.json()).automation;
+    const requestStart = requests.length;
+    const watchAbort = new AbortController();
+    t.after(() => watchAbort.abort());
+    const delivered = (async () => {
+      for await (const event of watch(path.join(stateDir, "state"), {
+        signal: watchAbort.signal,
+      })) {
+        void event;
+        const runs = await listProtectedAutomationLifecycleRuns(stateDir, automation.id, {
+          profileId: user.id,
+          assertCurrent() {},
+          async revalidate() {},
+        });
+        assert.ok(runs);
+        const run = runs.find((entry) => entry.trigger === trigger);
+        assert.notEqual(run?.status, "failed", run?.errorCode ?? "Automation failed.");
+        if (run?.delivery === "delivered") {
+          assert.equal(run.status, "succeeded");
+          return run;
+        }
+      }
+      assert.fail("Automation watcher stopped before delivery.");
+    })();
+    if (trigger === "manual") {
+      const run = await call(`/automations/${automation.id}/run`, { method: "POST" });
+      assert.equal(run.status, 202, await run.clone().text());
+    } else {
+      const enabled = await call(`/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": automation.version },
+        body: '{"enabled":true}',
+      });
+      assert.equal(enabled.status, 200, await enabled.clone().text());
+      t.mock.timers.tick(60_000);
+    }
+    const [, deliveredRun] = await Promise.all([completion.promise, delivered]);
+    const runRequests = requests.slice(requestStart);
+    const names = runRequests[0]?.tools?.map((tool) => tool.function.name);
+    assert.ok(names && SCRIPT_TOOL_NAMES.every((name) => names.includes(name)));
+    assert.equal(names.includes("browser_open"), false);
+    const written = workerCalls
+      .filter((request) => request.op === "workspace.write")
+      .slice(writtenStart);
+    assert.equal(written.length, completed.size);
+    const last = written.at(-1);
+    assert.ok(last?.op === "workspace.write");
+    assert.equal(Buffer.from(last.data, "base64").toString("utf8"), "print(42)");
+    assert.ok(
+      workerCalls.some(
+        (request) => request.op === "workspace.close" && request.workspaceId === last.workspaceId,
+      ),
+      "The actual materialized tool's scratch closes before the run returns.",
+    );
+    assert.equal(deliveredRun.trigger, trigger);
+    await captureScriptFixture(`${trigger}-script-exposure`, {
+      contextAccess,
+      run: deliveredRun,
+      tools: names,
+      requests: runRequests.map(({ messages }) => ({ messages })),
+    });
+  }
+});
+
 beforeTests(async () => {
   const command = "~/.local/bin/heavy -- bash grogu/protected/test-http-isolated.sh";
   assert.equal(
@@ -1083,6 +2332,9 @@ beforeTests(async () => {
   process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = sqliteEncryptionKeyFile;
 });
 after(async () => {
+  for (const cleanup of scriptHttpCleanup) {
+    await cleanup();
+  }
   await Promise.all(
     [...protectedTestStateDirs].map(async (stateDir) => {
       await rm(stateDir, { recursive: true, force: true });
@@ -1108,6 +2360,19 @@ function providerSse(events: Array<{ type: string; [field: string]: unknown }>, 
       .map((event) => `${named ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`)
       .join(""),
     { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+async function captureScriptFixture(name: string, value: unknown) {
+  const directory = process.env.OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR;
+  if (!directory) {
+    return;
+  }
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeFile(
+    path.join(directory, `${name}.json`),
+    JSON.stringify(value, (key, entry) => (key === "reasoning" ? undefined : entry), 2),
+    { flag: "wx", mode: 0o600 },
   );
 }
 
@@ -1206,6 +2471,209 @@ function close(server: Server) {
     server.closeAllConnections();
   });
 }
+
+void test("protected script Stop confirms owned native cleanup before acknowledgment", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-script-stop-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const cleanupEntered = Promise.withResolvers<void>();
+  const releaseCleanup = Promise.withResolvers<void>();
+  const executionStarted = Promise.withResolvers<void>();
+  let turnSignal: AbortSignal | undefined;
+  let closes = 0;
+  const control: MemberWorkerControl = {
+    async exchange(request, assertCurrent) {
+      assertCurrent();
+      let fields: object;
+      switch (request.op) {
+        case "readiness":
+          fields = { ready: true };
+          break;
+        case "workspace.open":
+          fields = { opened: true };
+          break;
+        case "workspace.write":
+          fields = { nextOffset: request.totalBytes, complete: true };
+          break;
+        case "workspace.execute":
+          fields = { accepted: true };
+          break;
+        case "workspace.status":
+          fields = {
+            state: "running",
+            settled: false,
+            executionSettled: false,
+            workspaceClosed: false,
+            exitCode: null,
+            textBytes: 0,
+            textTruncated: false,
+          };
+          break;
+        case "workspace.close":
+          closes++;
+          cleanupEntered.resolve();
+          await releaseCleanup.promise;
+          fields = { closing: true, settled: true };
+          break;
+        case "network.exchange":
+          fields = { messages: [] };
+          break;
+        default:
+          assert.fail("Unexpected script control.");
+      }
+      assertCurrent();
+      return {
+        version: request.version,
+        requestId: request.requestId,
+        op: request.op,
+        ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+        ...("jobId" in request ? { jobId: request.jobId } : {}),
+        ...(request.op === "network.exchange"
+          ? { channelId: request.channelId, networkVersion: request.networkVersion }
+          : {}),
+        ...fields,
+      };
+    },
+  };
+  const broker = createProtectedScriptBroker({
+    enabled: true,
+    control,
+    onCleanupError: (error) => assert.fail(String(error)),
+  });
+  await broker.start();
+  t.after(() => broker.shutdown());
+  t.after(() => releaseCleanup.resolve());
+  const origin = "https://client.example";
+  const issuer = "https://script-stop.example";
+  const expiresAt = Date.now() + 120000;
+  const app = createProtectedHttp({
+    origin,
+    stateDir,
+    accessIssuer: issuer,
+    directory: { issuer, allowedSubjects: ["script-a", "script-b"] },
+    usersRoot: await root(stateDir),
+    verifyIdentity: async (request) => ({
+      issuer,
+      subject: request.headers.get("x-synthetic-subject") ?? "script-a",
+      kind: "human",
+      sessionId: request.headers.get("x-synthetic-subject") ?? "script-a",
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    maxChatsPerUser: 2,
+    maxFileBytes: 64000,
+    turns: {
+      models: [{ provider: "sparky", id: "synthetic-script", label: "Synthetic" }],
+      scriptAvailability: broker.availability,
+      stopScripts: broker.closeTurn,
+      async run(turn) {
+        turnSignal = turn.signal;
+        const session = broker.openSession({
+          memberId: turn.profileId,
+          sessionId: turn.target.nativeSessionId,
+          runId: turn.runId,
+          signal: turn.signal,
+          assertCurrent: turn.assertCurrent,
+          revalidate: turn.revalidate,
+          inputs: [],
+        });
+        try {
+          await session.bindings.write({ path: "main.py", text: "print(1)" });
+          await session.bindings.execute({ language: "python", path: "main.py" });
+          executionStarted.resolve();
+          await new Promise<void>((resolve) => {
+            turn.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        } finally {
+          await session.close();
+          broker.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
+        }
+      },
+      async steer() {
+        assert.fail("No steering in script Stop fixture.");
+      },
+    },
+  });
+  const server = createProtectedServer(origin, app.fetch);
+  const url = await listen(server);
+  t.after(async () => {
+    await closeProtectedServer(server, app, stateDir);
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  const call = (subject: string, route: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("origin", origin);
+    headers.set("content-type", "application/json");
+    headers.set("x-synthetic-subject", subject);
+    return fetch(`${url}/api/protected/v1${route}`, { ...init, headers });
+  };
+  const responseA = await call("script-a", "/me");
+  assert.equal(responseA.status, 200, await responseA.clone().text());
+  const a = (await responseA.json()).user;
+  const responseB = await call("script-b", "/me");
+  assert.equal(responseB.status, 200, await responseB.clone().text());
+  const b = (await responseB.json()).user;
+  const negotiated = await call("script-a", "/me", {
+    headers: { "x-alcove-capabilities": "profile-v1,member-scripts-v1" },
+  });
+  assert.equal(negotiated.status, 200, await negotiated.clone().text());
+  const me = await negotiated.json();
+  assert.equal(
+    Value.Check(ProtectedMeSchema, me),
+    true,
+    JSON.stringify(
+      [...Value.Errors(ProtectedMeSchema, me)].map(({ instancePath, keyword }) => ({
+        instancePath,
+        keyword,
+      })),
+    ),
+  );
+  assert.deepEqual(me.capabilities.scripts, { available: true, reason: "ready" });
+  assert.equal((await (await call("script-a", "/me")).json()).capabilities.scripts, undefined);
+  const created = await call("script-a", "/chats", {
+    method: "POST",
+    headers: { "x-grogu-profile": a.id },
+    body: "{}",
+  });
+  assert.equal(created.status, 200, await created.clone().text());
+  const chat = (await created.json()).chat;
+  const running = await call("script-a", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    headers: { "x-grogu-profile": a.id },
+    body: '{"provider":"sparky","text":"Run a calculation"}',
+  });
+  assert.equal(running.status, 200, running.status === 200 ? "" : await running.text());
+  const reader = running.body!.getReader();
+  const start = await reader.read();
+  const { runId } = JSON.parse(new TextDecoder().decode(start.value));
+  await executionStarted.promise;
+  const route = `/chats/${chat.id}/runs/${runId}/stop`;
+  const forged = await call("script-b", route, {
+    method: "POST",
+    headers: { "x-grogu-profile": b.id },
+  });
+  assert.equal(forged.status, 404);
+  assert.equal(closes, 0);
+  const stopping = call("script-a", route, {
+    method: "POST",
+    headers: { "x-grogu-profile": a.id },
+  });
+  await cleanupEntered.promise;
+  assert.equal(turnSignal?.aborted, false, "Abort alone must not supply a cleanup receipt.");
+  releaseCleanup.resolve();
+  const stopped = await stopping;
+  assert.equal(stopped.status, 200, await stopped.clone().text());
+  const stopResult = await stopped.json();
+  assert.deepEqual(stopResult, { stopped: true });
+  assert.equal(turnSignal?.aborted, true);
+  await captureScriptFixture("me-stop", {
+    me,
+    start: JSON.parse(new TextDecoder().decode(start.value)),
+    stop: { method: "POST", route, status: stopped.status, body: stopResult },
+    deniedStop: { status: forged.status, body: await forged.json() },
+  });
+  await reader.cancel();
+});
 
 void test("protected responses use neutral service wording", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-copy-${randomUUID()}`);
@@ -1467,6 +2935,14 @@ void test("member memory follows the authenticated member across protected chats
   await exerciseMemberMemoryBoundary(t, "cross-chat");
 });
 
+void test("side chats answer with small and overflowing inherited member history", async (t) => {
+  await exerciseMemberMemoryBoundary(t, "side-history");
+});
+
+void test("side chats reject a failed final memory excerpt and recover on retry", async (t) => {
+  await exerciseMemberMemoryBoundary(t, "side-history-failure");
+});
+
 void test("a failed member memory flush stops overflow compaction", async (t) => {
   await exerciseMemberMemoryBoundary(t, "overflow-failure");
 });
@@ -1481,8 +2957,15 @@ void test("isolated automation requests exclude member context", async (t) => {
 
 async function exerciseMemberMemoryBoundary(
   t: TestContext,
-  scenario: "cross-chat" | "overflow-failure" | "threshold" | "automation-isolation",
+  scenario:
+    | "cross-chat"
+    | "overflow-failure"
+    | "threshold"
+    | "automation-isolation"
+    | "side-history"
+    | "side-history-failure",
 ) {
+  const sideHistory = scenario === "side-history" || scenario === "side-history-failure";
   const stateRoot = process.env.OPENCLAW_STATE_DIR;
   assert.ok(
     stateRoot &&
@@ -1534,6 +3017,23 @@ async function exerciseMemberMemoryBoundary(
           typeof message.content === "string" &&
           message.content.includes("context summarization assistant"),
       );
+      const syntheticInputTokens = Math.ceil(
+        messages.reduce((bytes, message) => bytes + Buffer.byteLength(JSON.stringify(message)), 0) /
+          2,
+      );
+      if (sideHistory && isFlush && !isSummary && syntheticInputTokens > 32_000) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            error: {
+              message: `This model's maximum context length is 32000 tokens. However, your messages resulted in ${syntheticInputTokens} tokens.`,
+              type: "invalid_request_error",
+              code: "context_length_exceeded",
+            },
+          }),
+        );
+        return;
+      }
       if (
         overflowThresholdFlush &&
         isFlush &&
@@ -1578,7 +3078,9 @@ async function exerciseMemberMemoryBoundary(
             name: "memory_store",
             arguments: JSON.stringify({
               content:
-                failFlush ||
+                (failFlush &&
+                  (!sideHistory ||
+                    JSON.stringify(messages).includes("Synthetic inherited end sentinel"))) ||
                 (failOverflowFlush &&
                   JSON.stringify(messages).includes("Trigger overflow failure")) ||
                 (failThresholdFlush &&
@@ -1868,6 +3370,7 @@ async function exerciseMemberMemoryBoundary(
       method: "POST",
       headers: {
         "x-grogu-profile": profileId,
+        ...(sideHistory ? { "x-alcove-capabilities": "side-chats-v1,specialist-stream-v1" } : {}),
         ...(automationsChat ? { "x-alcove-capabilities": "automations-chat-v1" } : {}),
       },
       body: JSON.stringify({ provider: "sparky", text }),
@@ -1882,6 +3385,115 @@ async function exerciseMemberMemoryBoundary(
     return events;
   };
   const aliceGrogu = await chat("alice", "grogu");
+  if (sideHistory) {
+    const seeder = createProtectedChats({
+      stateDir,
+      maxChatsPerUser: 4,
+      agentCatalog: createProtectedAgentCatalog(),
+      usersRoot: await root(usersDir),
+      maxFileBytes: 64_000,
+    });
+    const authority = { profileId: alice.id, assertCurrent() {} };
+    const parentScope = { ...seeder.scope(authority, aliceGrogu), sessionId: aliceGrogu };
+    const seed = (content: string) =>
+      appendTranscriptMessages(parentScope, {
+        messages: [
+          { message: { role: "user", content, timestamp: Date.now() } },
+          {
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Synthetic parent reply." }],
+              api: "openai-completions",
+              provider: "sparky",
+              model: "synthetic",
+              usage: makeZeroUsageSnapshot(),
+              stopReason: "stop",
+              timestamp: Date.now(),
+            },
+          },
+        ],
+      });
+    const fork = async () => {
+      const response = await call("alice", `/chats/${aliceGrogu}/side`, {
+        method: "POST",
+        headers: { "x-grogu-profile": alice.id, "x-alcove-capabilities": "side-chats-v1" },
+        body: JSON.stringify({ requestId: randomUUID() }),
+      });
+      assert.equal(response.status, 201, await response.clone().text());
+      return (await response.json()).chat.id as string;
+    };
+    const largeHistory = `Synthetic inherited start sentinel. ${"history ".repeat(8_000)}Synthetic inherited end sentinel.`;
+    if (scenario === "side-history") {
+      await seed("Synthetic inherited small-parent sentinel.");
+      const smallSide = await fork();
+      const smallStart = requests.length;
+      await turn("alice", alice.id, smallSide, "Recall my preference in the small side chat");
+      assert.match(JSON.stringify(requests.slice(smallStart)), /small-parent sentinel/u);
+      await seed(largeHistory);
+      const largeSide = await fork();
+      const largeStart = requests.length;
+      await turn("alice", alice.id, largeSide, "Recall my preference in the large side chat");
+      const captured = requests.slice(largeStart);
+      const flushes = captured.filter((request) =>
+        JSON.stringify(request.messages).includes("Pre-compaction memory flush"),
+      );
+      assert.ok(flushes.length > 0, "the inherited conversation must reach real memory execution");
+      assert.match(JSON.stringify(flushes), /inherited start sentinel/u);
+      assert.match(JSON.stringify(flushes), /inherited end sentinel/u);
+      const excerpts = flushes
+        .filter((request) => request.messages.at(-1)?.role === "user")
+        .flatMap((request) =>
+          request.messages.flatMap((message) => {
+            const parts =
+              typeof message.content === "string"
+                ? [message.content]
+                : Array.isArray(message.content)
+                  ? message.content.flatMap((part) =>
+                      isRecord(part) && part.type === "text" && typeof part.text === "string"
+                        ? [part.text]
+                        : [],
+                    )
+                  : [];
+            return parts
+              .filter((text) => text.includes("<conversation-data>\n"))
+              .map((text) =>
+                text.slice(
+                  text.indexOf("<conversation-data>\n") + "<conversation-data>\n".length,
+                  text.indexOf("\n</conversation-data>"),
+                ),
+              );
+          }),
+        );
+      assert.ok(excerpts.length > 1, "oversized memory inference must use bounded excerpts");
+      assert.ok(
+        excerpts.join("").includes(largeHistory),
+        "memory inference must retain all parent text",
+      );
+      for (const request of captured) {
+        assert.equal(request.authorization, "Bearer synthetic-request-only-key");
+      }
+      const parent = await seeder.read(authority, aliceGrogu);
+      assert.ok(parent.messages.some((message) => message.text === largeHistory));
+      return;
+    }
+    await seed(largeHistory);
+    const failureSide = await fork();
+    failFlush = true;
+    const failureStart = requests.length;
+    await turn("alice", alice.id, failureSide, "Recall with a failing final memory excerpt", true);
+    const failedRequests = requests.slice(failureStart);
+    assert.match(JSON.stringify(failedRequests), /inherited start sentinel/u);
+    assert.match(JSON.stringify(failedRequests), /inherited end sentinel/u);
+    assert.ok(
+      failedRequests.every(
+        (request) => !JSON.stringify(request.messages).includes("context summarization assistant"),
+      ),
+      "a later failed excerpt must prevent compaction despite earlier successful excerpts",
+    );
+    failFlush = false;
+    await turn("alice", alice.id, failureSide, "Recall after the memory tool recovers");
+    return;
+  }
   if (scenario === "automation-isolation") {
     await turn(
       "alice",
@@ -2899,6 +4511,142 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   assert.equal((await readChat("alice", legacySide.id)).status, 404);
 });
 
+void test("chat reads return one page only to clients that ask for it", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-chat-pages-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+  const ambientStateDir = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  t.after(() => {
+    process.env.OPENCLAW_STATE_DIR = ambientStateDir;
+  });
+  const origin = "https://family.example";
+  const expiresAt = Date.now() + 120_000;
+  const usersRoot = await root(stateDir);
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: "https://identity.example",
+    stateDir,
+    usersRoot,
+    directory: { issuer: "https://identity.example", allowedSubjects: ["alice"] },
+    verifyIdentity: async () => ({
+      issuer: "https://identity.example",
+      subject: "alice",
+      kind: "human",
+      sessionId: createHash("sha256").update("alice").digest("hex"),
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    maxChatsPerUser: 3,
+    maxFileBytes: 60_000,
+    storageLimits: { globalBytes: 400_000, userBytes: 200_000, freeFloorBytes: 1 },
+    turns: {
+      models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic only" }],
+      async run() {
+        assert.fail("Turns are not used by this fixture.");
+      },
+      async steer() {
+        assert.fail("Steering is not used by this fixture.");
+      },
+    },
+  });
+  t.after(() => app.shutdown());
+  const pages = "chat-pages-v1, side-chats-v1";
+  const call = (route: string, capabilities = pages, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    headers.set("origin", origin);
+    headers.set("cookie", "alice");
+    headers.set("content-type", "application/json");
+    if (capabilities) {
+      headers.set("x-alcove-capabilities", capabilities);
+    }
+    return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
+  };
+  const seeder = createProtectedChats({
+    stateDir,
+    maxChatsPerUser: 3,
+    agentCatalog: createProtectedAgentCatalog([protectedResearchAgent]),
+    usersRoot,
+    maxFileBytes: 60_000,
+  });
+  const profileId = (await (await call("/me")).json()).user.id;
+  const seed = (chatId: string, question: string) =>
+    appendTranscriptMessages(
+      { ...seeder.scope({ profileId, assertCurrent() {} }, chatId), sessionId: chatId },
+      {
+        messages: [
+          { role: "user", content: question, timestamp: Date.now() },
+          {
+            role: "assistant",
+            content: [{ type: "text", text: `Answer to ${question}` }],
+            api: "openai-completions",
+            provider: "sparky",
+            model: "synthetic",
+            usage: makeZeroUsageSnapshot(),
+            stopReason: "stop",
+            timestamp: Date.now(),
+          },
+        ].map((message) => ({ message })),
+      },
+    );
+  const read = async (chatId: string, query = "", capabilities = pages) => {
+    const response = await call(`/chats/${chatId}${query}`, capabilities);
+    return { status: response.status, body: await response.json() };
+  };
+  const created = await call("/chats", pages, { method: "POST", body: "{}" });
+  assert.equal(created.status, 200, await created.clone().text());
+  const parent = (await created.json()).chat as { id: string };
+  for (const question of ["First", "Second", "Third"]) {
+    await seed(parent.id, question);
+  }
+
+  const full = await read(parent.id);
+  assert.equal(full.body.chat.messages.length, 6);
+  assert.equal("page" in full.body, false);
+  const legacy = await read(parent.id, "?limit=1", "");
+  assert.equal(legacy.body.chat.messages.length, 6);
+  assert.equal("page" in legacy.body, false);
+
+  const newest = await read(parent.id, "?limit=1");
+  assert.ok(Value.Check(ProtectedChatResponseSchema, newest.body));
+  assert.deepEqual(newest.body.chat.messages, full.body.chat.messages.slice(4));
+  assert.deepEqual(newest.body.page, { start: 4, total: 6 });
+  const anchor = encodeURIComponent(newest.body.chat.messages[0]!.id);
+  const older = await read(parent.id, `?limit=2&before=${anchor}`);
+  assert.deepEqual(older.body.chat.messages, full.body.chat.messages.slice(2, 4));
+  assert.deepEqual(older.body.page, { start: 2, total: 6 });
+  await seed(parent.id, "Fourth");
+  const window = await read(parent.id, `?limit=1&from=${anchor}`);
+  assert.deepEqual(window.body.chat.messages.slice(0, 2), newest.body.chat.messages);
+  assert.deepEqual(window.body.page, { start: 4, total: 8 });
+  assert.deepEqual((await read(parent.id, "?limit=1&from=gone")).body.page, {
+    start: 6,
+    total: 8,
+    reset: true,
+  });
+  for (const query of ["?limit=0", "?from=gone", "?limit=1&cursor=1"]) {
+    const refused = await read(parent.id, query);
+    assert.equal(refused.status, 400, query);
+    assert.equal(refused.body.error.code, "invalid_request");
+  }
+
+  // A side chat counts its messages from the fork, so it is always read whole.
+  const side = await call(`/chats/${parent.id}/side`, pages, {
+    method: "POST",
+    headers: { "x-grogu-profile": profileId },
+    body: JSON.stringify({ requestId: randomUUID() }),
+  });
+  assert.equal(side.status, 201, await side.clone().text());
+  const sideId = (await side.json()).chat.id;
+  await seed(sideId, "Side one");
+  await seed(sideId, "Side two");
+  const sideRead = await read(sideId, "?limit=1");
+  assert.equal(sideRead.body.chat.messages.length, 4);
+  assert.equal("page" in sideRead.body, false);
+});
+
 void test("the widget stream event names the earlier widget of the same title in its chat", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-widget-chain-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
@@ -3029,6 +4777,7 @@ void test("the widget stream event names the earlier widget of the same title in
 void test("artifact pages expose only owned saved content through guarded reads", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-artifacts-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await prepareProtectedSharedState(stateDir, () => {});
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const usersRoot = await root(stateDir);
   const encryption = createStorageValueEncryption(randomBytes(32));
@@ -3153,7 +4902,20 @@ void test("artifact pages expose only owned saved content through guarded reads"
     ).json()
   ).chat;
   const otherName = `artifact-${randomUUID()}-notes.html`;
-  await files.write(`chats/${otherChat.id}/artifacts/${otherName}`, "<p>first</p>");
+  await files.write(`chats/${otherChat.id}/artifacts/${otherName}`, "<p>internal work</p>");
+  const fileHeaders = { ...profile, "x-alcove-capabilities": "files-v1" };
+  const requested = await call("alice", `/chats/${otherChat.id}/files`, {
+    method: "POST",
+    headers: fileHeaders,
+    body: JSON.stringify({
+      action: "create",
+      filename: "notes.html",
+      encoding: "utf8",
+      content: "<p>first</p>",
+    }),
+  });
+  assert.equal(requested.status, 200, await requested.clone().text());
+  const saved = (await requested.json()).artifact;
   const otherRoute = `/chats/${otherChat.id}/artifacts`;
   assert.equal((await call("alice", otherRoute)).status, 403);
   assert.equal(
@@ -3168,7 +4930,18 @@ void test("artifact pages expose only owned saved content through guarded reads"
   );
   const repeatVersion = await (await call("alice", otherRoute, { headers: profile })).json();
   assert.equal(repeatVersion.artifacts[0].version, firstVersion.artifacts[0].version);
-  await files.write(`chats/${otherChat.id}/artifacts/${otherName}`, "<p>second</p>");
+  const updated = await call("alice", `/chats/${otherChat.id}/files`, {
+    method: "POST",
+    headers: fileHeaders,
+    body: JSON.stringify({
+      action: "update",
+      id: saved.id,
+      expectedVersion: saved.version,
+      encoding: "utf8",
+      content: "<p>second</p>",
+    }),
+  });
+  assert.equal(updated.status, 200, await updated.clone().text());
   const changedVersion = await (await call("alice", otherRoute, { headers: profile })).json();
   assert.notEqual(changedVersion.artifacts[0].version, firstVersion.artifacts[0].version);
   assert.equal((await call("bob", `/files/${generatedId}`)).status, 404);
@@ -3184,6 +4957,41 @@ void test("artifact pages expose only owned saved content through guarded reads"
   const download = await call("alice", `/files/${generatedId}`, { headers: profile });
   assert.equal(download.headers.get("content-type"), "application/octet-stream");
   assert.equal(await download.text(), "<p>generated content</p>");
+  let migrated: ProtectedMemberArtifact | undefined;
+  let fileCursor: string | undefined;
+  do {
+    const pageResponse = await call(
+      "alice",
+      `/chats/${chat.id}/artifacts${fileCursor ? `?cursor=${fileCursor}` : ""}`,
+      { headers: fileHeaders },
+    );
+    assert.equal(pageResponse.status, 200, await pageResponse.clone().text());
+    const page = await pageResponse.json();
+    assert.ok(Value.Check(ProtectedMemberArtifactsSchema, page));
+    migrated = page.artifacts.find((item) => item.kind === "file" && item.name === generatedName);
+    fileCursor = page.nextCursor;
+  } while (!migrated && fileCursor);
+  assert.ok(migrated);
+  const renamed = await call("alice", `/chats/${chat.id}/files`, {
+    method: "POST",
+    headers: fileHeaders,
+    body: JSON.stringify({
+      action: "rename",
+      id: migrated.id,
+      expectedVersion: migrated.version,
+      filename: "trip.html",
+    }),
+  });
+  assert.equal(renamed.status, 200, await renamed.clone().text());
+  const renamedFiles = (await (await call("alice", "/files", { headers: profile })).json()).files;
+  assert.equal(
+    renamedFiles.find((item: { id: string }) => item.id === generatedId).name,
+    "trip.html",
+  );
+  assert.equal(
+    await (await call("alice", `/files/${generatedId}`, { headers: profile })).text(),
+    "<p>generated content</p>",
+  );
   assert.match(
     (
       await (
@@ -4598,9 +6406,18 @@ void test("Family directory lists admitted people and isolates the development i
   );
 });
 
-void test("Family canonical turns save sources, widgets, and offline replies, then drain on shutdown", async (t) => {
-  await exerciseCanonicalTurns(t, "conversation");
-});
+// The conversation case runs the full canonical-turn script plus a shutdown and restart. Measured at
+// 141 s on this host under the heavy lane, so the launcher's 90 s default per-test limit cannot hold it.
+// Every synthetic identity in the script must outlive this deadline.
+const canonicalTurnsTimeoutMs = 300_000;
+
+void test(
+  "Family canonical turns save sources, widgets, and offline replies, then drain on shutdown",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "conversation");
+  },
+);
 
 void test("Family final widgets complete with or without a closing note", async (t) => {
   await exerciseCanonicalTurns(t, "final-widgets");
@@ -5262,7 +7079,7 @@ async function exerciseCanonicalTurns(
   const providerOrigin = await listen(provider);
   t.after(() => close(provider));
   const origin = "https://family.example";
-  const expiresAt = Date.now() + 120_000;
+  const expiresAt = Date.now() + canonicalTurnsTimeoutMs;
   const serviceConfig = protectedOpenClawConfig(
     stateDir,
     fileURLToPath(new URL("../..", import.meta.url)),
@@ -7696,9 +9513,12 @@ void test("automation definitions consume member and global storage quota", asyn
     { profileId: bob.id, assertCurrent() {} },
   );
   assert.equal(binding.status, "bound");
-  const boundDelete = await call("bob", `/automations/${bobAutomation.id}`, {
+  const boundDelete = await call("bob", `/automations/${bobAutomation.id}?deleteRunChats=true`, {
     method: "DELETE",
-    headers: { "if-match": bobAutomation.version },
+    headers: {
+      "if-match": bobAutomation.version,
+      "x-alcove-capabilities": "automation-delete-run-chats-v1",
+    },
   });
   assert.equal(boundDelete.status, 409);
   assert.equal((await boundDelete.json()).error.code, "automation_busy");
@@ -7743,6 +9563,194 @@ void test("automation definitions consume member and global storage quota", asyn
     }),
   );
   assert.equal(disabledCreate.status, 404);
+});
+
+void test("automation deletion opts in to owned run chats and retries failed cleanup", async (t) => {
+  const stateDir = path.resolve(".artifacts", `automation-delete-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  protectedTestStateDirs.add(stateDir);
+  await prepareProtectedSharedState(stateDir, () => {});
+  const origin = "https://delete.example";
+  const issuer = "https://identity.example";
+  const expiresAt = Date.now() + 120_000;
+  const usersRoot = await root(stateDir);
+  const options = {
+    origin,
+    stateDir,
+    accessIssuer: issuer,
+    directory: { issuer, allowedSubjects: ["alice", "bob"] },
+    usersRoot,
+    verifyIdentity: async (request: Request) => {
+      const subject = request.headers.get("cookie");
+      if (subject !== "alice" && subject !== "bob") {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return {
+        issuer,
+        subject,
+        kind: "human" as const,
+        sessionId: subject,
+        expiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      };
+    },
+    maxChatsPerUser: 20,
+    maxFileBytes: 64_000,
+    turns: {
+      models: [
+        {
+          provider: "sparky" as const,
+          id: "synthetic-sparky",
+          label: "Synthetic",
+          thinking: { levels: ["low" as const], default: "low" as const },
+        },
+      ],
+      async run() {
+        assert.fail("Deletion does not run an agent.");
+      },
+      async steer() {
+        assert.fail("Deletion does not steer an agent.");
+      },
+    },
+  };
+  const app = createProtectedHttp({
+    ...options,
+    storageLimits: { globalBytes: 1_000_000, userBytes: 500_000, freeFloorBytes: 1 },
+  });
+  t.after(() => app.shutdown());
+  const call = (subject: string, route: string, init?: RequestInit) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        ...init,
+        headers: {
+          origin,
+          cookie: subject,
+          "x-alcove-capabilities": "automation-delete-run-chats-v1, automation-runs-v1",
+          "content-type": "application/json",
+          ...init?.headers,
+        },
+      }),
+    );
+  const alice = (await (await call("alice", "/me")).json()).user;
+  const bob = (await (await call("bob", "/me")).json()).user;
+  for (const subject of ["alice", "bob"]) {
+    await addProtectedSubject(stateDir, { issuer, subject });
+  }
+  await app.startAutomations(() => {});
+  const createAutomation = async () => {
+    const response = await call("alice", "/automations", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Delete proof",
+        instructions: "Use synthetic data.",
+        whenToNotify: "When useful.",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic-sparky" },
+        schedule: { kind: "every", everyMs: 60_000 },
+      }),
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+    return (await response.json()).automation as { id: string; version: string };
+  };
+  const chats = createProtectedChats({ ...options, agentCatalog: createProtectedAgentCatalog() });
+  const authority = { profileId: alice.id, assertCurrent() {} };
+  const runChat = (automationId: string, profileId = alice.id) =>
+    chats.create({ ...authority, profileId }, "Run proof", "grogu", undefined, {
+      chatId: randomUUID(),
+      automationId,
+    });
+  const first = await createAutomation();
+  const kept = await runChat(first.id);
+  const second = await createAutomation();
+  const target = `/automations/${second.id}`;
+  const previous = await runChat(second.id);
+  const blocked = await runChat(second.id);
+  const foreign = await runChat(second.id, bob.id);
+  const ordinary = await chats.create(authority, "Member chat");
+  const draft = await chats.create(authority, "Authoring draft", "grogu", {
+    kind: "automation",
+    automationId: second.id,
+  });
+  const gone = await runChat(second.id);
+  assert.equal(
+    (
+      await call("alice", `/chats/${gone.id}`, {
+        method: "DELETE",
+        headers: { "if-match": gone.version },
+      })
+    ).status,
+    204,
+  );
+  const preview = await call("alice", `${target}/delete-preview`);
+  const previewBody = await preview.json();
+  assert.equal(preview.status, 200);
+  assert.ok(Value.Check(ProtectedAutomationDeletePreviewSchema, previewBody));
+  assert.deepEqual(previewBody, { version: second.version, runChatCount: 2 });
+  assert.equal((await call("bob", `${target}/delete-preview`)).status, 404);
+  assert.equal(
+    (
+      await call("alice", `${target}/delete-preview`, {
+        headers: { "x-alcove-capabilities": "" },
+      })
+    ).status,
+    404,
+  );
+  const remove = (
+    version?: string,
+    query = "?deleteRunChats=true",
+    subject = "alice",
+    capabilities = "automation-delete-run-chats-v1",
+  ) =>
+    call(subject, `${target}${query}`, {
+      method: "DELETE",
+      headers: {
+        ...(version === undefined ? {} : { "if-match": version }),
+        "x-alcove-capabilities": capabilities,
+      },
+    });
+  assert.equal((await remove()).status, 428);
+  assert.equal((await remove("stale")).status, 412);
+  assert.equal((await remove(second.version, "?deleteRunChats=true", "bob")).status, 404);
+  assert.equal((await remove(second.version, "?deleteRunChats=true", "alice", "")).status, 409);
+  assert.equal((await remove(second.version, "?deleteRunChats=yes")).status, 400);
+  assert.equal(
+    (await remove(second.version, "?deleteRunChats=true&deleteRunChats=false")).status,
+    400,
+  );
+  assert.equal((await chats.automationRunChats(authority, second.id)).length, 2);
+
+  const userDirectory = path.join(stateDir, authorizedUserFilesDirectory(alice.id));
+  await mkdir(path.join(userDirectory, "chats"), { recursive: true, mode: 0o700 });
+  const external = path.join(stateDir, "external-proof");
+  await mkdir(external);
+  await writeFile(path.join(external, "keep"), "must remain");
+  const blockedDirectory = path.join(userDirectory, "chats", blocked.id);
+  await symlink(external, blockedDirectory, "dir");
+  const failed = await remove(second.version);
+  assert.notEqual(failed.status, 204);
+  assert.equal((await call("alice", target)).status, 200);
+  assert.ok((await chats.automationRunChats(authority, second.id)).length > 0);
+  assert.equal(await readFile(path.join(external, "keep"), "utf8"), "must remain");
+  await rm(blockedDirectory);
+  assert.equal((await remove(second.version)).status, 204);
+  assert.equal((await call("alice", target)).status, 404);
+  assert.equal((await call("alice", `/chats/${previous.id}`)).status, 404);
+  assert.equal((await call("alice", `/chats/${blocked.id}`)).status, 404);
+  for (const chat of [kept, ordinary, draft]) {
+    assert.equal((await call("alice", `/chats/${chat.id}`)).status, 200);
+  }
+  assert.equal((await call("bob", `/chats/${foreign.id}`)).status, 200);
+  assert.equal(
+    (
+      await call("alice", `/automations/${first.id}`, {
+        method: "DELETE",
+        headers: { "if-match": first.version },
+      })
+    ).status,
+    204,
+  );
+  assert.equal((await call("alice", `/chats/${kept.id}`)).status, 200);
 });
 
 void test("the owner sets member storage limits and is exempt from them", async (t) => {
@@ -8407,6 +10415,12 @@ void test("automation authoring chats hold a server binding and save only the se
     ).json();
   assert.deepEqual((await read()).authoringDraft, { draft, draftRevision: "1" });
   assert.equal((await read()).authoringBusy, false);
+  // Draft cards are placed by message position, so an authoring chat is always read whole.
+  const paged = await (
+    await call("alice", `${route}?limit=1`, {}, `${recovery}, chat-pages-v1`)
+  ).json();
+  assert.equal("page" in paged, false);
+  assert.deepEqual(paged.authoringDraft, { draft, draftRevision: "1" });
   const listed = (await (await call("alice", "/chats", {}, recovery)).json()).chats;
   assert.equal(listed.find((item: { id: string }) => item.id === draftChat.id)?.title, draft.name);
   const legacy = await (await call("alice", route)).json();

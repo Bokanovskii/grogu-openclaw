@@ -1,0 +1,336 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { setImmediate as yieldControl } from "node:timers/promises";
+import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
+import {
+  MemberWorkerAcceptanceFailure,
+  runMemberWorkerAcceptance,
+  type MemberWorkerAcceptanceEvidence,
+} from "./member-worker-acceptance.js";
+import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-contract.js";
+
+const epoch = 1_700_000_000_000;
+const bootId = "8f68ae71-c4e9-4a36-9b22-f716e1d37d01";
+type ProbeData = { nonce: string; timeNs: string; monotonicNs: string; kernelBootId: string };
+
+// External guest receipts only. This suite exercises the real broker/runner, not elapsed VM proof.
+async function fixture(
+  t: TestContext,
+  options: {
+    probe?: (value: ProbeData, sequence: number) => unknown;
+    expiryError?: string;
+    cleanupError?: string;
+    retain?: (value: MemberWorkerAcceptanceEvidence) => Promise<void>;
+    revalidate?: () => Promise<void>;
+    revokeOnRetain?: boolean;
+  } = {},
+) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: epoch });
+  let monotonic = 0n;
+  t.mock.method(process.hrtime, "bigint", () => monotonic);
+  const calls: { op: string; at: number; workspaceId?: string }[] = [];
+  const workspaces = new Map<string, { source: string; output: string; closed: boolean }>();
+  const errors: unknown[] = [];
+  const reports: MemberWorkerAcceptanceEvidence[] = [];
+  let sequence = 0;
+  let expired = false;
+  let notifyIdle!: () => void;
+  const inactive = new Promise<void>((resolve) => {
+    notifyIdle = resolve;
+  });
+  const controller = new AbortController();
+  const invocation: ScriptInvocation = {
+    memberId: "acceptance-member",
+    sessionId: "acceptance-session",
+    runId: "acceptance-run",
+    signal: controller.signal,
+    assertCurrent() {
+      controller.signal.throwIfAborted();
+    },
+    async revalidate() {
+      controller.signal.throwIfAborted();
+      await options.revalidate?.();
+      controller.signal.throwIfAborted();
+    },
+    inputs: [],
+  };
+  const control: MemberWorkerControl = {
+    async exchange(request: MemberWorkerRequest, current) {
+      current();
+      const workspaceId = "workspaceId" in request ? request.workspaceId : undefined;
+      calls.push({ op: request.op, at: Date.now(), workspaceId });
+      const envelope = {
+        version: request.version,
+        requestId: request.requestId,
+        op: request.op,
+        ...(workspaceId ? { workspaceId } : {}),
+        ...("jobId" in request ? { jobId: request.jobId } : {}),
+        ...(request.op === "network.exchange"
+          ? { channelId: request.channelId, networkVersion: request.networkVersion }
+          : {}),
+      };
+      if (request.op === "readiness") {
+        return { ...envelope, ready: true };
+      }
+      if (request.op === "workspace.open") {
+        workspaces.set(request.workspaceId, { source: "", output: "", closed: false });
+        return { ...envelope, opened: true };
+      }
+      assert.ok(workspaceId);
+      const workspace = workspaces.get(workspaceId);
+      assert.ok(workspace);
+      if (request.op === "workspace.close") {
+        if (options.cleanupError) {
+          return { ...envelope, error: options.cleanupError };
+        }
+        workspace.closed = true;
+        return { ...envelope, closing: true, settled: true };
+      }
+      if (request.op === "workspace.write") {
+        const data = Buffer.from(request.data, "base64");
+        workspace.source += data.toString("utf8");
+        return {
+          ...envelope,
+          nextOffset: request.offset + data.length,
+          complete: request.offset + data.length === request.totalBytes,
+        };
+      }
+      if (request.op === "workspace.execute") {
+        assert.equal(request.language, "python");
+        const nonceLine = workspace.source.split("\n").find((line) => line.startsWith("nonce = "));
+        assert.ok(nonceLine);
+        const nonce: unknown = JSON.parse(nonceLine.slice(8));
+        assert.ok(typeof nonce === "string");
+        const value: ProbeData = {
+          nonce,
+          timeNs: (BigInt(Date.now()) * 1_000_000n + 500_000n).toString(),
+          monotonicNs: (123_000_000_000n + monotonic).toString(),
+          kernelBootId: bootId,
+        };
+        sequence += 1;
+        workspace.output = `${JSON.stringify(options.probe?.(value, sequence) ?? value)}\n`;
+        return { ...envelope, accepted: true };
+      }
+      if (request.op === "network.exchange") {
+        // A completed guest Job has already closed its channel. The real broker polls settlement.
+        return { ...envelope, error: "not-ready" };
+      }
+      if (request.op === "workspace.status") {
+        return {
+          ...envelope,
+          state: "exited",
+          settled: true,
+          executionSettled: true,
+          workspaceClosed: false,
+          exitCode: 0,
+          textBytes: Buffer.byteLength(workspace.output),
+          textTruncated: false,
+        };
+      }
+      if (request.op === "workspace.output" || request.op === "workspace.read") {
+        if (request.op === "workspace.read" && expired && sequence === 1) {
+          return { ...envelope, error: options.expiryError ?? "not-found" };
+        }
+        const bytes = Buffer.from(
+          request.op === "workspace.output" ? workspace.output : workspace.source,
+        );
+        const data = bytes.subarray(request.offset, request.offset + request.limit);
+        if (request.op === "workspace.read") {
+          notifyIdle();
+        }
+        return {
+          ...envelope,
+          data: data.toString("base64"),
+          totalBytes: bytes.length,
+          eof: request.offset + data.length === bytes.length,
+        };
+      }
+      throw new Error(`Unexpected fixture operation: ${request.op}`);
+    },
+  };
+  const broker = createProtectedScriptBroker({
+    control,
+    enabled: true,
+    onCleanupError: (error) => errors.push(error),
+  });
+  assert.equal((await broker.start()).available, true);
+  const result = runMemberWorkerAcceptance({
+    broker,
+    invocation,
+    async retainEvidence(value) {
+      reports.push(value);
+      if (options.revokeOnRetain) {
+        controller.abort();
+      }
+      await options.retain?.(value);
+    },
+  });
+  // Observe failures immediately even while a test waits at an explicit guest boundary.
+  const observed = result.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  return {
+    calls,
+    errors,
+    reports,
+    workspaces,
+    controller,
+    observed,
+    async idle() {
+      await Promise.race([
+        inactive,
+        observed.then((observation) => {
+          const failure =
+            "error" in observation && observation.error instanceof MemberWorkerAcceptanceFailure
+              ? JSON.stringify(observation.error.evidence)
+              : "completed before the inactive-workspace boundary";
+          throw new Error(`${failure}; operations: ${calls.map((call) => call.op).join(", ")}`);
+        }),
+      ]);
+      await yieldControl();
+    },
+    advance(milliseconds: number, elapsedNs = BigInt(milliseconds) * 1_000_000n) {
+      expired = true;
+      monotonic += elapsedNs;
+      t.mock.timers.tick(milliseconds);
+    },
+  };
+}
+
+test("requires traffic-free elapsed idle, bound expiry, same resident guest, and owned retirement", async (t) => {
+  const f = await fixture(t);
+  await f.idle();
+  const beforeWait = f.calls.length;
+  f.advance(600_000);
+  await yieldControl();
+  assert.equal(f.calls.length, beforeWait);
+  f.advance(1000);
+  const result = await f.observed;
+  assert.ok("value" in result);
+  assert.equal(result.value.outcome, "passed");
+  assert.equal(result.value.idleElapsedNs, "601000000000");
+  assert.equal(result.value.expired, true);
+  assert.equal(result.value.cleanup, "confirmed");
+  assert.equal(result.value.scopesRetired, true);
+  assert.equal(result.value.retention, "confirmed");
+  assert.equal(f.reports[0]?.retention, "pending");
+  assert.equal(f.calls.filter((call) => call.op === "readiness").length, 1);
+  assert.equal(f.workspaces.size, 2);
+  assert.ok([...f.workspaces.values()].every((workspace) => workspace.closed));
+  assert.deepEqual(f.errors, []);
+});
+
+test("a timer firing before real host monotonic601s cannot qualify expiry", async (t) => {
+  const f = await fixture(t);
+  await f.idle();
+  f.advance(601_000, 600_999_999_999n);
+  const result = await f.observed;
+  assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
+  assert.equal(result.error.evidence.failure, "idle-window");
+  assert.equal(result.error.evidence.expired, false);
+  assert.equal(result.error.evidence.cleanup, "confirmed");
+});
+
+test("not-found is not accepted as cleanup and a guest reboot is not idle-expiry evidence", async (t) => {
+  const f = await fixture(t, {
+    probe: (value, sequence) =>
+      sequence === 2 ? { ...value, kernelBootId: "5c22dba9-7064-43b9-a7f6-563ced7b3c99" } : value,
+  });
+  await f.idle();
+  f.advance(601_000);
+  const result = await f.observed;
+  assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
+  assert.equal(result.error.evidence.failure, "guest-reboot-or-short-idle");
+  assert.equal(result.error.evidence.cleanup, "confirmed");
+  assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 2);
+});
+
+for (const [name, probe] of [
+  ["stale clock", (value: ProbeData) => ({ ...value, timeNs: "1" })],
+  ["wrong nonce", (value: ProbeData) => ({ ...value, nonce: "unrelated" })],
+] as const) {
+  test(`refuses ${name} and retains failure without entering idle`, async (t) => {
+    const f = await fixture(t, { probe });
+    const result = await f.observed;
+    assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
+    assert.equal(result.error.evidence.failure, "invalid-probe");
+    assert.equal(result.error.evidence.idleElapsedNs, undefined);
+    assert.equal(result.error.evidence.cleanup, "confirmed");
+    assert.equal(f.reports[0]?.outcome, "failed");
+  });
+}
+
+test("uncertain cleanup retains custody and is not retried by the runner", async (t) => {
+  const f = await fixture(t, { expiryError: "internal-error", cleanupError: "not-found" });
+  await f.idle();
+  f.advance(601_000);
+  const result = await f.observed;
+  assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
+  assert.equal(result.error.evidence.expired, false);
+  assert.equal(result.error.evidence.cleanup, "unconfirmed");
+  assert.equal(result.error.evidence.outcome, "failed");
+  assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 1);
+  assert.equal(f.workspaces.values().next().value?.closed, false);
+});
+
+test("cancellation joins one failed cleanup rather than replaying automatic close", async (t) => {
+  const f = await fixture(t, { cleanupError: "not-found" });
+  await f.idle();
+  f.controller.abort();
+  const result = await f.observed;
+  assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
+  assert.equal(result.error.evidence.failure, "aborted");
+  assert.equal(result.error.evidence.cleanup, "unconfirmed");
+  assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 1);
+});
+
+test("late evidence retention cannot produce a passing workflow receipt", async (t) => {
+  let notify!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    notify = resolve;
+  });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const f = await fixture(t, {
+    async retain() {
+      notify();
+      await pending;
+    },
+  });
+  await f.idle();
+  f.advance(601_000);
+  await entered;
+  await yieldControl();
+  f.advance(5000);
+  const result = await f.observed;
+  assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
+  assert.equal(result.error.evidence.retention, "unconfirmed");
+  assert.equal(result.error.evidence.stage, "evidence-retention");
+  finish();
+  await yieldControl();
+  assert.equal(f.reports[0]?.retention, "pending");
+});
+
+test("a stalled authority callback is bounded before any workspace admission", async (t) => {
+  const f = await fixture(t, { revalidate: () => new Promise<void>(() => {}) });
+  f.advance(1_186_000);
+  const result = await f.observed;
+  assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
+  assert.equal(result.error.evidence.failure, "aborted");
+  assert.equal(result.error.evidence.cleanup, "not-opened");
+  assert.equal(f.workspaces.size, 0);
+});
+
+test("authority revoked during retention cannot return a passing receipt", async (t) => {
+  const f = await fixture(t, { revokeOnRetain: true });
+  await f.idle();
+  f.advance(601_000);
+  const result = await f.observed;
+  assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
+  assert.equal(result.error.evidence.stage, "final-authority");
+  assert.equal(result.error.evidence.retention, "confirmed");
+  assert.equal(result.error.evidence.cleanup, "confirmed");
+});

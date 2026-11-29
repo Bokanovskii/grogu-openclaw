@@ -1,0 +1,517 @@
+import Darwin
+import Foundation
+import Virtualization
+
+func expectRefusal(_ action: () throws -> Void) {
+  do {
+    try action()
+    fatalError("An invalid configuration was accepted.")
+  } catch {}
+}
+
+let stage = URL(fileURLWithPath: CommandLine.arguments[1])
+let console = Pipe()
+let configuration = try makeConfiguration(
+  stage: stage, disk: stage.appendingPathComponent("root.img"), console: console)
+try validateIsolation(configuration)
+configuration.storageDevices.append(
+  VZVirtioBlockDeviceConfiguration(
+    attachment: try VZDiskImageStorageDeviceAttachment(
+      url: stage.appendingPathComponent("seed.iso"), readOnly: true)))
+expectRefusal { try validateIsolation(configuration) }
+try validateIsolation(configuration, control: true)
+configuration.storageDevices.removeLast()
+configuration.networkDevices = [VZVirtioNetworkDeviceConfiguration()]
+expectRefusal { try validateIsolation(configuration) }
+configuration.networkDevices = []
+configuration.directorySharingDevices = [VZVirtioFileSystemDeviceConfiguration(tag: "test")]
+expectRefusal { try validateIsolation(configuration) }
+configuration.directorySharingDevices = []
+configuration.cpuCount = 3
+expectRefusal { try validateIsolation(configuration) }
+configuration.cpuCount = 2
+configuration.memorySize += 1
+expectRefusal { try validateIsolation(configuration) }
+configuration.memorySize -= 1
+configuration.socketDevices.append(VZVirtioSocketDeviceConfiguration())
+expectRefusal { try validateIsolation(configuration) }
+configuration.socketDevices.removeLast()
+let originalSeed = configuration.storageDevices.removeLast()
+configuration.storageDevices.append(
+  VZVirtioBlockDeviceConfiguration(
+    attachment: try VZDiskImageStorageDeviceAttachment(
+      url: stage.appendingPathComponent("seed.iso"), readOnly: false)))
+expectRefusal { try validateIsolation(configuration) }
+configuration.storageDevices.removeLast()
+configuration.storageDevices.append(originalSeed)
+try validateIsolation(configuration)
+
+func socketCase(_ incoming: [UInt8], expected: Bool) {
+  var pair: [Int32] = [0, 0]
+  precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+  let host = pair[0]
+  let guest = pair[1]
+  let completed = DispatchSemaphore(value: 0)
+  DispatchQueue.global().async {
+    var buffer = [UInt8](repeating: 0, count: 4 + request.count)
+    var offset = 0
+    while offset < buffer.count {
+      let size = buffer.count - offset
+      let count = buffer.withUnsafeMutableBytes {
+        read(guest, $0.baseAddress!.advanced(by: offset), size)
+      }
+      precondition(count > 0)
+      offset += count
+    }
+    precondition(Data(buffer.suffix(request.count)) == request)
+    for byte in incoming {
+      var byte = byte
+      precondition(write(guest, &byte, 1) == 1)
+    }
+    shutdown(guest, SHUT_RDWR)
+    close(guest)
+    completed.signal()
+  }
+  precondition(exchangeHealth(fd: host) == expected)
+  close(host)
+  completed.wait()
+}
+
+let frame = [UInt8](withUnsafeBytes(of: UInt32(response.count).bigEndian) { Data($0) } + response)
+socketCase(frame, expected: true)
+socketCase([0, 0, 1, 1], expected: false)
+socketCase(
+  [0, 0, 0, UInt8(response.count)] + [UInt8](repeating: 65, count: response.count), expected: false)
+socketCase([0, 0], expected: false)
+
+func controlCase(_ incoming: Data, expected: Bool) throws {
+  let directory = stage.appendingPathComponent("control-frame-test")
+  try FileManager.default.createDirectory(
+    at: directory.appendingPathComponent("run"), withIntermediateDirectories: true)
+  defer {
+    for name in ["control-report.json", "runtime.oci.tar"] {
+      let file = directory.appendingPathComponent("run/\(name)")
+      if FileManager.default.fileExists(atPath: file.path) {
+        try! FileManager.default.removeItem(at: file)
+      }
+    }
+    try! FileManager.default.removeItem(at: directory.appendingPathComponent("run"))
+    try! FileManager.default.removeItem(at: directory)
+  }
+  var pair: [Int32] = [0, 0]
+  precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+  let completed = DispatchSemaphore(value: 0)
+  let host = pair[0]
+  let guest = pair[1]
+  DispatchQueue.global().async {
+    var header = [UInt8](repeating: 0, count: 4)
+    precondition(read(guest, &header, 4) == 4)
+    let count = header.reduce(0) { ($0 << 8) | Int($1) }
+    var body = [UInt8](repeating: 0, count: count)
+    precondition(read(guest, &body, count) == count)
+    precondition(String(bytes: body, encoding: .utf8) == "grogu-trusted-build-v1:bootstrap\n")
+    incoming.withUnsafeBytes { bytes in
+      precondition(write(guest, bytes.baseAddress, bytes.count) == bytes.count)
+    }
+    shutdown(guest, SHUT_RDWR)
+    close(guest)
+    completed.signal()
+  }
+  precondition(
+    exchangeControl(fd: host, stage: directory, operation: "bootstrap", seconds: 5) == expected)
+  precondition(
+    FileManager.default.fileExists(
+      atPath: directory.appendingPathComponent("run/control-report.json").path) == expected)
+  close(host)
+  completed.wait()
+}
+func controlFrame(_ text: String) -> Data {
+  let body = Data(text.utf8)
+  return withUnsafeBytes(of: UInt32(body.count).bigEndian) { Data($0) } + body + Data([0, 0, 0, 0])
+}
+try controlCase(
+  controlFrame("{\"ok\":true,\"operation\":\"bootstrap\",\"evidence\":{}}"), expected: true)
+try controlCase(
+  controlFrame("{\"ok\":1,\"operation\":\"bootstrap\",\"evidence\":{}}"), expected: false)
+try controlCase(
+  controlFrame("{\"ok\":true,\"operation\":\"proof\",\"evidence\":{}}"), expected: false)
+try controlCase(Data([0, 1, 0, 1]), expected: false)
+try controlCase(
+  Data(controlFrame("{\"ok\":true,\"operation\":\"bootstrap\",\"evidence\":{}}").dropLast(4)),
+  expected: false)
+print("Native device refusal and fragmented/invalid/truncated frame tests passed.")
+
+let production = try makeConfiguration(
+  stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+  production: true)
+guard let productionBoot = production.bootLoader as? VZLinuxBootLoader,
+  let prototypeBoot = configuration.bootLoader as? VZLinuxBootLoader
+else { fatalError("Linux boot loader is absent.") }
+let backupMasks = [
+  "systemd.mask=dpkg-db-backup.service", "systemd.mask=dpkg-db-backup.timer",
+]
+let productionArguments = productionBoot.commandLine.split(separator: " ").map(String.init)
+precondition(backupMasks.allSatisfy { productionArguments.contains($0) })
+precondition(backupMasks.allSatisfy { !prototypeBoot.commandLine.contains($0) })
+let operatorConfiguration = try makeConfiguration(
+  stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true)
+guard let operatorBoot = operatorConfiguration.bootLoader as? VZLinuxBootLoader else {
+  fatalError("Operator boot loader is absent.")
+}
+precondition(operatorBoot.commandLine == prototypeBoot.commandLine)
+expectRefusal {
+  _ = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console,
+    production: true)
+}
+try validateIsolation(production, control: true)
+let medium = production.storageDevices.removeLast()
+expectRefusal { try validateIsolation(production, control: true) }
+production.storageDevices.append(medium)
+production.storageDevices.append(medium)
+expectRefusal { try validateIsolation(production, control: true) }
+production.storageDevices.removeLast()
+let rootFD = open(stage.appendingPathComponent("root.img").path, O_RDWR | O_NOFOLLOW)
+precondition(rootFD >= 0)
+defer { close(rootFD) }
+precondition(flock(rootFD, LOCK_EX | LOCK_NB) == 0)
+_ = try makeConfiguration(
+  stage: stage, disk: URL(fileURLWithPath: "/dev/fd/\(rootFD)"),
+  console: console, control: true)
+
+let jobID = "f126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
+let workspaceID = "a126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
+let requestID = "b126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
+func json(_ object: [String: Any]) throws -> Data {
+  try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+}
+let executeObject: [String: Any] = [
+  "version": workerVersion, "op": "workspace.execute", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "language": "python", "path": "test.py",
+]
+for language in ["bash", "python", "node", "browser"] {
+  var object = executeObject
+  object["language"] = language
+  let run = try ControlRequest(json(object))
+  try run.validateResponse(
+    json([
+      "version": workerVersion, "op": "workspace.execute", "requestId": requestID,
+      "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
+    ]))
+}
+for change in [
+  ["jobId": "not-a-uuid"], ["language": "/bin/sh"], ["language": "Browser"],
+  ["language": "browser", "profile": "browser"],
+  ["path": "../test.py"], ["path": "/tmp/escape"], ["path": "a//b"],
+  ["path": "unicode-\u{00E9}"], ["hostPath": "/tmp/escape"],
+] as [[String: Any]] {
+  var object = executeObject
+  object.merge(change) { _, new in new }
+  expectRefusal { _ = try ControlRequest(json(object)) }
+}
+let statusObject: [String: Any] = [
+  "version": workerVersion, "op": "workspace.status", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID,
+]
+let status = try ControlRequest(json(statusObject))
+let statusResponse: [String: Any] = statusObject.merging([
+  "state": "exited", "settled": true, "executionSettled": true, "workspaceClosed": false,
+  "exitCode": 0, "textBytes": 2, "textTruncated": false,
+]) { _, new in new }
+try status.validateResponse(json(statusResponse))
+for change in [
+  ["state": "running"], ["settled": 1], ["executionSettled": false], ["workspaceClosed": 1],
+  ["exitCode": true], ["exitCode": 1.5],
+  ["jobId": "dc803a7a-c402-4a3e-ad57-75417ee85a49"],
+  ["textBytes": 65537], ["unexpected": true],
+] as [[String: Any]] {
+  var object = statusResponse
+  object.merge(change) { _, new in new }
+  expectRefusal { try status.validateResponse(json(object)) }
+}
+try status.validateResponse(
+  json(
+    statusResponse.merging([
+      "state": "cancelled", "settled": false,
+    ]) { _, new in new }))
+expectRefusal {
+  _ = try ControlRequest(
+    Data(
+      """
+      {"version":"member-worker-private-v1","requestId":"\(requestID)","op":"readiness","op":"readiness"}
+      """.utf8))
+}
+expectRefusal {
+  _ = try ControlRequest(
+    Data(
+      """
+      {"version":"member-worker-private-v1","requestId":"\(requestID)","op":"readiness","\\u006fp":"readiness"}
+      """.utf8))
+}
+let ready = try ControlRequest(
+  json(["version": workerVersion, "op": "readiness", "requestId": requestID]))
+expectRefusal {
+  _ = try ControlRequest(
+    json([
+      "version": workerVersion, "op": "readiness",
+      "requestId": "00000000-0000-0000-0000-000000000000",
+    ]))
+}
+try ready.validateResponse(
+  json([
+    "version": workerVersion, "op": "readiness", "requestId": requestID, "error": "not-ready",
+  ]))
+expectRefusal {
+  _ = try ControlRequest(
+    json([
+      "version": workerVersion, "op": "shell", "requestId": requestID, "command": "sudo",
+    ]))
+}
+let writeObject: [String: Any] = [
+  "version": workerVersion, "op": "workspace.write", "requestId": requestID,
+  "workspaceId": workspaceID, "path": "input.csv", "transferId": jobID, "offset": 0,
+  "totalBytes": 2 * 1024 * 1024, "sha256": String(repeating: "a", count: 64),
+  "data": Data(repeating: 65, count: chunkLimit).base64EncodedString(),
+]
+let transfer = try ControlRequest(json(writeObject))
+try transfer.validateResponse(
+  json([
+    "version": workerVersion, "op": "workspace.write", "requestId": requestID,
+    "workspaceId": workspaceID, "nextOffset": chunkLimit, "complete": false,
+  ]))
+for change in [
+  ["data": "not base64"], ["data": ""], ["offset": true], ["totalBytes": workspaceLimit + 1],
+  ["data": Data(repeating: 65, count: chunkLimit + 1).base64EncodedString()],
+] as [[String: Any]] {
+  var object = writeObject
+  object.merge(change) { _, new in new }
+  expectRefusal { _ = try ControlRequest(json(object)) }
+}
+let closeObject: [String: Any] = [
+  "version": workerVersion, "op": "workspace.close", "requestId": requestID,
+  "workspaceId": workspaceID,
+]
+let closing = try ControlRequest(json(closeObject))
+try closing.validateResponse(
+  json(closeObject.merging(["closing": true, "settled": false]) { _, new in new }))
+let networkObject: [String: Any] = [
+  "version": workerVersion, "requestId": requestID, "op": "network.exchange",
+  "workspaceId": workspaceID, "jobId": jobID, "channelId": jobID, "networkVersion": networkVersion,
+  "messages": [["type": "revoked", "reason": "turn_closed"]], "maxMessages": 1,
+]
+let network = try ControlRequest(json(networkObject))
+var networkResult = networkObject
+networkResult.removeValue(forKey: "maxMessages")
+networkResult["messages"] = [
+  ["type": "open.fetch", "streamId": jobID, "recipeId": "weather", "method": "GET"]
+]
+try network.validateResponse(json(networkResult))
+for events in [
+  [["type": "open.browser", "streamId": jobID, "hostname": "example.test", "port": 443]],
+  [["type": "credit", "streamId": jobID, "bytes": 65537]],
+  [["type": "revoked", "reason": "arbitrary"]],
+  [
+    [
+      "type": "data", "streamId": jobID,
+      "base64": Data(repeating: 65, count: 32769).base64EncodedString(),
+    ]
+  ],
+] as [[[String: Any]]] {
+  var object = networkObject
+  object["messages"] = events
+  expectRefusal { _ = try ControlRequest(json(object)) }
+}
+networkResult["messages"] = [["type": "opened", "streamId": jobID, "kind": "browser"]]
+expectRefusal { try network.validateResponse(json(networkResult)) }
+
+var pair: [Int32] = [0, 0]
+precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+defer {
+  close(pair[0])
+  close(pair[1])
+}
+try authenticatePeer(pair[0], identity: PeerIdentity(uid: getuid(), gid: getgid()))
+expectRefusal {
+  try authenticatePeer(pair[0], identity: PeerIdentity(uid: getuid() + 1, gid: getgid()))
+}
+let framed = try FramedSocket(pair[0], seconds: 5)
+let other = try FramedSocket(pair[1], seconds: 5)
+try other.writeFrame(run.bytes)
+let received = try framed.readFrame()
+precondition(received == run.bytes)
+var excessive: [UInt8] = [0, 1, 128, 1]
+precondition(write(pair[1], &excessive, excessive.count) == excessive.count)
+expectRefusal { _ = try framed.readFrame() }
+let expired = try FramedSocket(pair[0], seconds: 0)
+expectRefusal { _ = try expired.readFrame() }
+print(
+  "Production media, descriptor attachment, peer identity, typed job settlement, and bounded framing tests passed."
+)
+
+var coldPair: [Int32] = [0, 0]
+precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &coldPair) == 0)
+let coldWorker = WorkerService(
+  configuration: production, listener: coldPair[0], disk: rootFD,
+  peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+coldWorker.dispatch(run, client: coldPair[0])
+let coldRefusal = try FramedSocket(coldPair[1], seconds: 1).readFrame()
+try run.validateResponse(coldRefusal)
+try require(
+  try privateJSONObject(coldRefusal)["error"] as? String == "not-ready",
+  "Cold control did not return not-ready.")
+precondition(!coldWorker.finishing && coldWorker.starting)
+close(coldPair[0])
+close(coldPair[1])
+print("Cold control refused without contacting or stopping the VM.")
+
+if CommandLine.arguments.count == 3 {
+  coldWorker.vmStartPending = false
+  if CommandLine.arguments[2] == "expired-startup" {
+    coldWorker.startup = WorkerStartup(now: 0)
+    coldWorker.probeBoot()
+  } else if CommandLine.arguments[2] == "expired-proof" {
+    let now = DispatchTime.now().uptimeNanoseconds
+    let token = try coldWorker.startup.begin(now: now)
+    coldWorker.acceptBoot(
+      BootProof(result: .hello(jobID), observedAt: now - 2, expiresAt: now - 1), token: token)
+  }
+  fatalError("Failed startup did not settle the stopped VM.")
+}
+
+// Boot clock and readiness contracts use explicit monotonic observations, not sleeps.
+let observedClock = try HostClockSample.capture()
+precondition(observedClock.unixNs > 0 && observedClock.monotonicNs > 0)
+let epoch = 1_800_000_000_000_000_000
+let clockSent = HostClockSample(unixNs: epoch, monotonicNs: 1_000_000_000)
+let clockReceived = HostClockSample(unixNs: epoch + 100, monotonicNs: 1_000_000_100)
+var startup = WorkerStartup(now: 0)
+let helloToken = try startup.begin(now: 1)
+let hello = try startup.exchange()
+let helloReply: [String: Any] = [
+  "version": bootVersion, "op": "hello", "bootId": startup.bootId, "guestBootId": jobID,
+]
+let helloSent = HostClockSample(unixNs: epoch, monotonicNs: 1_000_000)
+let helloReceived = HostClockSample(unixNs: epoch + 100, monotonicNs: 1_000_100)
+let identityProof = try hello.validate(json(helloReply), sent: helloSent, received: helloReceived)
+try require(
+  try startup.accept(identityProof, token: helloToken, now: 1_000_101),
+  "Hello proof was not accepted.")
+let clockToken = try startup.begin(now: 1_000_102)
+let clockExchange = try startup.exchange()
+let clockPacket = try clockExchange.request(clockSent)
+try require(
+  try privateJSONObject(clockPacket)["sampledUnixTimeNs"] as? Int == epoch,
+  "Native clock packet changed its sample.")
+expectRefusal { _ = try ControlRequest(clockPacket) }
+let clockReply: [String: Any] = [
+  "version": bootVersion, "op": "clock", "bootId": startup.bootId, "guestBootId": jobID,
+  "sampledUnixTimeNs": epoch, "readbackUnixTimeNs": epoch + 50,
+]
+let clockProof = try clockExchange.validate(
+  json(clockReply), sent: clockSent, received: clockReceived)
+try require(
+  try startup.accept(clockProof, token: clockToken, now: 1_000_000_101),
+  "Clock proof was not accepted.")
+expectRefusal { _ = try startup.accept(clockProof, token: clockToken, now: 1_000_000_102) }
+for change in [
+  ["sampledUnixTimeNs": epoch - 1], ["readbackUnixTimeNs": epoch - 1],
+  ["readbackUnixTimeNs": epoch + 101], ["readbackUnixTimeNs": true],
+  ["readbackUnixTimeNs": 1.5], ["guestBootId": workspaceID], ["bootId": requestID],
+  ["clockCommand": "date"],
+] as [[String: Any]] {
+  let packet = clockReply.merging(change) { _, new in new }
+  expectRefusal {
+    _ = try clockExchange.validate(json(packet), sent: clockSent, received: clockReceived)
+  }
+}
+var missingClock = clockReply
+missingClock.removeValue(forKey: "readbackUnixTimeNs")
+expectRefusal {
+  _ = try clockExchange.validate(json(missingClock), sent: clockSent, received: clockReceived)
+}
+let duplicatedClock = Data(
+  """
+  {"version":"\(bootVersion)","op":"clock","bootId":"\(startup.bootId)","guestBootId":"\(jobID)","sampledUnixTimeNs":\(epoch),"readbackUnixTimeNs":\(epoch),"readbackUnixTimeNs":\(epoch)}
+  """.utf8)
+expectRefusal {
+  _ = try clockExchange.validate(duplicatedClock, sent: clockSent, received: clockReceived)
+}
+let readySent = HostClockSample(unixNs: epoch + 20_000_000_000, monotonicNs: 21_000_000_000)
+let readyReceived = HostClockSample(
+  unixNs: epoch + 20_000_000_100, monotonicNs: 21_000_000_100)
+let readyExchange = try startup.exchange()
+var bootReadyReply: [String: Any] = [
+  "version": bootVersion, "op": "ready", "bootId": startup.bootId, "guestBootId": jobID,
+  "sampledUnixTimeNs": epoch, "readbackUnixTimeNs": epoch + 20_000_000_000,
+  "control": false, "ready": false,
+]
+let pendingToken = try startup.begin(now: 20_000_000_000)
+let pendingProof = try readyExchange.validate(
+  json(bootReadyReply), sent: readySent, received: readyReceived)
+try require(
+  try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_101),
+  "Cold readiness was not recorded.")
+precondition(!startup.admitted && startup.deadline == 120_000_000_000)
+startup.retire(pendingToken)
+try require(
+  !(try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_102)),
+  "Retired callback was admitted.")
+expectRefusal { _ = try startup.exchange(control: true) }
+bootReadyReply["ready"] = true
+for change in [
+  ["guestBootId": workspaceID], ["bootId": requestID], ["control": true], ["ready": 1],
+  ["sampledUnixTimeNs": epoch - 1], ["readbackUnixTimeNs": epoch + 50],
+] as [[String: Any]] {
+  expectRefusal {
+    _ = try readyExchange.validate(
+      json(bootReadyReply.merging(change) { _, new in new }),
+      sent: readySent, received: readyReceived)
+  }
+}
+let admittedProof = try readyExchange.validate(
+  json(bootReadyReply), sent: readySent, received: readyReceived)
+let advancedWallSent = HostClockSample(
+  unixNs: readySent.unixNs + 60_000_000_000, monotonicNs: readySent.monotonicNs)
+let advancedWallReceived = HostClockSample(
+  unixNs: readyReceived.unixNs + 60_000_000_000, monotonicNs: readyReceived.monotonicNs)
+expectRefusal {
+  _ = try readyExchange.validate(
+    json(bootReadyReply), sent: advancedWallSent, received: advancedWallReceived)
+}
+expectRefusal {
+  _ = try clockExchange.validate(
+    json(clockReply), sent: clockSent,
+    received: HostClockSample(
+      unixNs: epoch + 5_000_000_000, monotonicNs: clockReceived.monotonicNs))
+}
+let admissionToken = try startup.begin(now: 119_000_000_000)
+expectRefusal {
+  _ = try startup.accept(admittedProof, token: admissionToken, now: 119_000_000_000)
+}
+let freshSent = HostClockSample(unixNs: epoch + 118_000_000_000, monotonicNs: 119_000_000_000)
+let freshReceived = HostClockSample(
+  unixNs: epoch + 118_000_000_100, monotonicNs: 119_000_000_100)
+bootReadyReply["readbackUnixTimeNs"] = epoch + 118_000_000_000
+let freshProof = try readyExchange.validate(
+  json(bootReadyReply), sent: freshSent, received: freshReceived)
+try require(
+  try startup.accept(freshProof, token: admissionToken, now: 119_000_000_101),
+  "Fresh readiness before deadline was not admitted.")
+precondition(startup.admitted)
+coldWorker.vmStartPending = false
+precondition(coldWorker.starting)
+coldWorker.startup = startup
+precondition(!coldWorker.starting)
+_ = try startup.exchange(control: true)
+var expiredStartup = WorkerStartup(now: 0)
+expectRefusal { _ = try expiredStartup.begin(now: 120_000_000_000) }
+expiredStartup.close()
+expectRefusal { _ = try expiredStartup.exchange() }
+startup.close()
+try require(
+  !(try startup.accept(admittedProof, token: admissionToken, now: 119_999_999_999)),
+  "Closed startup admitted a callback.")
+precondition(!startup.admitted)
+let rebooted = WorkerStartup(now: 0)
+precondition(rebooted.bootId != startup.bootId)
+print("Live clock binding, measured skew, cold/ready/deadline and stale boot proofs passed.")

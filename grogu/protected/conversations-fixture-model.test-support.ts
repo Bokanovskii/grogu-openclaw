@@ -28,6 +28,7 @@ export function createConversationsFixtureModel() {
   const scripts = new Map<string, Script>();
   const mainIds = new Set<string>();
   let researchMode: "check" | "complete" = "check";
+  let completedRequests = 0;
   let stopped = false;
   const messages = (body: Record<string, unknown>) => {
     if (!Array.isArray(body.messages)) {
@@ -71,7 +72,15 @@ export function createConversationsFixtureModel() {
       },
       false,
     );
-  const responder: SyntheticModelResponder = async (body, respond) => {
+  const responder: SyntheticModelResponder = async (body, nativeRespond) => {
+    let recorded = false;
+    const respond: Parameters<SyntheticModelResponder>[1] = (message, stop) => {
+      nativeRespond(message, stop);
+      if (!recorded) {
+        recorded = true;
+        completedRequests++;
+      }
+    };
     const history = messages(body);
     const user = history.findLast((message) => message.role === "user");
     const userText =
@@ -232,7 +241,12 @@ export function createConversationsFixtureModel() {
       });
       const due = result(body, dueCall?.id);
       const topic = Array.isArray(due.topics) ? due.topics[0] : undefined;
-      if (!isRecord(topic) || typeof topic.id !== "string" || typeof topic.revision !== "number") {
+      if (
+        typeof dueCall?.id !== "string" ||
+        !isRecord(topic) ||
+        typeof topic.id !== "string" ||
+        typeof topic.revision !== "number"
+      ) {
         throw new Error("Synthetic Research lost its admitted topic.");
       }
       const completed = argumentsValue.action === "complete";
@@ -248,7 +262,7 @@ export function createConversationsFixtureModel() {
             action: "notify_main",
             id: topic.id,
             expectedRevision: revision,
-            operationId: "fixture-main-finding",
+            operationId: `fixture-main-finding-${dueCall.id}`,
             message: `Synthetic ${completed ? "completed" : "checked"} finding for ${topic.title}.`,
           },
         },
@@ -267,7 +281,7 @@ export function createConversationsFixtureModel() {
             action: "post_update",
             id: topic.id,
             expectedRevision: revision,
-            operationId: `fixture-linked-${publicationCalls.length}`,
+            operationId: `fixture-linked-${dueCall.id}-${publicationCalls.length}`,
             sessionKey: destination.sessionKey,
             sessionId: destination.sessionId,
             ...(completed ? { completionId: actual.completionId } : {}),
@@ -289,6 +303,9 @@ export function createConversationsFixtureModel() {
   };
   return {
     responder,
+    get completedRequests() {
+      return completedRequests;
+    },
     script(text: string, requested: ScriptCall[], hold = false) {
       if (
         !text ||

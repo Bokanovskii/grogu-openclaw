@@ -1,0 +1,1156 @@
+import { createHash, randomUUID } from "node:crypto";
+import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/promises";
+import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
+import { Type, type Static, type TObject, type TProperties } from "typebox";
+import { Value } from "typebox/value";
+import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
+import { ProtectedError } from "./errors.js";
+import type { AlcoveFileBindings } from "./files/contract.js";
+import { createMemberNetworkChannel } from "./member-network/channel.js";
+import type { NetworkRevocation } from "./member-network/contract.js";
+import { NetworkFailure } from "./member-network/io.js";
+import { createMemberNetworkPolicy } from "./member-network/policy.js";
+import { guestBrowserLauncher, validateGuestBrowserModule } from "./member-script-browser.js";
+import { createScriptBufferBudget, type ScriptBufferReservation } from "./member-script-buffers.js";
+import {
+  MEMBER_WORKER_VERSION as version,
+  MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
+  MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
+  MemberWorkerFailure,
+  decodeMemberWorkerChunk,
+  parseMemberWorkerResponse,
+  readFields,
+  statusFields,
+  type MemberWorkerControl,
+  type MemberWorkerRequest,
+  type WorkspaceRequest,
+} from "./member-worker-contract.js";
+import {
+  isScriptExecute,
+  isScriptInput,
+  isScriptOutput,
+  isScriptPublish,
+  isTemporaryEdit,
+  isTemporaryRead,
+  isTemporaryWrite,
+  type ScriptBindings,
+  type ScriptStatus,
+  type ScriptText,
+  type ScriptPublish,
+} from "./script-tools/contract.js";
+
+const maxInputsBytes = 2 * 1024 * 1024;
+export type ScriptInvocation = {
+  memberId: string;
+  sessionId: string;
+  runId: string;
+  parentRunId?: string;
+  signal: AbortSignal;
+  assertCurrent: () => void;
+  revalidate: () => Promise<void>;
+  /** Exact server-admitted current input bytes, not a metadata or library grant. */
+  inputs: readonly { id: string; bytes: Uint8Array }[];
+  files?: AlcoveFileBindings;
+};
+type Job = {
+  id: string;
+  input: { language: "bash" | "python" | "node" | "browser"; path: string };
+  browser: boolean;
+  scope: Scope;
+  status: ScriptStatus;
+  startedAt?: number;
+  refreshing?: Promise<ScriptStatus>;
+  receipt?: ScriptStatus;
+  nativeSettlement?: ReturnType<typeof Promise.withResolvers<ScriptStatus>>;
+  network?: ReturnType<typeof createMemberNetworkChannel>;
+  networkControl?: AbortController;
+  pump?: Promise<void>;
+  networkClosing?: Promise<void>;
+};
+type Scope = {
+  invocation: ScriptInvocation;
+  workspaceId: string;
+  memberKey: string;
+  inputs: Map<string, Buffer>;
+  inputReservation: ScriptBufferReservation;
+  opened: boolean;
+  opening?: Promise<void>;
+  closed: boolean;
+  closing?: Promise<void>;
+  busy: boolean;
+  lifetime: AbortController;
+  operations: Set<Promise<unknown>>;
+  job?: Job;
+  removeAbort: () => void;
+};
+
+const emptyStatus = (state: ScriptStatus["state"], settled = false): ScriptStatus => ({
+  state,
+  settled,
+  executionSettled: settled,
+  workspaceClosed: false,
+  exitCode: null,
+  textBytes: 0,
+  textTruncated: false,
+});
+function invalid(): never {
+  throw new ProtectedError(422, "script_invalid", "Invalid temporary script request.");
+}
+function unavailable(): never {
+  throw new ProtectedError(
+    503,
+    "script_unavailable",
+    "The isolated script worker is unavailable. No script ran on the host.",
+  );
+}
+function conflict(message: string): never {
+  throw new ProtectedError(409, "script_busy", message);
+}
+
+export function createProtectedScriptBroker(options: {
+  control?: MemberWorkerControl;
+  enabled?: boolean;
+  loadBrowserModule?: () => Promise<Uint8Array>;
+  /** Cleanup failures stay visible and retain custody. The listener records these failures. */
+  onCleanupError: (error: unknown) => void;
+}) {
+  const scopes = new Set<Scope>();
+  const memberKeys = new Map<string, string>();
+  const pending: Job[] = [];
+  const active = new Set<Job>();
+  const revokedTurns = new Set<string>();
+  const buffers = createScriptBufferBudget();
+  const networkPolicy = createMemberNetworkPolicy();
+  let closed = false;
+  let ready = false;
+  let dispatching = false;
+  let failure: unknown;
+  let browserModule: Buffer | undefined;
+
+  async function request<T extends TProperties>(
+    operation: MemberWorkerRequest,
+    fields: T,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+  ): Promise<Static<TObject<T>>> {
+    if (!options.control) {
+      unavailable();
+    }
+    assertCurrent();
+    const value = await options.control.exchange(operation, assertCurrent, signal);
+    assertCurrent();
+    return parseMemberWorkerResponse(operation, fields, value);
+  }
+
+  const currentInvocation = (scope: Scope) => {
+    if (closed) {
+      unavailable();
+    }
+    scope.invocation.signal.throwIfAborted();
+    scope.invocation.assertCurrent();
+  };
+  const owned = (scope: Scope) => {
+    currentInvocation(scope);
+    if (scope.closed || !scopes.has(scope) || revokedTurns.has(turnKey(scope.invocation))) {
+      unavailable();
+    }
+  };
+  const turnKey = (invocation: Pick<ScriptInvocation, "memberId" | "runId" | "parentRunId">) =>
+    JSON.stringify([invocation.memberId, invocation.parentRunId ?? invocation.runId]);
+  async function check(scope: Scope) {
+    owned(scope);
+    await scope.invocation.revalidate();
+    owned(scope);
+  }
+  function track<T>(scope: Scope, operation: Promise<T>) {
+    scope.operations.add(operation);
+    void operation.then(
+      () => scope.operations.delete(operation),
+      () => scope.operations.delete(operation),
+    );
+    return operation;
+  }
+  function command<T extends TProperties>(
+    scope: Scope,
+    operation: WorkspaceRequest,
+    fields: T,
+    cleanup = false,
+  ) {
+    const operationPromise = request(
+      {
+        version,
+        requestId: randomUUID(),
+        workspaceId: scope.workspaceId,
+        ...operation,
+      },
+      fields,
+      cleanup
+        ? () => {
+            if (!scopes.has(scope)) {
+              unavailable();
+            }
+          }
+        : () => owned(scope),
+      cleanup ? undefined : scope.lifetime.signal,
+    );
+    return track(scope, operationPromise);
+  }
+
+  async function open(scope: Scope) {
+    await check(scope);
+    if (!ready || failure) {
+      unavailable();
+    }
+    if (!scope.opened) {
+      if (!scope.opening) {
+        if ([...scopes].filter((item) => item.opened || item.opening).length >= 2) {
+          conflict("Two temporary workspaces are already resident. Close a turn before retrying.");
+        }
+        scope.opening = (async () => {
+          try {
+            await command(
+              scope,
+              { op: "workspace.open", memberKey: scope.memberKey },
+              {
+                opened: Type.Literal(true),
+              },
+            );
+            scope.opened = true;
+          } catch (error) {
+            // An unknown open outcome still owns a possible workspace until close settles it.
+            scope.opened = true;
+            failure = error;
+            throw error;
+          } finally {
+            scope.opening = undefined;
+          }
+        })();
+      }
+      await scope.opening;
+    }
+    await check(scope);
+  }
+
+  function fileOperation<T>(scope: Scope, run: () => Promise<T>) {
+    return track(
+      scope,
+      (async () => {
+        await check(scope);
+        if (scope.busy || (scope.job && !scope.job.status.settled)) {
+          conflict("Wait for the current file operation or script to settle.");
+        }
+        scope.busy = true;
+        try {
+          await open(scope);
+          await check(scope);
+          const result = await run();
+          await check(scope);
+          return result;
+        } finally {
+          scope.busy = false;
+        }
+      })(),
+    );
+  }
+
+  async function write(scope: Scope, path: string, bytes: Buffer) {
+    const transferId = randomUUID();
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    let offset = 0;
+    do {
+      await check(scope);
+      const end = Math.min(bytes.length, offset + chunkBytes);
+      const result = await command(
+        scope,
+        {
+          op: "workspace.write",
+          path,
+          transferId,
+          offset,
+          totalBytes: bytes.length,
+          sha256,
+          data: bytes.subarray(offset, end).toString("base64"),
+        },
+        {
+          nextOffset: Type.Integer({ minimum: 0, maximum: bytes.length }),
+          complete: Type.Boolean(),
+        },
+      );
+      if (result.nextOffset !== end || result.complete !== (end === bytes.length)) {
+        throw new Error("The script worker did not confirm the exact staged bytes.");
+      }
+      offset = end;
+    } while (offset < bytes.length);
+    return { writtenBytes: bytes.length };
+  }
+
+  async function readText(
+    scope: Scope,
+    operation: Extract<WorkspaceRequest, { op: "workspace.read" | "workspace.output" }>,
+  ): Promise<ScriptText> {
+    const result = await command(scope, operation, readFields);
+    const bytes = decodeMemberWorkerChunk(result.data, operation.limit);
+    const end = operation.offset + bytes.length;
+    if (
+      end > result.totalBytes ||
+      result.eof !== (end === result.totalBytes) ||
+      (!result.eof && !bytes.length) ||
+      (operation.op === "workspace.output" &&
+        (result.totalBytes > maxTextBytes || result.totalBytes !== scope.job?.status.textBytes))
+    ) {
+      throw new Error("The script worker returned an invalid read range.");
+    }
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, {
+        stream: !result.eof,
+      });
+    } catch {
+      throw new ProtectedError(
+        422,
+        "script_binary_content",
+        "This byte range is not UTF-8 text. Use a script for binary data or adjust byte boundaries.",
+      );
+    }
+    const consumed = Buffer.byteLength(text, "utf8");
+    if (!result.eof && !consumed) {
+      throw new ProtectedError(
+        422,
+        "script_text_range",
+        "This byte range ends inside a UTF-8 character. Read at least four bytes.",
+      );
+    }
+    const nextOffset = operation.offset + consumed;
+    return {
+      text,
+      offset: operation.offset,
+      totalBytes: result.totalBytes,
+      ...(!result.eof ? { nextOffset } : {}),
+    };
+  }
+
+  async function publish(scope: Scope, input: ScriptPublish) {
+    const files = scope.invocation.files;
+    if (!files) {
+      unavailable();
+    }
+    return fileOperation(scope, async () => {
+      const metadata = await command(
+        scope,
+        { op: "workspace.read", path: input.path, offset: 0, limit: 1 },
+        readFields,
+      );
+      const preview = decodeMemberWorkerChunk(metadata.data, 1);
+      if (
+        preview.length !== Math.min(metadata.totalBytes, 1) ||
+        metadata.eof !== metadata.totalBytes <= 1
+      ) {
+        throw new Error("The script worker returned inconsistent file metadata.");
+      }
+      const reservation = await buffers.reservePublication(metadata.totalBytes, {
+        memberKey: scope.memberKey,
+        signal: scope.lifetime.signal,
+        assertCurrent: () => owned(scope),
+        revalidate: () => check(scope),
+      });
+      try {
+        const bytes = Buffer.alloc(metadata.totalBytes);
+        let offset = 0;
+        do {
+          await check(scope);
+          const limit = Math.max(1, Math.min(chunkBytes, bytes.length - offset));
+          const result = await command(
+            scope,
+            { op: "workspace.read", path: input.path, offset, limit },
+            readFields,
+          );
+          const chunk = decodeMemberWorkerChunk(result.data, limit);
+          if (
+            result.totalBytes !== bytes.length ||
+            chunk.length !== Math.min(limit, bytes.length - offset) ||
+            result.eof !== (offset + chunk.length === bytes.length)
+          ) {
+            throw new Error("The script worker returned inconsistent publication bytes.");
+          }
+          chunk.copy(bytes, offset);
+          offset += chunk.length;
+        } while (offset < bytes.length);
+        await check(scope);
+        const result = await files.execute({
+          action: "create",
+          filename: input.filename,
+          encoding: "base64",
+          content: bytes.toString("base64"),
+          ...(input.attachToChat !== undefined ? { attachToChat: input.attachToChat } : {}),
+        });
+        await check(scope);
+        if (
+          !Value.Check(ProtectedFileMutationResponseSchema, result) ||
+          result.artifact.kind !== "file" ||
+          result.artifact.name !== input.filename ||
+          result.artifact.size !== bytes.length
+        ) {
+          throw new Error("The file owner returned an invalid committed publication.");
+        }
+        return result;
+      } finally {
+        reservation.release();
+      }
+    });
+  }
+
+  async function poll(job: Job) {
+    if (job.receipt?.settled || job.status.settled || job.scope.job !== job) {
+      return { ...(job.receipt ?? job.status) };
+    }
+    if (job.refreshing) {
+      return { ...(await job.refreshing) };
+    }
+    const refreshing = (async () => {
+      const result = await command(
+        job.scope,
+        { op: "workspace.status", jobId: job.id },
+        statusFields,
+      );
+      await check(job.scope);
+      if (
+        (result.state === "running" &&
+          (result.settled || result.executionSettled || result.workspaceClosed)) ||
+        (result.settled && !result.executionSettled) ||
+        (result.workspaceClosed && !result.settled) ||
+        (result.state === "cancelled" && result.settled && !result.workspaceClosed)
+      ) {
+        throw new Error("The script worker returned inconsistent settlement facts.");
+      }
+      job.receipt = result;
+      job.status = { ...result, settled: result.settled && !job.network };
+      if (result.executionSettled) {
+        job.nativeSettlement?.resolve(result);
+      }
+      return { ...result };
+    })();
+    job.refreshing = refreshing;
+    try {
+      return { ...(await refreshing) };
+    } finally {
+      if (job.refreshing === refreshing) {
+        job.refreshing = undefined;
+      }
+    }
+  }
+
+  async function finishNetwork(job: Job, reason: NetworkRevocation, terminal = false) {
+    if (!job.network) {
+      return;
+    }
+    if (job.networkClosing) {
+      return job.networkClosing;
+    }
+    const channel = job.network;
+    const controller = job.networkControl;
+    const closing = (async () => {
+      const errors: unknown[] = [];
+      try {
+        await channel.job.revoke(reason);
+      } catch (error) {
+        errors.push(error);
+      }
+      try {
+        await job.pump;
+      } catch (error) {
+        errors.push(error);
+      }
+      // A terminal native receipt closes this Job's peer, not a fabricated revocation ack.
+      if (terminal || errors.length) {
+        controller?.abort(new NetworkFailure("grant_inactive"));
+      }
+      try {
+        await channel.close(reason);
+      } catch (error) {
+        errors.push(error);
+      } finally {
+        controller?.abort(new NetworkFailure("grant_inactive"));
+      }
+      if (errors.length) {
+        throw new AggregateError(errors, "The script network channel did not settle cleanly.");
+      }
+    })();
+    job.networkClosing = closing;
+    return closing;
+  }
+
+  async function refresh(job: Job) {
+    if (job.status.settled || job.scope.job !== job) {
+      return { ...job.status };
+    }
+    const result = await poll(job);
+    if (result.executionSettled) {
+      await finishNetwork(job, "job_complete", true);
+    }
+    job.status = { ...result };
+    if (result.settled) {
+      active.delete(job);
+      await dispatch();
+    }
+    return { ...job.status };
+  }
+
+  function bindNetwork(job: Job) {
+    const scope = job.scope;
+    const controller = new AbortController();
+    job.networkControl = controller;
+    const authoritySignal = AbortSignal.any([scope.invocation.signal, scope.lifetime.signal]);
+    const channel = createMemberNetworkChannel(
+      networkPolicy,
+      {
+        signal: authoritySignal,
+        expiresAt: Date.now() + 60_000,
+        isCurrent: () => {
+          if (
+            closed ||
+            scope.closed ||
+            authoritySignal.aborted ||
+            !scopes.has(scope) ||
+            scope.job !== job ||
+            revokedTurns.has(turnKey(scope.invocation))
+          ) {
+            return false;
+          }
+          scope.invocation.assertCurrent();
+          return true;
+        },
+      },
+      { workspaceId: scope.workspaceId, jobId: job.id, channelId: randomUUID() },
+      {
+        signal: controller.signal,
+        async exchange(operation, signal) {
+          if (!options.control) {
+            unavailable();
+          }
+          const custody = () => {
+            if (!scopes.has(scope) || scope.job !== job) {
+              unavailable();
+            }
+            if (!channel.job.signal.aborted) {
+              owned(scope);
+            }
+          };
+          if (!channel.job.signal.aborted) {
+            await check(scope);
+          }
+          const raw = await options.control.exchange(operation, custody, signal);
+          custody();
+          try {
+            parseMemberWorkerResponse(
+              operation,
+              { messages: Type.Array(Type.Unknown(), { maxItems: 8 }) },
+              raw,
+            );
+          } catch (error) {
+            if (
+              error instanceof MemberWorkerFailure &&
+              error.reason === "not-ready" &&
+              !job.networkClosing
+            ) {
+              const receipt = await poll(job);
+              // A bound refusal retires this peer, not the execution. Stop its writes
+              // and host grants, then let the existing watcher obtain whole-Job facts.
+              controller.abort(new NetworkFailure("grant_inactive"));
+              await channel.job.revoke("transport_lost");
+              await check(scope);
+              if (!receipt.executionSettled && !job.receipt?.executionSettled) {
+                job.nativeSettlement = Promise.withResolvers<ScriptStatus>();
+                await job.nativeSettlement.promise;
+                await check(scope);
+              }
+              throw new NetworkFailure("grant_inactive");
+            }
+            throw error;
+          }
+          if (!channel.job.signal.aborted) {
+            await check(scope);
+          }
+          return raw;
+        },
+      },
+    );
+    job.network = channel;
+  }
+
+  async function pump(job: Job) {
+    try {
+      while (
+        job.network &&
+        !job.networkClosing &&
+        !job.scope.closed &&
+        !job.receipt?.executionSettled
+      ) {
+        await job.network.exchange();
+        if (!job.networkClosing && !job.scope.closed) {
+          await yieldControl();
+        }
+      }
+    } catch (error) {
+      if (
+        error instanceof NetworkFailure &&
+        error.reason === "grant_inactive" &&
+        (job.networkClosing || job.scope.closed || job.receipt?.executionSettled)
+      ) {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async function watch(job: Job) {
+    try {
+      while (!job.status.settled && !job.scope.closed) {
+        await pause(250, undefined, { signal: job.scope.lifetime.signal });
+        await check(job.scope);
+        if (job.status.settled || job.scope.job !== job) {
+          return;
+        }
+        await refresh(job);
+        if (
+          !job.status.settled &&
+          job.startedAt !== undefined &&
+          Date.now() - job.startedAt >= 65_000
+        ) {
+          if (job.nativeSettlement && !job.receipt?.executionSettled) {
+            throw new ProtectedError(
+              503,
+              "script_cleanup_pending",
+              "The retired script peer's execution did not settle within its existing observation deadline.",
+            );
+          }
+          await close(job.scope);
+        }
+      }
+    } catch (error) {
+      job.nativeSettlement?.reject(error);
+      if (job.scope.closed) {
+        return;
+      }
+      job.status = emptyStatus("unknown");
+      failure = error;
+      options.onCleanupError(error);
+      await close(job.scope).catch(options.onCleanupError);
+    }
+  }
+
+  async function dispatch() {
+    if (dispatching || closed || failure) {
+      return;
+    }
+    dispatching = true;
+    try {
+      while (pending.length && active.size < 2) {
+        const job = pending[0];
+        if (!job) {
+          break;
+        }
+        if ([...active].some((item) => item.scope.memberKey === job.scope.memberKey)) {
+          break;
+        }
+        if (job.browser && [...active].some((item) => item.browser)) {
+          break;
+        }
+        pending.shift();
+        try {
+          await check(job.scope);
+          active.add(job);
+          job.status = emptyStatus("running");
+          job.startedAt = Date.now();
+          bindNetwork(job);
+          await command(
+            job.scope,
+            {
+              op: "workspace.execute",
+              jobId: job.id,
+              ...job.input,
+            },
+            { accepted: Type.Literal(true) },
+          );
+          await check(job.scope);
+          if (job.browser) {
+            job.network?.job.grantBrowser();
+          }
+          void watch(job);
+          try {
+            await job.network?.exchange();
+          } catch (error) {
+            if (
+              !(error instanceof NetworkFailure) ||
+              error.reason !== "grant_inactive" ||
+              !job.receipt?.executionSettled
+            ) {
+              throw error;
+            }
+          }
+          if (job.receipt?.executionSettled) {
+            await refresh(job);
+          } else {
+            job.pump = pump(job);
+            void job.pump.catch((error: unknown) => {
+              job.status = emptyStatus("unknown");
+              failure = error;
+              options.onCleanupError(error);
+              void close(job.scope).catch(options.onCleanupError);
+            });
+          }
+        } catch (error) {
+          job.status = emptyStatus("unknown");
+          failure = error;
+          options.onCleanupError(error);
+          break;
+        }
+      }
+    } finally {
+      dispatching = false;
+    }
+  }
+
+  async function close(scope: Scope, cancel = false) {
+    if (scope.closing) {
+      return scope.closing;
+    }
+    scope.closed = true;
+    scope.lifetime.abort();
+    scope.job?.nativeSettlement?.reject(new NetworkFailure("grant_inactive"));
+    scope.removeAbort();
+    const queued = pending.findIndex((job) => job.scope === scope);
+    if (queued >= 0) {
+      const [job] = pending.splice(queued, 1);
+      if (job) {
+        job.status = emptyStatus("cancelled", true);
+      }
+    }
+    const closing = (async () => {
+      const errors: unknown[] = [];
+      if (scope.job) {
+        try {
+          await finishNetwork(
+            scope.job,
+            "turn_closed",
+            Boolean(scope.job.receipt?.executionSettled),
+          );
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      await scope.opening?.catch(() => {});
+      await Promise.allSettled(scope.operations);
+      scope.inputs.clear();
+      scope.inputReservation.release();
+      if (scope.opened) {
+        if (cancel && scope.job?.startedAt !== undefined) {
+          try {
+            await command(
+              scope,
+              { op: "workspace.cancel", jobId: scope.job.id },
+              { cancelRequested: Type.Literal(true), settled: Type.Boolean() },
+              true,
+            );
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        let settled = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const result = await command(
+            scope,
+            { op: "workspace.close" },
+            {
+              closing: Type.Literal(true),
+              settled: Type.Boolean(),
+            },
+            true,
+          );
+          if (result.settled) {
+            settled = true;
+            break;
+          }
+          await pause(250);
+        }
+        if (!settled) {
+          throw new ProtectedError(
+            503,
+            "script_cleanup_pending",
+            "Script cleanup is pending. The workspace remains owned and execution stays unavailable.",
+          );
+        }
+        scope.opened = false;
+      }
+      if (errors.length) {
+        throw new AggregateError(errors, "Script cleanup encountered an unconfirmed operation.");
+      }
+      if (scope.job) {
+        active.delete(scope.job);
+        scope.job.status = { ...emptyStatus("cancelled", true), workspaceClosed: true };
+      }
+      scopes.delete(scope);
+      if (![...scopes].some((item) => item.memberKey === scope.memberKey)) {
+        memberKeys.delete(scope.invocation.memberId);
+      }
+      await dispatch();
+    })().catch((error: unknown) => {
+      failure = error;
+      throw error;
+    });
+    scope.closing = closing;
+    void closing.then(
+      () => {},
+      () => {
+        if (scope.closing === closing) {
+          scope.closing = undefined;
+        }
+      },
+    );
+    return closing;
+  }
+
+  return {
+    availability() {
+      const reason: "disabled" | "unavailable" | "ready" = !options.enabled
+        ? "disabled"
+        : ready && !closed && !failure
+          ? "ready"
+          : "unavailable";
+      return { available: reason === "ready", reason };
+    },
+    async start() {
+      if (!options.enabled) {
+        return { available: false, reason: "disabled" as const };
+      }
+      if (closed || !options.control || failure) {
+        unavailable();
+      }
+      if (ready) {
+        return { available: true, reason: "ready" as const };
+      }
+      try {
+        await request(
+          { version, requestId: randomUUID(), op: "readiness" },
+          {
+            ready: Type.Literal(true),
+          },
+          () => {
+            if (closed) {
+              unavailable();
+            }
+          },
+        );
+        if (options.loadBrowserModule) {
+          const bytes = await options.loadBrowserModule();
+          if (closed) {
+            unavailable();
+          }
+          browserModule = validateGuestBrowserModule(bytes);
+        }
+        ready = true;
+        return { available: true, reason: "ready" as const };
+      } catch (error) {
+        failure = error;
+        throw error;
+      }
+    },
+    openSession(invocation: ScriptInvocation) {
+      if (!ready || closed || failure) {
+        unavailable();
+      }
+      invocation.assertCurrent();
+      invocation.signal.throwIfAborted();
+      if (revokedTurns.has(turnKey(invocation))) {
+        unavailable();
+      }
+      if (scopes.size >= 16) {
+        conflict("The script queue is full. Try again after a turn finishes.");
+      }
+      let totalBytes = 0;
+      const inputIds = new Set<string>();
+      if (!invocation.memberId || !invocation.sessionId || !invocation.runId) {
+        invalid();
+      }
+      if (invocation.inputs.length > 10) {
+        invalid();
+      }
+      for (const input of invocation.inputs) {
+        totalBytes += input.bytes.byteLength;
+        if (!input.id || inputIds.has(input.id) || totalBytes > maxInputsBytes) {
+          invalid();
+        }
+        inputIds.add(input.id);
+      }
+      const memberKey = memberKeys.get(invocation.memberId) ?? randomUUID();
+      const workspaceId = randomUUID();
+      const inputReservation = buffers.reserveInputs(totalBytes);
+      const inputs = new Map<string, Buffer>();
+      try {
+        for (const input of invocation.inputs) {
+          inputs.set(input.id, Buffer.from(input.bytes));
+        }
+        invocation.signal.throwIfAborted();
+        invocation.assertCurrent();
+      } catch (error) {
+        inputs.clear();
+        inputReservation.release();
+        throw error;
+      }
+      memberKeys.set(invocation.memberId, memberKey);
+      const scope: Scope = {
+        invocation: Object.freeze({ ...invocation, inputs: [] }),
+        workspaceId,
+        memberKey,
+        inputs,
+        inputReservation,
+        opened: false,
+        closed: false,
+        busy: false,
+        removeAbort: () => {},
+        lifetime: new AbortController(),
+        operations: new Set(),
+      };
+      scopes.add(scope);
+      const abort = () => {
+        void close(scope).catch(options.onCleanupError);
+      };
+      invocation.signal.addEventListener("abort", abort, { once: true });
+      scope.removeAbort = () => invocation.signal.removeEventListener("abort", abort);
+      let executions = 0;
+      const bindings: ScriptBindings = {
+        version: 1,
+        browserAvailable: Boolean(browserModule),
+        ...(scope.invocation.files
+          ? {
+              async publish(input: ScriptPublish) {
+                if (!isScriptPublish(input)) {
+                  invalid();
+                }
+                return publish(scope, input);
+              },
+            }
+          : {}),
+        async read(input) {
+          if (!isTemporaryRead(input)) {
+            invalid();
+          }
+          return fileOperation(scope, () =>
+            readText(scope, {
+              op: "workspace.read",
+              path: input.path,
+              offset: input.offset ?? 0,
+              limit: input.limit ?? chunkBytes,
+            }),
+          );
+        },
+        async write(input) {
+          if (!isTemporaryWrite(input)) {
+            invalid();
+          }
+          const bytes = Buffer.from(input.text, "utf8");
+          if (bytes.length > chunkBytes) {
+            invalid();
+          }
+          return fileOperation(scope, () => write(scope, input.path, bytes));
+        },
+        async edit(input) {
+          if (!isTemporaryEdit(input) || input.start > input.end) {
+            invalid();
+          }
+          const bytes = Buffer.from(input.text, "utf8");
+          if (bytes.length > chunkBytes) {
+            invalid();
+          }
+          return fileOperation(scope, () =>
+            command(
+              scope,
+              {
+                op: "workspace.edit",
+                path: input.path,
+                start: input.start,
+                end: input.end,
+                data: bytes.toString("base64"),
+              },
+              { writtenBytes: Type.Integer({ minimum: 0, maximum: maxInputsBytes + chunkBytes }) },
+            ),
+          );
+        },
+        async input(input) {
+          if (!isScriptInput(input)) {
+            invalid();
+          }
+          await check(scope);
+          const bytes = scope.inputs.get(input.attachmentId);
+          if (!bytes) {
+            throw new ProtectedError(
+              404,
+              "script_input_unavailable",
+              "This attachment is not an admitted current script input.",
+            );
+          }
+          return fileOperation(scope, () => write(scope, input.path, bytes));
+        },
+        async execute(input) {
+          if (!isScriptExecute(input)) {
+            invalid();
+          }
+          await check(scope);
+          if (scope.busy || (scope.job && !scope.job.status.settled)) {
+            conflict("Wait for this run's current script or file operation to settle.");
+          }
+          if (executions >= 256 || pending.length >= 16) {
+            conflict("The script execution budget or queue is full.");
+          }
+          scope.busy = true;
+          try {
+            await open(scope);
+            await check(scope);
+            const jobId = randomUUID();
+            const browser = input.language === "browser";
+            let executable: Job["input"];
+            if (input.language === "browser") {
+              if (!browserModule) {
+                throw new ProtectedError(
+                  503,
+                  "script_browser_unavailable",
+                  "Maintained browser scripts are unavailable in this turn.",
+                );
+              }
+              const code = await readText(scope, {
+                op: "workspace.read",
+                path: input.path,
+                offset: 0,
+                limit: chunkBytes,
+              });
+              if (
+                !code.text.trim() ||
+                code.totalBytes > chunkBytes ||
+                code.nextOffset !== undefined
+              ) {
+                throw new ProtectedError(
+                  422,
+                  "script_invalid",
+                  "Provide a nonempty UTF-8 browser function file of at most 48 KiB.",
+                );
+              }
+              const codePath = `member-tools/${jobId}-code.js`;
+              const launcherPath = `member-tools/${jobId}-launch.mjs`;
+              await write(scope, GUEST_BROWSER_MODULE_PATH, browserModule);
+              await write(scope, codePath, Buffer.from(code.text, "utf8"));
+              await write(scope, launcherPath, Buffer.from(guestBrowserLauncher(codePath), "utf8"));
+              executable = { language: "browser", path: launcherPath };
+            } else {
+              executable = { language: input.language, path: input.path };
+            }
+            await check(scope);
+            executions++;
+            const job: Job = {
+              id: jobId,
+              input: executable,
+              browser,
+              scope,
+              status: emptyStatus("queued"),
+            };
+            scope.job = job;
+            pending.push(job);
+            await dispatch();
+            await check(scope);
+            if (failure) {
+              unavailable();
+            }
+            return { ...job.status };
+          } finally {
+            scope.busy = false;
+          }
+        },
+        async status() {
+          currentInvocation(scope);
+          await scope.invocation.revalidate();
+          currentInvocation(scope);
+          if (!scope.job) {
+            conflict("This run has no script execution.");
+          }
+          if (active.has(scope.job) && !scope.closed && !failure) {
+            await refresh(scope.job);
+          }
+          currentInvocation(scope);
+          return { ...scope.job.status };
+        },
+        async output(input) {
+          if (!isScriptOutput(input)) {
+            invalid();
+          }
+          await check(scope);
+          if (!scope.job?.status.settled) {
+            conflict("Wait for this run's script to settle.");
+          }
+          const jobId = scope.job.id;
+          return fileOperation(scope, () =>
+            readText(scope, {
+              op: "workspace.output",
+              jobId,
+              offset: input.offset ?? 0,
+              limit: input.limit ?? chunkBytes,
+            }),
+          );
+        },
+        async stop() {
+          await check(scope);
+          if (!scope.job) {
+            conflict("This run has no script execution.");
+          }
+          const job = scope.job;
+          await close(scope, true);
+          await scope.invocation.revalidate();
+          currentInvocation(scope);
+          return { ...job.status };
+        },
+      };
+      return { bindings, close: () => close(scope) };
+    },
+    async closeTurn(invocation: { memberId: string; runId: string }) {
+      const key = turnKey(invocation);
+      revokedTurns.add(key);
+      const results = await Promise.allSettled(
+        [...scopes]
+          .filter((scope) => turnKey(scope.invocation) === key)
+          .map((scope) => close(scope)),
+      );
+      const errors = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (errors.length) {
+        for (const error of errors) {
+          options.onCleanupError(error);
+        }
+        throw new ProtectedError(
+          503,
+          "script_cleanup_pending",
+          "The script worker has not confirmed cleanup. Execution remains unavailable. Retry Stop or ask the operator to recover the worker.",
+        );
+      }
+    },
+    releaseTurn(invocation: { memberId: string; runId: string }) {
+      const key = turnKey(invocation);
+      if (![...scopes].some((scope) => turnKey(scope.invocation) === key)) {
+        revokedTurns.delete(key);
+      }
+    },
+    async shutdown() {
+      closed = true;
+      ready = false;
+      const results = await Promise.allSettled([...scopes].map((scope) => close(scope)));
+      const network = await Promise.allSettled([networkPolicy.restart()]);
+      results.push(...network);
+      const errors = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (errors.length) {
+        throw new AggregateError(errors, "Temporary script cleanup did not settle.");
+      }
+    },
+  };
+}
+
+export type ProtectedScriptBroker = ReturnType<typeof createProtectedScriptBroker>;
+export type ProtectedScriptSession = ReturnType<ProtectedScriptBroker["openSession"]>;

@@ -172,6 +172,10 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .addOption(updateExecutorOption())
     .description("Restart the Gateway service (launchd/systemd/schtasks)")
     .option("--preserve-definition", "Keep the native service definition", false)
+    .option(
+      "--readiness-timeout <duration>",
+      "Separate successor readiness budget; does not extend user-turn drain",
+    )
     .option("--force", "Begin restart now; drain admitted work within the shutdown budget", false)
     .option(
       "--safe",
@@ -186,7 +190,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     )
     .option(
       "--wait <duration>",
-      "Wait duration before restart (ms, 10s, 5m; 0 waits indefinitely). " +
+      "Drain user-started turns before restart (maximum 2m; automation never holds a bounded wait; 0 waits for all work indefinitely). " +
         "For non-safe restarts (plain restart); not compatible with --force or --safe",
     )
     .option("--json", "Output JSON", false)

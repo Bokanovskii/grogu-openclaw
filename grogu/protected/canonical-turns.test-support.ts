@@ -26,6 +26,7 @@ export async function canonicalProtectedTurns(
 ) {
   const completeTopics = completion !== "active";
   const requests: string[] = [];
+  let completedRequests = 0;
   const errors: string[] = [];
   const topicTitles: string[] = [];
   const stagedOperations: string[] = [];
@@ -78,6 +79,7 @@ export async function canonicalProtectedTurns(
             choices: [{ index: 0, delta, finish_reason: finished ? "stop" : "tool_calls" }],
           })}\n\ndata: [DONE]\n\n`,
         );
+        completedRequests += 1;
       };
       if (responder) {
         await responder(body, respond);
@@ -397,6 +399,9 @@ export async function canonicalProtectedTurns(
   });
   return {
     requests,
+    get completedRequests() {
+      return completedRequests;
+    },
     errors,
     topicTitles,
     stagedOperations,

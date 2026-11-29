@@ -7,11 +7,16 @@ import type { SecretRef } from "../../src/config/types.secrets.js";
 import type { StorageLimits } from "./capacity.js";
 import type { ProtectedModel } from "./turns.js";
 
+// Sparky's server rejects prompts above this many tokens ("maximum context length is 262144").
+// The picker and the runtime catalog share it so compaction starts where members expect.
+const sparkyContextWindow = 262_144;
+
 export const sparky: ProtectedModel = {
   provider: "sparky",
   id: "qwen3.8-flash-next",
   label: "Sparky",
-  contextWindow: 128_000,
+  contextWindow: sparkyContextWindow,
+  attachments: { inputs: ["text", "image"], maxImages: 2 },
 };
 export const sparkyRef = {
   source: "env",
@@ -20,7 +25,7 @@ export const sparkyRef = {
 } satisfies SecretRef;
 export const subjectPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 export const testClientIdPattern = /^[a-f0-9]{32}\.access$/u;
-export const protectedMaxFileBytes = 2 * 1024 * 1024;
+export const protectedMaxFileBytes = null;
 // Sparky streams long reasoning and large widget calls slowly when it shares its GPU; a two-minute
 // budget ended ordinary travel replies. Stop and identity revalidation still end a turn early.
 export const protectedTurnTimeoutMs = 15 * 60_000;
@@ -110,6 +115,7 @@ export function parseRuntimeSettings(value: unknown) {
 export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): OpenClawConfig {
   const automationsChatPluginPath = fileURLToPath(new URL("./automations-chat", import.meta.url));
   const browserPluginPath = fileURLToPath(new URL("./alcove-browser", import.meta.url));
+  const filesPluginPath = fileURLToPath(new URL("./files", import.meta.url));
   const researchPluginPath = fileURLToPath(new URL("../plugins/research-topics", import.meta.url));
   return {
     // Keyless public search only; the plugin is shipped as source because it has no bundled dist.
@@ -130,8 +136,11 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
     },
     plugins: {
       allow: [
+        "alcove-attachments",
         "alcove-automations-chat",
         "alcove-browser",
+        "alcove-files",
+        "alcove-scripts",
         "anthropic",
         "duckduckgo",
         "github-copilot",
@@ -141,16 +150,22 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
       ],
       load: {
         paths: [
+          fileURLToPath(new URL("./attachment-tools", import.meta.url)),
           path.join(serviceRoot, "extensions", "duckduckgo"),
           automationsChatPluginPath,
           browserPluginPath,
+          filesPluginPath,
+          fileURLToPath(new URL("./script-tools", import.meta.url)),
           researchPluginPath,
           path.join(serviceRoot, "extensions", "memory-core"),
         ],
       },
       entries: {
+        "alcove-attachments": { enabled: true },
         "alcove-automations-chat": { enabled: true },
         "alcove-browser": { enabled: true },
+        "alcove-files": { enabled: true },
+        "alcove-scripts": { enabled: true },
         anthropic: { enabled: true },
         duckduckgo: { enabled: true },
         "github-copilot": { enabled: true },
@@ -166,14 +181,17 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         sparky: {
           baseUrl: "https://agents.ratnakaram.com/v1",
           api: "openai-completions",
+          // An uncached prompt near the full window needs minutes of prefill before its first
+          // streamed event; the 120-second cloud default would fail it before compaction can run.
+          timeoutSeconds: 300,
           models: [
             {
               id: sparky.id,
               name: sparky.label,
               reasoning: true,
-              input: ["text"],
+              input: ["text", "image"],
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128_000,
+              contextWindow: sparkyContextWindow,
               maxTokens: 8192,
               // Sparky sends reasoning on a separate field, so the answer after it can stream live;
               // without this opt-in the transport withholds the whole answer until the model ends.

@@ -306,6 +306,11 @@ vi.mock("../../infra/restart-handoff.js", async (importOriginal) => ({
 
 vi.mock("../../infra/gateway-active-work.js", () => ({
   createGatewayActiveWorkSnapshot: () => createGatewayActiveWorkSnapshot(),
+  waitForGatewayUserTurns: async () => ({
+    drained: true,
+    elapsedMs: 0,
+    snapshot: { idle: true, counts: { userTurns: 0 } },
+  }),
   waitForGatewayActiveWork: (
     timeoutMs?: number,
     options?: { onSnapshot?: (snapshot: GatewayActiveWorkSnapshot) => void },

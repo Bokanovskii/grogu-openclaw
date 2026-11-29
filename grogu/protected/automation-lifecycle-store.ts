@@ -272,7 +272,8 @@ async function writeLifecycle(
     await authority.revalidate();
     assertCurrent();
     if (command.kind === "remove" && options) {
-      // The lifecycle lease fences runs and edits while dependent chat cleanup finishes.
+      // Native preparation rejects stale, foreign, bound or busy definitions before chat cleanup.
+      // The held lifecycle lease prevents runs and definition edits throughout cleanup and removal.
       await options.beforeRemove();
       await authority.revalidate();
       assertCurrent();

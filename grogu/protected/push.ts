@@ -85,64 +85,121 @@ async function notifyProtectedOwner(params: {
     assertCurrent(): void;
   };
 }) {
-  if (
-    (!params.ownerSubject && !params.automation) ||
-    !(await hasBoundWebPushSubscriptions(params.stateDir))
-  ) {
-    return;
-  }
-  const owner = (await listProtectedAdmissions(params.stateDir)).find(
-    (person) =>
-      person.issuer === params.issuer &&
-      (params.automation
-        ? person.profileId === params.automation.profileId
-        : person.subject === params.ownerSubject) &&
-      person.status === "approved",
-  );
-  if (!owner?.profileId || (params.automation && params.automation.profileId !== owner.profileId)) {
-    return;
-  }
-  const send = await prepareWebPushNotificationSender(params.stateDir);
-  const results = await withBoundWebPushSubscriptions(
-    params.stateDir,
-    async (subscriptions, assertCurrent) => {
-      const targets = subscriptions.filter(
-        (subscription) =>
-          subscription.userProfileId === owner.profileId && subscription.devicePreferences.enabled,
-      );
-      if (targets.length === 0) {
-        return undefined;
+  let outcome = "failed";
+  let delivery:
+    | {
+        attempted: number;
+        accepted: number;
+        expired: number;
+        failed: number;
+        statusCodes: number[];
       }
-      const automation = params.automation;
-      if (automation) {
-        const entries = await listProtectedAutomationOwnerInbox(params.stateDir, automation);
-        if (
-          !entries.some(
-            (entry) =>
-              entry.runId === automation.runId && entry.automationId === automation.automationId,
-          )
-        ) {
+    | undefined;
+  try {
+    if (!params.ownerSubject && !params.automation) {
+      outcome = "owner-not-configured";
+      return;
+    }
+    if (!(await hasBoundWebPushSubscriptions(params.stateDir))) {
+      outcome = "no-bound-subscriptions";
+      return;
+    }
+    const owner = (await listProtectedAdmissions(params.stateDir)).find(
+      (person) =>
+        person.issuer === params.issuer &&
+        (params.automation
+          ? person.profileId === params.automation.profileId
+          : person.subject === params.ownerSubject) &&
+        person.status === "approved",
+    );
+    if (!owner?.profileId) {
+      outcome = "owner-unavailable";
+      return;
+    }
+    if (params.automation && params.automation.profileId !== owner.profileId) {
+      outcome = "not-service-owner";
+      return;
+    }
+    const send = await prepareWebPushNotificationSender(params.stateDir);
+    const results = await withBoundWebPushSubscriptions(
+      params.stateDir,
+      async (subscriptions, assertCurrent) => {
+        const targets = subscriptions.filter(
+          (subscription) =>
+            subscription.userProfileId === owner.profileId &&
+            subscription.devicePreferences.enabled,
+        );
+        if (targets.length === 0) {
+          outcome = "no-enabled-owner-subscriptions";
           return undefined;
         }
-        await automation.revalidate();
-      }
-      return {
-        start: () => {
-          assertCurrent();
-          automation?.assertCurrent();
-          return send({
-            subscriptions: targets,
-            payload: params.payload,
-            deliveryOptions: { TTL: 300, timeout: 10_000 },
-          });
-        },
+        const automation = params.automation;
+        if (automation) {
+          const entries = await listProtectedAutomationOwnerInbox(params.stateDir, automation);
+          if (
+            !entries.some(
+              (entry) =>
+                entry.runId === automation.runId && entry.automationId === automation.automationId,
+            )
+          ) {
+            outcome = "inbox-ineligible";
+            return undefined;
+          }
+          await automation.revalidate();
+        }
+        return {
+          start: () => {
+            assertCurrent();
+            automation?.assertCurrent();
+            return send({
+              subscriptions: targets,
+              payload: params.payload,
+              deliveryOptions: { TTL: 300, timeout: 10_000 },
+            });
+          },
+        };
+      },
+    );
+    if (results) {
+      const accepted = results.filter((result) => result.ok).length;
+      const expired = results.filter(
+        (result) => !result.ok && (result.statusCode === 404 || result.statusCode === 410),
+      ).length;
+      const failed = results.length - accepted - expired;
+      delivery = {
+        attempted: results.length,
+        accepted,
+        expired,
+        failed,
+        statusCodes: [
+          ...new Set(
+            results.flatMap(({ statusCode }) =>
+              statusCode !== undefined &&
+              Number.isInteger(statusCode) &&
+              statusCode >= 100 &&
+              statusCode <= 599
+                ? [statusCode]
+                : [],
+            ),
+          ),
+        ].toSorted((a, b) => a - b),
       };
-    },
-  );
-  if (
-    results?.some((result) => !result.ok && result.statusCode !== 404 && result.statusCode !== 410)
-  ) {
-    throw new Error("Owner push delivery failed.");
+      outcome = failed > 0 ? "rejected" : accepted > 0 ? "accepted" : "expired";
+      if (failed > 0) {
+        throw new Error("Owner push delivery failed.");
+      }
+    }
+  } finally {
+    if (params.automation) {
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "automation-alert-push",
+          runId: params.automation.runId,
+          outcome,
+          ...delivery,
+        })}\n`,
+      );
+    }
   }
 }
 

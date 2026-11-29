@@ -34,15 +34,18 @@ export const managedResearchInstructions = [
   "Do not read unrelated conversations, invent evidence, publish content, or duplicate producer intake.",
 ].join("\n");
 
-export function createManagedResearchOwner(input: {
-  read(
-    profileId: string,
-    id: string,
-  ): Promise<Pick<ProtectedAutomationRecord, "version" | "enabled"> | undefined>;
-  readRequest(profileId: string): Promise<ProtectedAutomationStartRequest | undefined>;
-  start(profileId: string, request: ProtectedAutomationStartRequest): Promise<void>;
-  defaults(): Promise<Pick<ProtectedAutomationDraft, "agentId" | "model" | "thinking">>;
-}) {
+export function createManagedResearchOwner(
+  input: {
+    read(
+      profileId: string,
+      id: string,
+    ): Promise<Pick<ProtectedAutomationRecord, "version" | "enabled"> | undefined>;
+    readRequest(profileId: string): Promise<ProtectedAutomationStartRequest | undefined>;
+    start(profileId: string, request: ProtectedAutomationStartRequest): Promise<void>;
+    defaults(): Promise<Pick<ProtectedAutomationDraft, "agentId" | "model" | "thinking">>;
+  },
+  everyMs = 1_800_000,
+) {
   const pending = new Map<string, Promise<ProtectedResearchState>>();
   return {
     reconcile(profileId: string): Promise<ProtectedResearchState> {
@@ -73,7 +76,7 @@ export function createManagedResearchOwner(input: {
               instructions: managedResearchInstructions,
               whenToNotify: "Useful verified findings, material uncertainty, and completed goals.",
               contextAccess: "isolated",
-              schedule: { kind: "every", everyMs: 1_800_000 },
+              schedule: { kind: "every", everyMs },
             },
           };
         }

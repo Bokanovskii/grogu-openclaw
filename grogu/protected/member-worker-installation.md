@@ -1,0 +1,526 @@
+# Fixed member-worker installation
+
+The [installer source](../deploy/member-worker-install.py) owns only macOS worker custody and lifecycle.
+It does not install or control the protected listener, tunnel, or personal Gateway.
+It does not grant membership, execute member scripts, or provide a broker.
+
+Installation and start are currently disabled.
+The native `productionDistribution` marker is frozen as
+`member-worker-source-qualified-candidate-v1`, identifying reviewed candidate source only.
+It is not a worker hash, accepted signer, final artifact pin, or installed-acceptance receipt.
+Installer `PRODUCTION_PINS` remains unset.
+`bootstrap`, `verify`, and `start` refuse before locks, account creation, storage reservation, or launchd operations.
+An operator digest, native approval, prototype binary, or installation receipt cannot satisfy the missing source pin.
+
+## Required production cutover
+
+`member-worker-service-v1` has a [native entrypoint](../deploy/member-worker-service.swift), not a prototype flag.
+It reuses the configuration constructor and `VMOwner` stop owner in the [native foundation](../deploy/member-worker.swift).
+The current prototype reserves and deletes `run/disk.img` for each bounded invocation.
+The production producer borrows the installer-owned disk through an exclusive descriptor.
+It checks ownership, exact capacity, complete allocation, and an exclusive advisory lock.
+The VM attachment opens that descriptor through `/dev/fd`, not a guest-selected path.
+Production never calls prototype reservation or deletion.
+The coordinator must approve this cutover before a later reviewed change sets the production pins.
+
+The native worker must run without arguments at the fixed installed path.
+Its binary must be a signed arm64 Mach-O with only the public virtualization entitlement.
+The producer owns native admission and the private transport contract.
+The guest relay owns workspace custody, constrained execution, resource enforcement, and guest readiness.
+The later protected broker owns member, session, turn, input, output, and network authority.
+Distribution identity and installed boot acceptance remain future gates.
+The installer checks the source pin, native file format, signature validity, and entitlement.
+Signature validity alone does not prove a distribution identity or member readiness.
+
+The private browser-language parser and matching relay source require new
+future native binary/signature and six-artifact measurements. Historical
+candidate/evidence identities do not change and do not qualify these new bytes.
+Source composition with portable test custody and intercepted Docker is not
+installed UID/root, VM, kernel, browser, or network attestation. It does not
+authorize a production build, signing, installation, service start, member
+enablement, or the still-unapproved synthetic acceptance caller.
+
+The service must use only these resources:
+
+| Resource               | Fixed contract                                                                                       |
+| ---------------------- | ---------------------------------------------------------------------------------------------------- |
+| Native process         | `/private/var/db/ai.grogu.member-worker/payload/worker`, without arguments                           |
+| Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                            |
+| Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB with complete host allocation |
+| Host control directory | Private `state/control`, without host mounts or a guest-selected host operation                      |
+| VM hardware            | Two CPUs, 2 GiB memory, zero NICs, zero shared directories                                           |
+| Shutdown               | Existing single VM stop owner handles SIGTERM and SIGINT, with bounded settlement                    |
+
+The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
+It must settle guest descendants and temporary resources before shutdown completes.
+Failed or unconfirmed shutdown retains disk custody.
+No ongoing root operation reads or recursively deletes the worker-owned control directory.
+The broker, grants, guest isolation, and image qualification remain separate prerequisites.
+Installed boot and shutdown acceptance follows stopped installation, before member enablement.
+
+## Private host connection
+
+The installer adds one launchd socket named `Control`.
+Its fixed path is `/private/var/run/ai.grogu.member-worker.sock`.
+Launchd creates the socket under a root-owned parent with mode `0600`.
+Only the existing `groguProtected` account owns socket access.
+The installer reads that account's actual UID, GID, and DirectoryService UUID.
+It refuses missing, root, worker, or duplicate-UID identities.
+It creates no identity, group membership, sudo rule, or operator credential for the protected client.
+
+The root-owned receipt and `protected-peer.plist` bind that identity at installation.
+The peer metadata is mode `0440` for the exclusive worker group.
+`verify` and `start` refuse identity drift.
+`stop` checks the complete fixed daemon definition with its installed peer numbers.
+Changed protected accounts or missing peer metadata do not prevent this fixed service shutdown.
+The worker checks its activated socket and uses `getpeereid` before reading requests.
+This binds the actual protected account, not a claimed request field or an operator token.
+All processes under that account share this authority.
+The later broker must not expose the connection to member code.
+
+The worker never binds, unlinks, replaces, or changes socket permissions.
+It receives the socket descriptor through `launch_activate_socket("Control")`.
+Launchd owns socket creation and teardown.
+No root operation traverses worker-owned `state/control` after bootstrap.
+The installer refuses an existing socket during new installation.
+
+## Trusted live boot and cold admission
+
+The fixed production kernel command line masks both `dpkg-db-backup.service`
+and `dpkg-db-backup.timer` before systemd starts. Noble's timer can start before
+cloud-final, so guest initialization alone is too late to prevent it.
+The prototype and finite operator command lines stay unchanged. This does not
+delete backups, create another cleanup scheduler, or change installed state.
+
+The native service owns the live host clock; the sole guest initializer owns
+setting and admitting guest time. Neither the broker nor member requests can
+choose a clock, boot identity, command, or seed epoch. Production preparation
+must not embed the prototype's build-time `OPERATOR_EPOCH`.
+
+The 120-second startup bound remains active until actual guest relay-ready
+proof, not just completion of `VZ.start`. During startup, authenticated host
+requests receive the existing bound `not-ready` error without guest dispatch.
+Client requests are not held for boot, replayed, or forwarded to an unready guest.
+Transient startup guest connection refusal retries within that original bound.
+Malformed, missing, expired, or unconfirmed clock/readiness replies fail closed;
+clock handoff is never replayed after an uncertain acknowledgement.
+Expiry interrupts I/O and settles through the shared VM stop owner.
+
+Only native-generated traffic uses `member-worker-boot-v1` on the existing
+private virtio port `4051`. Port `4050`, the protected host socket, and
+`member-worker-private-v1` operations do not expose this namespace.
+Boot frames use the same BE32/UTF-8 JSON framing, but have a positive 1024-byte
+maximum before allocation and a combined five-second exchange deadline.
+Duplicate keys, unknown fields, aliases, and unexpected phases refuse.
+Both boot IDs are canonical lowercase nonzero UUIDs. The native ID is fresh for
+each worker VM; the guest ID is fresh for each real root initializer generation,
+never seeded or persisted. Times are actual integers, not booleans or floats,
+from 1 through 9223372036854775807, in Unix nanoseconds.
+
+Every boot packet contains `version`, `op`, and `bootId`.
+Exact additional fields are:
+
+| Operation | Request fields                     | Success response fields                                                       |
+| --------- | ---------------------------------- | ----------------------------------------------------------------------------- |
+| `hello`   | None                               | `guestBootId`                                                                 |
+| `clock`   | `guestBootId`, `sampledUnixTimeNs` | Same fields plus `readbackUnixTimeNs`                                         |
+| `ready`   | `guestBootId`, `control` (Boolean) | Same fields plus `ready` (Boolean), `sampledUnixTimeNs`, `readbackUnixTimeNs` |
+
+The guest binds one native ID by `hello`. Native samples actual
+`CLOCK_REALTIME` and then its monotonic clock immediately before the one clock
+write. The guest consumes the first clock before `clock_settime_ns`, reads back
+actual guest wall time after that syscall, and completes the acknowledgement
+write before asynchronous bootstrap starts. Duplicate clock requests, stale
+bindings, missing custody, or a failed syscall close with a bounded recorded
+reason; there is no error frame or success-shaped fallback.
+
+`ready: false` is valid only after acknowledged clock initialization, while
+bootstrap continues. `ready: true` requires the admitted image, seccomp,
+resource, Engine, and relay closure, not a listener or a placeholder flag.
+Each reply echoes the original accepted epoch and reads actual current guest
+wall time. The native owner rejects stale generations, a delayed callback
+outside its five-second proof interval, and replies at or beyond startup expiry.
+
+Clock readback is checked against measured transport intervals, not a chosen
+acceptable skew. Let `E` be the sent epoch, `S` the monotonic clock-send time,
+and `A` the complete clock-acknowledgement receipt time. The first readback
+must lie in `[E, E + A - S]`. For a later readiness exchange sent at `R` and
+received at `T`, readback must lie in
+`[E + max(0, R - A), E + T - S]`, and not exceed actual native wall time at
+receipt. The initial offset is bounded by the measured round trip; this does
+not claim zero skew or installed clock accuracy. Reboot or root reinitialization
+invalidates the generation and requires a fresh native worker boot and clock,
+never resetting time underneath member jobs.
+
+Native wall time must also progress within the existing five-second exchange
+bound. For readiness, let `W` be actual host wall time at request sampling and
+`D` the measured wall-time span of the original clock exchange. Guest readback
+must be at least `W - D`. This rejects stale guest time when host wall time
+advances independently of uptime (sleep or clock correction), without adding
+an arbitrary skew allowance or attempting an in-place clock reset.
+
+For startup polling, `control: false` ends the connection after the proof.
+For admitted controls, `control: true` requires a fresh ready proof followed by
+exactly one unchanged private-v1 request/reply on that same connection, under
+one absolute five-second guest exchange deadline. No member frame is written
+before the proof and current native custody are rechecked. The guest rechecks
+its live initializer generation after awaiting the member frame and immediately
+before effects and writes. A false readiness reply permits no member frame.
+This preserves the normal 15-second client response and 60-second job bounds.
+
+The guest initializer and optional relay bootstrap adapter remain separate
+source prerequisites. Source checks do not satisfy production pins, real clock,
+guest boot, credential, or installed acceptance.
+
+## Private client and guest contract
+
+This source implements `member-worker-private-v1`.
+It is private to the protected service, native worker, and production guest relay.
+It is not a public member API or a generic host command endpoint.
+The host initiates guest connections only to virtio port `4051`.
+The guest relay must accept only the host CID.
+Prototype port `4050` remains a separate finite diagnostic contract.
+
+Each protected host connection carries one request and one response.
+The guest connection first carries the internal live-boot proof described above.
+A frame is a four-byte big-endian length followed by UTF-8 JSON.
+The length must be positive and at most 96 KiB before body allocation.
+At most four host requests remain active.
+Each host read, guest connection, guest exchange, and host response has a five-second deadline.
+The client allows 15 seconds for the response after it finishes writing the complete request:
+five seconds for guest connection, five for the combined guest request/reply, and five for host response writing.
+Client connection/custody and request writing keep their separate five-second bounds.
+This phase sum is not an exact end-to-end wall-clock guarantee; scheduling latency is not bounded here.
+These are transport deadlines, not the guest's separate 60-second limit for each execution.
+The worker does not replay requests or keep a competing workspace or job ledger.
+
+Every request contains `version`, a canonical lowercase nonzero UUID `requestId`, and `op`.
+Workspace operations also require a canonical `workspaceId`.
+Job operations also require a canonical `jobId`.
+These handles come from the protected broker, never a model-selected identity.
+`workspace.open` also receives opaque `memberKey` for independent guest scheduling.
+It is not an actor claim or a grant.
+Responses echo version, request ID, operation, and the workspace/job handles present in the request.
+They do not echo `memberKey`.
+Unknown fields, duplicate keys, and operations refuse.
+
+| Operation           | Additional request fields                                         | Success response fields                                                                             |
+| ------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `readiness`         | None                                                              | `ready: true`                                                                                       |
+| `workspace.open`    | `memberKey`                                                       | `opened: true`                                                                                      |
+| `workspace.write`   | `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
+| `workspace.read`    | `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.edit`    | `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
+| `workspace.execute` | `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
+| `workspace.status`  | `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
+| `workspace.cancel`  | `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
+| `workspace.output`  | `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.close`   | None                                                              | `closing: true`, `settled`                                                                          |
+| `network.exchange`  | `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`                                                                                          |
+
+`data` is canonical base64 with at most 48 KiB decoded bytes per chunk.
+Input images and CSV files use multiple chunks, not an execution-source field.
+Write offsets and total bytes cannot exceed 256 MiB.
+Writes use a canonical transfer UUID and lowercase SHA-256 for the complete exact file.
+Only a zero-length complete file accepts an empty write chunk.
+The guest must enforce sequential offsets, total storage including staging, and digest verification before atomic promotion.
+Read limits range from 1 through 49152 bytes.
+The response cannot exceed the requested limit or actual remaining file size.
+`eof` must match the end of that file.
+
+Paths are relative to the guest's server-owned workspace.
+They contain at most 1024 ASCII bytes and 16 components.
+Each component matches `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`.
+There are no absolute paths, empty components, dot components, links, hard links, or special files.
+The native validator checks syntax only.
+The guest filesystem owner must enforce path resolution and file custody.
+Edits replace an exact byte range atomically in a source file of at most 2 MiB.
+`writtenBytes` is the resulting file size, bounded by 2 MiB plus one chunk.
+Larger files use full chunked replacement.
+
+Execution selects only `bash`, `python`, or `node`.
+The guest reads a previously transferred nonempty script of at most 64 KiB.
+Execution returns admission promptly.
+Status reports `running`, `exited`, `cancelled`, or `failed`.
+Running executions cannot report `settled: true`.
+Terminal states can remain unsettled while their descendants or cancelled workspace scratch still exist.
+`executionSettled` records that Docker descendants are gone.
+`workspaceClosed` records that workspace scratch is gone.
+Normal exit settles execution but leaves `workspaceClosed: false`.
+Cancelled workspace settlement requires both facts before `settled: true`.
+`exitCode` is an integer from 0 through 255 or null.
+Returned execution text is at most 64 KiB, retrieved in output chunks.
+Selected output files use the separate file-read operation.
+Cancellation and close can acknowledge pending work with `settled: false`.
+Cancellation closes the workspace and removes its scratch.
+Normal execution completion retains turn scratch for output retrieval and later executions.
+The client must poll status or repeat close until whole-job and workspace cleanup settles.
+It must not infer cleanup from an acknowledgement or a closed connection.
+
+The guest must independently enforce two resident workspaces without waiting admission.
+Several resident workspaces can share a `memberKey`.
+Only one execution per `memberKey` can be active.
+Job IDs are single-use within a workspace.
+File mutation and reads require settled execution.
+Status, cancellation, and execution output remain available during execution.
+The guest closes idle workspaces after ten minutes without an active execution.
+An active execution still has its own 60-second limit.
+The protected broker must close each workspace at turn cleanup.
+No browser resource option, grant credential, resource override, engine socket, or host path enters this contract.
+
+`network.exchange` is the only network bridge operation.
+It carries `networkVersion: "member-network-private-v1"` on an existing broker-owned job and channel.
+`channelId` is a canonical opaque UUID, not authorization.
+The request contains zero through eight host-policy events.
+`maxMessages` ranges from one through eight and bounds returned guest events.
+There is no separate host TCP listener, fallback transport, or native network operation.
+Missing policy or guest adapter returns `not-ready`.
+
+Each event has a `type`.
+Stream events also have an opaque UUID `streamId`.
+Guest events are `open.fetch`, `open.browser`, `credit`, `data`, `end`, or `cancel`.
+Fetch opens contain bounded `recipeId` and method `GET` or `HEAD`.
+Browser opens contain bounded `hostname` and port 80 or 443.
+The protected policy owner must authorize, resolve, and pin each destination.
+Host events are `opened`, `credit`, `data`, `outcome`, or `revoked`.
+Host `opened` contains kind `fetch` or `browser`, optional bounded HTTP status, and only an optional content-type header.
+Host terminal outcomes replace guest `end` events.
+
+Network data uses canonical base64 with at most 32 KiB decoded bytes per event.
+A batch cannot carry more than 64 KiB decoded data.
+Channel queues and outstanding credit are each at most 64 KiB.
+Both directions start with zero credit.
+The guest and protected policy owners must debit data, replenish credit, reject fetch uploads, and settle revocation.
+The native bridge checks typed direction and bounds, not a competing credit or grant ledger.
+Revocation reasons are `stop`, `member_removed`, `job_complete`, `expired`, `turn_closed`, `broker_restart`, and `transport_lost`.
+Packet details follow the network policy owner's `member-network-private-v1` contract.
+This native source does not enable guest network adapters or prove live egress.
+
+Errors echo the request envelope and contain only `error` instead of success fields.
+The fixed codes are `invalid-request`, `capacity`, `not-found`, `conflict`, `not-ready`, `execution-failed`, and `internal-error`.
+An invalid host envelope receives only version and `error: "invalid-request"` because its bindings are not trusted.
+Unauthorized peers and excess connections close without parsing.
+Invalid or uncertain guest exchange stops the VM through the shared stop owner.
+The client must treat EOF, transport failure, and stop as an unknown outcome.
+It must not replay a write or execution.
+
+## Source build and remaining gates
+
+Only after separate construction approval, use a new private source-output
+directory for a source build:
+
+```sh
+bash grogu/deploy/member-worker-build.sh /absolute/private/source-output --service
+```
+
+This builds an arm64 native `worker` with no arguments and the public virtualization entitlement.
+Its ad-hoc signature is local source evidence, not production distribution acceptance.
+The native source-qualified candidate marker is fixed before final worker-byte measurement.
+It does not authorize candidate construction, signing, installation, or member execution.
+An operator-built candidate outside the fixed installed path and UID/GID 498
+still refuses before opening custody, accepting sockets, or booting a VM.
+Arguments also refuse; installed custody and protected-peer guards remain unchanged.
+The installer still refuses `bootstrap`, `verify`, and `start` before host writes.
+
+Production needs the reviewed guest relay, offline engine and image closure, workspace resource charging, expiry, and complete settlement proof.
+Finite synthetic guest jobs do not prove persistent workspace custody or readiness.
+Chromium capacity, host load/admission, signed distribution, exact six input pins, and installed native boot remain unready.
+No source test supplies these gates.
+Do not treat the source marker as artifact acceptance or populate installer pins
+from an operator digest, candidate image, prototype handshake, or passing parser test.
+Native installation, account creation, socket activation, and service lifecycle still need separate administrator approval.
+
+## First qualification and installed acceptance
+
+Installed proof is not a prerequisite for the first artifact pins. Use this order:
+
+1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.
+2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Pins remain unset until separate byte admission. Candidate/source evidence is not installed acceptance.
+3. Obtain separate administrator approval for the exact pinned source and artifacts. Run the fixed `bootstrap` below; it creates custody and the receipt but leaves launchd unloaded. Neither the receipt nor a source test enables member execution.
+4. Under separate lifecycle and acceptance authority, use the fixed helper to verify and start the installed service. A protected-service-owned acceptance driver must exercise the actual installed producer and guest, not substitute the prototype or relax identity, socket, path, allocation, or pin guards.
+5. Require complete bounded installed evidence before separately enabling member use. A loaded label, `verify`, or `status` is not acceptance. Failure retains evidence and disk custody; it does not start, install, reset, retry execution, or enable anything.
+
+The native marker is an optional source constant checked for presence, now fixed
+to the source-qualified candidate identity above.
+It does not contain or calculate the worker's own hash.
+The native build compiles only the Swift producer files, not the Python installer.
+After the final worker is produced, the installer can pin its hash without
+changing those worker bytes. Its receipt records installer/helper hashes at
+bootstrap, rather than embedding an installer's hash into its own source.
+Do not introduce a self-referential worker hash, caller-supplied pin, operator
+qualification flag, or UID exception.
+
+Installed evidence must include an ordinary owned `4051` Python job reporting
+actual `time_ns`, monotonic time, and `/proc/sys/kernel/random/boot_id` with
+a fresh probe nonce, compared with the host request/result window.
+The kernel boot ID is not a boot-v1 native or guest-initializer generation ID.
+Readiness alone does not supply these facts.
+
+For the existing guest workspace expiry, retain the owned inactive workspace
+after confirmed execution settlement without closing it. Measure at least
+601 seconds of actual host monotonic time with no workspace or scope-refresh
+traffic, then observe the standard expired, not-found, or closed result and
+confirmed cleanup. A test with an injected clock is only source proof.
+Closing the workspace before this interval invalidates the idle evidence.
+There is no native VM-idle-stop policy; guest workspace expiry does not imply
+VM shutdown or a new boot.
+
+The driver retires only its own broker scope and uses the existing reviewed
+broker/private-wire client and live authority. It owns no parallel transport,
+VM, clock initializer, resource policy, or member-enablement decision.
+Member limits remain 60 seconds, 64 tasks, and 512 MiB. The initial disabled
+worker cold start and all administrator lifecycle transitions remain separate
+operations outside the driver.
+
+The maintained source entrypoint is
+[`runMemberWorkerAcceptance`](member-worker-acceptance.ts). It takes the
+protected service's already-ready `ProtectedScriptBroker`, a dedicated current
+`ScriptInvocation` with no parent, inputs, or file-publication capability, and
+an evidence-retention callback with separately approved protected-service ownership.
+The caller must obtain approved synthetic authority from its actual service
+owner; arbitrary member/session/run strings and an operator CLI process cannot
+replace that authority. The runner revalidates it at awaited boundaries and
+honors cancellation. There is no standalone root/operator acceptance command.
+Actual composition must use the final reviewed published broker/client revision,
+not a source-preview archive.
+
+The acceptance-only ready phase, live dedicated synthetic invocation admission
+and retirement, and private service evidence sink have not been admitted.
+This source utility is not an approved real caller; installed acceptance remains
+blocked on that authority decision and the administrator gates.
+The candidate marker supplies no authority to add a route, store, or fabricated
+member/session/run identity.
+
+The runner uses only fixed ordinary Python jobs. It validates bounded output,
+the probe nonce, exact clock fields, positive Int64 nanoseconds, and guest wall
+time within the host request/result window. The final host millisecond is
+included because `Date.now()` is millisecond-granular, not as a clock-skew
+allowance. After the traffic-free interval, a successful scratch read fails
+acceptance. A bound `conflict` can be observed again during a bounded closing
+window, but only `not-found` establishes expiry; it never establishes cleanup.
+The existing broker must then acknowledge settled close. A second ordinary
+probe must report the same kernel boot ID and at least 601 seconds of guest
+monotonic progression, excluding a reboot that merely erased scratch.
+Both owned scopes must close and refuse subsequent file reads.
+
+Each probe is bounded to 90 seconds, expiry observation to 45 seconds, each
+cleanup join to 180 seconds, and evidence retention to five seconds. The
+active workflow has a 1,186-second cancellation bound. A failed workflow can
+then spend up to 180 additional seconds joining its remaining owned scope,
+followed by the final retention observation and a five-second final authority
+check before a passing receipt. These are driver observation bounds, not changes to
+member execution or resource limits. A failed cleanup is not retried by the
+runner, and its existing broker retains ownership of unsettled work.
+Failure throws bounded stage/reason/cleanup evidence without raw output,
+credentials, or another storage owner. Persisted observations carry
+`retention: pending`; only the successful returned receipt confirms retention.
+A late or failed retention callback is not a passing workflow receipt.
+Neither stored observations nor a returned receipt grants member enablement.
+
+## Native administrator operation
+
+Do not run this operation now.
+The source pin is absent, and this assignment grants no native administrator authority.
+Do not stage files or change a service during the protected deployment owner's adoption window.
+An approved source revision still needs a separate native administrator gate.
+
+For a future installation, the administrator must adopt the exact reviewed source into root-owned custody.
+The source file must be mode `0600`, without links or extended ACLs.
+All ancestors must be root-owned and not writable by other users.
+The proposed fixed command is:
+
+```sh
+sudo /usr/bin/python3 -B -I -S /private/var/db/ai.grogu.member-worker-install.py bootstrap
+```
+
+The administrator must separately stage the reviewed production artifacts in
+`/private/var/db/ai.grogu.member-worker-payload`.
+This directory must be root-owned, mode `0700`, without links or extended ACLs.
+It must contain exactly `worker`, `kernel`, `initrd`, `seed.iso`, `control.iso`, and `root.img`.
+Each file must be root-owned, mode `0600`, singly linked, and match its source-owned SHA-256 pin.
+The source bounds each file before transfer and checks the copied bytes again.
+There is no archive extraction, download, caller-selected program, or caller-selected service.
+
+The host must supply arm64 macOS, Apple Virtualization, working system Python, DirectoryService, codesign, and launchd.
+The administrator must make sure that native tooling and filesystem custody are available.
+The installer refuses a conflicting account, group, numeric ID, output path, ACL, or existing custody directory.
+It never adopts an unrelated identity or existing installation.
+This owner serializes its operations with a root-owned `flock` file.
+Other native administrators must not modify these identities or paths during installation.
+
+The account and group are both `groguMemberWorker`, with fixed UID and GID `498`.
+The account is hidden, disabled for authentication, and uses `/usr/bin/false` and `/var/empty`.
+The fixed ID must be unused.
+Changing that reservation requires a source change, not a caller override.
+The installer creates no sudoers entry and reuses no protected-service grant.
+
+The installer reserves the whole 8 GiB disk with Darwin `F_PREALLOCATE` and `F_ALLOCATEALL`.
+It refuses a sparse fallback, partial allocation, or existing disk.
+It streams the pinned root image directly into that disk.
+It retains no duplicate root image, backup, or snapshot in installed custody.
+The administrator must remove the separate staging artifacts after the installation owner settles.
+The installer does not delete its caller's inputs.
+
+## Receipt and fixed lifecycle
+
+Successful bootstrap installs custody but leaves launchd unloaded.
+The fixed daemon has `RunAtLoad=false` and `KeepAlive=false`.
+It executes only the pinned native worker as the new unprivileged account.
+`env -i` clears inherited environment variables before execution.
+No operator credentials, host directory shares, shell, or caller arguments enter the job.
+
+The root-owned `receipt.plist` is an installation artifact, not a readiness or authority token.
+It records the contract, payload pins, native account UUIDs, and installed source/helper digests.
+The receipt is mode `0600` under a root-owned directory that the worker cannot modify.
+The native administrator grant must bind the source revision and source SHA-256 separately.
+The receipt cannot authorize new payloads or replace live authority.
+
+After a future successful installation, these are the only lifecycle commands:
+
+```sh
+sudo /Library/PrivilegedHelperTools/ai.grogu.member-worker-control verify
+sudo /Library/PrivilegedHelperTools/ai.grogu.member-worker-control start
+sudo /Library/PrivilegedHelperTools/ai.grogu.member-worker-control status
+sudo /Library/PrivilegedHelperTools/ai.grogu.member-worker-control stop
+```
+
+Each command still requires its native gate.
+The helper is not setuid and receives no passwordless grant from this installer.
+`verify` and `start` check immutable inputs, exact daemon bytes, identities, group membership, helper digests, and full disk allocation.
+The worker must not acquire supplemental group permissions.
+`start` loads only the fixed launchd label and does not claim guest or member readiness.
+`status` reports only whether that label is loaded.
+`stop` remains available if payload admission fails, but requires the exact fixed daemon definition.
+It waits for unload and retains all disk custody if settlement is unknown.
+
+There is no update, restart, arbitrary command, reset, uninstall, or caller-selected target.
+Use `stop` and a separately authorized `start` for a deliberate lifecycle transition.
+A changed producer or installed payload requires a new reviewed native operation.
+The protected release installer cannot supply this authority.
+
+## Rollback and source evidence
+
+Before any host action, report the reviewed revision, source digest, prerequisites, operation limits, and proposed command to the deployment coordinator.
+Do not claim that source tests prove account creation, installed boot, member execution, or native administrator approval.
+Those require separate native evidence and the producer's production payload.
+
+If bootstrap fails, preserve its fixed custody directory and inspect the native identities and files.
+The directory is the ownership claim and prevents an automatic retry from overwriting partial state.
+An incomplete bootstrap does not produce a completion receipt.
+Do not delete identities or reset the disk to force a retry.
+The administrator must reconcile partial writes under a new fixed, reviewed recovery operation.
+
+For a completed installation, rollback first uses the fixed `stop` owner.
+Do not remove the disk, control directory, identities, or helper while stop is unconfirmed.
+Removal and account deletion require a separate native approval and verified resource ownership.
+This version deliberately provides no destructive rollback command or backup.
+
+Run the synthetic source tests without sudo:
+
+```sh
+/usr/bin/python3 -B -I grogu/deploy/member-worker-install.test.py
+```
+
+These tests exercise refusal, descriptor custody, link rejection, digest races, native allocation, identity collisions, and fixed shutdown dispatch.
+The native allocation test uses a temporary 1 MiB file, not a production VM disk.
+No test creates accounts, controls a real service, starts a VM, or touches operator or member state.

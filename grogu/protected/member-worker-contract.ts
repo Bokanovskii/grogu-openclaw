@@ -1,0 +1,143 @@
+import { Type, type Static, type TObject, type TProperties } from "typebox";
+import { Value } from "typebox/value";
+import { ProtectedError } from "./errors.js";
+import type { HostNetworkExchange } from "./member-network/contract.js";
+
+export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
+export const MEMBER_WORKER_CHUNK_BYTES = 49152;
+export const MEMBER_WORKER_TEXT_BYTES = 65536;
+
+export const statusFields = {
+  state: Type.Union([
+    Type.Literal("running"),
+    Type.Literal("exited"),
+    Type.Literal("cancelled"),
+    Type.Literal("failed"),
+  ]),
+  settled: Type.Boolean(),
+  executionSettled: Type.Boolean(),
+  workspaceClosed: Type.Boolean(),
+  exitCode: Type.Union([Type.Integer({ minimum: 0, maximum: 255 }), Type.Null()]),
+  textBytes: Type.Integer({ minimum: 0, maximum: MEMBER_WORKER_TEXT_BYTES }),
+  textTruncated: Type.Boolean(),
+};
+export const readFields = {
+  data: Type.String({ maxLength: 4 * Math.ceil(MEMBER_WORKER_CHUNK_BYTES / 3) }),
+  eof: Type.Boolean(),
+  totalBytes: Type.Integer({ minimum: 0, maximum: 256 * 1024 * 1024 }),
+};
+
+export type WorkspaceRequest =
+  | { op: "workspace.open"; memberKey: string }
+  | {
+      op: "workspace.write";
+      path: string;
+      transferId: string;
+      offset: number;
+      totalBytes: number;
+      sha256: string;
+      data: string;
+    }
+  | { op: "workspace.read"; path: string; offset: number; limit: number }
+  | { op: "workspace.edit"; path: string; start: number; end: number; data: string }
+  | {
+      op: "workspace.execute";
+      jobId: string;
+      language: "bash" | "python" | "node" | "browser";
+      path: string;
+    }
+  | { op: "workspace.status" | "workspace.cancel"; jobId: string }
+  | { op: "workspace.output"; jobId: string; offset: number; limit: number }
+  | { op: "workspace.close" };
+
+export type MemberWorkerRequest =
+  | HostNetworkExchange
+  | { version: typeof MEMBER_WORKER_VERSION; requestId: string; op: "readiness" }
+  | (WorkspaceRequest & {
+      version: typeof MEMBER_WORKER_VERSION;
+      requestId: string;
+      workspaceId: string;
+    });
+
+/** Implemented only by the fixed authenticated native transport, never an exec fallback. */
+export type MemberWorkerControl = {
+  exchange: (
+    request: MemberWorkerRequest,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
+};
+
+export class MemberWorkerFailure extends ProtectedError {
+  constructor(readonly reason: string) {
+    super(503, "script_worker_failed", `Script worker: ${reason}.`);
+  }
+}
+
+export function decodeMemberWorkerChunk(data: string, maximum: number) {
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length > maximum || bytes.toString("base64") !== data) {
+    throw new Error("The script worker returned invalid bytes.");
+  }
+  return bytes;
+}
+
+export function parseMemberWorkerResponse<T extends TProperties>(
+  operation: MemberWorkerRequest,
+  fields: T,
+  value: unknown,
+): Static<TObject<T>> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("The script worker returned an invalid response.");
+  }
+  const envelope = Type.Object(
+    {
+      version: Type.Literal(MEMBER_WORKER_VERSION),
+      requestId: Type.Literal(operation.requestId),
+      op: Type.Literal(operation.op),
+      ...("workspaceId" in operation ? { workspaceId: Type.Literal(operation.workspaceId) } : {}),
+      ...("jobId" in operation ? { jobId: Type.Literal(operation.jobId) } : {}),
+      ...(operation.op === "network.exchange"
+        ? {
+            channelId: Type.Literal(operation.channelId),
+            networkVersion: Type.Literal(operation.networkVersion),
+          }
+        : {}),
+    },
+    { additionalProperties: true },
+  );
+  if (!Value.Check(envelope, value)) {
+    throw new Error("The script worker response did not match the request.");
+  }
+  const result = Object.fromEntries(
+    Object.entries(value).filter(([name]) => !Object.hasOwn(envelope.properties, name)),
+  );
+  if ("error" in result) {
+    if (
+      !Value.Check(
+        Type.Object(
+          {
+            error: Type.Union([
+              Type.Literal("invalid-request"),
+              Type.Literal("capacity"),
+              Type.Literal("not-found"),
+              Type.Literal("conflict"),
+              Type.Literal("not-ready"),
+              Type.Literal("execution-failed"),
+              Type.Literal("internal-error"),
+            ]),
+          },
+          { additionalProperties: false },
+        ),
+        result,
+      )
+    ) {
+      throw new Error("The script worker returned an invalid error.");
+    }
+    throw new MemberWorkerFailure(result.error);
+  }
+  if (!Value.Check(Type.Object(fields, { additionalProperties: false }), result)) {
+    throw new Error("The script worker returned an invalid operation result.");
+  }
+  return result;
+}

@@ -7,6 +7,7 @@ import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
@@ -16,6 +17,7 @@ import {
   admitConversationsFixtureScenario,
   verifyConversationsFixture,
 } from "./conversations-fixture-scenarios.test-support.js";
+import { createManagedResearchOwner } from "./managed-research.js";
 import { createProtectedServer } from "./server.js";
 import {
   createSharingFixture,
@@ -40,6 +42,7 @@ const capabilities = [
   "chat-pages-v1",
 ].join(",");
 const controlPath = "/__conversations_fixture/control";
+const fixtureCadenceMs = 5_000;
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {
     status,
@@ -100,55 +103,104 @@ export async function startConversationsFixture(options: {
   });
   const origin = `http://127.0.0.1:${options.port}`;
   const model = createConversationsFixtureModel();
+  type ResearchMeasurement = {
+    automationId: string;
+    beforeRequests: number;
+    beforeCompleted: number;
+    brokerRequests: number;
+    classes: Map<string, number>;
+    failure?: Error;
+  };
+  let measurement: ResearchMeasurement | undefined;
+  const unmeasuredBrokerRequests = { startup: 0, seed: 0, runtime: 0, cleanup: 0 };
+  let phase: keyof typeof unmeasuredBrokerRequests = "startup";
   let listener: ReturnType<typeof createProtectedServer> | undefined;
   let shutdownApp: (() => Promise<void>) | undefined;
-  let stopped = false;
-  const stop = async () => {
-    if (stopped) {
-      return;
-    }
-    stopped = true;
-    model.stop();
-    const errors: unknown[] = [];
-    const settle = async (callback: () => void | Promise<void>) => {
-      try {
-        await callback();
-      } catch (error) {
-        errors.push(error);
+  let stopping: Promise<void> | undefined;
+  const stop = () =>
+    (stopping ??= (async () => {
+      phase = "cleanup";
+      model.stop();
+      const errors: unknown[] = [];
+      const settle = async (callback: () => void | Promise<void>) => {
+        try {
+          await callback();
+        } catch (error) {
+          errors.push(error);
+        }
+      };
+      if (shutdownApp) {
+        await settle(shutdownApp);
       }
-    };
-    if (shutdownApp) {
-      await settle(shutdownApp);
-    }
-    if (listener?.listening) {
-      const server = listener;
-      await settle(
-        () =>
-          new Promise<void>((resolve, reject) => {
-            server.close((error) => (error ? reject(error) : resolve()));
-            server.closeAllConnections();
-          }),
+      if (listener?.listening) {
+        const server = listener;
+        await settle(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              server.close((error) => (error ? reject(error) : resolve()));
+              server.closeAllConnections();
+            }),
+        );
+      }
+      for (const callback of cleanups.toReversed()) {
+        await settle(callback);
+      }
+      if (errors.length) {
+        throw new AggregateError(
+          errors,
+          `Fixture cleanup failed; unfinished state remains at ${directory}.`,
+        );
+      }
+      await rm(directory, { recursive: true, force: true });
+      console.info(
+        "Synthetic conversations fixture native cleanup completed:",
+        JSON.stringify({
+          completedModelRequests: model.completedRequests,
+          unmeasuredWriterBrokerRequests: { ...unmeasuredBrokerRequests },
+          synthetic: true,
+        }),
       );
-    }
-    for (const callback of cleanups.toReversed()) {
-      await settle(callback);
-    }
-    if (errors.length) {
-      throw new AggregateError(
-        errors,
-        `Fixture cleanup failed; unfinished state remains at ${directory}.`,
-      );
-    }
-    await rm(directory, { recursive: true, force: true });
-  };
+    })());
+  cleanup.after(
+    onInternalDiagnosticEvent(
+      (event) => {
+        if (
+          event.type !== "worker.request" ||
+          event.kind !== "sqlite_writer" ||
+          event.phase !== "completed"
+        ) {
+          return;
+        }
+        const current = measurement;
+        if (!current) {
+          unmeasuredBrokerRequests[phase]++;
+          return;
+        }
+        current.brokerRequests++;
+        const name =
+          current.classes.has(event.requestClass) || current.classes.size < 31
+            ? event.requestClass
+            : "other";
+        current.classes.set(name, (current.classes.get(name) ?? 0) + 1);
+        if (current.brokerRequests > 500 && !current.failure) {
+          current.failure = new Error(
+            "Synthetic scheduled Research exceeded 500 SQLite writer-broker requests.",
+          );
+          measurement = undefined;
+          void stop().catch((error: unknown) => {
+            console.error("Synthetic request-budget shutdown failed:", error);
+          });
+        }
+      },
+      { include: ["worker.request"] },
+    ),
+  );
   try {
-    const wallNow = Date.now.bind(Date);
-    let clockOffsetMs = 0;
-    mock.method(Date, "now", () => wallNow() + clockOffsetMs);
     const fixture = await createSharingFixture(cleanup, undefined, undefined, {
       origin,
       stateDir: path.join(directory, "state"),
       maxChatsPerUser: 50,
+      managedResearchOwnerFactory: (input) => createManagedResearchOwner(input, fixtureCadenceMs),
     });
     shutdownApp = () => fixture.app.shutdown();
     process.env.OPENCLAW_STATE_DIR = fixture.stateDir;
@@ -173,6 +225,7 @@ export async function startConversationsFixture(options: {
       },
     });
     const passes = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
+    const measuredPasses = new Set<string>();
     const activePasses = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
     const plannedPasses = new Map<
       string,
@@ -195,11 +248,49 @@ export async function startConversationsFixture(options: {
           ...input,
           run: async () => {
             const observed = passes.get(input.id);
+            const current: ResearchMeasurement | undefined =
+              observed && measuredPasses.has(input.id)
+                ? {
+                    automationId: input.id,
+                    beforeRequests: canonical.requests.length,
+                    beforeCompleted: model.completedRequests,
+                    brokerRequests: 0,
+                    classes: new Map<string, number>(),
+                  }
+                : undefined;
+            if (current) {
+              measurement = current;
+            }
             const active = createDeferredCore<void>();
             activePasses.set(input.id, active);
             try {
               return await input.run();
+            } catch (error) {
+              observed?.reject(error);
+              throw error;
             } finally {
+              if (current) {
+                measurement = undefined;
+                console.info(
+                  "Synthetic scheduled Research attribution:",
+                  JSON.stringify({
+                    automationId: current.automationId,
+                    writerBrokerRequests: current.brokerRequests,
+                    topRequestClasses: [...current.classes]
+                      .toSorted((left, right) => right[1] - left[1])
+                      .slice(0, 8)
+                      .map(([requestClass, count]) => ({ requestClass, count })),
+                    modelRequests: canonical.requests.length - current.beforeRequests,
+                    completedModelRequests: model.completedRequests - current.beforeCompleted,
+                    limitExceeded: current.failure !== undefined,
+                    unmeasuredWriterBrokerRequests: { ...unmeasuredBrokerRequests },
+                    synthetic: true,
+                  }),
+                );
+                if (current.failure) {
+                  observed?.reject(current.failure);
+                }
+              }
               if (activePasses.get(input.id) === active) {
                 activePasses.delete(input.id);
               }
@@ -234,39 +325,57 @@ export async function startConversationsFixture(options: {
           .map((pass) => pass.settled.promise),
       );
     };
-    const advance = async (automationId: string, milliseconds: number) => {
+    const waitForPass = async (automationId: string, measureResearch = false) => {
+      await settlePasses();
       const observed = createDeferredCore<void>();
       const identity = `protected-automation:${automationId}`;
       passes.set(identity, observed);
+      if (measureResearch) {
+        measuredPasses.add(identity);
+      }
       const beforeErrors = canonical.errors.length;
       const beforeRequests = canonical.requests.length;
+      const beforeCompleted = model.completedRequests;
       try {
-        await settlePasses();
-        clockOffsetMs += milliseconds;
-        await restart();
         await observed.promise;
         assert.deepEqual(canonical.errors.slice(beforeErrors), []);
-        return { modelRequests: canonical.requests.length - beforeRequests };
+        return {
+          modelRequests: canonical.requests.length - beforeRequests,
+          completedModelRequests: model.completedRequests - beforeCompleted,
+        };
       } catch (error) {
         console.error("Synthetic fixture verification or serving failed:", error);
         throw error;
       } finally {
         passes.delete(identity);
+        measuredPasses.delete(identity);
       }
     };
     const research = async (member: Member, mode: "check" | "complete") => {
       const state = await fixture.ok(await invoke(member, "/research"));
       if (!state.enabled) {
-        return { enabled: false, modelRequests: 0 };
+        return { enabled: false, modelRequests: 0, completedModelRequests: 0 };
       }
       await settlePasses();
       model.research(mode);
       return {
         enabled: true,
-        ...(await advance(state.automationId, 1_800_001)),
+        ...(await waitForPass(state.automationId, true)),
         topics: await fixture.ok(await invoke(member, "/research/topics")),
         outcomes: await fixture.ok(await invoke(member, "/research/outcomes")),
       };
+    };
+    const setResearchEnabled = async (member: Member, enabled: boolean) => {
+      const state = await fixture.ok(await invoke(member, "/research"));
+      if (state.enabled !== enabled) {
+        await fixture.ok(
+          await invoke(member, `/automations/${state.automationId}`, {
+            method: "PATCH",
+            headers: { "if-match": state.version },
+            body: { enabled },
+          }),
+        );
+      }
     };
     const send = async (
       member: Member,
@@ -313,7 +422,13 @@ export async function startConversationsFixture(options: {
       ),
     );
     let seed: Record<string, unknown> = {};
+    for (const member of ["admin", "owner", "recipient", "second", "outsider"] as const) {
+      const state = await fixture.ok(await invoke(member, "/research"));
+      assert.equal(state.enabled, true, "Native startup must activate managed Research.");
+      await setResearchEnabled(member, false);
+    }
     if (options.seed !== false) {
+      phase = "seed";
       const ownerMain = await fixture.ok(await invoke("owner", "/conversations/main"));
       const { chat: intake } = await fixture.ok(
         await invoke("owner", "/chats", {
@@ -332,7 +447,11 @@ export async function startConversationsFixture(options: {
           },
         },
       ]);
-      await research("owner", "complete");
+      await setResearchEnabled("owner", true);
+      const completedPass = await research("owner", "complete");
+      assert.equal(completedPass.modelRequests, 4);
+      assert.equal(completedPass.completedModelRequests, 4);
+      await setResearchEnabled("owner", false);
       const retained = await fixture.ok(await invoke("owner", "/research/outcomes"));
       assert.equal(retained.outcomes.length, 1);
       const catalog = await fixture.ok(await invoke("owner", "/automations/catalog"));
@@ -351,7 +470,7 @@ export async function startConversationsFixture(options: {
               model: { provider: "sparky", id: "synthetic" },
               thinking: "medium",
               contextAccess: "isolated",
-              schedule: { kind: "every", everyMs: 3_600_000 },
+              schedule: { kind: "every", everyMs: fixtureCadenceMs },
             },
           },
         }),
@@ -368,7 +487,14 @@ export async function startConversationsFixture(options: {
           body: { subscribed: true },
         }),
       );
-      await advance(producer.automationId, 3_600_001);
+      await waitForPass(producer.automationId);
+      await fixture.ok(
+        await invoke("owner", `/automations/${producer.automationId}`, {
+          method: "PATCH",
+          headers: { "if-match": producer.version },
+          body: { enabled: false },
+        }),
+      );
       await send("owner", intake.id, "Admit the fixture active topic.", [
         {
           name: "research_topics",
@@ -402,7 +528,7 @@ export async function startConversationsFixture(options: {
                 model: { provider: "sparky", id: "synthetic" },
                 thinking: "medium",
                 contextAccess: "member",
-                schedule: { kind: "every", everyMs: 3_600_000 },
+                schedule: { kind: "every", everyMs: fixtureCadenceMs },
               },
             },
           },
@@ -486,16 +612,6 @@ export async function startConversationsFixture(options: {
         ),
         JSON.stringify(recipientInbox),
       );
-      const published = await fixture.ok(
-        await invoke("owner", `/automations/${producer.automationId}`),
-      );
-      await fixture.ok(
-        await invoke("owner", `/automations/${producer.automationId}`, {
-          method: "PATCH",
-          headers: { "If-Match": published.automation.version },
-          body: { enabled: false },
-        }),
-      );
       seed = {
         automationId: producer.automationId,
         activeTopicId: "fixture-active-topic",
@@ -503,6 +619,7 @@ export async function startConversationsFixture(options: {
         intakeChatId: intake.id,
       };
     }
+    phase = "runtime";
     model.research("check");
     const key = randomBytes(32).toString("hex");
     const staticClient = options.clientRoot
@@ -590,7 +707,12 @@ export async function startConversationsFixture(options: {
         }
       }
       if (value.action === "stats") {
-        return json({ modelRequests: canonical.requests.length, errors: canonical.errors });
+        return json({
+          modelRequests: canonical.requests.length,
+          completedModelRequests: model.completedRequests,
+          unmeasuredWriterBrokerRequests: { ...unmeasuredBrokerRequests },
+          errors: canonical.errors,
+        });
       }
       return json(
         { error: { code: "fixture_invalid", message: "Unknown synthetic control." } },

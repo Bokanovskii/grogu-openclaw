@@ -218,6 +218,9 @@ void test("the public page has a separate static asset tree", async (t) => {
     writeFile(path.join(bundleDir, "assets", "style-compiled.css"), "shared style"),
     writeFile(path.join(bundleDir, "request-access", "index.html"), "Public request"),
     writeFile(path.join(bundleDir, "request-access", "assets", "access-public.js"), "public"),
+    writeFile(path.join(bundleDir, "request-access", "assets", "alcove-a1B2_c3.png"), "png"),
+    writeFile(path.join(bundleDir, "request-access", "assets", "alcove.png"), "unhashed"),
+    writeFile(path.join(bundleDir, "request-access", "assets", "alcove-a1B2_c3.svg"), "svg"),
     writeFile(path.join(bundleDir, "alcove-192.png"), "icon"),
     writeFile(path.join(bundleDir, "other.png"), "unlisted"),
   ]);
@@ -237,6 +240,13 @@ void test("the public page has a separate static asset tree", async (t) => {
     assert.equal(await (await get(`/assets/${name}`))?.text(), content);
   }
   assert.equal(await (await get("/request-access/assets/access-public.js"))?.text(), "public");
+  const publicIcon = await get("/request-access/assets/alcove-a1B2_c3.png");
+  assert.equal(publicIcon?.headers.get("content-type"), "image/png");
+  assert.equal(publicIcon?.headers.get("cross-origin-resource-policy"), "same-origin");
+  assert.equal(await publicIcon?.text(), "png");
+  assert.equal(await get("/request-access/assets/alcove.png"), undefined);
+  assert.equal(await get("/request-access/assets/alcove-a1B2_c3.svg"), undefined);
+  assert.equal(await get("/request-access/alcove-a1B2_c3.png"), undefined);
   const icon = await get("/alcove-192.png");
   assert.equal(icon?.headers.get("content-type"), "image/png");
   assert.equal(await icon?.text(), "icon");

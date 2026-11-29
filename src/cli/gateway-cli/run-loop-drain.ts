@@ -12,6 +12,14 @@ import { formatShutdownReason } from "./run-loop-shutdown-format.js";
 
 const RESTART_DRAIN_STILL_PENDING_WARN_MS = 30_000;
 
+export function usesUserTurnRestartDrain(request: GatewayRunSignalRequest): boolean {
+  return (
+    request.action !== "stop" &&
+    request.restartIntent?.force !== true &&
+    (request.restartIntent?.waitMs ?? 0) > 0
+  );
+}
+
 export async function drainGatewayActiveWork({
   request,
   runtime,
@@ -22,7 +30,17 @@ export async function drainGatewayActiveWork({
   logger,
 }: {
   request: GatewayRunSignalRequest;
-  runtime: typeof import("./lifecycle.runtime.js");
+  runtime: Pick<
+    typeof import("./lifecycle.runtime.js"),
+    | "abortEmbeddedAgentRun"
+    | "createGatewayActiveWorkSnapshot"
+    | "waitForGatewayActiveWork"
+    | "waitForGatewayUserTurns"
+    | "markGatewayDraining"
+    | "abortActiveCronTaskRuns"
+    | "listActiveEmbeddedRunSessionIds"
+    | "getDiagnosticSessionActivitySnapshot"
+  >;
   drainTimeoutMs: number | undefined;
   restartDrainDeadlineAt: number | undefined;
   recordCounts: (counts: string) => void;
@@ -55,11 +73,27 @@ export async function drainGatewayActiveWork({
         const initialSnapshot = createGatewayActiveWorkSnapshot();
         activeWorkAtDrainStart = initialSnapshot.counts.totalActive;
         activeRunsAtDrainStart = initialSnapshot.counts.embeddedRuns;
-        if (activeRunsAtDrainStart > 0) {
+        if (activeRunsAtDrainStart > 0 && !usesUserTurnRestartDrain(request)) {
           abortEmbeddedAgentRun(undefined, { mode: "compacting", reason: "restart" });
         }
 
         reportDrainSnapshot(initialSnapshot);
+        if (usesUserTurnRestartDrain(request)) {
+          // Closing admission prevents new scheduler roots; native cancellation
+          // retains cron settlement and restart reporting under server close.
+          runtime.abortActiveCronTaskRuns();
+          const grace = await runtime.waitForGatewayUserTurns(
+            Math.max(0, (restartDrainDeadlineAt ?? Date.now()) - Date.now()),
+          );
+          if (!grace.drained) {
+            drainTimedOut = true;
+            const warning = `user-turn restart drain exhausted; interrupting ${grace.snapshot.counts.userTurns} user turn(s)`;
+            recordWarning(warning);
+            logger.warn(warning);
+          }
+          logger.info("user-turn grace complete; interrupting remaining work for restart");
+          return;
+        }
         const remainingDrainTimeoutMs =
           restartDrainDeadlineAt === undefined
             ? undefined

@@ -1,6 +1,12 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
+  ProtectedAttachmentInputSchema,
+  ProtectedAttachmentSchema,
+  ProtectedAttachmentPolicySchema,
+  ProtectedModelAttachmentsSchema,
+} from "./protected-attachments.js";
+import {
   ProtectedAutomationCapabilitiesSchema,
   ProtectedAutomationIdSchema,
   ProtectedAutomationScheduleCatalogSchema,
@@ -11,11 +17,29 @@ import {
   ProtectedAutomationCreationReceiptSchema,
   ProtectedConversationCapabilitiesSchema,
 } from "./protected-conversations.js";
-import { id, node, protectedAgentId, ProtectedThinkLevelSchema } from "./protected-fields.js";
+import {
+  id,
+  node,
+  protectedAgentId,
+  ProtectedThinkLevelSchema,
+  ProtectedProviderSchema,
+  ProtectedCredentialSchema,
+} from "./protected-fields.js";
+import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
+import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
+import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 
 export * from "./protected-automation.js";
 export * from "./protected-conversations.js";
-export { ProtectedThinkLevelSchema } from "./protected-fields.js";
+export * from "./protected-files.js";
+export * from "./protected-attachments.js";
+export * from "./protected-scripts.js";
+export {
+  ProtectedThinkLevelSchema,
+  ProtectedProviderSchema,
+  ProtectedCredentialSchema,
+} from "./protected-fields.js";
+export * from "./protected-specialists.js";
 
 export const ProtectedServiceStatusSchema = node({
   status: Type.Union([
@@ -82,21 +106,12 @@ export const ProtectedAgentSelectionSchema = node({
   selectedAgentId: protectedAgentId,
 });
 export const ProtectedAgentMentionSchema = node({ agentId: protectedAgentId });
-export const ProtectedProviderSchema = Type.Union([
-  Type.Literal("sparky"),
-  Type.Literal("github-copilot"),
-  Type.Literal("anthropic"),
-  Type.Literal("openai"),
-]);
-export const ProtectedCredentialSchema = node({
-  accessToken: Type.String({ minLength: 1, maxLength: 16000 }),
-  refreshToken: Type.Optional(Type.String({ minLength: 1, maxLength: 16000 })),
-  expiresAt: Type.Optional(Type.Integer()),
-  generation: Type.Optional(Type.Integer({ minimum: 0 })),
-  accountId: Type.Optional(id),
-});
 export const ProtectedTurnRequestSchema = node({
-  text: Type.String({ minLength: 1, maxLength: 16000 }),
+  text: Type.String({ maxLength: 16000 }),
+  requestId: Type.Optional(ProtectedAutomationIdSchema),
+  attachments: Type.Optional(
+    Type.Array(ProtectedAttachmentInputSchema, { minItems: 1, maxItems: 10 }),
+  ),
   mentions: Type.Optional(
     Type.Array(ProtectedAgentMentionSchema, { maxItems: 4, uniqueItems: true }),
   ),
@@ -124,6 +139,7 @@ export const ProtectedActivitySchema = node({
   ]),
   label: Type.String({ maxLength: 200 }),
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
+  script: Type.Optional(ProtectedScriptActivitySchema),
 });
 const ProtectedWidgetDraftEventSchema = node({
   type: Type.Literal("widget-draft"),
@@ -142,11 +158,18 @@ const ProtectedWidgetDraftEventSchema = node({
   ),
 });
 export const ProtectedTurnEventSchema = Type.Union([
+  ProtectedFileEventSchema,
+  node({ type: Type.Literal("specialist-task"), task: ProtectedSpecialistTaskSchema }),
   node({
     type: Type.Literal("automation-created"),
     receipt: ProtectedAutomationCreationReceiptSchema,
   }),
-  node({ type: Type.Literal("start"), runId: id }),
+  node({
+    type: Type.Literal("start"),
+    runId: id,
+    requestId: Type.Optional(id),
+    chatId: Type.Optional(id),
+  }),
   node({ type: Type.Literal("delta"), text: Type.String() }),
   node({ type: Type.Literal("child-start"), runId: id, agentId: protectedAgentId }),
   node({
@@ -200,13 +223,18 @@ export const ProtectedMessageSchema = node({
   id,
   role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
   text: Type.String(),
+  requestId: Type.Optional(id),
+  attachments: Type.Optional(Type.Array(ProtectedAttachmentSchema)),
   agentId: Type.Optional(protectedAgentId),
   runId: Type.Optional(id),
+  specialistTask: Type.Optional(ProtectedSpecialistTaskSchema),
+  parentRunId: Type.Optional(id),
   reasoning: Type.Optional(Type.String()),
   activity: Type.Optional(Type.Array(ProtectedActivitySchema)),
   durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
   sources: Type.Optional(Type.Array(ProtectedSourceSchema)),
   widgets: Type.Optional(Type.Array(ProtectedWidgetSchema)),
+  files: Type.Optional(Type.Array(ProtectedFileReferenceSchema)),
   status: Type.Optional(
     Type.Union([Type.Literal("complete"), Type.Literal("interrupted"), Type.Literal("failed")]),
   ),
@@ -242,12 +270,14 @@ export const ProtectedChatSummarySchema = node({
 export const ProtectedChatSchema = node({
   ...ProtectedChatSummarySchema.properties,
   messages: Type.Array(ProtectedMessageSchema),
+  specialistTasks: Type.Optional(Type.Array(ProtectedSpecialistTaskSchema)),
 });
 export const ProtectedAgentSelectionResponseSchema = node({ chat: ProtectedChatSchema });
 export const ProtectedModelSchema = node({
   provider: ProtectedProviderSchema,
   id,
   label: Type.String(),
+  attachments: Type.Optional(ProtectedModelAttachmentsSchema),
   vendor: Type.Optional(Type.String()),
   contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
   contextSizes: Type.Optional(
@@ -303,6 +333,21 @@ export const ProtectedMeSchema = node({
     memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
     sharing: Type.Optional(Type.Boolean()),
     sideChats: Type.Optional(Type.Boolean()),
+    firstTurn: Type.Optional(Type.Boolean()),
+    files: Type.Optional(Type.Boolean()),
+    artifactRetention: Type.Optional(Type.Boolean()),
+    specialistRetry: Type.Optional(Type.Boolean()),
+    attachments: Type.Optional(ProtectedAttachmentPolicySchema),
+    scripts: Type.Optional(
+      node({
+        available: Type.Boolean(),
+        reason: Type.Union([
+          Type.Literal("disabled"),
+          Type.Literal("unavailable"),
+          Type.Literal("ready"),
+        ]),
+      }),
+    ),
     conversations: Type.Optional(ProtectedConversationCapabilitiesSchema),
   }),
 });
@@ -537,6 +582,14 @@ export const ProtectedCreateChatSchema = node({
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
   selectedAgentId: Type.Optional(protectedAgentId),
 });
+export const ProtectedFirstTurnRequestSchema = node({
+  ...ProtectedTurnRequestSchema.properties,
+  ...ProtectedCreateChatSchema.properties,
+  requestId: ProtectedAutomationIdSchema,
+});
+export type ProtectedFirstTurnRequest = Static<typeof ProtectedFirstTurnRequestSchema>;
+export const isProtectedFirstTurnRequest = (value: unknown): value is ProtectedFirstTurnRequest =>
+  Value.Check(ProtectedFirstTurnRequestSchema, value);
 export const ProtectedCreateSideChatSchema = node({
   requestId: ProtectedAutomationIdSchema,
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),

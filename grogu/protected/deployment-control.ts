@@ -1,0 +1,111 @@
+import { chmod, lstat, unlink } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import { connect } from "node:net";
+import path from "node:path";
+
+export async function createProtectedDeploymentControl(
+  socketPath: string,
+  handle: (action: string) => Promise<unknown>,
+) {
+  const directory = await lstat(path.dirname(socketPath));
+  if (
+    !directory.isDirectory() ||
+    directory.isSymbolicLink() ||
+    directory.uid !== process.getuid?.() ||
+    (directory.mode & 0o077) !== 0
+  ) {
+    throw new Error("Deployment control requires a private service-owned directory.");
+  }
+  try {
+    const existing = await lstat(socketPath);
+    if (!existing.isSocket() || existing.uid !== process.getuid?.()) {
+      throw new Error("Deployment control path is not a service-owned socket.");
+    }
+    await new Promise<void>((resolve, reject) => {
+      const probe = connect(socketPath);
+      probe.once("connect", () => {
+        probe.destroy();
+        reject(new Error("Another process owns deployment control."));
+      });
+      probe.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "ECONNREFUSED") {
+          resolve();
+        } else {
+          reject(error);
+        }
+      });
+    });
+    await unlink(socketPath);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw error;
+    }
+  }
+  const server = createServer({ requestTimeout: 130_000 }, (request, response) => {
+    if (request.method !== "POST" || !/^\/[a-z-]+$/u.test(request.url ?? "")) {
+      response.writeHead(404).end();
+      return;
+    }
+    void handle(request.url!.slice(1)).then(
+      (result) => {
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        response.end(JSON.stringify(result));
+      },
+      () => {
+        process.stderr.write("Protected deployment control failed. Inspect the service logs.\n");
+        response.writeHead(503).end();
+      },
+    );
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, resolve);
+  });
+  await chmod(socketPath, 0o600);
+  return {
+    async close() {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    },
+  };
+}
+
+export function callProtectedDeploymentControl(socketPath: string, action: string) {
+  return new Promise<unknown>((resolve, reject) => {
+    const request = httpRequest(
+      { socketPath, path: `/${action}`, method: "POST", timeout: 130_000 },
+      (response) => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        response.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > 64_000) {
+            response.destroy(new Error("Deployment response exceeded its bound."));
+          } else {
+            chunks.push(chunk);
+          }
+        });
+        response.on("error", reject);
+        response.on("end", () => {
+          try {
+            if (response.statusCode !== 200) {
+              throw new Error(
+                "Deployment control refused the operation. Inspect the service logs.",
+              );
+            }
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown);
+          } catch (error) {
+            reject(error);
+          }
+        });
+      },
+    );
+    request.on("error", reject);
+    request.on("timeout", () => request.destroy(new Error("Deployment control timed out.")));
+    request.end();
+  });
+}

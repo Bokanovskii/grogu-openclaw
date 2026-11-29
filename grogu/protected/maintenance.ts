@@ -1,0 +1,83 @@
+import type { ProtectedServiceStatus } from "../../packages/gateway-protocol/src/protected.js";
+
+export const protectedMaintenanceRetrySeconds = 3;
+export const protectedUserDrainMs = 120_000;
+
+export function protectedMaintenanceResponse() {
+  return Response.json(
+    {
+      error: {
+        code: "service_maintenance",
+        message: "The service is updating. Try again shortly.",
+      },
+    },
+    {
+      status: 503,
+      headers: {
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "retry-after": String(protectedMaintenanceRetrySeconds),
+      },
+    },
+  );
+}
+
+export function isProtectedMaintenanceControl(request: Request) {
+  const path = new URL(request.url).pathname;
+  return (
+    request.method === "POST" &&
+    (path === "/api/protected/v1/logout" ||
+      /^\/api\/protected\/v1\/chats\/[^/]+\/runs\/[^/]+\/stop$/u.test(path))
+  );
+}
+
+/** Counts user work through settlement, not transport lifetime or automation activity. */
+export function createProtectedMaintenance() {
+  let maintenance = false;
+  let users = 0;
+  const idle = new Set<() => void>();
+  return {
+    get active() {
+      return maintenance;
+    },
+    status(ready: boolean): ProtectedServiceStatus {
+      return { status: maintenance ? "maintenance" : ready ? "ready" : "unavailable" };
+    },
+    begin() {
+      maintenance = true;
+    },
+    trackUser() {
+      users++;
+      let released = false;
+      return () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        users--;
+        if (users === 0) {
+          for (const notify of idle) {
+            notify();
+          }
+        }
+      };
+    },
+    async drain(signal: AbortSignal = AbortSignal.timeout(protectedUserDrainMs)) {
+      if (!maintenance) {
+        throw new Error("Close maintenance admission before draining user requests.");
+      }
+      if (users > 0 && !signal.aborted) {
+        await new Promise<void>((resolve) => {
+          const settled = () => {
+            idle.delete(settled);
+            signal.removeEventListener("abort", settled);
+            resolve();
+          };
+          idle.add(settled);
+          signal.addEventListener("abort", settled, { once: true });
+        });
+      }
+      return { drained: users === 0, remainingUserRequests: users };
+    },
+  };
+}

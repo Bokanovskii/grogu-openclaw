@@ -4,7 +4,14 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
+import {
+  ProtectedFileMutationResponseSchema,
+  ProtectedTurnEventSchema,
+  type ProtectedFileReference,
+  type ProtectedSpecialistTask,
+} from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
@@ -56,6 +63,15 @@ void test("protected chunks publish without remote access work and stop at local
     encryption,
     maxChatsPerUser: 10,
     maxFileBytes: 64_000,
+    agentExtensions: [
+      {
+        id: "helper",
+        name: "Helper",
+        description: "Synthetic second specialist.",
+        instructions: "Answer the synthetic task.",
+        selectable: true,
+      },
+    ],
     storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
     verifyIdentity: async (request) => {
       const subject = request.headers.get("cookie")!;
@@ -84,7 +100,15 @@ void test("protected chunks publish without remote access work and stop at local
       };
     },
     turns: {
-      models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+      models: [
+        { provider: "sparky", id: "synthetic", label: "Synthetic" },
+        {
+          provider: "anthropic",
+          id: "synthetic-anthropic",
+          label: "Synthetic alternate",
+          attachments: { inputs: ["text", "image"], maxImages: 1 },
+        },
+      ],
       run: (turn) => run(turn),
       async steer() {
         assert.fail("No steering is needed.");
@@ -441,6 +465,357 @@ void test("protected chunks publish without remote access work and stop at local
       }
     },
   );
+  await t.test(
+    "task-only retries retain the original turn, recover receipts, and reject busy or stale targets",
+    async () => {
+      const member = await setup("task-retry");
+      const other = await setup("task-other");
+      const headers = {
+        "x-grogu-profile": member.profileId,
+        "x-alcove-capabilities": "specialist-retry-v1,files-v1,artifacts-retention-v1",
+      };
+      const me = await (await call("task-retry", "/me", { headers })).json();
+      assert.equal(me.capabilities.specialistRetry, true);
+      assert.equal(me.capabilities.files, true);
+      assert.equal(me.capabilities.artifactRetention, true);
+      const read = async () => (await call("task-retry", member.route, { headers })).json();
+      const execute = async (
+        turn: ProtectedTurn,
+        agentId: string,
+        fail = false,
+        saveFile = false,
+      ) => {
+        const owner = turn.specialistTask;
+        assert.ok(owner);
+        await owner.begin(agentId, turn.input.text);
+        const runId = randomUUID();
+        await owner.started(runId);
+        turn.childEvent({ type: "child-start", agentId, runId });
+        const files: ProtectedFileReference[] = [];
+        if (saveFile) {
+          const bindings = turn.fileActions?.bindChild?.(turn.assertCurrent);
+          assert.ok(bindings);
+          const createdFile = await bindings.execute({
+            action: "create",
+            filename: "specialist-result.txt",
+            encoding: "utf8",
+            content: "Requested specialist result.",
+          });
+          assert.ok(Value.Check(ProtectedFileMutationResponseSchema, createdFile));
+          assert.ok(createdFile.artifact.kind === "file");
+          const { id, version, name, size } = createdFile.artifact;
+          const file = { id, version, name, size };
+          files.push(file);
+          turn.childEvent({ type: "child-file", agentId, runId, file });
+        }
+        await turn.saveChildResult({
+          agentId,
+          runId,
+          text: fail ? "Synthetic failure." : `Answer from ${agentId}.`,
+          timestamp: Date.now(),
+          status: fail ? "failed" : "complete",
+          files,
+        });
+        await owner.finish(fail ? "failed" : "complete");
+        if (fail) {
+          throw new ProtectedError(502, "agent_failed", "Synthetic failure.");
+        }
+        turn.childResult({ agentId, runId, text: `Answer from ${agentId}.` });
+      };
+      run = async (turn) => {
+        await turn.saveUserMessage();
+        await execute(turn, "helper");
+        await execute(turn, "travel", true, true);
+      };
+      const original = await call("task-retry", `${member.route}/turns`, {
+        method: "POST",
+        headers: { ...headers, "x-alcove-capabilities": "specialist-retry-v1" },
+        body: JSON.stringify({
+          provider: "sparky",
+          model: "synthetic",
+          thinking: "medium",
+          text: "Original specialist prompt. Save the result file.",
+          mentions: [{ agentId: "helper" }, { agentId: "travel" }],
+        }),
+      });
+      assert.equal(original.status, 200);
+      const originalEvents = (await original.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(originalEvents.at(-1).type, "error");
+      assert.ok(!originalEvents.some((event) => event.type === "child-file"));
+      assert.ok(
+        originalEvents.findIndex((event) => event.type === "specialist-task") <
+          originalEvents.findIndex((event) => event.type === "child-start"),
+      );
+      const before = await read();
+      assert.ok(before.chat.specialistTasks, "Specialist admission must survive a failed turn.");
+      const failed: ProtectedSpecialistTask = before.chat.specialistTasks.find(
+        (task: ProtectedSpecialistTask) => task.agentId === "travel",
+      );
+      assert.equal(failed.state, "failed");
+      assert.ok(failed.runId);
+      const user = before.chat.messages.find(
+        (message: { role: string }) => message.role === "user",
+      );
+      assert.equal(user.parentRunId, failed.parentRunId);
+      const sibling = before.chat.messages.find(
+        (message: { agentId?: string }) => message.agentId === "helper",
+      );
+      const retryId = randomUUID();
+      const retryRoute = `${member.route}/tasks/${failed.taskId}/retry`;
+      const retryBody = JSON.stringify({ requestId: retryId, attemptId: failed.attemptId });
+      const receiptRoute = `${member.route}/tasks/${failed.taskId}/retries/${retryId}`;
+      const collision = await call("task-retry", retryRoute, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ requestId: failed.attemptId, attemptId: failed.attemptId }),
+      });
+      assert.equal(collision.status, 409);
+      assert.equal((await collision.json()).error.code, "request_conflict");
+      assert.equal(
+        (
+          await call("task-retry", retryRoute, {
+            method: "POST",
+            headers: { "x-grogu-profile": member.profileId },
+            body: retryBody,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await call("task-other", retryRoute, {
+            method: "POST",
+            headers: { ...headers, "x-grogu-profile": other.profileId },
+            body: retryBody,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await call("task-retry", retryRoute, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              requestId: retryId,
+              attemptId: failed.attemptId,
+              text: "Replace the original prompt.",
+            }),
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (await (await call("task-retry", receiptRoute, { headers })).json()).state,
+        "not-admitted",
+      );
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      releaseHeld = release.resolve;
+      let retryExecutions = 0;
+      run = async (turn) => {
+        retryExecutions++;
+        assert.equal(turn.specialistRetry?.agent.id, "travel");
+        assert.equal(
+          turn.specialistRetry?.task,
+          "Original specialist prompt. Save the result file.",
+        );
+        assert.equal(turn.input.model, "synthetic");
+        assert.equal(turn.input.thinking, "medium");
+        assert.equal(turn.mentionedAgents.length, 0);
+        started.resolve();
+        await release.promise;
+        await execute(turn, "travel", false, true);
+      };
+      const retry = await call("task-retry", retryRoute, {
+        method: "POST",
+        headers,
+        body: retryBody,
+      });
+      assert.equal(retry.status, 200);
+      await started.promise;
+      const pending = await (await call("task-retry", receiptRoute, { headers })).json();
+      assert.equal(pending.state, "running");
+      assert.equal(pending.task.replacesAttemptId, failed.attemptId);
+      const duplicate = await call("task-retry", retryRoute, {
+        method: "POST",
+        headers,
+        body: retryBody,
+      });
+      assert.equal(duplicate.status, 409);
+      assert.equal((await duplicate.json()).error.code, "task_already_admitted");
+      assert.equal(
+        (
+          await call("task-retry", retryRoute, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ requestId: randomUUID(), attemptId: pending.task.attemptId }),
+          })
+        ).status,
+        409,
+      );
+      release.resolve();
+      const retriedEvents = (await retry.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(retriedEvents[0].type, "start");
+      assert.equal(retriedEvents.at(-1).type, "done");
+      assert.ok(!retriedEvents.some((event) => event.type === "delta"));
+      const fileEvent = retriedEvents.find((event) => event.type === "child-file");
+      assert.ok(fileEvent);
+      assert.ok(Value.Check(ProtectedTurnEventSchema, fileEvent));
+      assert.ok(fileEvent.type === "child-file");
+      assert.equal(retryExecutions, 1);
+      const completed = await (await call("task-retry", receiptRoute, { headers })).json();
+      assert.equal(completed.state, "complete");
+      assert.equal(
+        (await call("task-retry", retryRoute, { method: "POST", headers, body: retryBody })).status,
+        409,
+      );
+      assert.equal(retryExecutions, 1);
+      const completedTarget = await call("task-retry", retryRoute, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ requestId: randomUUID(), attemptId: completed.task.attemptId }),
+      });
+      assert.equal((await completedTarget.json()).error.code, "task_not_retryable");
+      const after = await read();
+      assert.equal(
+        after.chat.messages.filter((message: { role: string }) => message.role === "user").length,
+        1,
+      );
+      assert.deepEqual(
+        after.chat.messages.find((message: { id: string }) => message.id === sibling.id),
+        sibling,
+      );
+      assert.equal(after.chat.messages.at(-1).parentRunId, user.parentRunId);
+      assert.equal(after.chat.messages.at(-1).runId, completed.task.runId);
+      assert.deepEqual(after.chat.messages.at(-1).files, [fileEvent.file]);
+      const stale = await call("task-retry", retryRoute, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ requestId: randomUUID(), attemptId: failed.attemptId }),
+      });
+      assert.equal((await stale.json()).error.code, "task_stale");
+      const parentStarted = Promise.withResolvers<void>();
+      const releaseParent = Promise.withResolvers<void>();
+      const image = {
+        name: "original.png",
+        mimeType: "image/png",
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=",
+      };
+      releaseHeld = releaseParent.resolve;
+      run = async (turn) => {
+        await turn.saveUserMessage();
+        parentStarted.resolve();
+        await releaseParent.promise;
+        throw new ProtectedError(502, "agent_failed", "Failed before any child dispatch.");
+      };
+      const noResult = await call("task-retry", `${member.route}/turns`, {
+        method: "POST",
+        headers: {
+          ...headers,
+          "x-alcove-capabilities": `${headers["x-alcove-capabilities"]},chat-attachments-v1`,
+        },
+        body: JSON.stringify({
+          provider: "anthropic",
+          model: "synthetic-anthropic",
+          text: "No-result prompt.",
+          requestId: randomUUID(),
+          attachments: [image],
+          credential: { accessToken: "synthetic-original-token" },
+          mentions: [{ agentId: "helper" }],
+        }),
+      });
+      assert.equal(noResult.status, 200);
+      await parentStarted.promise;
+      const pendingParent: ProtectedSpecialistTask = (await read()).chat.specialistTasks.at(-1);
+      const parentBusy = await call(
+        "task-retry",
+        `${member.route}/tasks/${pendingParent.taskId}/retry`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ requestId: randomUUID(), attemptId: pendingParent.attemptId }),
+        },
+      );
+      assert.equal(parentBusy.status, 409);
+      assert.equal((await parentBusy.json()).error.code, "busy");
+      releaseParent.resolve();
+      await noResult.text();
+      const noResultTask: ProtectedSpecialistTask = (await read()).chat.specialistTasks.at(-1);
+      assert.equal(noResultTask.state, "failed");
+      assert.equal(noResultTask.runId, undefined);
+      assert.equal(noResultTask.provider, "anthropic");
+      assert.equal(noResultTask.model, "synthetic-anthropic");
+      assert.ok(!JSON.stringify(noResultTask).includes("synthetic-original-token"));
+      const paged = await (
+        await call("task-retry", `${member.route}?limit=1`, {
+          headers: {
+            ...headers,
+            "x-alcove-capabilities": `${headers["x-alcove-capabilities"]},chat-pages-v1`,
+          },
+        })
+      ).json();
+      assert.equal(paged.chat.specialistTasks.length, (await read()).chat.specialistTasks.length);
+      assert.equal(paged.chat.messages[0].parentRunId, noResultTask.parentRunId);
+      run = async (turn) => {
+        assert.equal(turn.specialistRetry?.agent.id, "helper");
+        assert.equal(turn.input.text, "No-result prompt.");
+        assert.equal(turn.input.provider, "anthropic");
+        assert.equal(turn.input.model, "synthetic-anthropic");
+        assert.equal(turn.input.credential?.accessToken, "synthetic-renewed-token");
+        assert.deepEqual(
+          turn.input.attachments?.map(({ bytes }) => bytes.toString("base64")),
+          [image.data],
+        );
+        await execute(turn, "helper");
+      };
+      const noResultRetry = await call(
+        "task-retry",
+        `${member.route}/tasks/${noResultTask.taskId}/retry`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            requestId: randomUUID(),
+            attemptId: noResultTask.attemptId,
+            credential: { accessToken: "synthetic-renewed-token" },
+          }),
+        },
+      );
+      assert.match(await noResultRetry.text(), /"type":"done"/u);
+      assert.equal(
+        (await read()).chat.messages.filter((message: { role: string }) => message.role === "user")
+          .length,
+        2,
+      );
+      const legacy = await (await call("task-retry", member.route)).json();
+      assert.equal(legacy.chat.specialistTasks, undefined);
+      const streamOnly = await (
+        await call("task-retry", member.route, {
+          headers: { ...headers, "x-alcove-capabilities": "specialist-stream-v1" },
+        })
+      ).json();
+      assert.equal(streamOnly.chat.specialistTasks, undefined);
+      assert.ok(
+        streamOnly.chat.messages.every(
+          (message: { specialistTask?: unknown; parentRunId?: string }) =>
+            message.specialistTask === undefined && message.parentRunId === undefined,
+        ),
+      );
+      assert.ok(
+        legacy.chat.messages.every(
+          (message: { parentRunId?: string; specialistTask?: unknown }) =>
+            message.parentRunId === undefined && message.specialistTask === undefined,
+        ),
+      );
+    },
+  );
   for (const kind of ["expiry", "logout", "revoke", "stop"] as const) {
     const subject = `synthetic-${kind}`;
     const { profileId, route } = await setup(subject);
@@ -554,4 +929,33 @@ void test("protected chunks publish without remote access work and stop at local
     /synthetic|smooth|chunk-|draft|authorization|subject|profile|session|credential/iu,
   );
   assert.equal(streamingChecks, 0, "Chunks must not trigger identity requests or SQLite checks.");
+  await t.test("maintenance closes new writes but lets an accepted user turn settle", async () => {
+    const active = await setup("maintenance");
+    const accepted = Promise.withResolvers<void>();
+    const hold = Promise.withResolvers<void>();
+    releaseHeld = hold.resolve;
+    run = async (turn) => {
+      await turn.saveUserMessage();
+      accepted.resolve();
+      await hold.promise;
+      await turn.delta("accepted response");
+    };
+    const acceptedResponse = await start("maintenance", active.profileId, active.route);
+    await accepted.promise;
+    const deadline = new AbortController();
+    const drain = app.drainUserRequests(deadline.signal);
+    assert.deepEqual(await (await call("maintenance", "/service-status")).json(), {
+      status: "maintenance",
+    });
+    const rejected = await start("maintenance", active.profileId, active.route);
+    assert.equal(rejected.status, 503);
+    assert.equal(rejected.headers.get("retry-after"), "3");
+    assert.equal((await rejected.json()).error.code, "service_maintenance");
+    assert.equal((await call("maintenance", active.route)).status, 200);
+    deadline.abort();
+    assert.equal((await drain).drained, false);
+    hold.resolve();
+    assert.match(await acceptedResponse.text(), /accepted response/u);
+    assert.deepEqual(await app.drainUserRequests(), { drained: true, remainingUserRequests: 0 });
+  });
 });

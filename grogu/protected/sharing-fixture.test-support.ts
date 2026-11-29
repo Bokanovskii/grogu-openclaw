@@ -43,11 +43,20 @@ export async function createSharingFixture(
   t: FixtureCleanup,
   onTurn?: (turn: ProtectedTurn) => Promise<void>,
   deferredMember?: Member,
-  options: { origin?: string; stateDir?: string; maxChatsPerUser?: number } = {},
+  options: {
+    origin?: string;
+    stateDir?: string;
+    maxChatsPerUser?: number;
+    maxFileBytes?: number | null;
+    managedResearchOwnerFactory?: Parameters<
+      typeof createProtectedHttp
+    >[0]["managedResearchOwnerFactory"];
+  } = {},
 ) {
   const stateDir =
     options.stateDir ?? path.resolve(".artifacts", `protected-sharing-test-${randomUUID()}`);
   const origin = options.origin ?? "https://alcove.example";
+  const maxFileBytes = options.maxFileBytes === undefined ? 4096 : options.maxFileBytes;
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
   const issuer = "https://access.example";
@@ -94,7 +103,8 @@ export async function createSharingFixture(
       };
     },
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
-    maxFileBytes: 4096,
+    maxFileBytes,
+    managedResearchOwnerFactory: options.managedResearchOwnerFactory,
     storageLimits,
     turns: {
       models: [
@@ -111,8 +121,11 @@ export async function createSharingFixture(
           await canonicalResearchRun(turn);
           return;
         }
+        if (turn.input.requestId) {
+          await turn.saveUserMessage();
+        }
         for (const message of [
-          { role: "user" as const, content: turn.input.text },
+          ...(turn.input.requestId ? [] : [{ role: "user" as const, content: turn.input.text }]),
           {
             role: "assistant" as const,
             content: `Synthetic reply to ${turn.input.text}`,
@@ -137,7 +150,7 @@ export async function createSharingFixture(
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
     agentCatalog: createProtectedAgentCatalog(),
     usersRoot,
-    maxFileBytes: 4096,
+    maxFileBytes,
   });
   const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
   t.after(async () => {
@@ -213,7 +226,7 @@ export async function createSharingFixture(
         {
           chats,
           usersRoot,
-          maxFileBytes: 4096,
+          maxFileBytes,
           encryption,
           automationUsage: (profileId, assertCurrent) =>
             readProtectedAutomationStorageUsage(stateDir, profileId, assertCurrent),

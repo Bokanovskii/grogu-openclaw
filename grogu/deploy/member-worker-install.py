@@ -1,0 +1,603 @@
+"""Fixed macOS member-worker custody. Native administrator approval is external."""
+
+import contextlib
+import ctypes
+import errno
+import fcntl
+import hashlib
+import os
+import plistlib
+import stat
+import struct
+import subprocess
+import sys
+import time
+import uuid
+
+
+LABEL = "ai.grogu.member-worker"
+ROOT = 0
+ACCOUNT = "groguMemberWorker"
+IDENTITY = 498
+GROUP_ID = 498
+BASE = "/private/var/db/" + LABEL
+INPUT = "/private/var/db/" + LABEL + "-payload"
+HELPER = "/Library/PrivilegedHelperTools/" + LABEL + "-control"
+PLIST = "/Library/LaunchDaemons/" + LABEL + ".plist"
+SOCKET = "/private/var/run/" + LABEL + ".sock"
+PROTECTED_ACCOUNT = "groguProtected"
+DISK_BYTES = 8 * 1024**3
+CONTRACT = "member-worker-service-v1"
+# Only the reviewed production producer can populate these pins in a later change.
+# A caller digest, prototype, receipt, or native approval cannot supply this contract.
+PRODUCTION_PINS = None
+LIMITS = {
+    "worker": 64 * 1024**2,
+    "kernel": 128 * 1024**2,
+    "initrd": 256 * 1024**2,
+    "seed.iso": 16 * 1024**2,
+    "control.iso": 1024**3,
+    "root.img": 6 * 1024**3,
+}
+
+
+class Refused(RuntimeError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def production_pins():
+    require(
+        isinstance(PRODUCTION_PINS, dict) and set(PRODUCTION_PINS) == set(LIMITS),
+        "Production payload is absent. Install and start are disabled until its owner "
+        "implements and pins member-worker-service-v1.",
+    )
+    require(
+        all(isinstance(pin, str) and len(pin) == 64
+            and set(pin) <= set("0123456789abcdef") for pin in PRODUCTION_PINS.values()),
+        "Production payload pins are invalid.",
+    )
+    return PRODUCTION_PINS
+
+
+def no_acl(fd):
+    if sys.platform != "darwin":
+        return
+    native = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    native.acl_get_fd_np.argtypes = [ctypes.c_int, ctypes.c_int]
+    native.acl_get_fd_np.restype = ctypes.c_void_p
+    native.acl_get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                   ctypes.POINTER(ctypes.c_void_p)]
+    native.acl_free.argtypes = [ctypes.c_void_p]
+    acl = native.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED on Darwin.
+    if not acl and ctypes.get_errno() == errno.ENOENT:
+        return
+    require(acl, "Cannot inspect native file permissions.")
+    try:
+        entry = ctypes.c_void_p()
+        require(native.acl_get_entry(acl, 0, ctypes.byref(entry)) == 0,
+                "Extended ACL permissions require administrator inspection.")
+    finally:
+        native.acl_free(acl)
+
+
+def inspect(fd, owner, mode, directory=False):
+    info = os.fstat(fd)
+    require(
+        info.st_uid == owner and stat.S_IMODE(info.st_mode) == mode
+        and (stat.S_ISDIR(info.st_mode) if directory
+             else stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+        "Unexpected file custody, type, permissions, or links.",
+    )
+    if mode in (0o750, 0o550, 0o440) or owner == IDENTITY:
+        require(info.st_gid == GROUP_ID, "Worker resources require the exclusive worker group.")
+    no_acl(fd)
+    return info
+
+
+@contextlib.contextmanager
+def directory(path):
+    require(path.startswith("/") and "//" not in path
+            and all(part not in (".", "..") for part in path.split("/")),
+            "Custody requires a canonical fixed absolute path.")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in path.split("/")[1:]:
+            if not name:
+                continue
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            require(info.st_uid == ROOT and not stat.S_IMODE(info.st_mode) & 0o022,
+                    "Custody ancestors must be root-owned and not writable by others.")
+            no_acl(fd)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def child_name(name):
+    require("/" not in name and name not in ("", ".", ".."),
+            "Only a fixed direct child is accepted.")
+
+
+def open_file(parent, name, owner, mode):
+    child_name(name)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    try:
+        inspect(fd, owner, mode)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def digest(fd, limit):
+    before = os.fstat(fd)
+    require(0 < before.st_size <= limit, "Payload is empty or exceeds its fixed limit.")
+    os.lseek(fd, 0, os.SEEK_SET)
+    value = hashlib.sha256()
+    total = 0
+    while chunk := os.read(fd, 1024 * 1024):
+        total += len(chunk)
+        require(total <= limit, "Payload grew beyond its fixed limit.")
+        value.update(chunk)
+    after = os.fstat(fd)
+    require(
+        (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns,
+         before.st_ctime_ns, before.st_nlink)
+        == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns,
+            after.st_ctime_ns, after.st_nlink) and total == before.st_size,
+        "Payload changed during admission.",
+    )
+    return value.hexdigest()
+
+
+def write_new(parent, name, contents, mode=0o600):
+    child_name(name)
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 mode, dir_fd=parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(os.dup(fd), "wb") as output:
+            output.write(contents)
+            output.flush()
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.fsync(parent)
+
+
+def copy_payload(source, destination, name, pin, mode):
+    source_fd = open_file(source, name, ROOT, 0o600)
+    output = None
+    try:
+        require(digest(source_fd, LIMITS[name]) == pin, "Payload does not match its source pin.")
+        os.lseek(source_fd, 0, os.SEEK_SET)
+        output = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=destination)
+        total = 0
+        while chunk := os.read(source_fd, 1024 * 1024):
+            total += len(chunk)
+            require(total <= LIMITS[name], "Payload grew during custody transfer.")
+            view = memoryview(chunk)
+            while view:
+                written = os.write(output, view)
+                require(written > 0, "Cannot transfer payload into private custody.")
+                view = view[written:]
+        require(digest(output, LIMITS[name]) == pin,
+                "Payload changed during custody transfer.")
+        os.fchmod(output, mode)
+        os.fchown(output, ROOT, GROUP_ID)
+        os.fsync(output)
+        os.fsync(destination)
+    finally:
+        os.close(source_fd)
+        if output is not None:
+            os.close(output)
+
+
+def command(arguments, timeout=15):
+    return subprocess.run(
+        arguments, env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/var/empty"},
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False,
+    )
+
+
+def checked(arguments, timeout=15):
+    result = command(arguments, timeout)
+    require(result.returncode == 0, "Fixed native operation failed. Inspect worker custody before recovery.")
+    return result.stdout
+
+
+def identity_inventory(kind, attribute):
+    rows = checked(["/usr/bin/dscl", ".", "-list", "/" + kind, attribute]).decode().splitlines()
+    inventory = {}
+    for row in rows:
+        fields = row.split()
+        require(len(fields) == 2 and fields[1].isdigit(),
+                "Cannot admit the native identity inventory.")
+        inventory[fields[0]] = int(fields[1])
+    return inventory
+
+
+def refuse_existing_identities():
+    for kind, attribute in (("Users", "UniqueID"), ("Groups", "PrimaryGroupID")):
+        inventory = identity_inventory(kind, attribute)
+        require(ACCOUNT not in inventory
+                and (IDENTITY if kind == "Users" else GROUP_ID) not in inventory.values(),
+                "The fixed worker name or ID already exists. No identity was adopted.")
+    # Records without numeric IDs must not be overwritten by dscl -create either.
+    for kind in ("Users", "Groups"):
+        names = checked(["/usr/bin/dscl", ".", "-list", "/" + kind]).decode().splitlines()
+        require(ACCOUNT not in names, "An unrelated native record uses the worker name.")
+
+
+def create_identities(user_uuid, group_uuid):
+    refuse_existing_identities()
+    for kind, fields in (
+        ("Groups", {"GeneratedUID": group_uuid, "PrimaryGroupID": str(GROUP_ID)}),
+        ("Users", {"GeneratedUID": user_uuid, "UniqueID": str(IDENTITY),
+                   "PrimaryGroupID": str(GROUP_ID), "NFSHomeDirectory": "/var/empty",
+                   "UserShell": "/usr/bin/false", "IsHidden": "1",
+                   "AuthenticationAuthority": ";DisabledUser;"}),
+    ):
+        record = "/" + kind + "/" + ACCOUNT
+        for field, value in fields.items():
+            checked(["/usr/bin/dscl", ".", "-create", record, field, value])
+
+
+def verify_identities(receipt):
+    for kind, expected in (
+        ("Groups", {"GeneratedUID": receipt["groupUUID"], "PrimaryGroupID": str(GROUP_ID)}),
+        ("Users", {"GeneratedUID": receipt["userUUID"], "UniqueID": str(IDENTITY),
+                   "PrimaryGroupID": str(GROUP_ID), "NFSHomeDirectory": "/var/empty",
+                   "UserShell": "/usr/bin/false", "IsHidden": "1",
+                   "AuthenticationAuthority": ";DisabledUser;"}),
+    ):
+        raw = checked(["/usr/bin/dscl", "-plist", ".", "-read", "/" + kind + "/" + ACCOUNT])
+        actual = plistlib.loads(raw)
+        require(all(actual.get(("dsAttrTypeNative:" if key == "IsHidden"
+                                else "dsAttrTypeStandard:") + key) == [value]
+                    for key, value in expected.items()),
+                "Worker identity differs from its installation receipt.")
+        if kind == "Groups":
+            require(not actual.get("dsAttrTypeStandard:GroupMembership")
+                    and not actual.get("dsAttrTypeStandard:GroupMembers"),
+                    "The worker group cannot contain additional members.")
+    for kind, attribute in (("Users", "UniqueID"), ("Groups", "PrimaryGroupID")):
+        inventory = identity_inventory(kind, attribute)
+        require([name for name, value in inventory.items()
+                 if value == (IDENTITY if kind == "Users" else GROUP_ID)] == [ACCOUNT],
+                "Worker identity ID is not exclusive.")
+    for field, value in (("GroupMembership", ACCOUNT), ("GroupMembers", receipt["userUUID"])):
+        require(not checked(["/usr/bin/dscl", ".", "-search", "/Groups", field, value]).strip(),
+                "The worker cannot reuse another account's supplemental permissions.")
+
+
+def protected_identity():
+    # Protected bootstrap chooses a free UID. Never guess it or create/change that account.
+    raw = checked(["/usr/bin/dscl", "-plist", ".", "-read", "/Users/" + PROTECTED_ACCOUNT])
+    record = plistlib.loads(raw)
+    values = {}
+    for field in ("GeneratedUID", "UniqueID", "PrimaryGroupID"):
+        value = record.get("dsAttrTypeStandard:" + field)
+        require(isinstance(value, list) and len(value) == 1 and isinstance(value[0], str),
+                "The existing protected service identity is incomplete.")
+        values[field] = value[0]
+    require(values["UniqueID"].isdigit() and values["PrimaryGroupID"].isdigit()
+            and int(values["UniqueID"]) not in (0, IDENTITY),
+            "The protected service must retain its separate unprivileged identity.")
+    require([name for name, value in identity_inventory("Users", "UniqueID").items()
+             if value == int(values["UniqueID"])] == [PROTECTED_ACCOUNT],
+            "The protected service UID must remain exclusive.")
+    return {"uid": int(values["UniqueID"]), "gid": int(values["PrimaryGroupID"]),
+            "uuid": values["GeneratedUID"]}
+
+
+def daemon(peer=None):
+    if peer is None:
+        peer = protected_identity()
+    return plistlib.dumps({
+        "Label": LABEL, "UserName": ACCOUNT, "GroupName": ACCOUNT,
+        "ProgramArguments": ["/usr/bin/env", "-i", "HOME=/var/empty",
+                             "PATH=/usr/bin:/bin", BASE + "/payload/worker"],
+        "WorkingDirectory": BASE,
+        "EnvironmentVariables": {"HOME": "/var/empty", "PATH": "/usr/bin:/bin"},
+        "RunAtLoad": False, "KeepAlive": False, "ProcessType": "Background",
+        "ExitTimeOut": 120, "Umask": 0o077,
+        "Sockets": {"Control": {
+            "SockFamily": "Unix", "SockType": "stream", "SockPassive": True,
+            "SockPathName": SOCKET, "SockPathMode": 0o600,
+            "SockPathOwner": peer["uid"], "SockPathGroup": peer["gid"],
+        }},
+    }, sort_keys=True)
+
+
+def verify_native_worker(parent, mode):
+    fd = open_file(parent, "worker", ROOT, mode)
+    try:
+        require(os.read(fd, 8) == struct.pack("<II", 0xFEEDFACF, 0x0100000C),
+                "The production worker must be a native arm64 Mach-O, not a host script.")
+    finally:
+        os.close(fd)
+    checked(["/usr/bin/codesign", "--verify", "--strict", INPUT + "/worker"
+             if mode == 0o600 else BASE + "/payload/worker"])
+    entitlements = checked([
+        "/usr/bin/codesign", "--display", "--entitlements", ":-",
+        INPUT + "/worker" if mode == 0o600 else BASE + "/payload/worker",
+    ])
+    require(plistlib.loads(entitlements) == {"com.apple.security.virtualization": True},
+            "The native worker requires only the public virtualization entitlement.")
+
+
+def installer_source():
+    own_path = os.path.abspath(__file__)
+    with directory(os.path.dirname(own_path)) as parent:
+        own = open_file(parent, os.path.basename(own_path), ROOT, 0o600)
+        try:
+            require(0 < os.fstat(own).st_size <= 128 * 1024,
+                    "Approved installer source is empty or exceeds its limit.")
+            code = os.read(own, 128 * 1024 + 1)
+            require(len(code) == os.fstat(own).st_size, "Cannot read approved installer source.")
+            return code
+        finally:
+            os.close(own)
+
+
+def reserve_disk(state, source, pin):
+    root = open_file(source, "root.img", ROOT, 0o600)
+    disk = None
+    try:
+        require(digest(root, LIMITS["root.img"]) == pin, "Root image failed its source pin.")
+        os.lseek(root, 0, os.SEEK_SET)
+        disk = os.open("disk.img", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                       0o600, dir_fd=state)
+        class Allocation(ctypes.Structure):
+            _fields_ = [("flags", ctypes.c_uint32), ("position", ctypes.c_int),
+                        ("offset", ctypes.c_int64), ("length", ctypes.c_int64),
+                        ("allocated", ctypes.c_int64)]
+        allocation = Allocation(4, 3, 0, DISK_BYTES, 0)  # F_ALLOCATEALL, F_PEOFPOSMODE.
+        native = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        # Darwin arm64 places variadic arguments differently from fixed arguments.
+        native.fcntl.argtypes = [ctypes.c_int, ctypes.c_int]
+        native.fcntl.restype = ctypes.c_int
+        require(native.fcntl(disk, 42, ctypes.byref(allocation)) == 0,
+                "Cannot reserve all 8 GiB. No sparse fallback is permitted.")
+        os.ftruncate(disk, DISK_BYTES)
+        total = 0
+        copied = hashlib.sha256()
+        while chunk := os.read(root, 1024 * 1024):
+            total += len(chunk)
+            require(total <= LIMITS["root.img"], "Root image exceeds its fixed limit.")
+            copied.update(chunk)
+            view = memoryview(chunk)
+            while view:
+                written = os.write(disk, view)
+                require(written > 0, "Cannot initialize the reserved disk.")
+                view = view[written:]
+        require(copied.hexdigest() == pin, "Root image changed during disk initialization.")
+        os.fchown(disk, IDENTITY, GROUP_ID)
+        os.fsync(disk)
+        verify_disk(disk)
+        os.fsync(state)
+    finally:
+        os.close(root)
+        if disk is not None:
+            os.close(disk)
+
+
+def verify_disk(fd):
+    info = inspect(fd, IDENTITY, 0o600)
+    require(info.st_size == DISK_BYTES and info.st_blocks * 512 >= DISK_BYTES,
+            "The worker disk lost its fixed 8 GiB capacity or complete host reservation.")
+
+
+@contextlib.contextmanager
+def locked():
+    with directory("/private/var/run") as parent:
+        fd = os.open(LABEL + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     0o600, dir_fd=parent)
+        try:
+            inspect(fd, ROOT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+
+
+def bootstrap():
+    pins = production_pins()
+    code = installer_source()
+    peer = protected_identity()
+    with directory("/private/var/run") as run:
+        require(os.path.basename(SOCKET) not in os.listdir(run),
+                "Existing worker socket custody requires its owner.")
+    with directory(INPUT) as source:
+        inspect(source, ROOT, 0o700, True)
+        require(set(os.listdir(source)) == set(LIMITS), "Unexpected production payload contents.")
+        for name, pin in pins.items():
+            fd = open_file(source, name, ROOT, 0o600)
+            try:
+                require(digest(fd, LIMITS[name]) == pin, "Production input failed its source pin.")
+            finally:
+                os.close(fd)
+        verify_native_worker(source, 0o600)
+        refuse_existing_identities()
+        with directory("/private/var/db") as db, \
+                directory("/Library/PrivilegedHelperTools") as helpers, \
+                directory("/Library/LaunchDaemons") as daemons:
+            for parent, name in ((db, LABEL), (helpers, LABEL + "-control"),
+                                 (helpers, LABEL + "-install.py"), (daemons, LABEL + ".plist")):
+                require(name not in os.listdir(parent), "Existing worker custody requires its owner.")
+            # This directory is the one-time ownership claim. Failures retain it for inspection.
+            os.mkdir(LABEL, 0o700, dir_fd=db)
+            with directory(BASE) as base:
+                user_uuid, group_uuid = str(uuid.uuid4()), str(uuid.uuid4())
+                create_identities(user_uuid, group_uuid)
+                receipt = {"contract": CONTRACT, "pins": pins,
+                           "userUUID": user_uuid, "groupUUID": group_uuid,
+                           "protectedPeer": peer}
+                verify_identities(receipt)
+                os.mkdir("payload", 0o700, dir_fd=base)
+                os.mkdir("state", 0o700, dir_fd=base)
+                with directory(BASE + "/payload") as payload, directory(BASE + "/state") as state:
+                    for name, pin in pins.items():
+                        if name == "root.img":
+                            continue
+                        copy_payload(source, payload, name, pin, 0o550 if name == "worker" else 0o440)
+                    reserve_disk(state, source, pins["root.img"])
+                    os.mkdir("control", 0o700, dir_fd=state)
+                    os.chown("control", IDENTITY, GROUP_ID, dir_fd=state, follow_symlinks=False)
+                    for fd in (payload, state):
+                        os.fchown(fd, ROOT, GROUP_ID)
+                        os.fchmod(fd, 0o750)
+                write_new(helpers, LABEL + "-install.py", code, 0o644)
+                wrapper = (
+                    "#!/bin/sh\nexec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "
+                    "HOME=/var/empty /usr/bin/python3 -B -I -S "
+                    "/Library/PrivilegedHelperTools/" + LABEL + '-install.py "$@"\n'
+                ).encode()
+                write_new(helpers, LABEL + "-control", wrapper, 0o755)
+                require(protected_identity() == peer,
+                        "Protected identity changed during installation. Retain partial custody.")
+                write_new(daemons, LABEL + ".plist", daemon(peer), 0o644)
+                write_new(base, "protected-peer.plist", plistlib.dumps(peer, sort_keys=True), 0o440)
+                os.chown("protected-peer.plist", ROOT, GROUP_ID, dir_fd=base,
+                         follow_symlinks=False)
+                receipt["installerSHA256"] = hashlib.sha256(code).hexdigest()
+                receipt["helperSHA256"] = hashlib.sha256(wrapper).hexdigest()
+                write_new(base, "receipt.plist", plistlib.dumps(receipt, sort_keys=True))
+                os.fchown(base, ROOT, GROUP_ID)
+                os.fchmod(base, 0o750)
+    print("Installed fixed worker custody. Service is stopped. Member execution remains disabled.")
+
+
+def read_small(parent, name, mode, limit=128 * 1024):
+    fd = open_file(parent, name, ROOT, mode)
+    try:
+        require(os.fstat(fd).st_size <= limit, "Installed metadata exceeds its fixed limit.")
+        return os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+
+
+def verify_stop_definition(contents):
+    # Only immutable daemon bytes are needed for stop, not damaged payload/peer metadata.
+    definition = plistlib.loads(contents)
+    sockets = definition.get("Sockets") if isinstance(definition, dict) else None
+    control = sockets.get("Control") if isinstance(sockets, dict) else None
+    require(isinstance(control, dict), "Cannot stop a service with an unrelated definition.")
+    uid, gid = control.get("SockPathOwner"), control.get("SockPathGroup")
+    require(type(uid) is int and type(gid) is int and 0 < uid < 2**32
+            and uid != IDENTITY and 0 <= gid < 2**32,
+            "Cannot stop a service with an unrelated peer definition.")
+    require(contents == daemon({"uid": uid, "gid": gid}),
+            "Cannot stop a service with an unrelated definition.")
+
+
+def admission():
+    pins = production_pins()
+    with directory(BASE) as base:
+        inspect(base, ROOT, 0o750, True)
+        receipt = plistlib.loads(read_small(base, "receipt.plist", 0o600))
+        require(receipt["contract"] == CONTRACT and receipt["pins"] == pins,
+                "Installed worker does not match the reviewed production contract.")
+        verify_identities(receipt)
+        peer = protected_identity()
+        require(receipt["protectedPeer"] == peer
+                and plistlib.loads(read_small(base, "protected-peer.plist", 0o440)) == peer,
+                "Protected peer identity differs from installed custody.")
+        with directory(BASE + "/payload") as payload, directory(BASE + "/state") as state:
+            inspect(payload, ROOT, 0o750, True)
+            inspect(state, ROOT, 0o750, True)
+            require(set(os.listdir(payload)) == set(pins) - {"root.img"},
+                    "Installed payload contents differ.")
+            for name, pin in pins.items():
+                if name == "root.img":
+                    continue
+                fd = open_file(payload, name, ROOT, 0o550 if name == "worker" else 0o440)
+                try:
+                    require(digest(fd, LIMITS[name]) == pin, "Installed payload failed its source pin.")
+                finally:
+                    os.close(fd)
+            verify_native_worker(payload, 0o550)
+            fd = open_file(state, "disk.img", IDENTITY, 0o600)
+            try:
+                verify_disk(fd)
+            finally:
+                os.close(fd)
+        with directory("/Library/LaunchDaemons") as daemons, \
+                directory("/Library/PrivilegedHelperTools") as helpers:
+            require(read_small(daemons, LABEL + ".plist", 0o644) == daemon(peer),
+                    "Installed launchd definition differs from its fixed contract.")
+            for name, key, mode in ((LABEL + "-install.py", "installerSHA256", 0o644),
+                                    (LABEL + "-control", "helperSHA256", 0o755)):
+                require(hashlib.sha256(read_small(helpers, name, mode)).hexdigest() == receipt[key],
+                        "Installed helper differs from its custody receipt.")
+    return receipt
+
+
+def loaded():
+    result = command(["/bin/launchctl", "print", "system/" + LABEL])
+    if result.returncode == 0:
+        return True
+    require(b"Could not find service" in result.stderr,
+            "Cannot determine the fixed worker service state.")
+    return False
+
+
+def lifecycle(action):
+    if action in ("start", "verify"):
+        admission()
+        if action == "verify":
+            print("Worker custody verified. This is not member readiness.")
+            return
+        require(not loaded(), "Worker service is already loaded. Stop through its lifecycle owner.")
+        checked(["/bin/launchctl", "bootstrap", "system", PLIST])
+        require(loaded(), "Worker did not enter launchd. Inspect startup before retrying.")
+        print("Worker loaded. Guest and member readiness require their separate owners.")
+    elif action == "stop":
+        # Stop remains available for damaged payloads, but never controls another service.
+        with directory("/Library/LaunchDaemons") as daemons:
+            verify_stop_definition(read_small(daemons, LABEL + ".plist", 0o644))
+        if loaded():
+            checked(["/bin/launchctl", "bootout", "system/" + LABEL], timeout=150)
+        deadline = time.monotonic() + 120
+        while loaded():
+            require(time.monotonic() < deadline, "Worker stop is unconfirmed. Retain all disk custody.")
+            time.sleep(0.25)
+        print("Worker unloaded. Disk custody is retained, not deleted or replaced.")
+    elif action == "status":
+        print("Worker service is loaded." if loaded() else "Worker service is unloaded.")
+    else:
+        raise Refused("Only bootstrap, verify, start, stop, and status are supported.")
+
+
+def main(arguments):
+    require(len(arguments) == 1 and arguments[0] in ("bootstrap", "verify", "start", "stop", "status"),
+            "Usage: member-worker-install.py bootstrap|verify|start|stop|status")
+    # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
+    if arguments[0] in ("bootstrap", "verify", "start"):
+        production_pins()
+    require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
+            "This fixed owner requires a native administrator grant on arm64 macOS.")
+    os.umask(0o077)
+    with locked():
+        if arguments[0] == "bootstrap":
+            bootstrap()
+        else:
+            lifecycle(arguments[0])
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit("Worker operation refused: " + str(error))

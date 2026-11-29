@@ -1,0 +1,361 @@
+import { randomUUID } from "node:crypto";
+import {
+  racePromiseWithAbortSignal,
+  raceWithTimeout,
+  sleepWithAbort,
+} from "../../packages/retry/src/index.js";
+import { ProtectedError } from "./errors.js";
+import type {
+  ProtectedScriptBroker,
+  ProtectedScriptSession,
+  ScriptInvocation,
+} from "./member-scripts.js";
+import { MemberWorkerFailure } from "./member-worker-contract.js";
+
+const idleMilliseconds = 601_000;
+const probeMilliseconds = 90_000;
+const expiryMilliseconds = 45_000;
+const cleanupMilliseconds = 180_000;
+const evidenceMilliseconds = 5_000;
+const outputBytes = 2048;
+const probePath = "installed_acceptance.py";
+const idleNanoseconds = BigInt(idleMilliseconds) * 1_000_000n;
+
+type Probe = {
+  nonce: string;
+  timeNs: string;
+  monotonicNs: string;
+  kernelBootId: string;
+  hostStartNs: string;
+  hostEndNs: string;
+};
+
+export type MemberWorkerAcceptanceEvidence = {
+  version: 1;
+  outcome: "passed" | "failed";
+  stage: string;
+  before?: Probe;
+  after?: Probe;
+  idleElapsedNs?: string;
+  expired: boolean;
+  cleanup: "not-opened" | "confirmed" | "unconfirmed";
+  scopesRetired: boolean;
+  retention: "pending" | "confirmed" | "unconfirmed";
+  failure?: string;
+};
+
+export class MemberWorkerAcceptanceFailure extends Error {
+  constructor(readonly evidence: MemberWorkerAcceptanceEvidence) {
+    super(`Installed member-worker acceptance failed at ${evidence.stage}.`);
+  }
+}
+
+class AcceptanceCheckFailure extends Error {}
+
+function fail(reason: string): never {
+  throw new AcceptanceCheckFailure(reason);
+}
+
+function unixNanoseconds() {
+  return BigInt(Date.now()) * 1_000_000n;
+}
+
+function probeSource(nonce: string) {
+  return [
+    "import json, time",
+    `nonce = ${JSON.stringify(nonce)}`,
+    'with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:',
+    "    boot_id = source.read(64).strip()",
+    'print(json.dumps({"nonce": nonce, "timeNs": str(time.time_ns()),',
+    '                  "monotonicNs": str(time.monotonic_ns()), "kernelBootId": boot_id}, separators=(",", ":")))',
+    "",
+  ].join("\n");
+}
+
+function parseProbe(text: string, nonce: string, start: bigint, end: bigint): Probe {
+  const value: unknown = JSON.parse(text);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail("invalid-probe");
+  }
+  if (JSON.stringify(value) !== text.trim()) {
+    fail("invalid-probe");
+  }
+  const fields = Object.keys(value);
+  if (
+    fields.length !== 4 ||
+    !fields.every((field) => ["nonce", "timeNs", "monotonicNs", "kernelBootId"].includes(field)) ||
+    !("nonce" in value) ||
+    value.nonce !== nonce ||
+    !("timeNs" in value) ||
+    !("monotonicNs" in value) ||
+    !("kernelBootId" in value)
+  ) {
+    fail("invalid-probe");
+  }
+  const { timeNs, monotonicNs, kernelBootId } = value;
+  if (
+    typeof timeNs !== "string" ||
+    typeof monotonicNs !== "string" ||
+    typeof kernelBootId !== "string" ||
+    !/^[1-9][0-9]{0,18}$/.test(timeNs) ||
+    !/^[1-9][0-9]{0,18}$/.test(monotonicNs) ||
+    BigInt(timeNs) > 9223372036854775807n ||
+    BigInt(monotonicNs) > 9223372036854775807n ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(kernelBootId) ||
+    kernelBootId === "00000000-0000-0000-0000-000000000000" ||
+    end < start ||
+    BigInt(timeNs) < start ||
+    BigInt(timeNs) >= end
+  ) {
+    fail("invalid-probe");
+  }
+  return {
+    nonce,
+    timeNs,
+    monotonicNs,
+    kernelBootId,
+    hostStartNs: start.toString(),
+    hostEndNs: end.toString(),
+  };
+}
+
+/** The caller supplies an already-ready broker and live, dedicated synthetic invocation. */
+export async function runMemberWorkerAcceptance(options: {
+  broker: ProtectedScriptBroker;
+  invocation: ScriptInvocation;
+  retainEvidence: (evidence: MemberWorkerAcceptanceEvidence) => Promise<void>;
+}): Promise<MemberWorkerAcceptanceEvidence> {
+  const { broker, invocation } = options;
+  const evidence: MemberWorkerAcceptanceEvidence = {
+    version: 1,
+    outcome: "failed",
+    stage: "admission",
+    expired: false,
+    cleanup: "not-opened",
+    scopesRetired: false,
+    retention: "pending",
+  };
+  const sessions = new Set<ProtectedScriptSession>();
+  const closing = new Map<ProtectedScriptSession, Promise<void>>();
+  const lifetime = new AbortController();
+  const deadline = setTimeout(
+    () => lifetime.abort(),
+    idleMilliseconds + 2 * probeMilliseconds + 2 * cleanupMilliseconds + expiryMilliseconds,
+  );
+  deadline.unref?.();
+  const signal = AbortSignal.any([invocation.signal, lifetime.signal]);
+  const current = { ...invocation, signal };
+  async function assertCurrent() {
+    signal.throwIfAborted();
+    invocation.assertCurrent();
+    await racePromiseWithAbortSignal(() => invocation.revalidate(), signal);
+    signal.throwIfAborted();
+    invocation.assertCurrent();
+  }
+  function close(session: ProtectedScriptSession): Promise<void> {
+    const existing = closing.get(session);
+    if (existing) {
+      return existing;
+    }
+    evidence.cleanup = "unconfirmed";
+    const observation = raceWithTimeout(
+      () => session.close(),
+      cleanupMilliseconds,
+      () => fail("cleanup-deadline"),
+    ).then(() => {
+      sessions.delete(session);
+      evidence.cleanup = sessions.size ? "unconfirmed" : "confirmed";
+    });
+    closing.set(session, observation);
+    return observation;
+  }
+  function onAbort() {
+    for (const session of sessions) {
+      // Register before the broker's abort listener; close removes that listener and is joined below.
+      void close(session).catch(() => {});
+    }
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  async function probe(): Promise<{ session: ProtectedScriptSession; result: Probe }> {
+    await assertCurrent();
+    const session = broker.openSession(current);
+    sessions.add(session);
+    evidence.cleanup = "unconfirmed";
+    const nonce = randomUUID();
+    const start = unixNanoseconds();
+    const source = probeSource(nonce);
+    return raceWithTimeout(
+      async () => {
+        const written = await session.bindings.write({ path: probePath, text: source });
+        if (written.writtenBytes !== Buffer.byteLength(source)) {
+          fail("probe-write");
+        }
+        let status = await session.bindings.execute({ language: "python", path: probePath });
+        while (!status.settled) {
+          await sleepWithAbort(250, signal);
+          await assertCurrent();
+          status = await session.bindings.status();
+        }
+        if (
+          status.state !== "exited" ||
+          status.exitCode !== 0 ||
+          !status.executionSettled ||
+          status.workspaceClosed ||
+          status.textTruncated ||
+          status.textBytes > outputBytes
+        ) {
+          fail("probe-settlement");
+        }
+        const output = await session.bindings.output({ offset: 0, limit: outputBytes });
+        // Date.now is millisecond-granular; the exclusive endpoint includes that final millisecond.
+        const end = unixNanoseconds() + 1_000_000n;
+        await assertCurrent();
+        if (
+          output.offset !== 0 ||
+          output.nextOffset !== undefined ||
+          output.totalBytes !== status.textBytes ||
+          Buffer.byteLength(output.text) !== output.totalBytes
+        ) {
+          fail("probe-output");
+        }
+        return { session, result: parseProbe(output.text, nonce, start, end) };
+      },
+      probeMilliseconds,
+      () => fail("probe-deadline"),
+      { signal },
+    );
+  }
+  try {
+    await assertCurrent();
+    if (
+      !broker.availability().available ||
+      invocation.inputs.length ||
+      invocation.files ||
+      invocation.parentRunId !== undefined
+    ) {
+      fail("admission");
+    }
+    evidence.stage = "first-probe";
+    const before = await probe();
+    evidence.before = before.result;
+    const alive = await before.session.bindings.read({ path: probePath, limit: 1 });
+    if (alive.text !== "i") {
+      fail("inactive-workspace");
+    }
+    evidence.stage = "idle";
+    const idleStart = process.hrtime.bigint();
+    await sleepWithAbort(idleMilliseconds, signal);
+    const elapsed = process.hrtime.bigint() - idleStart;
+    evidence.idleElapsedNs = elapsed.toString();
+    if (elapsed < idleNanoseconds) {
+      fail("idle-window");
+    }
+    await assertCurrent();
+    evidence.stage = "expiry";
+    await raceWithTimeout(
+      async () => {
+        while (true) {
+          await assertCurrent();
+          try {
+            await before.session.bindings.read({ path: probePath, limit: 1 });
+            fail("workspace-not-expired");
+          } catch (error) {
+            if (!(error instanceof MemberWorkerFailure)) {
+              throw error;
+            }
+            if (error.reason === "not-found") {
+              return;
+            }
+            // Closing workspaces refuse reads without refreshing their idle timestamp.
+            if (error.reason !== "conflict") {
+              throw error;
+            }
+          }
+          await sleepWithAbort(250, signal);
+        }
+      },
+      expiryMilliseconds,
+      () => fail("expiry-deadline"),
+      { signal },
+    );
+    evidence.expired = true;
+    evidence.stage = "expired-cleanup";
+    await close(before.session);
+    evidence.stage = "resident-probe";
+    const after = await probe();
+    evidence.after = after.result;
+    if (
+      after.result.kernelBootId !== before.result.kernelBootId ||
+      BigInt(after.result.monotonicNs) - BigInt(before.result.monotonicNs) < idleNanoseconds
+    ) {
+      fail("guest-reboot-or-short-idle");
+    }
+    evidence.stage = "scope-retirement";
+    await close(after.session);
+    await assertCurrent();
+    for (const session of [before.session, after.session]) {
+      try {
+        await session.bindings.read({ path: probePath, limit: 1 });
+        fail("scope-not-retired");
+      } catch (error) {
+        if (!(error instanceof ProtectedError) || error.code !== "script_unavailable") {
+          throw error;
+        }
+      }
+    }
+    evidence.scopesRetired = true;
+    evidence.outcome = "passed";
+    evidence.stage = "complete";
+  } catch (error) {
+    evidence.outcome = "failed";
+    evidence.failure =
+      error instanceof AcceptanceCheckFailure
+        ? error.message
+        : error instanceof MemberWorkerFailure
+          ? "worker-failure"
+          : signal.aborted
+            ? "aborted"
+            : "operation-failed";
+    lifetime.abort();
+  } finally {
+    clearTimeout(deadline);
+    for (const session of sessions) {
+      try {
+        await close(session);
+      } catch {
+        evidence.outcome = "failed";
+        evidence.cleanup = "unconfirmed";
+        evidence.failure ??= "cleanup-unconfirmed";
+      }
+    }
+    signal.removeEventListener("abort", onAbort);
+  }
+  try {
+    await raceWithTimeout(
+      () => options.retainEvidence(structuredClone(evidence)),
+      evidenceMilliseconds,
+      () => fail("evidence-deadline"),
+    );
+    evidence.retention = "confirmed";
+  } catch {
+    evidence.stage = "evidence-retention";
+    evidence.outcome = "failed";
+    evidence.retention = "unconfirmed";
+    evidence.failure = "evidence-retention";
+  }
+  if (evidence.outcome === "passed") {
+    try {
+      await raceWithTimeout(assertCurrent, evidenceMilliseconds, () => fail("authority-deadline"), {
+        signal,
+      });
+    } catch {
+      evidence.stage = "final-authority";
+      evidence.outcome = "failed";
+      evidence.failure = "authority-lost";
+    }
+  }
+  if (evidence.outcome !== "passed") {
+    throw new MemberWorkerAcceptanceFailure(evidence);
+  }
+  return evidence;
+}

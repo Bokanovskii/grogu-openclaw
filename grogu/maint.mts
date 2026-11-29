@@ -15,7 +15,7 @@ import {
 } from "./operator.js";
 import { bootstrapGroguPlugins } from "./plugins.js";
 import { checkLivePolicy } from "./policy.js";
-import { buildRelease, verifyRelease } from "./release.js";
+import { buildRelease, deployPersonalRelease, verifyRelease } from "./release.js";
 import { withGroguStorageLock } from "./storage-artifacts.js";
 import { bootstrapGroguStorage, cleanupGroguStorage } from "./storage.js";
 import { checkUpstream } from "./upstream.js";
@@ -64,6 +64,23 @@ program
     const selected = profile();
     console.log(
       JSON.stringify(await withGroguStorageLock(selected, () => verifyRelease(selected, manifest))),
+    );
+  });
+
+program
+  .command("release-deploy <source>")
+  .description(
+    "Prepare complete pinned personal code, then select and natively restart only personal Grogu",
+  )
+  .requiredOption("--launcher <path>", "Existing owner-only personal Gateway service launcher")
+  .action(async (source: string, options: { launcher: string }) => {
+    const selected = profile();
+    console.log(
+      JSON.stringify(
+        await withGroguStorageLock(selected, (assertCurrent) =>
+          deployPersonalRelease(selected, source, options.launcher, assertCurrent),
+        ),
+      ),
     );
   });
 

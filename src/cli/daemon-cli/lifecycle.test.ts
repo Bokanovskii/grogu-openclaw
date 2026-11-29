@@ -696,32 +696,42 @@ describe("runDaemonRestart health checks", () => {
     expect(callGatewayCli).not.toHaveBeenCalled();
   });
 
-  it("uses the legacy local RPC contract for a pre-upgrade Windows gateway lock", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    readActiveGatewayLockIdentity.mockResolvedValue(
-      createGatewayLockIdentity({ ownerId: undefined }),
-    );
-    findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
-    mockUnmanagedRestart({ runPostRestartCheck: true });
+  it.each([
+    { readinessTimeout: undefined, attempts: 10_860 },
+    { readinessTimeout: "10m", attempts: 1260 },
+  ])(
+    "keeps legacy RPC drain separate from readiness ($readinessTimeout)",
+    async ({ readinessTimeout, attempts }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      readActiveGatewayLockIdentity.mockResolvedValue(
+        createGatewayLockIdentity({ ownerId: undefined }),
+      );
+      findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
+      mockUnmanagedRestart({ runPostRestartCheck: true });
 
-    await runDaemonRestart({ json: true, wait: "30s" });
+      await runDaemonRestart({ json: true, wait: "30s", readinessTimeout });
 
-    expectRestartRpc(
-      {
+      expectRestartRpc(
+        {
+          reason: "gateway.restart",
+          skipDeferral: true,
+        },
+        18_789,
+      );
+      expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
+      expect(writeGatewayRestartIntentSync).toHaveBeenCalledWith({
+        targetPid: 4200,
         reason: "gateway.restart",
-        skipDeferral: true,
-      },
-      18_789,
-    );
-    expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
-    expect(writeGatewayRestartIntentSync).toHaveBeenCalledWith({
-      targetPid: 4200,
-      reason: "gateway.restart",
-      intent: { waitMs: 30_000 },
-    });
-    expect(clearGatewayRestartIntentSync).not.toHaveBeenCalled();
-    expectListenerHealth(10_860, createGatewayLockIdentity({ ownerId: undefined }), process.env);
-  });
+        intent: { waitMs: 30_000 },
+      });
+      expect(clearGatewayRestartIntentSync).not.toHaveBeenCalled();
+      expectListenerHealth(
+        attempts,
+        createGatewayLockIdentity({ ownerId: undefined }),
+        process.env,
+      );
+    },
+  );
 
   it("restarts and verifies the active unmanaged port despite a config edit", async () => {
     loadConfig.mockReturnValue({ gateway: { port: 19_001 } });

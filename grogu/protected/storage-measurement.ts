@@ -8,6 +8,7 @@ import {
   type StorageLimits,
 } from "./capacity.js";
 import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
+import { runProtectedArtifacts } from "./member-artifacts.js";
 import { readProtectedResearchStorageUsage } from "./research-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 
@@ -35,6 +36,12 @@ export function protectedStorageMeasurement(
         options.stateDir,
         "protectedSharing.storageUsage",
         storageEntryOverheadBytes,
+        assertCurrent,
+      )),
+      ...(await runProtectedArtifacts(
+        options.stateDir,
+        "protectedArtifacts.usage",
+        undefined,
         assertCurrent,
       )),
     ],

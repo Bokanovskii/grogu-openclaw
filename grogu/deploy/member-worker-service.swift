@@ -1,0 +1,696 @@
+import Darwin
+import Foundation
+import Virtualization
+
+@_silgen_name("launch_activate_socket")
+func launchActivateSocket(
+  _ name: UnsafePointer<CChar>, _ descriptors: UnsafeMutablePointer<UnsafeMutablePointer<Int32>?>,
+  _ count: UnsafeMutablePointer<Int>
+) -> Int32
+
+let workerBase = "/private/var/db/ai.grogu.member-worker"
+let workerSocket = "/private/var/run/ai.grogu.member-worker.sock"
+let workerVersion = "member-worker-private-v1"
+let workerUID: uid_t = 498
+let guestPort: UInt32 = 4051
+let frameLimit = 96 * 1024
+let chunkLimit = 48 * 1024
+let workspaceLimit = 256 * 1024 * 1024
+
+// Source-qualified candidate only, never a flag, caller digest, or worker self-hash.
+// Freeze this marker before measuring final worker bytes; signer, payload pins, and
+// installed acceptance remain separate gates before member enablement.
+let productionDistribution: String? = "member-worker-source-qualified-candidate-v1"
+
+struct PeerIdentity {
+  let uid: uid_t
+  let gid: gid_t
+}
+
+func protectedPeer(_ base: Int32) throws -> PeerIdentity {
+  let fd = openat(base, "protected-peer.plist", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+  try require(fd >= 0, "Installed protected peer custody is absent.")
+  defer { close(fd) }
+  try inspectResource(fd, owner: 0, group: workerUID, mode: 0o440, directory: false)
+  var info = stat()
+  try require(
+    fstat(fd, &info) == 0 && info.st_size > 0 && info.st_size <= 4096,
+    "Installed peer metadata is invalid.")
+  let data = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd() ?? Data()
+  guard
+    let metadata = try PropertyListSerialization.propertyList(from: data, format: nil)
+      as? [String: Any],
+    let expectedUID = metadata["uid"] as? UInt32, let expectedGID = metadata["gid"] as? UInt32
+  else { throw WorkerError.refused("Installed peer metadata is incomplete.") }
+  guard let record = getpwnam("groguProtected") else {
+    throw WorkerError.refused("The existing protected service identity is absent.")
+  }
+  try require(
+    record.pointee.pw_uid != 0 && record.pointee.pw_uid != workerUID
+      && record.pointee.pw_uid == expectedUID && record.pointee.pw_gid == expectedGID,
+    "The protected service must retain its separate unprivileged identity.")
+  return PeerIdentity(uid: record.pointee.pw_uid, gid: record.pointee.pw_gid)
+}
+
+func authenticatePeer(_ fd: Int32, identity: PeerIdentity) throws {
+  var uid: uid_t = 0
+  var gid: gid_t = 0
+  try require(
+    getpeereid(fd, &uid, &gid) == 0 && uid == identity.uid && gid == identity.gid,
+    "Only the existing protected service account can use worker control.")
+}
+
+func noExtendedACL(_ fd: Int32) throws {
+  guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {
+    try require(errno == ENOENT, "Cannot inspect native permissions.")
+    return
+  }
+  defer { acl_free(UnsafeMutableRawPointer(acl)) }
+  var entry: acl_entry_t?
+  try require(
+    acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == 0,
+    "Extended ACLs are not admitted.")
+}
+
+func inspectResource(_ fd: Int32, owner: uid_t, group: gid_t?, mode: mode_t, directory: Bool) throws
+{
+  var info = stat()
+  try require(fstat(fd, &info) == 0, "Cannot inspect worker custody.")
+  try require(
+    info.st_uid == owner && (group == nil || info.st_gid == group)
+      && info.st_mode & 0o777 == mode
+      && info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG)
+      && (directory || info.st_nlink == 1),
+    "Unexpected worker resource ownership, permissions, type, or links.")
+  try noExtendedACL(fd)
+}
+
+func openCustodyDirectory(_ path: String) throws -> Int32 {
+  var fd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+  try require(fd >= 0, "Cannot open custody root.")
+  do {
+    for part in path.split(separator: "/") {
+      let child = openat(fd, String(part), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+      try require(child >= 0, "Missing fixed custody directory.")
+      close(fd)
+      fd = child
+      var info = stat()
+      try require(
+        fstat(fd, &info) == 0 && info.st_uid == 0 && info.st_mode & 0o022 == 0,
+        "Custody ancestors must remain root-owned and not writable by others.")
+      try noExtendedACL(fd)
+    }
+    return fd
+  } catch {
+    close(fd)
+    throw error
+  }
+}
+
+func borrowDisk(_ state: Int32) throws -> Int32 {
+  let fd = openat(state, "disk.img", O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+  try require(fd >= 0, "The installer-owned disk is absent.")
+  do {
+    try inspectResource(fd, owner: workerUID, group: workerUID, mode: 0o600, directory: false)
+    var info = stat()
+    try require(
+      fstat(fd, &info) == 0 && info.st_size == diskBytes
+        && Int64(info.st_blocks) * 512 >= diskBytes,
+      "The borrowed disk must retain its complete 8 GiB reservation.")
+    try require(flock(fd, LOCK_EX | LOCK_NB) == 0, "Another worker owns this disk.")
+    return fd
+  } catch {
+    close(fd)
+    throw error
+  }
+}
+
+func activatedListener(identity: PeerIdentity) throws -> Int32 {
+  let parent = try openCustodyDirectory("/private/var/run")
+  defer { close(parent) }
+  var descriptors: UnsafeMutablePointer<Int32>?
+  var count = 0
+  let result = "Control".withCString { launchActivateSocket($0, &descriptors, &count) }
+  defer { free(descriptors) }
+  guard result == 0, count == 1, let descriptors else {
+    if let descriptors { for index in 0..<count { close(descriptors[index]) } }
+    throw WorkerError.refused("Exactly one launchd Control socket is required.")
+  }
+  let fd = descriptors[0]
+  do {
+    var address = sockaddr_un()
+    var length = socklen_t(MemoryLayout<sockaddr_un>.size)
+    let bound = withUnsafeMutablePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+    }
+    let path = withUnsafePointer(to: &address.sun_path) {
+      $0.withMemoryRebound(to: CChar.self, capacity: 104) { String(cString: $0) }
+    }
+    var kind: Int32 = 0
+    var listening: Int32 = 0
+    var kindLength = socklen_t(MemoryLayout<Int32>.size)
+    var info = stat()
+    try require(
+      bound == 0 && address.sun_family == AF_UNIX && path == workerSocket
+        && getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &kindLength) == 0 && kind == SOCK_STREAM
+        && getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &kindLength) == 0 && listening == 1
+        && lstat(workerSocket, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
+        && info.st_uid == identity.uid && info.st_gid == identity.gid
+        && info.st_mode & 0o777 == 0o600,
+      "The activated endpoint differs from fixed protected-service custody.")
+    try require(fcntl(fd, F_SETFL, O_NONBLOCK) == 0, "Cannot bound socket acceptance.")
+    return fd
+  } catch {
+    close(fd)
+    throw error
+  }
+}
+
+struct ControlRequest {
+  let object: [String: Any]
+  let op: String
+  let bytes: Data
+
+  init(_ bytes: Data) throws {
+    let object = try privateJSONObject(bytes)
+    guard object["version"] as? String == workerVersion,
+      let op = object["op"] as? String
+    else { throw WorkerError.refused("Invalid private worker request.") }
+    var keys: Set<String> = ["version", "requestId", "op"]
+    try require(canonicalUUID(object["requestId"]), "A canonical request UUID is required.")
+    if op != "readiness" {
+      keys.insert("workspaceId")
+      try require(canonicalUUID(object["workspaceId"]), "A canonical workspace UUID is required.")
+    }
+    switch op {
+    case "readiness", "workspace.close": break
+    case "workspace.open":
+      keys.insert("memberKey")
+      try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
+    case "workspace.write":
+      keys.formUnion(["path", "transferId", "offset", "totalBytes", "sha256", "data"])
+      try require(canonicalUUID(object["transferId"]), "A canonical transfer UUID is required.")
+      let total = try boundedInteger(object["totalBytes"], maximum: workspaceLimit)
+      let offset = try boundedInteger(object["offset"], maximum: total)
+      let data = try chunk(object["data"])
+      let digest = object["sha256"] as? String ?? ""
+      try require(
+        offset + data.count <= total && (!data.isEmpty || total == 0)
+          && digest.utf8.count == 64
+          && digest.allSatisfy({ "0123456789abcdef".contains($0) }), "Invalid exact-byte transfer.")
+    case "workspace.read":
+      keys.formUnion(["path", "offset", "limit"])
+      _ = try boundedInteger(object["offset"], maximum: workspaceLimit)
+      _ = try boundedInteger(object["limit"], maximum: chunkLimit, minimum: 1)
+    case "workspace.edit":
+      keys.formUnion(["path", "start", "end", "data"])
+      let start = try boundedInteger(object["start"], maximum: 2 * 1024 * 1024)
+      _ = try boundedInteger(object["end"], maximum: 2 * 1024 * 1024, minimum: start)
+      _ = try chunk(object["data"])
+    case "workspace.execute":
+      keys.formUnion(["jobId", "language", "path"])
+      try require(
+        ["bash", "python", "node", "browser"].contains(object["language"] as? String ?? ""),
+        "Execution requires a fixed guest language.")
+    case "workspace.status", "workspace.cancel":
+      keys.insert("jobId")
+    case "workspace.output":
+      keys.formUnion(["jobId", "offset", "limit"])
+      _ = try boundedInteger(object["offset"], maximum: 65536)
+      _ = try boundedInteger(object["limit"], maximum: chunkLimit, minimum: 1)
+    case "network.exchange":
+      keys.formUnion(["jobId", "channelId", "networkVersion", "messages", "maxMessages"])
+      try require(
+        canonicalUUID(object["channelId"]) && object["networkVersion"] as? String == networkVersion,
+        "Invalid private network channel binding.")
+      _ = try boundedInteger(object["maxMessages"], maximum: 8, minimum: 1)
+      try validateNetworkMessages(object["messages"], host: true, maximum: 8)
+    default: throw WorkerError.refused("Unknown private worker operation.")
+    }
+    try require(Set(object.keys) == keys, "Unexpected private worker fields.")
+    if keys.contains("jobId") { try require(canonicalUUID(object["jobId"]), "Invalid job UUID.") }
+    if keys.contains("path") {
+      try require(relativePath(object["path"]), "Invalid workspace path.")
+    }
+    self.object = object
+    self.op = op
+    self.bytes = bytes
+  }
+
+  func notReady() throws -> Data {
+    var result: [String: Any] = ["version": workerVersion, "error": "not-ready"]
+    for key in ["requestId", "op", "workspaceId", "jobId", "channelId", "networkVersion"] {
+      if let value = object[key] { result[key] = value }
+    }
+    return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+  }
+
+  func validateResponse(_ bytes: Data) throws {
+    let result = try privateJSONObject(bytes)
+    var keys: Set<String> = ["version", "requestId", "op"]
+    for key in [
+      "version", "requestId", "op", "workspaceId", "jobId", "channelId", "networkVersion",
+    ] {
+      if let expected = object[key] as? String {
+        keys.insert(key)
+        try require(result[key] as? String == expected, "Guest response binding differs.")
+      }
+    }
+    if let error = result["error"] as? String {
+      keys.insert("error")
+      try require(
+        [
+          "invalid-request", "capacity", "not-found", "conflict", "not-ready",
+          "execution-failed", "internal-error",
+        ].contains(error), "Unknown guest error.")
+    } else {
+      switch op {
+      case "readiness":
+        keys.insert("ready")
+        try require(try boolean(result["ready"]), "Production guest relay is not ready.")
+      case "workspace.open":
+        keys.insert("opened")
+        try require(try boolean(result["opened"]), "Workspace was not opened.")
+      case "workspace.write":
+        keys.formUnion(["nextOffset", "complete"])
+        let total = try boundedInteger(object["totalBytes"], maximum: workspaceLimit)
+        let expected =
+          try boundedInteger(object["offset"], maximum: total) + chunk(object["data"]).count
+        let next = try boundedInteger(result["nextOffset"], maximum: total)
+        try require(
+          next == expected && boolean(result["complete"]) == (next == total),
+          "Guest did not acknowledge the exact transferred bytes.")
+      case "workspace.read", "workspace.output":
+        keys.formUnion(["data", "eof", "totalBytes"])
+        let total = try boundedInteger(
+          result["totalBytes"], maximum: op == "workspace.output" ? 65536 : workspaceLimit)
+        let offset = try boundedInteger(object["offset"], maximum: total)
+        let data = try chunk(result["data"])
+        let limit = try boundedInteger(object["limit"], maximum: chunkLimit)
+        try require(
+          data.count <= limit && offset + data.count <= total
+            && boolean(result["eof"]) == (offset + data.count == total),
+          "Invalid returned file chunk.")
+      case "workspace.edit":
+        keys.insert("writtenBytes")
+        _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
+      case "workspace.execute":
+        keys.insert("accepted")
+        try require(try boolean(result["accepted"]), "Guest did not accept execution.")
+      case "workspace.status":
+        keys.formUnion([
+          "state", "settled", "executionSettled", "workspaceClosed", "exitCode", "textBytes",
+          "textTruncated",
+        ])
+        let state = result["state"] as? String ?? ""
+        try require(
+          ["running", "exited", "cancelled", "failed"].contains(state), "Invalid execution state.")
+        let settled = try boolean(result["settled"])
+        let executionSettled = try boolean(result["executionSettled"])
+        let workspaceClosed = try boolean(result["workspaceClosed"])
+        try require(state != "running" || !settled, "Running execution cannot claim settlement.")
+        try require(
+          (!settled || executionSettled) && (!workspaceClosed || (settled && executionSettled))
+            && (state != "running" || (!executionSettled && !workspaceClosed))
+            && (state != "cancelled" || workspaceClosed || !settled),
+          "Invalid execution or workspace settlement.")
+        if !(result["exitCode"] is NSNull) {
+          _ = try boundedInteger(result["exitCode"], maximum: 255)
+        }
+        _ = try boundedInteger(result["textBytes"], maximum: 65536)
+        _ = try boolean(result["textTruncated"])
+      case "workspace.cancel":
+        keys.formUnion(["cancelRequested", "settled"])
+        try require(try boolean(result["cancelRequested"]), "Guest did not request cancellation.")
+        _ = try boolean(result["settled"])
+      case "workspace.close":
+        keys.formUnion(["closing", "settled"])
+        try require(try boolean(result["closing"]), "Guest did not request turn cleanup.")
+        _ = try boolean(result["settled"])
+      case "network.exchange":
+        keys.insert("messages")
+        let maximum = try boundedInteger(object["maxMessages"], maximum: 8, minimum: 1)
+        try validateNetworkMessages(result["messages"], host: false, maximum: maximum)
+      default: throw WorkerError.refused("Unknown response operation.")
+      }
+    }
+    try require(Set(result.keys) == keys, "Unexpected guest response fields.")
+  }
+}
+
+func canonicalUUID(_ value: Any?) -> Bool {
+  guard let text = value as? String else { return false }
+  return text != "00000000-0000-0000-0000-000000000000"
+    && UUID(uuidString: text)?.uuidString.lowercased() == text
+}
+
+func relativePath(_ value: Any?) -> Bool {
+  guard let path = value as? String, !path.isEmpty, path.utf8.count <= 1024 else { return false }
+  let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+  let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+  let remaining = first + ".-"
+  return parts.count <= 16
+    && parts.allSatisfy { part in
+      guard let initial = part.first, part.utf8.count <= 128, first.contains(initial) else {
+        return false
+      }
+      return part.allSatisfy { remaining.contains($0) }
+    }
+}
+
+func boundedInteger(_ value: Any?, maximum: Int, minimum: Int = 0) throws -> Int {
+  guard let number = value as? NSNumber,
+    CFGetTypeID(number) != CFBooleanGetTypeID(),
+    !["f", "d"].contains(String(cString: number.objCType)),
+    number.doubleValue == Double(number.intValue),
+    number.intValue >= minimum, number.intValue <= maximum
+  else { throw WorkerError.refused("Invalid private integer bound.") }
+  return number.intValue
+}
+
+func boolean(_ value: Any?) throws -> Bool {
+  guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+    throw WorkerError.refused("Private Boolean must not be a numeric alias.")
+  }
+  return number.boolValue
+}
+
+func chunk(_ value: Any?) throws -> Data {
+  guard let text = value as? String, text.utf8.count <= chunkLimit * 4 / 3,
+    let bytes = Data(base64Encoded: text), bytes.count <= chunkLimit,
+    bytes.base64EncodedString() == text
+  else { throw WorkerError.refused("Invalid or excessive exact-byte chunk.") }
+  return bytes
+}
+
+final class FramedSocket {
+  let fd: Int32
+  let end: UInt64
+
+  init(_ fd: Int32, seconds: UInt64) throws {
+    self.fd = fd
+    self.end = DispatchTime.now().uptimeNanoseconds + seconds * 1_000_000_000
+    var noSignal: Int32 = 1
+    try require(
+      setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0
+        && fcntl(fd, F_SETFL, O_NONBLOCK) == 0, "Cannot bound control I/O.")
+  }
+
+  func transfer(_ bytes: inout [UInt8], writing: Bool) throws {
+    var offset = 0
+    while offset < bytes.count {
+      let now = DispatchTime.now().uptimeNanoseconds
+      try require(now < end, "Private control deadline expired.")
+      var descriptor = pollfd(fd: fd, events: Int16(writing ? POLLOUT : POLLIN), revents: 0)
+      let result = poll(&descriptor, 1, Int32(min((end - now) / 1_000_000 + 1, 65000)))
+      if result < 0 && errno == EINTR { continue }
+      try require(result > 0, "Private control peer closed or expired.")
+      let size = bytes.count - offset
+      let count = bytes.withUnsafeMutableBytes {
+        writing
+          ? write(fd, $0.baseAddress!.advanced(by: offset), size)
+          : read(fd, $0.baseAddress!.advanced(by: offset), size)
+      }
+      if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+      try require(count > 0, "Private control peer closed.")
+      offset += count
+    }
+  }
+
+  func readFrame(maximum: Int = frameLimit) throws -> Data {
+    var header = [UInt8](repeating: 0, count: 4)
+    try transfer(&header, writing: false)
+    let size = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    try require(size > 0 && size <= min(maximum, frameLimit), "Private frame exceeds its limit.")
+    var bytes = [UInt8](repeating: 0, count: Int(size))
+    try transfer(&bytes, writing: false)
+    return Data(bytes)
+  }
+
+  func writeFrame(_ data: Data) throws {
+    try require(!data.isEmpty && data.count <= frameLimit, "Private frame exceeds its limit.")
+    var bytes = [UInt8](withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data)
+    try transfer(&bytes, writing: true)
+  }
+}
+
+// Only this owner touches VM state. Socket I/O runs off the main queue.
+final class WorkerService: VMOwner {
+  let listener: Int32
+  let disk: Int32
+  let peer: PeerIdentity
+  let console: Pipe
+  var accepting: DispatchSourceRead?
+  var clients = Set<Int32>()
+  var guests: [Int32: VZVirtioSocketConnection] = [:]
+  var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
+  var bootConnection: VZVirtioSocketConnection?
+  override var starting: Bool { super.starting || !startup.admitted }
+
+  init(
+    configuration: VZVirtualMachineConfiguration, listener: Int32, disk: Int32,
+    peer: PeerIdentity, console: Pipe
+  ) {
+    self.listener = listener
+    self.disk = disk
+    self.peer = peer
+    self.console = console
+    super.init(configuration: configuration)
+  }
+
+  func run() {
+    // Drain without retaining or printing guest/member content.
+    console.fileHandleForReading.readabilityHandler = { handle in
+      _ = handle.availableData
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(120)) {
+      if self.starting { self.finish(code: 124, message: "Worker boot deadline expired.") }
+    }
+    acceptControls()
+    startVM()
+  }
+
+  override func started() { probeBoot() }
+
+  func acceptControls() {
+    let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .main)
+    source.setEventHandler {
+      guard !self.finishing else { return }
+      // Bound each main-queue turn, including rejected peers.
+      for _ in 0..<4 {
+        let fd = accept(self.listener, nil, nil)
+        if fd < 0 {
+          if errno != EAGAIN && errno != EINTR {
+            self.finish(code: 74, message: "Worker socket acceptance failed.")
+          }
+          return
+        }
+        do {
+          try authenticatePeer(fd, identity: self.peer)
+          try require(self.clients.count < 4, "Worker control is at capacity.")
+          self.clients.insert(fd)
+          DispatchQueue.global().async {
+            do {
+              let socket = try FramedSocket(fd, seconds: 5)
+              let request = try ControlRequest(socket.readFrame())
+              DispatchQueue.main.async { self.dispatch(request, client: fd) }
+            } catch {
+              DispatchQueue.main.async { self.reject(fd) }
+            }
+          }
+        } catch { close(fd) }
+      }
+    }
+    accepting = source
+    source.resume()
+  }
+
+  func dispatch(_ request: ControlRequest, client: Int32) {
+    guard !finishing else {
+      complete(client)
+      return
+    }
+    if starting {
+      DispatchQueue.global().async {
+        do {
+          let host = try FramedSocket(client, seconds: 5)
+          try host.writeFrame(request.notReady())
+        } catch {
+          FileHandle.standardError.write(Data("Startup refusal could not be delivered.\n".utf8))
+        }
+        DispatchQueue.main.async { self.complete(client) }
+      }
+      return
+    }
+    guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
+      finish(code: 69, message: "Guest transport is absent.")
+      return
+    }
+    var connected = false
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
+      if !connected && !self.finishing {
+        self.finish(code: 124, message: "Guest connection deadline expired.")
+      }
+    }
+    device.connect(toPort: guestPort) { result in
+      connected = true
+      guard !self.finishing else {
+        if case .success(let connection) = result { connection.close() }
+        self.complete(client)
+        return
+      }
+      switch result {
+      case .failure: self.finish(code: 69, message: "Production guest relay is absent.")
+      case .success(let connection):
+        self.guests[client] = connection
+        let boot: BootExchange
+        do { boot = try self.startup.exchange(control: true) }
+        catch {
+          self.finish(code: 70, message: "Guest boot custody is absent.")
+          return
+        }
+        DispatchQueue.global().async {
+          do {
+            let guest = try FramedSocket(connection.fileDescriptor, seconds: 5)
+            let sent = try HostClockSample.capture()
+            try guest.writeFrame(boot.request(sent))
+            let ready = try guest.readFrame(maximum: bootFrameLimit)
+            let received = try HostClockSample.capture()
+            let proof = try boot.validate(ready, sent: sent, received: received)
+            guard case .ready(true) = proof.result else {
+              throw WorkerError.refused("Guest lost admitted boot readiness.")
+            }
+            let admitted = DispatchQueue.main.sync {
+              !self.finishing && !self.starting && self.startup.admitted
+                && DispatchTime.now().uptimeNanoseconds < proof.expiresAt
+            }
+            try require(admitted, "Worker boot custody was revoked.")
+            try guest.writeFrame(request.bytes)
+            let response = try guest.readFrame()
+            try request.validateResponse(response)
+            let host = try FramedSocket(client, seconds: 5)
+            try host.writeFrame(response)
+            DispatchQueue.main.async { self.complete(client) }
+          } catch {
+            // Never replay a possibly executed job. Destroy the VM on uncertain settlement.
+            DispatchQueue.main.async {
+              self.finish(code: 70, message: "Guest exchange or job settlement is unconfirmed.")
+            }
+          }
+        }
+      }
+    }
+  }
+
+  func complete(_ client: Int32) {
+    guests.removeValue(forKey: client)?.close()
+    if clients.remove(client) != nil { close(client) }
+  }
+
+  func reject(_ client: Int32) {
+    DispatchQueue.global().async {
+      do {
+        let socket = try FramedSocket(client, seconds: 5)
+        let error = try JSONSerialization.data(
+          withJSONObject: [
+            "version": workerVersion, "error": "invalid-request",
+          ], options: [.sortedKeys])
+        try socket.writeFrame(error)
+      } catch {
+        FileHandle.standardError.write(
+          Data("Private control refusal could not be delivered.\n".utf8))
+      }
+      DispatchQueue.main.async { self.complete(client) }
+    }
+  }
+
+  override func interruptIO() {
+    startup.close()
+    if let bootConnection { shutdown(bootConnection.fileDescriptor, SHUT_RDWR) }
+    accepting?.cancel()
+    for fd in clients { shutdown(fd, SHUT_RDWR) }
+    for connection in guests.values { shutdown(connection.fileDescriptor, SHUT_RDWR) }
+  }
+
+  override func settle() {
+    // The installer owns this disk even after confirmed VM destruction.
+    // Process exit closes I/O descriptors only after pending work loses the VM.
+    console.fileHandleForReading.readabilityHandler = nil
+    FileHandle.standardError.write(
+      Data(
+        "\(message) Worker stopped. Installed disk retained; member readiness is not implied.\n"
+          .utf8))
+    exit(exitCode)
+  }
+
+}
+
+#if MEMBER_WORKER_SERVICE && !MEMBER_WORKER_TEST
+  @main
+  enum ProductionMemberWorker {
+    static func main() {
+      guard CommandLine.arguments.count == 1 else {
+        FileHandle.standardError.write(
+          Data("The installed member worker accepts no arguments.\n".utf8))
+        exit(64)
+      }
+      do {
+        try require(
+          productionDistribution != nil,
+          "Native candidate source qualification is absent. Worker boot is disabled.")
+        try require(
+          CommandLine.arguments[0] == workerBase + "/payload/worker"
+            && getuid() == workerUID && geteuid() == workerUID && getgid() == workerUID
+            && getegid() == workerUID && VZVirtualMachine.isSupported,
+          "The worker requires its fixed unprivileged arm64 service identity.")
+        var group: gid_t = 0
+        try require(
+          getgroups(1, &group) == 1 && group == workerUID,
+          "The worker cannot acquire supplemental groups.")
+        let base = try openCustodyDirectory(workerBase)
+        defer { close(base) }
+        try inspectResource(base, owner: 0, group: workerUID, mode: 0o750, directory: true)
+        let peer = try protectedPeer(base)
+        let payload = try openCustodyDirectory(workerBase + "/payload")
+        defer { close(payload) }
+        try inspectResource(payload, owner: 0, group: workerUID, mode: 0o750, directory: true)
+        for name in ["worker", "kernel", "initrd", "seed.iso", "control.iso"] {
+          let fd = openat(payload, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+          try require(fd >= 0, "A fixed production payload is absent.")
+          defer { close(fd) }
+          try inspectResource(
+            fd, owner: 0, group: workerUID,
+            mode: name == "worker" ? 0o550 : 0o440, directory: false)
+        }
+        let state = try openCustodyDirectory(workerBase + "/state")
+        defer { close(state) }
+        try inspectResource(state, owner: 0, group: workerUID, mode: 0o750, directory: true)
+        let disk = try borrowDisk(state)
+        let listener = try activatedListener(identity: peer)
+        let console = Pipe()
+        let configuration = try makeConfiguration(
+          stage: URL(fileURLWithPath: workerBase + "/payload"),
+          disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
+          production: true)
+        let service = WorkerService(
+          configuration: configuration, listener: listener, disk: disk,
+          peer: peer, console: console)
+        var signals: [DispatchSourceSignal] = []
+        for number in [SIGINT, SIGTERM] {
+          signal(number, SIG_IGN)
+          let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+          source.setEventHandler {
+            service.finish(code: 128 + number, message: "Worker interrupted.")
+          }
+          source.resume()
+          signals.append(source)
+        }
+        DispatchQueue.main.async { service.run() }
+        withExtendedLifetime((service, signals)) { dispatchMain() }
+      } catch {
+        FileHandle.standardError.write(Data("Worker refused: \(error.localizedDescription)\n".utf8))
+        exit(69)
+      }
+    }
+  }
+#endif

@@ -235,6 +235,7 @@ export function observeEmbeddedAttemptPrompt(input: {
   hookMessagesForCurrentPrompt: AgentMessage[];
   hookRunner: PromptHookRunner;
   imageCount: number;
+  currentUserMessage?: AgentMessage;
   isRawModelRun: boolean;
   llmBoundaryPromptForPrecheck: string;
   promptForModel: string;
@@ -291,6 +292,7 @@ export function observeEmbeddedAttemptPrompt(input: {
         prompt: input.promptForModel,
         messages: input.sessionMessages,
         imageCount: input.imageCount,
+        currentUserMessage: input.currentUserMessage,
       });
   if (promptSkipReason) {
     skipPromptSubmission = true;

@@ -521,6 +521,44 @@ void test("deleting a newly created chat frees its reservation during another tu
   }
 });
 
+void test("deleting a retried first chat refunds only its committed uploads", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const usersRoot = await root(stateDir);
+  const limit = 96 * 1024;
+  const admit = createStorageAdmission({
+    stateDir,
+    usersRoot,
+    maxFileBytes: 1024,
+    limits: { userBytes: limit, globalBytes: limit, freeFloorBytes: 1 },
+    chats: { capacityEntries: async () => [], transcriptBytes: async () => 0 },
+  });
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId: "member",
+    maxBytes: 1024,
+    assertCurrent() {},
+  });
+  t.after(() => files.dispose());
+  const held = await admit("member", () => {}, "stored-data");
+  t.after(() => held.release());
+  const first = await admit("member", () => {}, "first-turn");
+  await first.files(files).create("chats/new/upload", "rejected");
+  await files.remove("chats/new");
+  first.rollbackFirstTurn();
+  first.release();
+  const retry = await admit("member", () => {}, "first-turn");
+  await retry.files(files).create("chats/new/upload", "accepted");
+  retry.recordCreatedChat("new", "new-session");
+  retry.release();
+  await files.remove("chats/new");
+  admit.deletedChat("member", "new");
+  // Only the accepted turn's 16 KiB admission remains after deleting the chat and its upload.
+  held.charge(limit - 16 * 1024);
+  assert.throws(() => held.charge(1), { code: "quota_exceeded" });
+});
+
 void test("deletion during the initial scan does not leave a stale charge", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });

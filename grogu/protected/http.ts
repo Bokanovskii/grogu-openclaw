@@ -7,6 +7,7 @@ import {
   isProtectedAutomationPatchRequest,
   protectedAutomationPacingLimits,
   isProtectedCreateChat,
+  isProtectedFirstTurnRequest,
   isProtectedCreateSideChat,
   isProtectedAccountIcon,
   isProtectedAccountName,
@@ -14,7 +15,12 @@ import {
   isProtectedRenew,
   isProtectedReturnSideChat,
   isProtectedSteer,
+  isProtectedSpecialistRetryRequest,
   isProtectedTurnRequest,
+  isProtectedChatDeleteRequest,
+  isProtectedFileAction,
+  PROTECTED_FILES_CAPABILITY,
+  PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
@@ -29,9 +35,11 @@ import {
   type ProtectedChatSummary,
   type ProtectedCreateSideChatResponse,
   type ProtectedDeleteChatResponse,
+  type ProtectedFirstTurnRequest,
   type ProtectedMessage,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
+  type ProtectedSpecialistRetryRequest,
 } from "@openclaw/gateway-protocol/protected";
 import {
   isProtectedAuthoringCheckpoint,
@@ -53,6 +61,7 @@ import {
   type ProtectedSharedChatSummary,
   type ProtectedSharedChatsResponse,
 } from "@openclaw/gateway-protocol/protected-sharing";
+import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -67,7 +76,10 @@ import { buildSandboxHostDocument } from "../../src/agents/sandbox-host.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import {
+  authorizedUserFilesDirectory,
+  createAuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
@@ -112,11 +124,20 @@ import {
 } from "./admission-store.js";
 import { createProtectedAgentCatalog, type ProtectedAgentExtension } from "./agents.js";
 import {
-  listProtectedArtifacts,
   listProtectedChatFileCandidates,
   validFilename,
   validGeneratedFilename,
 } from "./artifacts.js";
+import {
+  attachmentsCapability,
+  attachmentRequestMaxBytes,
+  attachmentPath,
+  storeTurnAttachments,
+  prepareProtectedAttachments,
+  protectedAttachmentPolicy,
+  protectedModelAttachments,
+  removeUnattachedFiles,
+} from "./attachments.js";
 import {
   createProtectedAutomationConversations,
   type ConversationAdmission,
@@ -171,8 +192,8 @@ import {
 } from "./capacity.js";
 import {
   chatArtifactsDirectory,
-  chatGeneratedArtifactsDirectory,
   chatWidgetsDirectory,
+  isChatAttachmentFilename,
   removeChatFilesDirectory,
 } from "./chat-files.js";
 import {
@@ -183,6 +204,7 @@ import {
 } from "./chat-pages.js";
 import {
   createProtectedChats,
+  firstTurnChatId,
   draftMismatch,
   readAuthoringDraft,
   type ProtectedChatAuthority,
@@ -206,6 +228,11 @@ import {
   type ProtectedTurnTelemetryInput,
 } from "./feedback-store.js";
 import {
+  beginFirstTurnFiles,
+  recoverFirstTurnFiles,
+  settleFirstTurnFiles,
+} from "./first-turn-files.js";
+import {
   iconImageMime,
   iconPreference,
   isIconImage,
@@ -219,11 +246,17 @@ import {
   type ProtectedIdentityVerifier,
 } from "./identity.js";
 import {
+  createProtectedMaintenance,
+  isProtectedMaintenanceControl,
+  protectedMaintenanceResponse,
+} from "./maintenance.js";
+import {
   createManagedResearchOwner,
   assertMemberAutomationEditable,
   isManagedResearchAutomation,
   managedResearchRequestId,
 } from "./managed-research.js";
+import { createProtectedMemberArtifacts } from "./member-artifacts.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
 import {
@@ -240,6 +273,11 @@ import {
   projectProtectedChatShare,
   runProtectedSharing,
 } from "./sharing-store.js";
+import {
+  assertSpecialistRetryRequestAvailable,
+  presentSpecialistTask,
+  type StoredSpecialistTask,
+} from "./specialist-tasks.js";
 import type { StoredDataEntry } from "./storage-entry-quota.js";
 import {
   parseStorageLimitBytes,
@@ -267,6 +305,7 @@ const automationContextCapability = "automations-context-v1";
 const automationPacingCapability = "automations-pacing-v1";
 const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
+const firstTurnCapability = "first-turn-v1";
 
 function assertRunChatWritable(
   entry: { protectedAutomationRunId?: string },
@@ -283,10 +322,12 @@ function assertRunChatWritable(
 const authoringAgentId = "grogu";
 type Run = {
   id: string;
+  requestId?: string;
   profileId: string;
   sessionHash?: string;
   controller: AbortController;
   steering: Map<string, AbortController>;
+  releaseUserDrain: () => void;
 };
 type ProtectedTurnCompletion = {
   runId: string;
@@ -318,7 +359,7 @@ function noContent() {
 async function listChatArtifactFiles(
   files: Awaited<ReturnType<typeof createAuthorizedUserFiles>>,
   chatId: string,
-  maxFileBytes: number,
+  maxFileBytes: number | null,
 ): Promise<ProtectedProducedFile[]> {
   const result: ProtectedProducedFile[] = [];
   for (const candidate of await listProtectedChatFileCandidates(files, chatId)) {
@@ -327,7 +368,7 @@ async function listChatArtifactFiles(
       const info = await files.stat(`${candidate.directory}/${candidate.name}`);
       if (
         info.isFile &&
-        info.size <= maxFileBytes &&
+        (maxFileBytes === null || info.size <= maxFileBytes) &&
         id.length <= 200 &&
         redactFeedbackText(id) === id &&
         redactFeedbackText(name) === name
@@ -414,7 +455,7 @@ function replayFeedbackReport(responseId: string, prior: { id: string; createdAt
     feedback: { responseId, rating: "down", reportId: prior.id },
   });
 }
-async function body(request: Request, optional = false) {
+async function body(request: Request, optional = false, maxBytes = maxBodyBytes) {
   const isJson = request.headers.get("content-type")?.split(";")[0]?.trim() === "application/json";
   if (!request.body) {
     return optional ? {} : invalid();
@@ -435,7 +476,7 @@ async function body(request: Request, optional = false) {
         return invalid();
       }
       bytes += value.byteLength;
-      if (bytes > maxBodyBytes) {
+      if (bytes > maxBytes) {
         throw new ProtectedError(413, "request_too_large", "The request is too large.");
       }
       chunks.push(value);
@@ -521,8 +562,9 @@ export function createProtectedHttp(options: {
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   memoryReview?: ReturnType<typeof createProtectedMemoryReview>;
+  managedResearchOwnerFactory?: typeof createManagedResearchOwner;
   maxChatsPerUser: number;
-  maxFileBytes: number;
+  maxFileBytes: number | null;
   storageLimits?: StorageLimits;
   assertStorageHostCurrent?: () => void;
 }) {
@@ -563,13 +605,105 @@ export function createProtectedHttp(options: {
         }),
       })
     : undefined;
+  const memberArtifacts = createProtectedMemberArtifacts({
+    stateDir: options.stateDir,
+    chats,
+    async reserve(scope, previous, current, stagingBytes) {
+      const storage = await admitStorage?.(
+        scope.profileId,
+        scope.assertCurrent,
+        "artifact",
+        await scope.storageLimit?.(),
+      );
+      if (!storage) {
+        return { settle() {}, rollback() {} };
+      }
+      try {
+        storage.assertStaging(stagingBytes);
+        const next = { ...current, profileId: scope.profileId };
+        if (previous) {
+          const old = { ...previous, profileId: scope.profileId };
+          const reservation = storage.reserveStoredDataReplacement({
+            previous: old,
+            current: next,
+          });
+          return {
+            settle() {
+              reservation.settle(next);
+              storage.release();
+            },
+            rollback() {
+              reservation.release(old);
+              storage.release();
+            },
+          };
+        }
+        const reservation = storage.reserveStoredData(current.bytes);
+        return {
+          settle() {
+            reservation.settle({ created: true, entries: [next] });
+            storage.release();
+          },
+          rollback() {
+            reservation.release();
+            storage.release();
+          },
+        };
+      } catch (error) {
+        storage.release();
+        throw error;
+      }
+    },
+    async reserveRelocation(scope, chatId, sourceBytes, entry) {
+      const storage = await admitStorage?.(
+        scope.profileId,
+        scope.assertCurrent,
+        "artifact",
+        await scope.storageLimit?.(),
+      );
+      if (!storage) {
+        return { settle() {}, rollback() {} };
+      }
+      try {
+        storage.assertStaging(8192);
+        const receipt = storage.reserveChatArtifactRelocation(chatId, sourceBytes, {
+          ...entry,
+          profileId: scope.profileId,
+        });
+        return {
+          settle() {
+            receipt.settle();
+            storage.release();
+          },
+          rollback() {
+            receipt.release();
+            storage.release();
+          },
+        };
+      } catch (error) {
+        storage.release();
+        throw error;
+      }
+    },
+    deleted(scope, entry) {
+      admitStorage?.retiredStoredData([{ removed: { ...entry, profileId: scope.profileId } }]);
+    },
+    recovered(scope, id, current, source) {
+      admitStorage?.recoveredArtifact(
+        scope.profileId,
+        id,
+        current ? { ...current, profileId: scope.profileId } : undefined,
+        source,
+      );
+    },
+  });
   // The effective admit() member limit: null exempts the owner from member and shared budgets;
   // members use their override or the default.
   const storageLimitFor = (profile: { id: string; owner: boolean }, assertCurrent: () => void) =>
     protectedStorageLimitFor(options, profile, assertCurrent);
   const baseAutomationCatalog = createProtectedAutomationCatalog({
     agents: { defaultAgentId: agentCatalog.defaultAgentId, agents: agentCatalog.list() },
-    models: options.turns.models,
+    models: options.turns.models.map(({ attachments: _attachments, ...model }) => model),
     calendarDraftValidationAvailable: true,
     persistenceAvailable: Boolean(admitStorage),
   });
@@ -615,6 +749,7 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  const releaseMaintenance = createProtectedMaintenance();
   const conversations = createProtectedAutomationConversations({
     chats,
     creation: {
@@ -1191,7 +1326,7 @@ export function createProtectedHttp(options: {
   };
   const managedResearch =
     admitStorage && pacingCatalog
-      ? createManagedResearchOwner({
+      ? (options.managedResearchOwnerFactory ?? createManagedResearchOwner)({
           async read(profileId, automationId) {
             const authority = await managedResearchAuthority(profileId);
             return readProtectedAutomationRecord(
@@ -1345,6 +1480,10 @@ export function createProtectedHttp(options: {
   const startProtectedTurn = async (context: {
     request: Request;
     id: string;
+    first?: {
+      input: ProtectedFirstTurnRequest;
+      entry: Awaited<ReturnType<typeof chats.readEntry>>;
+    };
     profile: { id: string; displayName?: string | null };
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
@@ -1366,6 +1505,7 @@ export function createProtectedHttp(options: {
     researchLane?: ProtectedTopicOutcomeLane;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
+    specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
   }): Promise<{ response: Response; completion: Promise<ProtectedTurnCompletion> }> => {
     const {
       request,
@@ -1398,19 +1538,58 @@ export function createProtectedHttp(options: {
       context.researchLane ??
       (context.automationContextAccess === "isolated" ? "isolated" : "member");
     const automationCatalog = catalogFor(request);
-    const requestBody = await body(request);
+    const attachmentClient = hasClientCapability(request.headers, attachmentsCapability);
+    const requestBody =
+      context.first || context.specialistRetry
+        ? undefined
+        : await body(request, false, attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes);
     timing.at("bodyParsed");
     let data: ProtectedTurnRequest;
+    let originalTask: StoredSpecialistTask | undefined;
     let replyContextText: string | undefined;
     let replyResearchAllowed = true;
     let authoringInput: ProtectedAuthoringTurnRequest["authoring"] | undefined;
-    if (isProtectedAuthoringTurnRequest(requestBody)) {
+    if (context.first) {
+      data = context.first.input;
+    } else if (context.specialistRetry) {
+      const tasks = await chats.readSpecialistTasks(authority, id);
+      assertSpecialistRetryRequestAvailable(
+        tasks,
+        context.specialistRetry.taskId,
+        context.specialistRetry.data,
+      );
+      if (runs.has(id) || mutations.has(id)) {
+        throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
+      }
+      originalTask = tasks.findLast((task) => task.taskId === context.specialistRetry?.taskId);
+      if (!originalTask || originalTask.attemptId !== context.specialistRetry.data.attemptId) {
+        throw new ProtectedError(409, "task_stale", "This task changed. Reload the chat.");
+      }
+      if (originalTask.state === "complete") {
+        throw new ProtectedError(409, "task_not_retryable", "This task already completed.");
+      }
+      data = {
+        text: originalTask.text,
+        provider: originalTask.provider,
+        model: originalTask.model,
+        thinking: originalTask.thinking,
+        contextSize: originalTask.contextSize,
+        requestId: context.specialistRetry.data.requestId,
+        credential: context.specialistRetry.data.credential,
+      };
+    } else if (isProtectedAuthoringTurnRequest(requestBody)) {
       const { authoring, ...turnRequest } = requestBody;
       data = turnRequest;
       authoringInput = authoring;
     } else if (isProtectedTurnRequest(requestBody)) {
       data = requestBody;
     } else {
+      return invalid();
+    }
+    if (
+      (data.attachments && (!attachmentClient || !data.requestId)) ||
+      (!context.specialistRetry && !data.text.trim() && !data.attachments?.length)
+    ) {
       return invalid();
     }
     if (data.replyContext) {
@@ -1517,7 +1696,8 @@ export function createProtectedHttp(options: {
     const input: TurnInput = {
       provider: model.provider,
       model: model.id,
-      text: text(data.text, textLimit),
+      text: originalTask?.text ?? (data.text.trim() ? text(data.text, textLimit) : ""),
+      ...(data.requestId ? { requestId: data.requestId } : {}),
       ...(data.mentions ? { mentions: data.mentions } : {}),
       thinking: data.thinking ?? model.thinking?.default,
       ...(data.contextSize === undefined ? {} : { contextSize: data.contextSize }),
@@ -1606,6 +1786,7 @@ export function createProtectedHttp(options: {
     mutations.add(id);
     const admission = await (async () => {
       let storage: Awaited<ReturnType<NonNullable<typeof admitStorage>>> | undefined;
+      let firstAbsent = true;
       try {
         const profileAuthority = await prepareCurrentUserProfileAliases(profile.id, {
           env: chats.env,
@@ -1619,7 +1800,7 @@ export function createProtectedHttp(options: {
         storage = await admitStorage?.(
           profile.id,
           assertGrant,
-          "turn",
+          context.first ? "first-turn" : "turn",
           await storageLimit(assertGrant),
         );
         if (storage) {
@@ -1633,18 +1814,82 @@ export function createProtectedHttp(options: {
         if (request.signal.aborted) {
           request.signal.throwIfAborted();
         }
-        const currentEntry = await chats.readEntry(authority, id);
+        let currentEntry = context.first?.entry ?? (await chats.readEntry(authority, id));
         assertRunChatWritable(currentEntry, context.automationId);
+        if (originalTask && context.specialistRetry) {
+          const tasks = await chats.readSpecialistTasks(authority, id);
+          assertSpecialistRetryRequestAvailable(
+            tasks,
+            context.specialistRetry.taskId,
+            context.specialistRetry.data,
+          );
+          const latest = tasks.findLast((task) => task.taskId === originalTask?.taskId);
+          if (
+            !latest ||
+            latest.attemptId !== originalTask.attemptId ||
+            latest.state === "complete"
+          ) {
+            throw new ProtectedError(409, "task_stale", "This task changed. Reload the chat.");
+          }
+          if (currentEntry.protectedAuthoringKind || currentEntry.protectedAutomationRunId) {
+            throw new ProtectedError(
+              422,
+              "task_retry_unavailable",
+              "This chat cannot retry specialist tasks.",
+            );
+          }
+        }
+        if (
+          !context.first &&
+          data.requestId &&
+          (await chats.read(authority, id)).messages.some(
+            (message) => message.requestId === data.requestId,
+          )
+        ) {
+          throw new ProtectedError(
+            409,
+            "turn_already_admitted",
+            "This message was already admitted. Read its turn receipt.",
+          );
+        }
+        if (data.attachments) {
+          if (
+            currentEntry.protectedAuthoringKind ||
+            currentEntry.protectedAutomationRunId ||
+            context.automationId
+          ) {
+            throw new ProtectedError(
+              422,
+              "attachments_unavailable",
+              "Attachments are available only in ordinary and side chats.",
+            );
+          }
+          input.attachments = await prepareProtectedAttachments(
+            id,
+            data.attachments,
+            protectedAttachmentPolicy(options.maxFileBytes),
+            model.attachments ?? protectedModelAttachments(model.provider),
+          );
+        }
         const authoring = await admitAuthoringTurn(currentEntry);
         timing.at("turnEntryRead");
         // Fresh, disposable browsing for interactive turns and automation runs, isolated included. A
         // member's follow-up in a stored run chat gets none.
         const browserEligible =
           context.automationId !== undefined || currentEntry.protectedAutomationRunId === undefined;
-        const selectedAgentId = currentEntry.protectedAgentId ?? agentCatalog.legacyDefaultAgentId;
+        const selectedAgentId =
+          originalTask?.selectedAgentId ??
+          currentEntry.protectedAgentId ??
+          agentCatalog.legacyDefaultAgentId;
         const selectedAgent = agentCatalog.get(selectedAgentId);
         if (!selectedAgent) {
           throw new ProtectedError(422, "agent_unavailable", "This chat's agent is unavailable.");
+        }
+        const retryAgent = originalTask
+          ? agentCatalog.getSelectable(originalTask.agentId)
+          : undefined;
+        if (originalTask && !retryAgent) {
+          throw new ProtectedError(422, "agent_unavailable", "This specialist is unavailable.");
         }
         const mentionedAgents = (data.mentions ?? []).map((mention) => {
           const agent = agentCatalog.getSelectable(mention.agentId);
@@ -1691,22 +1936,107 @@ export function createProtectedHttp(options: {
         if (shutdown.signal.aborted || runs.has(id)) {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }
+        const runId = context.first ? randomUUID() : (data.requestId ?? randomUUID());
+        let firstRecorder: ProtectedTurn["userTurnTranscriptRecorder"];
+        if (context.first) {
+          const assertAdmission = () => {
+            context.assertCurrent();
+            profileAuthority.assertCurrent();
+          };
+          const attachments = input.attachments;
+          const firstRequestId = context.first.input.requestId;
+          // The storage owner must finish a started write even after the HTTP session expires.
+          const assertSettlement = () => {
+            assertStorageHostCurrent?.();
+            if (!mutations.has(id) || !creating.has(profile.id)) {
+              throw new Error("First-turn storage no longer owns admission.");
+            }
+          };
+          const settleFiles = (saved: boolean) =>
+            files(
+              (owned) => settleFirstTurnFiles(owned, id, firstRequestId, saved),
+              assertSettlement,
+              new AbortController().signal,
+            );
+          try {
+            // The chat was absent under the creation fence. Settle a previous interrupted upload
+            // before a retry, even when the member has removed every attachment from the draft.
+            await settleFiles(false);
+            if (attachments) {
+              firstAbsent = false;
+              await files(async (owned) => {
+                await beginFirstTurnFiles(owned, id, firstRequestId);
+                await storeTurnAttachments(storage?.files(owned) ?? owned, attachments, revalidate);
+              }, assertAdmission);
+            }
+            await revalidate();
+            assertAdmission();
+            const save = () =>
+              chats.admitFirstMessage(
+                { profileId: profile.id, assertCurrent: assertAdmission },
+                currentEntry,
+                {
+                  runId,
+                  requestId: input.requestId,
+                  text: input.text,
+                  attachments: input.attachments,
+                },
+              );
+            firstAbsent = false;
+            const saved = await (storage
+              ? withTranscriptWriteBudget(storage.charge, save)
+              : save());
+            firstRecorder = saved.recorder;
+            currentEntry = saved.entry;
+            storage?.recordCreatedChat(id, chats.scope(authority, id).sessionKey);
+            if (attachments) {
+              await settleFiles(true);
+            }
+            assertGrant();
+            profileAuthority.assertCurrent();
+          } catch (error) {
+            if (!firstAbsent && !firstRecorder) {
+              let saved = true;
+              try {
+                await chats.readEntry(
+                  { profileId: profile.id, assertCurrent: assertSettlement },
+                  id,
+                );
+              } catch (readError) {
+                if (!(readError instanceof ProtectedError && readError.status === 404)) {
+                  throw readError;
+                }
+                saved = false;
+              }
+              if (attachments) {
+                await settleFiles(saved);
+              }
+              firstAbsent = !saved;
+            }
+            storage?.assertResult();
+            throw error;
+          }
+        }
         const run: Run = {
-          id: randomUUID(),
+          id: runId,
+          ...(data.requestId ? { requestId: data.requestId } : {}),
           profileId: profile.id,
           ...(sessionHash === undefined ? {} : { sessionHash }),
           controller: new AbortController(),
           steering: new Map(),
+          releaseUserDrain: context.automationId ? () => {} : releaseMaintenance.trackUser(),
         };
         runs.set(id, run);
         timing.note("activeTurns", runs.size);
         return {
           run,
+          firstRecorder,
           authoring,
           durableDraft,
           browserEligible,
           selectedAgent,
           mentionedAgents,
+          retryAgent,
           storage,
           profileAuthority,
           sessionEntry: currentEntry,
@@ -1714,6 +2044,9 @@ export function createProtectedHttp(options: {
           parentSessionId: currentEntry.sessionId,
         };
       } catch (error) {
+        if (context.first && firstAbsent) {
+          storage?.rollbackFirstTurn();
+        }
         storage?.release();
         throw error;
       } finally {
@@ -1722,11 +2055,13 @@ export function createProtectedHttp(options: {
     })();
     const {
       run,
+      firstRecorder,
       authoring,
       durableDraft,
       browserEligible,
       selectedAgent,
       mentionedAgents,
+      retryAgent,
       storage,
       profileAuthority,
       sessionEntry,
@@ -1910,7 +2245,37 @@ export function createProtectedHttp(options: {
         : undefined;
     const profileSessionPrefix = chats.scope(runAuthority, "").sessionKey;
     const ownedChildSessionKeys = new Set<string>();
-    const pendingChildResults = new Map<string, { agentId: string; widgets: Widget[] }>();
+    const pendingChildResults = new Map<
+      string,
+      { agentId: string; widgets: Widget[]; files: NonNullable<ProtectedMessage["files"]> }
+    >();
+    const taskAttempts: StoredSpecialistTask[] = [];
+    let activeTask: StoredSpecialistTask | undefined;
+    let publishTask: ((task: StoredSpecialistTask) => void) | undefined;
+    const persistTask = async (task: StoredSpecialistTask, settlement = false) => {
+      const assert = settlement
+        ? () => {
+            assertGrant();
+            profileAuthority.assertCurrent();
+            if (runs.get(id) !== run) {
+              unauthorized();
+            }
+          }
+        : assertRun;
+      await checkGrant(assert);
+      const save = () =>
+        chats.saveSpecialistTask(
+          { profileId: profile.id, assertCurrent: assert },
+          id,
+          task,
+          parentLifecycleRevision,
+        );
+      await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
+      assert();
+      if (!signal.aborted) {
+        publishTask?.(task);
+      }
+    };
     const saveChildResult: ProtectedTurn["saveChildResult"] = async (result) => {
       await checkRun();
       const save = () =>
@@ -1924,10 +2289,15 @@ export function createProtectedHttp(options: {
     };
     const saveUserMessage: ProtectedTurn["saveUserMessage"] = async () => {
       await checkRun();
+      if (firstRecorder) {
+        return;
+      }
       const save = () =>
         chats.saveUserMessage(runAuthority, id, {
           runId: run.id,
           text: input.text,
+          requestId: input.requestId,
+          attachments: input.attachments,
           timestamp: Date.now(),
           parentLifecycleRevision,
         });
@@ -2029,6 +2399,11 @@ export function createProtectedHttp(options: {
             timing.mark("firstClientVisibleOutputMs");
           }
         };
+        publishTask = (task) => {
+          if (hasClientCapability(request.headers, "specialist-retry-v1")) {
+            send({ type: "specialist-task", task: presentSpecialistTask(task) });
+          }
+        };
         publishCreation = (receipt) => send({ type: "automation-created", receipt });
         if (authoring) {
           publishAuthoring = async (event) => {
@@ -2060,10 +2435,53 @@ export function createProtectedHttp(options: {
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: TerminalModelRequestMetadata[] = [];
+          const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           try {
             assertRun();
-            send({ type: "start", runId: run.id });
-            const before = await chats.read(runAuthority, id);
+            send({
+              type: "start",
+              runId: run.id,
+              ...(firstRecorder ? { chatId: id } : {}),
+              ...((attachmentClient || firstRecorder) && run.requestId
+                ? { requestId: run.requestId }
+                : {}),
+            });
+            const before = firstRecorder ? { messages: [] } : await chats.read(runAuthority, id);
+            const availableAttachments = originalTask?.attachments ?? [
+              ...before.messages.flatMap((message) => message.attachments ?? []),
+              ...(input.attachments ?? []).map(({ metadata }) => metadata),
+            ];
+            const createTask = async (agentId: string, prompt: string) => {
+              const task: StoredSpecialistTask = originalTask
+                ? {
+                    ...originalTask,
+                    attemptId: run.id,
+                    requestId: run.requestId,
+                    replacesAttemptId: originalTask.attemptId,
+                    state: "running",
+                  }
+                : {
+                    taskId: randomUUID(),
+                    attemptId: randomUUID(),
+                    parentRunId: run.id,
+                    agentId,
+                    selectedAgentId: selectedAgent.id,
+                    text: prompt,
+                    provider: input.provider,
+                    model: input.model,
+                    thinking: input.thinking,
+                    contextSize: input.contextSize,
+                    attachments: [...availableAttachments],
+                    images: (input.attachments ?? [])
+                      .filter(({ metadata }) => metadata.kind === "image")
+                      .map(({ metadata }) => metadata),
+                    state: "running",
+                  };
+              delete task.runId;
+              await persistTask(task);
+              taskAttempts.push(task);
+              return task;
+            };
             timing.at("historyRead");
             // Returned side replies point at another chat's widgets; they never join this chat's chain.
             const widgetChain = createWidgetChain(
@@ -2073,6 +2491,18 @@ export function createProtectedHttp(options: {
             );
             await files(
               async (owned) => {
+                const artifactContext = {
+                  profileId: profile.id,
+                  chatId: id,
+                  runId: context.automationRunId ?? run.id,
+                  isolated: context.automationContextAccess === "isolated",
+                  automationId: context.automationId,
+                  files: owned,
+                  assertCurrent: assertRun,
+                  revalidate: checkRun,
+                  storageLimit: () => storageLimit(assertRun),
+                };
+                await memberArtifacts.migrate(artifactContext);
                 const beforeArtifacts = await listChatArtifactFiles(
                   owned,
                   id,
@@ -2080,6 +2510,45 @@ export function createProtectedHttp(options: {
                 );
                 timing.at("artifactsListed");
                 const storageFiles = storage?.files(owned);
+                const requestedFiles = new Map<string, ProtectedProducedFile>();
+                if (originalTask) {
+                  input.attachments = await Promise.all(
+                    originalTask.images.map(async (metadata) => ({
+                      metadata,
+                      bytes: await owned.read(attachmentPath(metadata)),
+                    })),
+                  );
+                } else if (!firstRecorder) {
+                  try {
+                    await storeTurnAttachments(
+                      storageFiles ?? owned,
+                      input.attachments ?? [],
+                      checkRun,
+                      createdAttachments,
+                    );
+                  } catch (error) {
+                    await removeUnattachedFiles(storageFiles ?? owned, createdAttachments);
+                    createdAttachments.length = 0;
+                    throw error;
+                  }
+                }
+                const taskText =
+                  input.text ||
+                  JSON.stringify({
+                    attachments: input.attachments?.map(({ metadata }) => metadata),
+                  });
+                const taskTracking =
+                  !authoring && !context.automationId && !sessionEntry.protectedAutomationRunId;
+                if (originalTask) {
+                  activeTask = await createTask(originalTask.agentId, originalTask.text);
+                } else if (taskTracking) {
+                  if (mentionedAgents.length) {
+                    await saveUserMessage();
+                  }
+                  for (const agent of mentionedAgents) {
+                    await createTask(agent.id, taskText);
+                  }
+                }
                 const execute = () =>
                   options.turns.run({
                     id,
@@ -2109,17 +2578,99 @@ export function createProtectedHttp(options: {
                       lifecycleRevision: parentLifecycleRevision,
                     },
                     input,
+                    userTurnTranscriptRecorder: firstRecorder,
+                    availableAttachments,
                     ...(automationChat ? { automationChat } : {}),
                     ...(researchTopics ? { researchTopics } : {}),
                     ...(replyContextText ? { replyContextText } : {}),
-                    ...(browserEligible && !authoring ? { browserAccess: "fresh" as const } : {}),
+                    ...(browserEligible && !authoring && !originalTask
+                      ? { browserAccess: "fresh" as const }
+                      : {}),
                     mentionedAgents,
+                    ...(originalTask && retryAgent
+                      ? { specialistRetry: { agent: retryAgent, task: originalTask.text } }
+                      : {}),
+                    ...(taskTracking
+                      ? {
+                          specialistTask: {
+                            begin: async (agentId: string, task: string) => {
+                              activeTask =
+                                taskAttempts.find(
+                                  (attempt) =>
+                                    attempt.agentId === agentId && attempt.state === "running",
+                                ) ?? (await createTask(agentId, task));
+                            },
+                            started: async (runId: string) => {
+                              if (!activeTask) {
+                                throw new ProtectedError(
+                                  500,
+                                  "task_unavailable",
+                                  "The specialist admission is missing.",
+                                );
+                              }
+                              activeTask.runId = runId;
+                              await persistTask(activeTask);
+                            },
+                            finish: async (state: "complete" | "failed") => {
+                              if (!activeTask) {
+                                throw new ProtectedError(
+                                  500,
+                                  "task_unavailable",
+                                  "The specialist admission is missing.",
+                                );
+                              }
+                              activeTask.state = state;
+                              await persistTask(activeTask, true);
+                              activeTask = undefined;
+                            },
+                          },
+                        }
+                      : {}),
                     agent: selectedAgent,
                     ...(authoring ? {} : { routing: agentRouting }),
                     sessionAccess,
                     sessionEntry,
                     files: storageFiles ?? owned,
                     memoryFiles: storageFiles,
+                    fileActions: {
+                      execute: (fileAction) =>
+                        chats.withFileAction(runAuthority, id, () =>
+                          memberArtifacts.execute(artifactContext, fileAction),
+                        ),
+                      bindChild: (assertChildCurrent) => ({
+                        execute: (fileAction) =>
+                          chats.withFileAction(runAuthority, id, () =>
+                            memberArtifacts.execute(
+                              {
+                                ...artifactContext,
+                                isolated: true,
+                                assertCurrent() {
+                                  assertRun();
+                                  assertChildCurrent();
+                                },
+                                async revalidate() {
+                                  await checkRun();
+                                  assertChildCurrent();
+                                },
+                              },
+                              fileAction,
+                            ),
+                          ),
+                      }),
+                    },
+                    file: async (file) => {
+                      requestedFiles.set(file.id, {
+                        id: file.id,
+                        name: file.name,
+                        size: file.size,
+                        origin: "produced",
+                      });
+                      if (hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+                        send({ type: "file", file });
+                      }
+                    },
+                    retainWidget: (widget) =>
+                      memberArtifacts.importWidget(artifactContext, id, widget.id),
                     signal,
                     assertCurrent: assertRun,
                     revalidate: checkRun,
@@ -2154,14 +2705,28 @@ export function createProtectedHttp(options: {
                         pendingChildResults.set(event.runId, {
                           agentId: event.agentId,
                           widgets: [],
+                          files: [],
                         });
                       } else if (event.type === "child-widget") {
                         pendingChildResults.get(event.runId)?.widgets.push({
                           id: event.id,
                           title: event.title,
                         });
+                      } else if (event.type === "child-file") {
+                        pendingChildResults.get(event.runId)?.files.push(event.file);
+                        requestedFiles.set(event.file.id, {
+                          id: event.file.id,
+                          name: event.file.name,
+                          size: event.file.size,
+                          origin: "produced",
+                        });
                       }
-                      if (hasClientCapability(request.headers, "specialist-stream-v1")) {
+                      if (
+                        (hasClientCapability(request.headers, "specialist-stream-v1") ||
+                          hasClientCapability(request.headers, "specialist-retry-v1")) &&
+                        (event.type !== "child-file" ||
+                          hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY))
+                      ) {
                         send(event);
                       }
                     },
@@ -2189,13 +2754,21 @@ export function createProtectedHttp(options: {
                       send({ type: "reasoning", text: value });
                     },
                     activity: async (item) => {
-                      send({ type: "activity", ...item });
+                      const { script, ...legacy } = item;
+                      send({
+                        type: "activity",
+                        ...legacy,
+                        ...(hasClientCapability(request.headers, "member-scripts-v1") && script
+                          ? { script }
+                          : {}),
+                      });
                     },
                     sources: async (sources) => {
                       send({ type: "sources", sources });
                     },
                     widget: async (widget) => {
                       await owned.stat(`${chatWidgetsDirectory(id)}/${widget.id}/manifest.json`);
+                      await memberArtifacts.importWidget(artifactContext, id, widget.id);
                       send({ type: "widget", ...widgetChain(widget) });
                     },
                     widgetDraft: async (draft) => {
@@ -2206,9 +2779,9 @@ export function createProtectedHttp(options: {
                   ? withTranscriptWriteBudget(storage.charge, execute)
                   : execute());
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
-                producedFiles = (
-                  await listChatArtifactFiles(owned, id, options.maxFileBytes)
-                ).filter((file) => !beforeIds.has(file.id));
+                producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
+                  .filter((file) => !beforeIds.has(file.id))
+                  .concat([...requestedFiles.values()]);
                 return result;
               },
               assertRun,
@@ -2229,9 +2802,10 @@ export function createProtectedHttp(options: {
               producedFiles = [];
             }
             if (
-              !newMessages.some(
-                (message) => message.role === "user" && message.text === input.text,
-              ) ||
+              (!originalTask &&
+                !newMessages.some(
+                  (message) => message.role === "user" && message.text === input.text,
+                )) ||
               newMessages.at(-1)?.role !== "assistant" ||
               newMessages.at(-1)?.status !== "complete"
             ) {
@@ -2326,6 +2900,7 @@ export function createProtectedHttp(options: {
                       parentLifecycleRevision,
                       status: "failed",
                       widgets: child.widgets,
+                      files: child.files,
                     },
                   );
                 await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
@@ -2348,6 +2923,41 @@ export function createProtectedHttp(options: {
             errorCode = issue.code;
             send({ type: "error", code: issue.code, message: issue.message });
           } finally {
+            for (const task of taskAttempts.filter((attempt) => attempt.state === "running")) {
+              task.state = "failed";
+              try {
+                await persistTask(task, true);
+              } catch (error) {
+                process.stderr.write(
+                  `Protected specialist settlement failed (${publicError(error).code}).\n`,
+                );
+              }
+            }
+            if (createdAttachments.length) {
+              const cleanupAuthority = {
+                profileId: profile.id,
+                assertCurrent: () => {
+                  assertGrant();
+                  profileAuthority.assertCurrent();
+                },
+              };
+              try {
+                await checkGrant(cleanupAuthority.assertCurrent);
+                const saved = await chats.read(cleanupAuthority, id);
+                if (!saved.messages.some((message) => message.requestId === input.requestId)) {
+                  await files(
+                    (owned) =>
+                      removeUnattachedFiles(storage?.files(owned) ?? owned, createdAttachments),
+                    cleanupAuthority.assertCurrent,
+                    new AbortController().signal,
+                  );
+                }
+              } catch (cleanupError) {
+                process.stderr.write(
+                  `Protected unattached file cleanup failed (${publicError(cleanupError).code}); membership removal or chat deletion owns remaining files.\n`,
+                );
+              }
+            }
             timing.modelRequests(modelRequests);
             const timingMetrics = timing.finish(outcome);
             const telemetryRequests = modelRequests.map((record) => ({
@@ -2461,6 +3071,7 @@ export function createProtectedHttp(options: {
             storage?.release();
             clearInterval(liveCheck);
             runs.delete(id);
+            run.releaseUserDrain();
             for (const queued of run.steering.values()) {
               queued.abort();
             }
@@ -2534,8 +3145,8 @@ export function createProtectedHttp(options: {
       timing: createProtectedTurnTiming(performance.now()),
       textLimit: 32_000,
       automationId: automation.id,
-      automationContextAccess: admission.contextAccess,
       automationRunId: runId,
+      automationContextAccess: admission.contextAccess,
       ...(researchLane ? { researchLane } : {}),
       decideNotification: (decision) => {
         notify = decision;
@@ -2729,6 +3340,9 @@ export function createProtectedHttp(options: {
       : undefined;
   };
   const automationScheduler = createProtectedAutomationScheduler(async (scheduled, due) => {
+    if (releaseMaintenance.active) {
+      return undefined;
+    }
     const member = automationMembers.get(scheduled.id);
     if (!member) {
       return undefined;
@@ -3083,6 +3697,16 @@ export function createProtectedHttp(options: {
     scheduledAtMs: number,
     researchLane?: ProtectedTopicOutcomeLane,
   ) {
+    const assertAdmission = () => {
+      if (releaseMaintenance.active) {
+        throw new ProtectedError(
+          503,
+          "service_maintenance",
+          "The service is updating. Try again shortly.",
+        );
+      }
+    };
+    assertAdmission();
     const memberAuthority = automationAuthority(member);
     await memberAuthority.revalidate();
     const automation = await readOwnedProtectedAutomationStorageRecord(
@@ -3137,7 +3761,13 @@ export function createProtectedHttp(options: {
           runId,
           now: queuedAtMs,
         },
-        lifecycle,
+        {
+          ...lifecycle,
+          assertCurrent: () => {
+            assertAdmission();
+            lifecycle.assertCurrent();
+          },
+        },
       );
     } catch (error) {
       recoverOrphanedAutomationRunInBackground(automation.id, member.profileId, runId);
@@ -3462,7 +4092,21 @@ export function createProtectedHttp(options: {
     let mutationProfile: string | undefined;
     try {
       if (path === "/healthz" && request.method === "GET") {
-        return json({ ready: !shutdown.signal.aborted }, shutdown.signal.aborted ? 503 : 200);
+        const ready =
+          automationSchedulerStarted && !shutdown.signal.aborted && !releaseMaintenance.active;
+        return json({ ready }, ready ? 200 : 503);
+      }
+      if (path === `${base}/service-status` && request.method === "GET") {
+        return json(
+          releaseMaintenance.status(automationSchedulerStarted && !shutdown.signal.aborted),
+        );
+      }
+      if (
+        releaseMaintenance.active &&
+        !["GET", "HEAD"].includes(request.method) &&
+        !isProtectedMaintenanceControl(request)
+      ) {
+        return protectedMaintenanceResponse();
       }
       if (shutdown.signal.aborted) {
         throw new ProtectedError(503, "unavailable", "The service is stopping.");
@@ -3690,6 +4334,7 @@ export function createProtectedHttp(options: {
           (connection !== null && (method === "POST" || method === "DELETE")) ||
           (method === "POST" &&
             (pathname === "/chats" ||
+              pathname === "/first-turns" ||
               pathname === "/automations" ||
               pathname === "/automations/drafts/validate" ||
               pathname === "/providers/github-copilot/models" ||
@@ -4356,6 +5001,21 @@ export function createProtectedHttp(options: {
                 }
               : undefined,
           );
+          if (person && person !== "owner_protected" && person.profileId) {
+            const removedProfileId = person.profileId;
+            await withProtectedFiles(
+              removedProfileId,
+              (owned) =>
+                memberArtifacts.removeMember({
+                  profileId: removedProfileId,
+                  files: owned,
+                  assertCurrent,
+                  revalidate,
+                }),
+              assertCurrent,
+              request.signal,
+            );
+          }
         } finally {
           if (!uncertain) {
             clearFence();
@@ -4421,6 +5081,36 @@ export function createProtectedHttp(options: {
         signal = request.signal,
         profileId = profile.id,
       ) => withProtectedFiles(profileId, use, assert, signal);
+      const artifactScope = (
+        owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>,
+        chatId?: string,
+        owner = authority,
+        check = revalidate,
+      ) => ({
+        profileId: owner.profileId,
+        ...(chatId ? { chatId } : {}),
+        ...(owner.profileId !== authority.profileId && chatId ? { readChatId: chatId } : {}),
+        files: owned,
+        assertCurrent: owner.assertCurrent,
+        revalidate: check,
+        storageLimit: async () => {
+          if (owner.profileId === authority.profileId) {
+            return await storageLimit(owner.assertCurrent);
+          }
+          const member = await findAutomationMember(owner.profileId);
+          if (!member) {
+            return notFound();
+          }
+          return await storageLimitFor(
+            {
+              id: owner.profileId,
+              owner:
+                member.issuer === options.accessIssuer && member.subject === options.ownerSubject,
+            },
+            owner.assertCurrent,
+          );
+        },
+      });
       const visibleChats = async () => {
         const owned = await chats.list(authority);
         const visible = supportsSideChats(request) ? owned : owned.filter((chat) => !chat.side);
@@ -4434,12 +5124,26 @@ export function createProtectedHttp(options: {
       };
       const readChat = async (id: string, owner = authority, pageRequest?: ChatPageRequest) => {
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
+        // Side chats count from their fork and drafts place cards by position, so both stay whole.
         const paged =
           pageRequest && !chat.side && !chat.authoring
             ? pageChatMessages(chat.messages, pageRequest)
             : undefined;
         if (paged) {
           chat.messages = paged.messages;
+        }
+        if (!hasClientCapability(request.headers, attachmentsCapability)) {
+          for (const message of chat.messages) {
+            delete message.attachments;
+            delete message.requestId;
+          }
+        }
+        if (!hasClientCapability(request.headers, "member-scripts-v1")) {
+          for (const message of chat.messages) {
+            for (const activity of message.activity ?? []) {
+              delete activity.script;
+            }
+          }
         }
         if (
           !hasClientCapability(request.headers, protectedConversationsCapability) ||
@@ -4452,9 +5156,67 @@ export function createProtectedHttp(options: {
             delete message.automationCreated;
           }
         }
-        if (!hasClientCapability(request.headers, "specialist-stream-v1")) {
+        if (
+          !hasClientCapability(request.headers, "specialist-stream-v1") &&
+          !hasClientCapability(request.headers, "specialist-retry-v1")
+        ) {
           for (const message of chat.messages) {
             delete message.runId;
+          }
+          if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+            for (const message of chat.messages) {
+              delete message.files;
+            }
+          } else if (chat.messages.some((message) => message.files?.length)) {
+            await files(
+              async (owned) => {
+                for (const message of chat.messages) {
+                  const retained = [];
+                  for (const file of message.files ?? []) {
+                    try {
+                      const record = await memberArtifacts.resolve(
+                        artifactScope(owned, id, owner),
+                        file.id,
+                      );
+                      if (record.artifact.chatIds.includes(id)) {
+                        retained.push(file);
+                      }
+                    } catch (error) {
+                      if (!(error instanceof ProtectedError && error.status === 404)) {
+                        throw error;
+                      }
+                    }
+                  }
+                  if (message.files) {
+                    message.files = retained;
+                  }
+                }
+              },
+              owner.assertCurrent,
+              request.signal,
+              owner.profileId,
+            );
+          }
+        }
+        if (
+          !hasClientCapability(request.headers, "specialist-retry-v1") ||
+          owner.profileId !== authority.profileId
+        ) {
+          delete chat.specialistTasks;
+          for (const message of chat.messages) {
+            delete message.specialistTask;
+            delete message.parentRunId;
+          }
+        } else {
+          const active = runs.get(id);
+          for (const task of chat.specialistTasks ?? []) {
+            if (
+              task.state === "running" &&
+              active?.id !== task.attemptId &&
+              active?.id !== task.parentRunId
+            ) {
+              task.state = "failed";
+            }
           }
         }
         if (!supportsAutomationsAuthoring(request)) {
@@ -4476,14 +5238,15 @@ export function createProtectedHttp(options: {
                 const widgets = [];
                 for (const widget of message.widgets ?? []) {
                   try {
-                    const stat = await owned.stat(
-                      `${chatWidgetsDirectory(message.sideNote?.chatId ?? id)}/${widget.id}/manifest.json`,
+                    const record = await memberArtifacts.resolve(
+                      artifactScope(owned, id, owner),
+                      `${message.sideNote?.chatId ?? id}~${widget.id}`,
                     );
-                    if (stat.isFile) {
+                    if (record.artifact.chatIds.includes(message.sideNote?.chatId ?? id)) {
                       widgets.push(widget);
                     }
                   } catch (error) {
-                    if (!(error instanceof FsSafeError && error.code === "not-found")) {
+                    if (!(error instanceof ProtectedError && error.status === 404)) {
                       throw error;
                     }
                   }
@@ -4500,25 +5263,117 @@ export function createProtectedHttp(options: {
         }
         return { chat, usage, entry, page: paged?.page };
       };
-      const fileResponse = (
+      const artifactDownload = async (
+        artifactId: string,
+        owner = authority,
+        check = revalidate,
+        sharedChatId?: string,
+      ) => {
+        const record = await files(
+          (owned) =>
+            memberArtifacts.resolve(artifactScope(owned, sharedChatId, owner, check), artifactId),
+          owner.assertCurrent,
+          request.signal,
+          owner.profileId,
+        );
+        if (
+          record.artifact.kind !== "file" ||
+          (sharedChatId && !record.artifact.chatIds.includes(sharedChatId))
+        ) {
+          return notFound();
+        }
+        const file = record.artifact;
+        const expectedVersion = request.headers.get("if-match");
+        if (
+          expectedVersion !== null &&
+          expectedVersion !== file.version &&
+          expectedVersion !== `"${file.version}"`
+        ) {
+          throw new ProtectedError(
+            412,
+            "version_mismatch",
+            "The file changed. Read it before downloading.",
+          );
+        }
+        let offset = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              const result = await files(
+                (owned) =>
+                  memberArtifacts.execute(artifactScope(owned, sharedChatId, owner, check), {
+                    action: "read",
+                    id: file.id,
+                    expectedVersion: file.version,
+                    offset,
+                    length: 262144,
+                  }),
+                owner.assertCurrent,
+                request.signal,
+                owner.profileId,
+              );
+              if (!("encoding" in result) || result.encoding !== "base64") {
+                throw new Error("Artifact download did not return file bytes.");
+              }
+              await check();
+              controller.enqueue(Buffer.from(result.content, "base64"));
+              if (result.nextOffset === undefined) {
+                controller.close();
+              } else {
+                offset = result.nextOffset;
+              }
+            } catch (error) {
+              controller.error(error);
+            }
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            ...commonHeaders,
+            "content-type": "application/octet-stream",
+            "content-disposition": `attachment; filename="${file.name}"`,
+            "content-length": String(file.size),
+            etag: `"${file.version}"`,
+          },
+        });
+      };
+      const fileResponse = async (
         chatId: string,
         filename: string,
         generated: boolean,
         owner = authority,
         check = revalidate,
-      ) =>
-        files(
+      ) => {
+        if (generated || !isChatAttachmentFilename(filename)) {
+          return await artifactDownload(
+            generated ? `generated~${chatId}~${filename}` : `${chatId}~${filename}`,
+            owner,
+            check,
+            owner.profileId === authority.profileId ? undefined : chatId,
+          );
+        }
+        return await files(
           async (owned) => {
-            const directory = generated
-              ? chatGeneratedArtifactsDirectory(chatId)
-              : chatArtifactsDirectory(chatId);
+            await chats.readEntry(owner, chatId);
+            const directory = chatArtifactsDirectory(chatId);
             const bytes = await owned.read(`${directory}/${filename}`);
+            let contentType = "application/octet-stream";
+            if (/\.(?:png|jpg|webp|gif)$/u.test(filename)) {
+              const mime = await detectMime({ buffer: bytes });
+              if (
+                !mime ||
+                !protectedAttachmentPolicy(options.maxFileBytes).imageMimeTypes.includes(mime)
+              ) {
+                throw new ProtectedError(409, "attachment_changed", "The saved image changed.");
+              }
+              contentType = mime;
+            }
             await check();
             return new Response(new Uint8Array(bytes), {
               headers: {
                 ...commonHeaders,
                 "content-disposition": `attachment; filename="${filename}"`,
-                "content-type": "application/octet-stream",
+                "content-type": contentType,
               },
             });
           },
@@ -4526,6 +5381,7 @@ export function createProtectedHttp(options: {
           request.signal,
           owner.profileId,
         );
+      };
       const widgetResponse = (
         chatId: string,
         widgetId: string,
@@ -4534,10 +5390,24 @@ export function createProtectedHttp(options: {
       ) =>
         files(
           async (owned) => {
-            const storage = { files: owned, directory: chatWidgetsDirectory(chatId) };
-            const { html } = await readCanvasDocumentHtmlSource(widgetId, { storage });
+            const record = await memberArtifacts.resolve(
+              artifactScope(owned, chatId, owner, check),
+              `${chatId}~${widgetId}`,
+            );
+            if (
+              record.layout !== "widget" ||
+              (owner.profileId !== authority.profileId && !record.artifact.chatIds.includes(chatId))
+            ) {
+              return notFound();
+            }
+            const { html } = await readCanvasDocumentHtmlSource(widgetId, {
+              storage: {
+                files: owned,
+                directory: record.location.slice(0, -(widgetId.length + 1)),
+              },
+            });
             const manifest: unknown = JSON.parse(
-              await owned.readText(`${storage.directory}/${widgetId}/manifest.json`),
+              await owned.readText(`${record.location}/manifest.json`),
             );
             await check();
             const title =
@@ -4593,7 +5463,17 @@ export function createProtectedHttp(options: {
           disclosure: feedbackCapability
             ? `${disclosure} If you submit a feedback report, it includes the prompt and response, their sources and widgets, files created during that turn, and request metadata by reference.${reportChatCapability ? " If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads." : ""} Report descriptions${reportChatCapability ? " and full-chat references" : ""} are encrypted at rest. Reports and detailed per-turn metadata are kept for 90 days. Deleting a chat or removing a member removes ratings and makes report evidence unavailable; the report description remains visible to the admin until expiry.`
             : disclosure,
-          models: options.turns.models.map((model) => withThinking(model)),
+          models: options.turns.models.map((model) => {
+            const value = withThinking(model);
+            if (hasClientCapability(request.headers, attachmentsCapability)) {
+              return {
+                ...value,
+                attachments: value.attachments ?? protectedModelAttachments(value.provider),
+              };
+            }
+            const { attachments: _attachments, ...legacy } = value;
+            return legacy;
+          }),
           capabilities: {
             copilotConnect: options.providerRelay !== undefined,
             openaiConnect: options.providerRelay !== undefined,
@@ -4602,6 +5482,29 @@ export function createProtectedHttp(options: {
             ...(reportChatCapability ? { reportChat: true } : {}),
             ...(sharingCapability ? { sharing: identity.kind !== "development" } : {}),
             ...(supportsSideChats(request) ? { sideChats: true } : {}),
+            ...(hasClientCapability(request.headers, firstTurnCapability)
+              ? { firstTurn: true }
+              : {}),
+            ...(hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)
+              ? { files: true }
+              : {}),
+            ...(hasClientCapability(request.headers, PROTECTED_ARTIFACT_RETENTION_CAPABILITY)
+              ? { artifactRetention: true }
+              : {}),
+            ...(hasClientCapability(request.headers, "specialist-retry-v1")
+              ? { specialistRetry: true }
+              : {}),
+            ...(hasClientCapability(request.headers, attachmentsCapability)
+              ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
+              : {}),
+            ...(hasClientCapability(request.headers, "member-scripts-v1")
+              ? {
+                  scripts: options.turns.scriptAvailability?.() ?? {
+                    available: false,
+                    reason: "disabled",
+                  },
+                }
+              : {}),
             ...(hasClientCapability(request.headers, protectedConversationsCapability)
               ? {
                   conversations: {
@@ -5265,28 +6168,49 @@ export function createProtectedHttp(options: {
         chatId: string,
         chatVersion: string,
         sideChatIds?: readonly string[],
+        artifactDeletion?: {
+          chats: readonly { id: string; version: string }[];
+          retention: "retain" | "delete-exclusive";
+          expectedPreviewVersion?: string;
+        },
       ) => {
+        let retirement = { retainedArtifacts: 0, deletedArtifacts: 0 };
         await chats.delete(
           authority,
           chatId,
           chatVersion,
           async () => {
-            await files((owned) => removeChatFilesDirectory(owned, chatId));
-            await revalidate();
-            await removeProtectedChatFeedback(options.stateDir, profile.id, chatId);
-            retireSharing(
-              await sharing("protectedSharing.delete", {
-                ownerProfileId: profile.id,
-                chatId,
-                storageOverheadBytes: storageEntryOverheadBytes,
-              }),
+            retirement = await files((owned) =>
+              memberArtifacts.retireChats(
+                artifactScope(owned),
+                artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId],
+                artifactDeletion?.retention ?? "retain",
+                artifactDeletion,
+              ),
             );
+            for (const selectedId of artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId]) {
+              await files((owned) => removeChatFilesDirectory(owned, selectedId));
+              await revalidate();
+              // Keep the entry discoverable until all dependent cleanup succeeds, so retries can finish.
+              await removeProtectedChatFeedback(options.stateDir, profile.id, selectedId);
+              retireSharing(
+                await sharing("protectedSharing.delete", {
+                  ownerProfileId: profile.id,
+                  chatId: selectedId,
+                  storageOverheadBytes: storageEntryOverheadBytes,
+                }),
+              );
+            }
             await revalidate();
           },
           sideChatIds,
+          artifactDeletion?.chats.filter((chat) => chat.id !== chatId),
         );
-        admitStorage?.deletedChat(profile.id, chatId);
+        for (const selectedId of artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId]) {
+          admitStorage?.deletedChat(profile.id, selectedId);
+        }
         await revalidate();
+        return retirement;
       };
       const requireSharing = () => {
         if (!sharingCapability) {
@@ -6250,7 +7174,15 @@ export function createProtectedHttp(options: {
             includeContextSizes: hasClientCapability(request.headers, "model-context-v1"),
           },
         );
-        return profileJson({ models: models.map(({ model }) => model) });
+        return profileJson({
+          models: models.map(({ model }) => {
+            if (hasClientCapability(request.headers, attachmentsCapability)) {
+              return model;
+            }
+            const { attachments: _attachments, ...legacy } = model;
+            return legacy;
+          }),
+        });
       }
       if (connection && (method === "POST" || method === "DELETE")) {
         requireProfile();
@@ -6347,9 +7279,45 @@ export function createProtectedHttp(options: {
         }
         return json({ chats: result });
       }
-      if (pathname === "/chats" && method === "POST") {
-        const data = await body(request);
-        if (!isProtectedCreateChat(data)) {
+      const postTurn = async (
+        id: string,
+        first?: Parameters<typeof startProtectedTurn>[0]["first"],
+      ) => {
+        requireProfile();
+        const turn = await startProtectedTurn({
+          request,
+          id,
+          first,
+          profile,
+          sessionHash: session.sessionHash,
+          authority,
+          assertCurrent,
+          assertGrant,
+          revalidate,
+          checkGrant,
+          storageLimit,
+          files,
+          timing,
+        });
+        return turn.response;
+      };
+      const firstTurn =
+        pathname === "/first-turns" && hasClientCapability(request.headers, firstTurnCapability);
+      if ((pathname === "/chats" || firstTurn) && method === "POST") {
+        if (firstTurn) {
+          requireProfile();
+        }
+        const data = await body(
+          request,
+          false,
+          firstTurn && hasClientCapability(request.headers, attachmentsCapability)
+            ? attachmentRequestMaxBytes
+            : maxBodyBytes,
+        );
+        const firstInput = firstTurn && isProtectedFirstTurnRequest(data) ? data : undefined;
+        const selection =
+          firstInput ?? (!firstTurn && isProtectedCreateChat(data) ? data : undefined);
+        if (!selection) {
           return invalid();
         }
         if (creating.has(profile.id)) {
@@ -6358,22 +7326,27 @@ export function createProtectedHttp(options: {
         creating.add(profile.id);
         let storage;
         try {
-          const selectedAgentId = data.selectedAgentId ?? agentCatalog.defaultAgentId;
+          const selectedAgentId = selection.selectedAgentId ?? agentCatalog.defaultAgentId;
           if (!agentCatalog.getSelectable(selectedAgentId)) {
             throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
           }
           await revalidate();
+          const title = selection.title === undefined ? "New chat" : text(selection.title, 160);
+          if (firstInput) {
+            const id = firstTurnChatId(
+              authorizedUserFilesDirectory(profile.id),
+              firstInput.requestId,
+            );
+            const entry = await chats.prepareNewEntry(authority, id, title, selectedAgentId, true);
+            return await postTurn(id, { input: firstInput, entry });
+          }
           storage = await admitStorage?.(
             profile.id,
             assertCurrent,
             "create",
             await storageLimit(assertCurrent),
           );
-          const chat = await chats.create(
-            authority,
-            data.title === undefined ? undefined : text(data.title, 160),
-            selectedAgentId,
-          );
+          const chat = await chats.create(authority, title, selectedAgentId);
           storage?.recordCreatedChat(chat.id, chats.scope(authority, chat.id).sessionKey);
           await revalidate();
           return json({ chat });
@@ -6393,48 +7366,107 @@ export function createProtectedHttp(options: {
       }
       const artifactPage = (artifactChats: ProtectedChatSummary[]) =>
         files(async (owned) => {
-          const result = await listProtectedArtifacts({
-            files: owned,
-            chats: artifactChats,
-            cursor: new URL(request.url).searchParams.get("cursor"),
-            maxFileBytes: options.maxFileBytes,
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+            const page = await memberArtifacts.legacyPage(
+              artifactScope(owned),
+              artifactChats,
+              cursor,
+            );
+            await revalidate();
+            return json(page);
+          }
+          const chatId = pathname === "/artifacts" ? undefined : artifactChats[0]?.id;
+          const all = await memberArtifacts.execute(artifactScope(owned, chatId), {
+            action: "list",
+            scope: chatId ? "chat" : "library",
+            ...(cursor ? { cursor } : {}),
           });
+          if (!("artifacts" in all)) {
+            throw new Error("Artifact listing is unavailable.");
+          }
           await revalidate();
-          return json(result);
+          return json(all);
         });
       if (pathname === "/artifacts" && method === "GET") {
         requireProfile();
         return await artifactPage(await visibleChats());
       }
+      const independentArtifact =
+        /^\/artifacts\/(artifact-[a-f0-9-]+)(?:\/(download|widget))?$/u.exec(pathname);
+      if (independentArtifact && !independentArtifact[2] && method === "DELETE") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          return notFound();
+        }
+        const expected = request.headers.get("if-match");
+        if (!expected) {
+          throw new ProtectedError(428, "version_required", "Reload the artifact before deleting.");
+        }
+        await revalidate();
+        return await files(async (owned) => {
+          const result = await memberArtifacts.execute(artifactScope(owned), {
+            action: "delete",
+            id: independentArtifact[1],
+            expectedVersion: expected.replace(/^"(.+)"$/u, "$1"),
+          });
+          await revalidate();
+          return json(result);
+        });
+      }
+      if (independentArtifact && method === "GET") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          return notFound();
+        }
+        const [, artifactId, action] = independentArtifact;
+        if (action === "download") {
+          return await artifactDownload(artifactId!);
+        }
+        return await files(async (owned) => {
+          const record = await memberArtifacts.resolve(artifactScope(owned), artifactId!);
+          if (!action) {
+            return json({ artifact: record.artifact });
+          }
+          if (record.artifact.kind !== "widget") {
+            return notFound();
+          }
+          const { html } = await readCanvasDocumentHtmlSource(record.artifact.widgetId, {
+            storage: {
+              files: owned,
+              directory: record.location.slice(0, -(record.artifact.widgetId.length + 1)),
+            },
+          });
+          await revalidate();
+          return json({
+            id: record.artifact.widgetId,
+            title: record.artifact.title,
+            html,
+            version: record.artifact.widgetId,
+          });
+        });
+      }
       if (pathname === "/files" && method === "GET") {
-        try {
-          return await files(async (owned) => {
-            const result = [];
-            for (const chat of await visibleChats()) {
-              const dir = chatArtifactsDirectory(chat.id);
-              try {
-                for (const name of (await owned.list(dir)).filter(validFilename)) {
-                  const info = await owned.stat(`${dir}/${name}`);
-                  if (info.isFile && info.size <= options.maxFileBytes) {
-                    result.push({ id: `${chat.id}~${name}`, name, size: info.size });
-                  }
-                }
-              } catch (error) {
-                if (!(error instanceof FsSafeError && error.code === "not-found")) {
-                  throw error;
-                }
+        return await files(async (owned) => {
+          const artifactChats = await visibleChats();
+          const result = [];
+          let cursor: string | null = null;
+          do {
+            const page = await memberArtifacts.legacyPage(
+              artifactScope(owned),
+              artifactChats,
+              cursor,
+            );
+            for (const artifact of page.artifacts) {
+              if (artifact.kind === "file") {
+                result.push({ id: artifact.id, name: artifact.name, size: artifact.size });
               }
             }
-            await revalidate();
-            return json({ files: result });
-          });
-        } catch (error) {
-          if (error instanceof ProtectedError && error.status === 404) {
-            await revalidate();
-            return json({ files: [] });
-          }
-          throw error;
-        }
+            cursor = page.nextCursor ?? null;
+          } while (cursor);
+          await revalidate();
+          return json({ files: result });
+        });
       }
       const generatedFileId = /^\/files\/generated~([^/~]+)~([^/~]+)$/u.exec(pathname);
       const fileId = /^\/files\/([^/~]+)~([^/~]+)$/u.exec(pathname);
@@ -6451,7 +7483,6 @@ export function createProtectedHttp(options: {
           requireProfile();
         }
         const [, chatId, filename] = selectedFile;
-        await chats.readEntry(authority, chatId);
         await revalidate();
         return await fileResponse(chatId, filename, Boolean(generatedFileId));
       }
@@ -6586,12 +7617,26 @@ export function createProtectedHttp(options: {
           }
           return await files(
             async (owned) => {
-              const result = await listProtectedArtifacts({
-                files: owned,
-                chats: [chat],
-                cursor: new URL(request.url).searchParams.get("cursor"),
-                maxFileBytes: options.maxFileBytes,
-              });
+              const scope = artifactScope(owned, chatId, owner, check);
+              const cursor = new URL(request.url).searchParams.get("cursor");
+              if (hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+                const result = await memberArtifacts.execute(scope, {
+                  action: "list",
+                  scope: "chat",
+                  ...(cursor ? { cursor } : {}),
+                });
+                if (!("artifacts" in result)) {
+                  throw new Error("Shared artifact listing is unavailable.");
+                }
+                await check();
+                return json({
+                  ...result,
+                  artifacts: result.artifacts.map((artifact) =>
+                    memberArtifacts.sharedView(artifact, chatId),
+                  ),
+                });
+              }
+              const result = await memberArtifacts.legacyPage(scope, [chat], cursor);
               await check();
               return json(result);
             },
@@ -6599,6 +7644,31 @@ export function createProtectedHttp(options: {
             request.signal,
             ownerProfileId,
           );
+        }
+        const sharedArtifact = /^artifacts\/(artifact-[a-f0-9-]+)(?:\/(download|widget))?$/u.exec(
+          sharedRest,
+        );
+        if (sharedArtifact && hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          const artifactId = sharedArtifact[1]!;
+          const action = sharedArtifact[2];
+          if (action === "download") {
+            return await artifactDownload(artifactId, owner, check, chatId);
+          }
+          const record = await files(
+            (owned) =>
+              memberArtifacts.resolve(artifactScope(owned, chatId, owner, check), artifactId),
+            owner.assertCurrent,
+            request.signal,
+            ownerProfileId,
+          );
+          await check();
+          if (!action) {
+            return json({ artifact: memberArtifacts.sharedView(record.artifact, chatId) });
+          }
+          if (record.artifact.kind !== "widget") {
+            return notFound();
+          }
+          return await widgetResponse(chatId, record.artifact.widgetId, owner, check);
         }
         const sharedFile = /^files\/(?:(generated)~)?([^/~]+)~([^/~]+)$/u.exec(sharedRest);
         if (
@@ -6614,7 +7684,35 @@ export function createProtectedHttp(options: {
         }
         notFound();
       }
-      const match = /^\/chats\/([^/]+)(?:\/(.*))?$/u.exec(pathname);
+      const privateWidget = /^\/chats\/([^/]+)\/widgets\/([^/]+)$/u.exec(pathname);
+      if (
+        privateWidget?.[1] &&
+        privateWidget[2] &&
+        widgetIdPattern.test(privateWidget[2]) &&
+        method === "GET"
+      ) {
+        if (request.headers.has("x-grogu-profile")) {
+          requireProfile();
+        }
+        return await widgetResponse(privateWidget[1], privateWidget[2]);
+      }
+      const recoveryRequest =
+        method === "GET" && hasClientCapability(request.headers, firstTurnCapability)
+          ? /^\/first-turns\/([^/]+)$/u.exec(pathname)?.[1]
+          : undefined;
+      let chatPath = pathname;
+      if (recoveryRequest) {
+        requireProfile();
+        if (creating.has(profile.id)) {
+          throw new ProtectedError(
+            409,
+            "busy",
+            "Admission is in progress. Read the first turn again.",
+          );
+        }
+        chatPath = `/chats/${firstTurnChatId(authorizedUserFilesDirectory(profile.id), recoveryRequest)}`;
+      }
+      const match = /^\/chats\/([^/]+)(?:\/(.*))?$/u.exec(chatPath);
       if (!match?.[1]) {
         return notFound();
       }
@@ -7092,6 +8190,24 @@ export function createProtectedHttp(options: {
             "Main is your designated conversation and cannot be deleted.",
           );
         }
+        const retentionCapability = hasClientCapability(
+          request.headers,
+          PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
+        );
+        const requestedDeletion = await body(request, true);
+        const deleteInput = Object.keys(requestedDeletion).length
+          ? requestedDeletion
+          : { artifactRetention: "retain" as const };
+        if (!isProtectedChatDeleteRequest(deleteInput)) {
+          throw new ProtectedError(400, "invalid_request", "Invalid chat deletion request.");
+        }
+        if (deleteInput.artifactRetention !== "retain" && !retentionCapability) {
+          throw new ProtectedError(
+            409,
+            "capability_required",
+            "Update Alcove before deleting chats and their files together.",
+          );
+        }
         const version = request.headers.get("if-match");
         if (!version) {
           throw new ProtectedError(428, "version_required", "Reload the chat before deleting.");
@@ -7111,23 +8227,26 @@ export function createProtectedHttp(options: {
             mutations.add(sideChat.id);
             locked.push(sideChat.id);
           }
-          await deleteChat(
+          const retirement = await deleteChat(
             id,
             version,
             sideChats.map((side) => side.id),
+            {
+              chats: [
+                { id, version },
+                ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
+              ],
+              retention: deleteInput.artifactRetention,
+              expectedPreviewVersion: deleteInput.expectedPreviewVersion,
+            },
           );
-          // Side chats go with their parent. The parent's version check comes first, so a stale
-          // delete removes nothing. A side chat that is already gone or changed stays deletable alone.
-          const deletedSideChats: string[] = [];
-          for (const sideChat of sideChats) {
-            try {
-              await deleteChat(sideChat.id, sideChat.version);
-              deletedSideChats.push(sideChat.id);
-            } catch (error) {
-              if (!(error instanceof ProtectedError && [404, 409].includes(error.status))) {
-                throw error;
-              }
-            }
+          const deletedSideChats = sideChats.map((chat) => chat.id);
+          if (retentionCapability) {
+            return json({
+              deletedChatIds: [id, ...deletedSideChats],
+              artifactRetention: deleteInput.artifactRetention,
+              ...retirement,
+            });
           }
           if (!supportsSideChats(request)) {
             return noContent();
@@ -7139,6 +8258,49 @@ export function createProtectedHttp(options: {
             mutations.delete(chatId);
           }
         }
+      }
+      if (rest === "delete-preview" && method === "GET") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_ARTIFACT_RETENTION_CAPABILITY)) {
+          return notFound();
+        }
+        const entry = await chats.readEntry(authority, id);
+        const sideChats = await chats.sideChatsOf(authority, id);
+        return await files(async (owned) =>
+          json(
+            await memberArtifacts.preview(artifactScope(owned), [
+              { id, version: String(entry.updatedAt) },
+              ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
+            ]),
+          ),
+        );
+      }
+      if (rest === "files" && method === "POST") {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
+          return notFound();
+        }
+        await chats.readEntry(authority, id);
+        const input = await body(request);
+        if (!isProtectedFileAction(input)) {
+          throw new ProtectedError(
+            400,
+            "invalid_request",
+            "Invalid file action. No changes were made.",
+          );
+        }
+        if (mutations.has(id)) {
+          throw new ProtectedError(
+            409,
+            "busy",
+            "Wait for the chat change before changing its files.",
+          );
+        }
+        return await chats.withFileAction(authority, id, () =>
+          files(async (owned) =>
+            json(await memberArtifacts.execute(artifactScope(owned, id), input)),
+          ),
+        );
       }
       if (rest === "title" && method === "PATCH") {
         const version = request.headers.get("if-match");
@@ -7197,13 +8359,6 @@ export function createProtectedHttp(options: {
         } finally {
           mutations.delete(id);
         }
-      }
-      const widgetId = rest?.startsWith("widgets/") ? rest.slice("widgets/".length) : undefined;
-      if (widgetId && widgetIdPattern.test(widgetId) && method === "GET") {
-        if (request.headers.has("x-grogu-profile")) {
-          requireProfile();
-        }
-        return widgetResponse(id, widgetId);
       }
       if (rest === "artifacts" && method === "GET") {
         requireProfile();
@@ -7315,8 +8470,16 @@ export function createProtectedHttp(options: {
           mutations.delete(id);
         }
       }
-      if (rest === "turns" && method === "POST") {
+      const specialistRetry = /^tasks\/([^/]+)\/retry$/u.exec(rest ?? "");
+      if (specialistRetry && method === "POST") {
+        if (!hasClientCapability(request.headers, "specialist-retry-v1")) {
+          return notFound();
+        }
         requireProfile();
+        const data = await body(request);
+        if (!isProtectedSpecialistRetryRequest(data)) {
+          return invalid();
+        }
         const turn = await startProtectedTurn({
           request,
           id,
@@ -7330,8 +8493,80 @@ export function createProtectedHttp(options: {
           storageLimit,
           files,
           timing,
+          specialistRetry: { taskId: specialistRetry[1]!, data },
         });
         return turn.response;
+      }
+      const taskReceipt = /^tasks\/([^/]+)\/retries\/([^/]+)$/u.exec(rest ?? "");
+      if (taskReceipt && method === "GET") {
+        if (!hasClientCapability(request.headers, "specialist-retry-v1")) {
+          return notFound();
+        }
+        requireProfile();
+        if (mutations.has(id)) {
+          throw new ProtectedError(
+            409,
+            "busy",
+            "Admission is in progress. Read the receipt again.",
+          );
+        }
+        const tasks = await chats.readSpecialistTasks(authority, id);
+        await revalidate();
+        if (mutations.has(id)) {
+          throw new ProtectedError(409, "busy", "Admission changed. Read the receipt again.");
+        }
+        const task = tasks.find(
+          (candidate) =>
+            candidate.taskId === taskReceipt[1] && candidate.requestId === taskReceipt[2],
+        );
+        if (!task) {
+          return json({ requestId: taskReceipt[2], state: "not-admitted" });
+        }
+        const snapshot = presentSpecialistTask(task);
+        if (runs.get(id)?.id === snapshot.attemptId) {
+          snapshot.state = "running";
+        } else if (snapshot.state === "running") {
+          snapshot.state = "failed";
+        }
+        return json({ requestId: taskReceipt[2], state: snapshot.state, task: snapshot });
+      }
+      if (rest === "turns" && method === "POST") {
+        return await postTurn(id);
+      }
+      const receipt =
+        /^turns\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/u.exec(
+          rest ?? "",
+        );
+      if (
+        receipt &&
+        method === "GET" &&
+        hasClientCapability(request.headers, attachmentsCapability)
+      ) {
+        requireProfile();
+        const requestId = receipt[1]!;
+        if (mutations.has(id)) {
+          throw new ProtectedError(
+            409,
+            "busy",
+            "Admission is in progress. Read the receipt again.",
+          );
+        }
+        const active = runs.get(id);
+        if (active?.requestId === requestId && active.profileId === profile.id) {
+          await revalidate();
+          return json({ requestId, state: "running", runId: active.id });
+        }
+        const chat = await chats.read(authority, id);
+        await revalidate();
+        if (mutations.has(id) || runs.get(id)?.requestId === requestId) {
+          throw new ProtectedError(409, "busy", "Admission changed. Read the receipt again.");
+        }
+        const message = chat.messages.find((item) => item.requestId === requestId);
+        return json(
+          message
+            ? { requestId, state: "saved", messageId: message.id }
+            : { requestId, state: "not-admitted" },
+        );
       }
       const control = /^runs\/([^/]+)\/(steer|stop)(?:\/([^/]+))?$/u.exec(rest ?? "");
       const run = runs.get(id);
@@ -7345,6 +8580,15 @@ export function createProtectedHttp(options: {
         return notFound();
       }
       if (control[2] === "stop" && !control[3] && method === "POST") {
+        await revalidate();
+        if (runs.get(id) !== run) {
+          return notFound();
+        }
+        await options.turns.stopScripts?.({ memberId: profile.id, runId: run.id });
+        await revalidate();
+        if (runs.get(id) !== run) {
+          return notFound();
+        }
         run.controller.abort();
         return json({ stopped: true });
       }
@@ -7422,7 +8666,16 @@ export function createProtectedHttp(options: {
   };
   return {
     fetch(this: void, request: Request) {
-      return track(handle(request));
+      const release =
+        !releaseMaintenance.active && !["GET", "HEAD"].includes(request.method)
+          ? releaseMaintenance.trackUser()
+          : () => {};
+      return track(handle(request).finally(release));
+    },
+    async drainUserRequests(signal?: AbortSignal) {
+      releaseMaintenance.begin();
+      automationScheduler.beginClose();
+      return releaseMaintenance.drain(signal);
     },
     async startAutomations(assertHostCurrent: () => void) {
       if (automationSchedulerStarted || !admitStorage) {
@@ -7619,6 +8872,17 @@ export function createProtectedHttp(options: {
     },
     recoverTransient(assertCurrent: () => void) {
       return chats.recoverTransient(assertCurrent);
+    },
+    recoverFirstTurnFiles(assertCurrent: () => void) {
+      return recoverFirstTurnFiles(
+        {
+          usersRoot: options.usersRoot,
+          maxBytes: options.maxFileBytes,
+          encryption,
+          assertCurrent,
+        },
+        chats,
+      );
     },
     storageLimitFor,
     async shutdown() {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import type { Profiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1097,22 +1098,42 @@ function measureNativeTurnBroker(
 void test("protected managed Research admits one native record and preserves pause across restart", async (t) => {
   const coverage = new Session();
   coverage.connect();
+  let measuringSourceCopies = false;
   t.after(async () => {
     try {
-      await coverage.post("Profiler.stopPreciseCoverage");
+      if (measuringSourceCopies) {
+        await coverage.post("Profiler.stopPreciseCoverage");
+      }
     } finally {
       coverage.disconnect();
     }
   });
   await coverage.post("Profiler.enable");
-  await coverage.post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
-  const sourceCopyCalls = async () => {
-    const { result } = await coverage.post("Profiler.takePreciseCoverage");
-    return result
-      .filter((script) => script.url.includes("/src/plugins/plugin-source-file.ts"))
+  const countSourceCopies = (result: readonly Profiler.ScriptCoverage[]) =>
+    result
+      .filter((script) => {
+        if (!script.url.startsWith("file:")) {
+          return false;
+        }
+        const source = fileURLToPath(script.url).replaceAll(path.sep, "/");
+        return (
+          /\/src\/plugins\/plugin-source-file\.(?:ts|[cm]?js)$/.test(source) ||
+          (source.includes("/dist/") && /\.[cm]?js$/.test(source))
+        );
+      })
       .flatMap((script) => script.functions)
-      .filter((fn) => fn.functionName === "copySmallPluginSourceFile")
+      .filter((fn) => /^copySmallPluginSourceFile(?:[$_]?\d+)?$/.test(fn.functionName))
       .reduce((count, fn) => count + fn.ranges.reduce((sum, range) => sum + range.count, 0), 0);
+  const startSourceMeasurement = async () => {
+    await coverage.post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
+    measuringSourceCopies = true;
+    await coverage.post("Profiler.takePreciseCoverage");
+  };
+  const finishSourceMeasurement = async () => {
+    const { result } = await coverage.post("Profiler.takePreciseCoverage");
+    await coverage.post("Profiler.stopPreciseCoverage");
+    measuringSourceCopies = false;
+    return countSourceCopies(result);
   };
   const providerState: { native?: Awaited<ReturnType<typeof canonicalProtectedTurns>> } = {};
   let attribution: ReturnType<typeof measureNativeTurnBroker> | undefined;
@@ -1488,14 +1509,14 @@ void test("protected managed Research admits one native record and preserves pau
       process.env.OPENCLAW_STATE_DIR = previousState;
     }
   });
-  await sourceCopyCalls();
   const canonical = await awaitPhase("case", "canonical.prepare", () =>
     canonicalProtectedTurns(t, stateDir),
   );
   providerState.native = canonical;
+  const warmCoverage = await coverage.post("Profiler.getBestEffortCoverage");
   assert.ok(
-    (await sourceCopyCalls()) > 0,
-    "Real warm-up must exercise the instrumented guarded source-copy function.",
+    countSourceCopies(warmCoverage.result) > 0,
+    "Warm-up coverage must positively identify the guarded source-copy owner before measurement.",
   );
   useCanonicalResearchRun(async (turn) => {
     const lane = `${turn.automationContextAccess ?? "member"}:${++nativeTurnSequence}`;
@@ -1576,10 +1597,11 @@ void test("protected managed Research admits one native record and preserves pau
   const beforeReadyPass = modelTurns;
   measurePass = () => (attribution = measureNativeTurnBroker(t, "research-first", canonical, stop));
   pass = createDeferredCore<void>();
+  await startSourceMeasurement();
   await setEnabled("owner", true);
   await awaitPhase("case", "research.first", () => pass.promise);
   assert.equal(
-    await sourceCopyCalls(),
+    await finishSourceMeasurement(),
     0,
     "Warmed native subagent completion must reuse admitted plugin source.",
   );
@@ -1610,9 +1632,14 @@ void test("protected managed Research admits one native record and preserves pau
   const completedPasses = modelTurns;
   measurePass = () => (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, stop));
   pass = createDeferredCore<void>();
+  await startSourceMeasurement();
   await setEnabled("owner", true);
   await awaitPhase("case", "research.fresh", () => pass.promise);
-  assert.equal(await sourceCopyCalls(), 0, "Fresh warmed passes must not recapture plugin source.");
+  assert.equal(
+    await finishSourceMeasurement(),
+    0,
+    "Fresh warmed passes must not recapture plugin source.",
+  );
   await attribution.assertWithinBudget();
   await setEnabled("owner", false);
   assert.equal(modelTurns, completedPasses + 2);

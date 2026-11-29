@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { chmod, lstat } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { setImmediate as yieldControl } from "node:timers/promises";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  callProtectedDeploymentControl,
+  createProtectedDeploymentControl,
+} from "./deployment-control.js";
+
+async function fixture(
+  t: TestContext,
+  handle: (action: string, signal: AbortSignal) => Promise<unknown>,
+) {
+  let control: Awaited<ReturnType<typeof createProtectedDeploymentControl>> | undefined = undefined;
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= control?.close() ?? Promise.resolve());
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    t.after(async () => {
+      await close();
+      cleanup();
+    }),
+  );
+  const directory = tempDirs.make("gctl-");
+  await chmod(directory, 0o700);
+  const socketPath = path.join(directory, "control.sock");
+  control = await createProtectedDeploymentControl(socketPath, handle);
+  return { directory, socketPath, close };
+}
+
+test("private control carries only fixed empty acceptance and drain requests", async (t) => {
+  const actions: string[] = [];
+  const f = await fixture(t, async (action, signal) => {
+    signal.throwIfAborted();
+    actions.push(action);
+    return { operation: action };
+  });
+  assert.equal((await lstat(f.socketPath)).mode & 0o777, 0o600);
+  for (const action of ["member-worker-acceptance", "drain"]) {
+    assert.deepEqual(await callProtectedDeploymentControl(f.socketPath, action), {
+      operation: action,
+    });
+  }
+  assert.deepEqual(actions, ["member-worker-acceptance", "drain"]);
+  assert.throws(() => callProtectedDeploymentControl(f.socketPath, "execute"), /Unknown/u);
+});
+
+test("private control rejects methods, payloads and caller-selected options before dispatch", async (t) => {
+  let calls = 0;
+  const f = await fixture(t, async () => {
+    calls += 1;
+    return {};
+  });
+  const cases = [
+    { method: "GET", route: "/member-worker-acceptance" },
+    { method: "POST", route: "/member-worker-acceptance?runId=chosen" },
+    { method: "POST", route: "/execute" },
+    { method: "POST", route: "/member-worker-acceptance/", body: "" },
+    {
+      method: "POST",
+      route: "/member-worker-acceptance",
+      headers: { "content-length": "1" },
+      body: "x",
+    },
+    {
+      method: "POST",
+      route: "/member-worker-acceptance",
+      headers: { "transfer-encoding": "chunked" },
+      body: "",
+    },
+  ];
+  for (const entry of cases) {
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const request = httpRequest(
+        {
+          socketPath: f.socketPath,
+          path: entry.route,
+          method: entry.method,
+          headers: entry.headers,
+        },
+        (response) => {
+          response.resume();
+          response.once("end", () => resolve(response.statusCode));
+        },
+      );
+      request.once("error", reject);
+      request.end(entry.body);
+    });
+    assert.equal(status, 404);
+  }
+  assert.equal(calls, 0);
+  await assert.rejects(
+    createProtectedDeploymentControl(f.socketPath, async () => ({})),
+    /Another process/u,
+  );
+  await chmod(f.directory, 0o755);
+  await assert.rejects(
+    createProtectedDeploymentControl(path.join(f.directory, "other.sock"), async () => ({})),
+    /private service-owned/u,
+  );
+  await chmod(f.directory, 0o700);
+});
+
+test("invalid, oversized and failed private results refuse without success-shaped responses", async (t) => {
+  const circular: { self?: unknown } = {};
+  circular.self = circular;
+  const values: unknown[] = [undefined, 1n, circular, "x".repeat(64_001)];
+  const f = await fixture(t, async () => {
+    if (!values.length) {
+      throw new Error("Private handler failure.");
+    }
+    return values.shift();
+  });
+  for (let index = 0; index < 5; index += 1) {
+    await assert.rejects(
+      callProtectedDeploymentControl(f.socketPath, "member-worker-acceptance"),
+      /refused/u,
+    );
+  }
+});
+
+for (const disconnect of [false, true]) {
+  test(`private control ${disconnect ? "disconnect" : "shutdown"} cancels and joins owned cleanup`, async (t) => {
+    const entered = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    const cleanup = Promise.withResolvers<void>();
+    const f = await fixture(t, async (_action, signal) => {
+      signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+      entered.resolve();
+      await cleanup.promise;
+      signal.throwIfAborted();
+      return {};
+    });
+    const request = httpRequest({
+      socketPath: f.socketPath,
+      path: "/member-worker-acceptance",
+      method: "POST",
+    });
+    request.on("error", () => {});
+    request.on("response", (response) => response.resume());
+    request.end();
+    await entered.promise;
+    if (disconnect) {
+      request.destroy();
+      await aborted.promise;
+    }
+    let settled = false;
+    const closing = f.close().then(() => {
+      settled = true;
+    });
+    await aborted.promise;
+    await yieldControl();
+    assert.equal(settled, false);
+    cleanup.resolve();
+    await closing;
+    assert.equal(settled, true);
+  });
+}

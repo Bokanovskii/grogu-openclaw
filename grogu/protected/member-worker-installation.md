@@ -372,24 +372,30 @@ Member limits remain 60 seconds, 64 tasks, and 512 MiB. The initial disabled
 worker cold start and all administrator lifecycle transitions remain separate
 operations outside the driver.
 
-The maintained source entrypoint is
-[`runMemberWorkerAcceptance`](member-worker-acceptance.ts). It takes the
-protected service's already-ready `ProtectedScriptBroker`, a dedicated current
-`ScriptInvocation` with no parent, inputs, or file-publication capability, and
-an evidence-retention callback with separately approved protected-service ownership.
-The caller must obtain approved synthetic authority from its actual service
-owner; arbitrary member/session/run strings and an operator CLI process cannot
-replace that authority. The runner revalidates it at awaited boundaries and
-honors cancellation. There is no standalone root/operator acceptance command.
-Actual composition must use the final reviewed published broker/client revision,
-not a source-preview archive.
+The maintained source owner is
+[`createProtectedMemberWorkerAcceptance`](member-worker-acceptance.ts), wired to
+the current protected service lease and the same `ProtectedScriptBroker`.
+Its fixed private deployment-control operation admits one dedicated
+operator-synthetic invocation, prepares internal readiness without publishing
+member tools, and retires only that invocation through existing broker cleanup.
+Member mode remains disabled. The invocation has no parent, inputs, member
+records, or file-publication capability; the maintenance client cannot select
+identities, code, or paths.
 
-The acceptance-only ready phase, live dedicated synthetic invocation admission
-and retirement, and private service evidence sink have not been admitted.
-This source utility is not an approved real caller; installed acceptance remains
-blocked on that authority decision and the administrator gates.
-The candidate marker supplies no authority to add a route, store, or fabricated
-member/session/run identity.
+The owner calls [`runMemberWorkerAcceptance`](member-worker-acceptance.ts) through
+the held admission, revalidates authority at awaited boundaries, and honors
+cancellation. It retains one bounded current in-memory private result labeled
+`operator-synthetic` / `clock-idle-expiry`, not a member artifact or persistent
+evidence sink. Failed cleanup retains custody and blocks another admission.
+The existing service-account private socket carries the fixed empty request and
+bounded response; it does not grant root lifecycle or member enablement.
+
+These are source contracts, not installed acceptance evidence. Actual
+composition still requires matching reviewed published artifacts, administrator
+installation, and the disabled-member installed run. The candidate marker
+supplies none of that authority. This clock/idle cell does not replace the
+separate full-feature browser, files, network, cancellation, and session-scope
+campaign.
 
 The runner uses only fixed ordinary Python jobs. It validates bounded output,
 the probe nonce, exact clock fields, positive Int64 nanoseconds, and guest wall

@@ -2,10 +2,17 @@ import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
+import { memberWorkerAcceptanceControlMs } from "./member-worker-acceptance.js";
+
+const acceptanceAction = "member-worker-acceptance";
+
+function operationTimeout(action: string) {
+  return action === acceptanceAction ? memberWorkerAcceptanceControlMs : 130_000;
+}
 
 export async function createProtectedDeploymentControl(
   socketPath: string,
-  handle: (action: string) => Promise<unknown>,
+  handle: (action: string, signal: AbortSignal) => Promise<unknown>,
 ) {
   const directory = await lstat(path.dirname(socketPath));
   if (
@@ -41,24 +48,65 @@ export async function createProtectedDeploymentControl(
       throw error;
     }
   }
+  let closing = false;
+  const operations = new Map<AbortController, Promise<void>>();
   const server = createServer({ requestTimeout: 130_000 }, (request, response) => {
-    if (request.method !== "POST" || !/^\/[a-z-]+$/u.test(request.url ?? "")) {
+    response.once("finish", () => {
+      if (closing) {
+        server.closeIdleConnections();
+      }
+    });
+    const action = request.url?.slice(1) ?? "";
+    if (
+      closing ||
+      request.method !== "POST" ||
+      !["drain", acceptanceAction].includes(action) ||
+      request.headers["transfer-encoding"] !== undefined ||
+      (request.headers["content-length"] !== undefined && request.headers["content-length"] !== "0")
+    ) {
       response.writeHead(404).end();
       return;
     }
-    void handle(request.url!.slice(1)).then(
-      (result) => {
-        response.writeHead(200, {
-          "content-type": "application/json",
-          "cache-control": "no-store",
-        });
-        response.end(JSON.stringify(result));
-      },
-      () => {
+    const controller = new AbortController();
+    const disconnected = () => {
+      if (!response.writableFinished) {
+        controller.abort();
+      }
+    };
+    response.once("close", disconnected);
+    request.once("aborted", disconnected);
+    response.setTimeout(operationTimeout(action), () => {
+      controller.abort();
+      response.destroy();
+    });
+    const operation = Promise.resolve()
+      .then(() => handle(action, controller.signal))
+      .then((result) => {
+        controller.signal.throwIfAborted();
+        const bytes = JSON.stringify(result);
+        if (typeof bytes !== "string" || Buffer.byteLength(bytes) > 64_000) {
+          throw new Error("Private deployment result exceeded its bound or was invalid.");
+        }
+        if (!response.destroyed) {
+          response.writeHead(200, {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+          });
+          response.end(bytes);
+        }
+      })
+      .catch(() => {
         process.stderr.write("Protected deployment control failed. Inspect the service logs.\n");
-        response.writeHead(503).end();
-      },
-    );
+        if (!response.destroyed) {
+          response.writeHead(503).end();
+        }
+      })
+      .finally(() => {
+        operations.delete(controller);
+        response.removeListener("close", disconnected);
+        request.removeListener("aborted", disconnected);
+      });
+    operations.set(controller, operation);
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -67,17 +115,27 @@ export async function createProtectedDeploymentControl(
   await chmod(socketPath, 0o600);
   return {
     async close() {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
+      closing = true;
+      for (const controller of operations.keys()) {
+        controller.abort();
+      }
+      await Promise.all([
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        }),
+        ...operations.values(),
+      ]);
     },
   };
 }
 
 export function callProtectedDeploymentControl(socketPath: string, action: string) {
+  if (!["drain", acceptanceAction].includes(action)) {
+    throw new Error("Unknown private deployment operation.");
+  }
   return new Promise<unknown>((resolve, reject) => {
     const request = httpRequest(
-      { socketPath, path: `/${action}`, method: "POST", timeout: 130_000 },
+      { socketPath, path: `/${action}`, method: "POST", timeout: operationTimeout(action) },
       (response) => {
         const chunks: Buffer[] = [];
         let bytes = 0;

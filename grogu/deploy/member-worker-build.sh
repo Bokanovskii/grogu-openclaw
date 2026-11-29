@@ -19,6 +19,7 @@ if [ "${2-}" = --tests ]; then
     "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
     "$source_dir/member-worker-network.swift" \
     "$source_dir/member-worker-json.swift" \
+    "$source_dir/member-worker-boot.swift" \
     "$stage/main.swift" -o "$stage/member-worker-tests"
   /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" "$stage/member-worker-tests"
   /usr/bin/codesign --verify --strict "$stage/member-worker-tests"
@@ -29,7 +30,8 @@ if [ "${2-}" = --service ]; then
   [ ! -e "$stage/worker" ] && [ ! -L "$stage/worker" ] || exit 73
   xcrun swiftc -warnings-as-errors -parse-as-library -D MEMBER_WORKER_SERVICE \
     "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
-    "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" -o "$stage/worker"
+    "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" \
+    "$source_dir/member-worker-boot.swift" -o "$stage/worker"
   /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" "$stage/worker"
   /usr/bin/codesign --verify --strict "$stage/worker"
   echo "Built production entrypoint source. Ad-hoc signing is not distribution acceptance; boot remains disabled."

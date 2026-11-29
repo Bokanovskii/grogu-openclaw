@@ -1,0 +1,265 @@
+import Darwin
+import Foundation
+import Virtualization
+
+let bootVersion = "member-worker-boot-v1"
+let bootFrameLimit = 1024
+
+struct HostClockSample {
+  let unixNs: Int
+  let monotonicNs: UInt64
+
+  static func capture() throws -> HostClockSample {
+    var time = timespec()
+    try require(
+      clock_gettime(CLOCK_REALTIME, &time) == 0 && time.tv_sec > 0
+        && time.tv_nsec >= 0 && time.tv_nsec < 1_000_000_000,
+      "Native host clock is unavailable.")
+    let (seconds, overflow) = time.tv_sec.multipliedReportingOverflow(by: 1_000_000_000)
+    let (value, addedOverflow) = seconds.addingReportingOverflow(time.tv_nsec)
+    try require(!overflow && !addedOverflow, "Native host clock exceeds its integer bound.")
+    return HostClockSample(unixNs: value, monotonicNs: DispatchTime.now().uptimeNanoseconds)
+  }
+}
+
+struct BootClock {
+  let sample: HostClockSample
+  let acknowledgedAt: UInt64
+  let wallRoundTrip: Int
+}
+
+enum BootResult {
+  case hello(String)
+  case clock(BootClock)
+  case ready(Bool)
+}
+
+struct BootProof {
+  let result: BootResult
+  let observedAt: UInt64
+  let expiresAt: UInt64
+}
+
+struct BootExchange {
+  let op: String
+  let bootId: String
+  let guestBootId: String?
+  let clock: BootClock?
+  let control: Bool
+
+  func request(_ sample: HostClockSample) throws -> Data {
+    var object: [String: Any] = ["version": bootVersion, "op": op, "bootId": bootId]
+    if let guestBootId { object["guestBootId"] = guestBootId }
+    if op == "clock" { object["sampledUnixTimeNs"] = sample.unixNs }
+    if op == "ready" { object["control"] = control }
+    return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+  }
+
+  func validate(_ data: Data, sent: HostClockSample, received: HostClockSample) throws
+    -> BootProof
+  {
+    try require(data.count <= bootFrameLimit, "Boot proof exceeds its frame bound.")
+    try require(
+      received.monotonicNs >= sent.monotonicNs
+        && received.monotonicNs - sent.monotonicNs < 5_000_000_000
+        && received.unixNs >= sent.unixNs && received.unixNs - sent.unixNs < 5_000_000_000,
+      "Boot exchange exceeded its measured deadline.")
+    let object = try privateJSONObject(data)
+    try require(
+      object["version"] as? String == bootVersion && object["op"] as? String == op
+        && object["bootId"] as? String == bootId,
+      "Boot proof has a stale or invalid native binding.")
+    var keys: Set<String> = ["version", "op", "bootId", "guestBootId"]
+    if op == "hello" {
+      guard Set(object.keys) == keys && canonicalUUID(object["guestBootId"]),
+        let identity = object["guestBootId"] as? String
+      else { throw WorkerError.refused("Guest boot identity is invalid.") }
+      return BootProof(
+        result: .hello(identity), observedAt: received.monotonicNs,
+        expiresAt: sent.monotonicNs + 5_000_000_000)
+    }
+    try require(
+      object["guestBootId"] as? String == guestBootId && guestBootId != nil,
+      "Guest boot generation changed.")
+    keys.formUnion(["sampledUnixTimeNs", "readbackUnixTimeNs"])
+    let epoch = try boundedInteger(object["sampledUnixTimeNs"], maximum: Int.max, minimum: 1)
+    let readback = try boundedInteger(object["readbackUnixTimeNs"], maximum: Int.max, minimum: 1)
+    let anchor: HostClockSample
+    let earliest: UInt64
+    if op == "clock" {
+      anchor = sent
+      earliest = received.monotonicNs
+    } else {
+      guard op == "ready", let clock else {
+        throw WorkerError.refused("Readiness requires acknowledged boot clock custody.")
+      }
+      anchor = clock.sample
+      earliest = clock.acknowledgedAt
+      try require(sent.monotonicNs >= earliest, "Readiness preceded clock acknowledgement.")
+      let wallMinimum = max(0, sent.unixNs - clock.wallRoundTrip)
+      try require(
+        readback >= wallMinimum,
+        "Guest clock is stale relative to the measured live host wall clock.")
+      keys.formUnion(["control", "ready"])
+      try require(try boolean(object["control"]) == control, "Boot proof control phase changed.")
+    }
+    try require(
+      epoch == anchor.unixNs && received.monotonicNs >= sent.monotonicNs
+        && sent.monotonicNs >= anchor.monotonicNs
+        && received.monotonicNs - sent.monotonicNs < 5_000_000_000,
+      "Boot clock proof is stale or unacknowledged.")
+    let minimumElapsed = sent.monotonicNs > earliest ? sent.monotonicNs - earliest : 0
+    let maximumElapsed = received.monotonicNs - anchor.monotonicNs
+    try require(maximumElapsed <= UInt64(Int.max - epoch), "Boot clock interval overflow.")
+    try require(
+      readback >= epoch + Int(minimumElapsed) && readback <= epoch + Int(maximumElapsed)
+        && readback <= received.unixNs && received.unixNs >= sent.unixNs,
+      "Guest clock readback is outside the measured boot interval.")
+    try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
+    if op == "clock" {
+      return BootProof(
+        result: .clock(
+          BootClock(
+            sample: sent, acknowledgedAt: received.monotonicNs,
+            wallRoundTrip: received.unixNs - sent.unixNs)),
+        observedAt: received.monotonicNs,
+        expiresAt: sent.monotonicNs + 5_000_000_000)
+    }
+    return BootProof(
+      result: .ready(try boolean(object["ready"])), observedAt: received.monotonicNs,
+      expiresAt: sent.monotonicNs + 5_000_000_000)
+  }
+}
+
+// The service's startup projection; no separate VM, clock setter, or member authority.
+struct WorkerStartup {
+  enum Phase { case hello, clock, ready, admitted, closed }
+  let bootId = UUID().uuidString.lowercased()
+  let deadline: UInt64
+  private(set) var phase = Phase.hello
+  private(set) var generation: UInt64 = 0
+  private var guestBootId: String?
+  private var clock: BootClock?
+  var admitted: Bool { phase == .admitted }
+
+  init(now: UInt64) { deadline = now + 120_000_000_000 }
+
+  mutating func begin(now: UInt64) throws -> UInt64 {
+    try require(now < deadline && phase != .closed && !admitted, "Worker startup expired.")
+    generation += 1
+    return generation
+  }
+
+  func current(_ token: UInt64, now: UInt64) -> Bool {
+    token == generation && phase != .closed && !admitted && now < deadline
+  }
+
+  mutating func retire(_ token: UInt64) {
+    if token == generation { generation += 1 }
+  }
+
+  func exchange(control: Bool = false) throws -> BootExchange {
+    let op: String
+    switch phase {
+    case .hello: op = "hello"
+    case .clock: op = "clock"
+    case .ready, .admitted: op = "ready"
+    case .closed: throw WorkerError.refused("Worker startup is closed.")
+    }
+    try require(!control || admitted, "Member control requires guest readiness.")
+    return BootExchange(
+      op: op, bootId: bootId, guestBootId: guestBootId, clock: clock, control: control)
+  }
+
+  mutating func accept(_ proof: BootProof, token: UInt64, now: UInt64) throws -> Bool {
+    guard current(token, now: now) else { return false }
+    try require(now >= proof.observedAt && now < proof.expiresAt, "Boot proof callback expired.")
+    switch (phase, proof.result) {
+    case (.hello, .hello(let identity)): guestBootId = identity; phase = .clock
+    case (.clock, .clock(let proof)): clock = proof; phase = .ready
+    case (.ready, .ready(let ready)): if ready { phase = .admitted }
+    default: throw WorkerError.refused("Unexpected startup proof phase.")
+    }
+    return true
+  }
+
+  mutating func close() { phase = .closed; generation += 1 }
+}
+
+extension WorkerService {
+  func probeBoot() {
+    guard !finishing && starting else { return }
+    do {
+      let token = try startup.begin(now: DispatchTime.now().uptimeNanoseconds)
+      let exchange = try startup.exchange()
+      guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
+        throw WorkerError.refused("Guest boot transport is absent.")
+      }
+      var connected = false
+      DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
+        if self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
+          && !connected && !self.finishing
+        {
+          self.startup.retire(token)
+          self.retryBoot()
+        }
+      }
+      device.connect(toPort: guestPort) { result in
+        connected = true
+        guard !self.finishing,
+          self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
+        else {
+          if case .success(let connection) = result { connection.close() }
+          return
+        }
+        switch result {
+        case .failure:
+          self.startup.retire(token)
+          self.retryBoot()
+        case .success(let connection):
+          self.bootConnection = connection
+          DispatchQueue.global().async {
+            do {
+              let socket = try FramedSocket(connection.fileDescriptor, seconds: 5)
+              let sent = try HostClockSample.capture()
+              try socket.writeFrame(exchange.request(sent))
+              let bytes = try socket.readFrame(maximum: bootFrameLimit)
+              let received = try HostClockSample.capture()
+              let proof = try exchange.validate(bytes, sent: sent, received: received)
+              DispatchQueue.main.async {
+                connection.close()
+                guard !self.finishing,
+                  self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
+                else { return }
+                self.bootConnection = nil
+                self.acceptBoot(proof, token: token)
+              }
+            } catch {
+              DispatchQueue.main.async {
+                if !self.finishing,
+                  self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
+                {
+                  self.finish(code: 70, message: "Guest boot clock or readiness is unconfirmed.")
+                } else { connection.close() }
+              }
+            }
+          }
+        }
+      }
+    } catch { finish(code: 124, message: "Worker startup expired or boot transport is absent.") }
+  }
+
+  func retryBoot() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { self.probeBoot() }
+  }
+
+  func acceptBoot(_ proof: BootProof, token: UInt64) {
+    guard !finishing,
+      startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
+    else { return }
+    do {
+      _ = try startup.accept(proof, token: token, now: DispatchTime.now().uptimeNanoseconds)
+      if starting { retryBoot() }
+    } catch { finish(code: 70, message: "Guest boot proof changed phase or expired.") }
+  }
+}

@@ -139,7 +139,8 @@ func makeConfiguration(stage: URL, disk: URL, console: Pipe, control: Bool = fal
 class VMOwner: NSObject, VZVirtualMachineDelegate {
   let vm: VZVirtualMachine
   var finishing = false
-  var starting = true
+  var vmStartPending = true
+  var starting: Bool { vmStartPending }
   var exitCode: Int32 = 1
   var message = "Worker failed."
 
@@ -151,7 +152,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
 
   func startVM() {
     vm.start { result in
-      self.starting = false
+      self.vmStartPending = false
       switch result {
       case .success:
         if self.finishing { self.stop() } else { self.started() }
@@ -176,7 +177,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
         Data("VM stop unconfirmed. Retain disk custody for inspection.\n".utf8))
       exit(70)
     }
-    if !starting { stop() }
+    if !vmStartPending { stop() }
   }
 
   func stop() {

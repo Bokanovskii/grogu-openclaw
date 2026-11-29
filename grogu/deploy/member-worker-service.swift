@@ -236,6 +236,14 @@ struct ControlRequest {
     self.bytes = bytes
   }
 
+  func notReady() throws -> Data {
+    var result: [String: Any] = ["version": workerVersion, "error": "not-ready"]
+    for key in ["requestId", "op", "workspaceId", "jobId", "channelId", "networkVersion"] {
+      if let value = object[key] { result[key] = value }
+    }
+    return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+  }
+
   func validateResponse(_ bytes: Data) throws {
     let result = try privateJSONObject(bytes)
     var keys: Set<String> = ["version", "requestId", "op"]
@@ -408,11 +416,11 @@ final class FramedSocket {
     }
   }
 
-  func readFrame() throws -> Data {
+  func readFrame(maximum: Int = frameLimit) throws -> Data {
     var header = [UInt8](repeating: 0, count: 4)
     try transfer(&header, writing: false)
     let size = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-    try require(size > 0 && size <= frameLimit, "Private frame exceeds its limit.")
+    try require(size > 0 && size <= min(maximum, frameLimit), "Private frame exceeds its limit.")
     var bytes = [UInt8](repeating: 0, count: Int(size))
     try transfer(&bytes, writing: false)
     return Data(bytes)
@@ -434,6 +442,9 @@ final class WorkerService: VMOwner {
   var accepting: DispatchSourceRead?
   var clients = Set<Int32>()
   var guests: [Int32: VZVirtioSocketConnection] = [:]
+  var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
+  var bootConnection: VZVirtioSocketConnection?
+  override var starting: Bool { super.starting || !startup.admitted }
 
   init(
     configuration: VZVirtualMachineConfiguration, listener: Int32, disk: Int32,
@@ -454,10 +465,13 @@ final class WorkerService: VMOwner {
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(120)) {
       if self.starting { self.finish(code: 124, message: "Worker boot deadline expired.") }
     }
+    acceptControls()
     startVM()
   }
 
-  override func started() {
+  override func started() { probeBoot() }
+
+  func acceptControls() {
     let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .main)
     source.setEventHandler {
       guard !self.finishing else { return }
@@ -495,6 +509,18 @@ final class WorkerService: VMOwner {
       complete(client)
       return
     }
+    if starting {
+      DispatchQueue.global().async {
+        do {
+          let host = try FramedSocket(client, seconds: 5)
+          try host.writeFrame(request.notReady())
+        } catch {
+          FileHandle.standardError.write(Data("Startup refusal could not be delivered.\n".utf8))
+        }
+        DispatchQueue.main.async { self.complete(client) }
+      }
+      return
+    }
     guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
       finish(code: 69, message: "Guest transport is absent.")
       return
@@ -516,9 +542,28 @@ final class WorkerService: VMOwner {
       case .failure: self.finish(code: 69, message: "Production guest relay is absent.")
       case .success(let connection):
         self.guests[client] = connection
+        let boot: BootExchange
+        do { boot = try self.startup.exchange(control: true) }
+        catch {
+          self.finish(code: 70, message: "Guest boot custody is absent.")
+          return
+        }
         DispatchQueue.global().async {
           do {
             let guest = try FramedSocket(connection.fileDescriptor, seconds: 5)
+            let sent = try HostClockSample.capture()
+            try guest.writeFrame(boot.request(sent))
+            let ready = try guest.readFrame(maximum: bootFrameLimit)
+            let received = try HostClockSample.capture()
+            let proof = try boot.validate(ready, sent: sent, received: received)
+            guard case .ready(true) = proof.result else {
+              throw WorkerError.refused("Guest lost admitted boot readiness.")
+            }
+            let admitted = DispatchQueue.main.sync {
+              !self.finishing && !self.starting && self.startup.admitted
+                && DispatchTime.now().uptimeNanoseconds < proof.expiresAt
+            }
+            try require(admitted, "Worker boot custody was revoked.")
             try guest.writeFrame(request.bytes)
             let response = try guest.readFrame()
             try request.validateResponse(response)
@@ -559,6 +604,8 @@ final class WorkerService: VMOwner {
   }
 
   override func interruptIO() {
+    startup.close()
+    if let bootConnection { shutdown(bootConnection.fileDescriptor, SHUT_RDWR) }
     accepting?.cancel()
     for fd in clients { shutdown(fd, SHUT_RDWR) }
     for connection in guests.values { shutdown(connection.fileDescriptor, SHUT_RDWR) }

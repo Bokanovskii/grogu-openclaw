@@ -73,6 +73,88 @@ Launchd owns socket creation and teardown.
 No root operation traverses worker-owned `state/control` after bootstrap.
 The installer refuses an existing socket during new installation.
 
+## Trusted live boot and cold admission
+
+The native service owns the live host clock; the sole guest initializer owns
+setting and admitting guest time. Neither the broker nor member requests can
+choose a clock, boot identity, command, or seed epoch. Production preparation
+must not embed the prototype's build-time `OPERATOR_EPOCH`.
+
+The 120-second startup bound remains active until actual guest relay-ready
+proof, not just completion of `VZ.start`. During startup, authenticated host
+requests receive the existing bound `not-ready` error without guest dispatch.
+Client requests are not held for boot, replayed, or forwarded to an unready guest.
+Transient startup guest connection refusal retries within that original bound.
+Malformed, missing, expired, or unconfirmed clock/readiness replies fail closed;
+clock handoff is never replayed after an uncertain acknowledgement.
+Expiry interrupts I/O and settles through the shared VM stop owner.
+
+Only native-generated traffic uses `member-worker-boot-v1` on the existing
+private virtio port `4051`. Port `4050`, the protected host socket, and
+`member-worker-private-v1` operations do not expose this namespace.
+Boot frames use the same BE32/UTF-8 JSON framing, but have a positive 1024-byte
+maximum before allocation and a combined five-second exchange deadline.
+Duplicate keys, unknown fields, aliases, and unexpected phases refuse.
+Both boot IDs are canonical lowercase nonzero UUIDs. The native ID is fresh for
+each worker VM; the guest ID is fresh for each real root initializer generation,
+never seeded or persisted. Times are actual integers, not booleans or floats,
+from 1 through 9223372036854775807, in Unix nanoseconds.
+
+Every boot packet contains `version`, `op`, and `bootId`.
+Exact additional fields are:
+
+| Operation | Request fields                     | Success response fields                                                       |
+| --------- | ---------------------------------- | ----------------------------------------------------------------------------- |
+| `hello`   | None                               | `guestBootId`                                                                 |
+| `clock`   | `guestBootId`, `sampledUnixTimeNs` | Same fields plus `readbackUnixTimeNs`                                         |
+| `ready`   | `guestBootId`, `control` (Boolean) | Same fields plus `ready` (Boolean), `sampledUnixTimeNs`, `readbackUnixTimeNs` |
+
+The guest binds one native ID by `hello`. Native samples actual
+`CLOCK_REALTIME` and then its monotonic clock immediately before the one clock
+write. The guest consumes the first clock before `clock_settime_ns`, reads back
+actual guest wall time after that syscall, and completes the acknowledgement
+write before asynchronous bootstrap starts. Duplicate clock requests, stale
+bindings, missing custody, or a failed syscall close with a bounded recorded
+reason; there is no error frame or success-shaped fallback.
+
+`ready: false` is valid only after acknowledged clock initialization, while
+bootstrap continues. `ready: true` requires the admitted image, seccomp,
+resource, Engine, and relay closure, not a listener or a placeholder flag.
+Each reply echoes the original accepted epoch and reads actual current guest
+wall time. The native owner rejects stale generations, a delayed callback
+outside its five-second proof interval, and replies at or beyond startup expiry.
+
+Clock readback is checked against measured transport intervals, not a chosen
+acceptable skew. Let `E` be the sent epoch, `S` the monotonic clock-send time,
+and `A` the complete clock-acknowledgement receipt time. The first readback
+must lie in `[E, E + A - S]`. For a later readiness exchange sent at `R` and
+received at `T`, readback must lie in
+`[E + max(0, R - A), E + T - S]`, and not exceed actual native wall time at
+receipt. The initial offset is bounded by the measured round trip; this does
+not claim zero skew or installed clock accuracy. Reboot or root reinitialization
+invalidates the generation and requires a fresh native worker boot and clock,
+never resetting time underneath member jobs.
+
+Native wall time must also progress within the existing five-second exchange
+bound. For readiness, let `W` be actual host wall time at request sampling and
+`D` the measured wall-time span of the original clock exchange. Guest readback
+must be at least `W - D`. This rejects stale guest time when host wall time
+advances independently of uptime (sleep or clock correction), without adding
+an arbitrary skew allowance or attempting an in-place clock reset.
+
+For startup polling, `control: false` ends the connection after the proof.
+For admitted controls, `control: true` requires a fresh ready proof followed by
+exactly one unchanged private-v1 request/reply on that same connection, under
+one absolute five-second guest exchange deadline. No member frame is written
+before the proof and current native custody are rechecked. The guest rechecks
+its live initializer generation after awaiting the member frame and immediately
+before effects and writes. A false readiness reply permits no member frame.
+This preserves the normal 15-second client response and 60-second job bounds.
+
+The guest initializer and optional relay bootstrap adapter remain separate
+source prerequisites. Source checks do not satisfy production pins, real clock,
+guest boot, credential, or installed acceptance.
+
 ## Private client and guest contract
 
 This source implements `member-worker-private-v1`.
@@ -82,7 +164,8 @@ The host initiates guest connections only to virtio port `4051`.
 The guest relay must accept only the host CID.
 Prototype port `4050` remains a separate finite diagnostic contract.
 
-Each connection carries one request and one response.
+Each protected host connection carries one request and one response.
+The guest connection first carries the internal live-boot proof described above.
 A frame is a four-byte big-endian length followed by UTF-8 JSON.
 The length must be positive and at most 96 KiB before body allocation.
 At most four host requests remain active.

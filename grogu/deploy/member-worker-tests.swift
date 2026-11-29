@@ -321,3 +321,171 @@ expectRefusal { _ = try expired.readFrame() }
 print(
   "Production media, descriptor attachment, peer identity, typed job settlement, and bounded framing tests passed."
 )
+
+var coldPair: [Int32] = [0, 0]
+precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &coldPair) == 0)
+let coldWorker = WorkerService(
+  configuration: production, listener: coldPair[0], disk: rootFD,
+  peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+coldWorker.dispatch(run, client: coldPair[0])
+let coldRefusal = try FramedSocket(coldPair[1], seconds: 1).readFrame()
+try run.validateResponse(coldRefusal)
+try require(
+  try privateJSONObject(coldRefusal)["error"] as? String == "not-ready",
+  "Cold control did not return not-ready.")
+precondition(!coldWorker.finishing && coldWorker.starting)
+close(coldPair[0])
+close(coldPair[1])
+print("Cold control refused without contacting or stopping the VM.")
+
+if CommandLine.arguments.count == 3 {
+  coldWorker.vmStartPending = false
+  if CommandLine.arguments[2] == "expired-startup" {
+    coldWorker.startup = WorkerStartup(now: 0)
+    coldWorker.probeBoot()
+  } else if CommandLine.arguments[2] == "expired-proof" {
+    let now = DispatchTime.now().uptimeNanoseconds
+    let token = try coldWorker.startup.begin(now: now)
+    coldWorker.acceptBoot(
+      BootProof(result: .hello(jobID), observedAt: now - 2, expiresAt: now - 1), token: token)
+  }
+  fatalError("Failed startup did not settle the stopped VM.")
+}
+
+// Boot clock and readiness contracts use explicit monotonic observations, not sleeps.
+let observedClock = try HostClockSample.capture()
+precondition(observedClock.unixNs > 0 && observedClock.monotonicNs > 0)
+let epoch = 1_800_000_000_000_000_000
+let clockSent = HostClockSample(unixNs: epoch, monotonicNs: 1_000_000_000)
+let clockReceived = HostClockSample(unixNs: epoch + 100, monotonicNs: 1_000_000_100)
+var startup = WorkerStartup(now: 0)
+let helloToken = try startup.begin(now: 1)
+let hello = try startup.exchange()
+let helloReply: [String: Any] = [
+  "version": bootVersion, "op": "hello", "bootId": startup.bootId, "guestBootId": jobID,
+]
+let helloSent = HostClockSample(unixNs: epoch, monotonicNs: 1_000_000)
+let helloReceived = HostClockSample(unixNs: epoch + 100, monotonicNs: 1_000_100)
+let identityProof = try hello.validate(json(helloReply), sent: helloSent, received: helloReceived)
+try require(
+  try startup.accept(identityProof, token: helloToken, now: 1_000_101),
+  "Hello proof was not accepted.")
+let clockToken = try startup.begin(now: 1_000_102)
+let clockExchange = try startup.exchange()
+let clockPacket = try clockExchange.request(clockSent)
+try require(
+  try privateJSONObject(clockPacket)["sampledUnixTimeNs"] as? Int == epoch,
+  "Native clock packet changed its sample.")
+expectRefusal { _ = try ControlRequest(clockPacket) }
+let clockReply: [String: Any] = [
+  "version": bootVersion, "op": "clock", "bootId": startup.bootId, "guestBootId": jobID,
+  "sampledUnixTimeNs": epoch, "readbackUnixTimeNs": epoch + 50,
+]
+let clockProof = try clockExchange.validate(
+  json(clockReply), sent: clockSent, received: clockReceived)
+try require(
+  try startup.accept(clockProof, token: clockToken, now: 1_000_000_101),
+  "Clock proof was not accepted.")
+expectRefusal { _ = try startup.accept(clockProof, token: clockToken, now: 1_000_000_102) }
+for change in [
+  ["sampledUnixTimeNs": epoch - 1], ["readbackUnixTimeNs": epoch - 1],
+  ["readbackUnixTimeNs": epoch + 101], ["readbackUnixTimeNs": true],
+  ["readbackUnixTimeNs": 1.5], ["guestBootId": workspaceID], ["bootId": requestID],
+  ["clockCommand": "date"],
+] as [[String: Any]] {
+  let packet = clockReply.merging(change) { _, new in new }
+  expectRefusal {
+    _ = try clockExchange.validate(json(packet), sent: clockSent, received: clockReceived)
+  }
+}
+var missingClock = clockReply
+missingClock.removeValue(forKey: "readbackUnixTimeNs")
+expectRefusal {
+  _ = try clockExchange.validate(json(missingClock), sent: clockSent, received: clockReceived)
+}
+let duplicatedClock = Data(
+  """
+  {"version":"\(bootVersion)","op":"clock","bootId":"\(startup.bootId)","guestBootId":"\(jobID)","sampledUnixTimeNs":\(epoch),"readbackUnixTimeNs":\(epoch),"readbackUnixTimeNs":\(epoch)}
+  """.utf8)
+expectRefusal {
+  _ = try clockExchange.validate(duplicatedClock, sent: clockSent, received: clockReceived)
+}
+let readySent = HostClockSample(unixNs: epoch + 20_000_000_000, monotonicNs: 21_000_000_000)
+let readyReceived = HostClockSample(
+  unixNs: epoch + 20_000_000_100, monotonicNs: 21_000_000_100)
+let readyExchange = try startup.exchange()
+var bootReadyReply: [String: Any] = [
+  "version": bootVersion, "op": "ready", "bootId": startup.bootId, "guestBootId": jobID,
+  "sampledUnixTimeNs": epoch, "readbackUnixTimeNs": epoch + 20_000_000_000,
+  "control": false, "ready": false,
+]
+let pendingToken = try startup.begin(now: 20_000_000_000)
+let pendingProof = try readyExchange.validate(
+  json(bootReadyReply), sent: readySent, received: readyReceived)
+try require(
+  try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_101),
+  "Cold readiness was not recorded.")
+precondition(!startup.admitted && startup.deadline == 120_000_000_000)
+startup.retire(pendingToken)
+try require(
+  !(try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_102)),
+  "Retired callback was admitted.")
+expectRefusal { _ = try startup.exchange(control: true) }
+bootReadyReply["ready"] = true
+for change in [
+  ["guestBootId": workspaceID], ["bootId": requestID], ["control": true], ["ready": 1],
+  ["sampledUnixTimeNs": epoch - 1], ["readbackUnixTimeNs": epoch + 50],
+] as [[String: Any]] {
+  expectRefusal {
+    _ = try readyExchange.validate(
+      json(bootReadyReply.merging(change) { _, new in new }),
+      sent: readySent, received: readyReceived)
+  }
+}
+let admittedProof = try readyExchange.validate(
+  json(bootReadyReply), sent: readySent, received: readyReceived)
+let advancedWallSent = HostClockSample(
+  unixNs: readySent.unixNs + 60_000_000_000, monotonicNs: readySent.monotonicNs)
+let advancedWallReceived = HostClockSample(
+  unixNs: readyReceived.unixNs + 60_000_000_000, monotonicNs: readyReceived.monotonicNs)
+expectRefusal {
+  _ = try readyExchange.validate(
+    json(bootReadyReply), sent: advancedWallSent, received: advancedWallReceived)
+}
+expectRefusal {
+  _ = try clockExchange.validate(
+    json(clockReply), sent: clockSent,
+    received: HostClockSample(
+      unixNs: epoch + 5_000_000_000, monotonicNs: clockReceived.monotonicNs))
+}
+let admissionToken = try startup.begin(now: 119_000_000_000)
+expectRefusal {
+  _ = try startup.accept(admittedProof, token: admissionToken, now: 119_000_000_000)
+}
+let freshSent = HostClockSample(unixNs: epoch + 118_000_000_000, monotonicNs: 119_000_000_000)
+let freshReceived = HostClockSample(
+  unixNs: epoch + 118_000_000_100, monotonicNs: 119_000_000_100)
+bootReadyReply["readbackUnixTimeNs"] = epoch + 118_000_000_000
+let freshProof = try readyExchange.validate(
+  json(bootReadyReply), sent: freshSent, received: freshReceived)
+try require(
+  try startup.accept(freshProof, token: admissionToken, now: 119_000_000_101),
+  "Fresh readiness before deadline was not admitted.")
+precondition(startup.admitted)
+coldWorker.vmStartPending = false
+precondition(coldWorker.starting)
+coldWorker.startup = startup
+precondition(!coldWorker.starting)
+_ = try startup.exchange(control: true)
+var expiredStartup = WorkerStartup(now: 0)
+expectRefusal { _ = try expiredStartup.begin(now: 120_000_000_000) }
+expiredStartup.close()
+expectRefusal { _ = try expiredStartup.exchange() }
+startup.close()
+try require(
+  !(try startup.accept(admittedProof, token: admissionToken, now: 119_999_999_999)),
+  "Closed startup admitted a callback.")
+precondition(!startup.admitted)
+let rebooted = WorkerStartup(now: 0)
+precondition(rebooted.bootId != startup.bootId)
+print("Live clock binding, measured skew, cold/ready/deadline and stale boot proofs passed.")

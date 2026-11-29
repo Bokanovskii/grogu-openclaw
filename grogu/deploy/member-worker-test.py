@@ -1,5 +1,6 @@
 """Focused bootstrap tests. No VM, service, network, or real guest state."""
 
+import ast
 import importlib.util
 import hashlib
 import io
@@ -155,14 +156,32 @@ class BootstrapTests(unittest.TestCase):
                         self.assertFalse((stage / "control-media").exists())
 
     def test_guest_media_accepts_only_fixed_browser_artifact_in_relay_proof(self):
-        payload = b"a" * 29905
-        pin = hashlib.sha256(payload).hexdigest()
-        for operation, content, accepted in (
-            ("relay-proof", None, True), ("relay-proof", payload, True),
-            ("relay-proof", b"b" * 29905, False), ("relay-proof", payload[:-1], False),
-            ("sandbox", payload, False), ("service", payload, False),
+        payload = b"a" * media.BROWSER_PROOF_BYTES
+        descriptor = {"bytes": media.BROWSER_PROOF_BYTES,
+                      "sha256": media.BROWSER_PROOF_SHA256}
+        proof_path = Path(__file__).with_name("member_worker_relay_proof.py")
+        self.assertEqual(hashlib.sha256(proof_path.read_bytes()).hexdigest(),
+                         media.RELAY_SOURCE_PINS[proof_path.name])
+        proof_pins = {node.targets[0].id: ast.literal_eval(node.value)
+                      for node in ast.parse(proof_path.read_bytes()).body
+                      if isinstance(node, ast.Assign) and len(node.targets) == 1
+                      and isinstance(node.targets[0], ast.Name)
+                      and node.targets[0].id in ("MCP_WRAPPER_BYTES", "MCP_WRAPPER_SHA256")}
+        self.assertEqual(descriptor, {"bytes": proof_pins["MCP_WRAPPER_BYTES"],
+                                     "sha256": proof_pins["MCP_WRAPPER_SHA256"]})
+        for operation, content, browser_descriptor, accepted in (
+            ("relay-proof", None, None, True),
+            ("relay-proof", payload, descriptor, True),
+            ("relay-proof", b"b" * len(payload), descriptor, False),
+            ("relay-proof", payload[:-1], descriptor, False),
+            ("relay-proof", payload, {**descriptor, "bytes": 29905}, False),
+            ("relay-proof", payload, {**descriptor, "sha256":
+             "63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70"}, False),
+            ("sandbox", payload, descriptor, False),
+            ("service", payload, descriptor, False),
         ):
-            with self.subTest(operation=operation, content=content is not None), \
+            with self.subTest(operation=operation, descriptor=browser_descriptor,
+                              content=content is not None), \
                     tempfile.TemporaryDirectory() as directory:
                 mounted = Path(directory).resolve() / "mounted"
                 files = {name: b"synthetic" for name in
@@ -175,6 +194,8 @@ class BootstrapTests(unittest.TestCase):
                             "files": {name: {"bytes": len(value),
                                             "sha256": hashlib.sha256(value).hexdigest()}
                                       for name, value in files.items()}}
+                if content is not None:
+                    manifest["files"]["browser.mjs"] = browser_descriptor
                 encoded = json.dumps(manifest).encode()
 
                 def mount(_args):
@@ -182,18 +203,32 @@ class BootstrapTests(unittest.TestCase):
                         (mounted / name).write_bytes(value)
                     (mounted / "manifest.json").write_bytes(encoded)
 
+                original_sha = control.sha
+
+                def artifact_sha(path):
+                    # The fixture substitutes only the admitted static wrapper bytes.
+                    if path.name == "browser.mjs" and path.read_bytes() == payload:
+                        return descriptor["sha256"]
+                    return original_sha(path)
+
                 with patch.object(control, "MEDIA", mounted), \
                         patch.object(control, "OPERATION", operation, create=True), \
                         patch.object(control, "MANIFEST_SHA", hashlib.sha256(encoded).hexdigest(), create=True), \
-                        patch.object(control, "BROWSER_PROOF_SHA256", pin, create=True), \
+                        patch.object(control, "sha", side_effect=artifact_sha), \
                         patch.object(control, "IMAGE_DIGEST", None), \
                         patch.object(control, "require_root_path"), \
-                        patch.object(control, "execute", side_effect=mount):
+                        patch.object(control, "execute", side_effect=mount), \
+                        patch.object(subprocess, "Popen",
+                                     side_effect=AssertionError("Kernel/Docker/VM execution is unavailable.")):
                     if accepted:
                         control.verify_media()
                         self.assertEqual(control.IMAGE_DIGEST, manifest["imageDigest"])
                     else:
-                        with self.assertRaisesRegex(ValueError, "browser proof artifact|Unexpected control media"):
+                        refusal = ("browser proof artifact differs"
+                                   if operation == "relay-proof" and browser_descriptor != descriptor
+                                   else "Unexpected control media" if operation != "relay-proof"
+                                   else "Control artifact failed")
+                        with self.assertRaisesRegex(ValueError, refusal):
                             control.verify_media()
 
     def test_verified_browser_payload_dispatches_optional_harness_and_always_releases_engine(self):

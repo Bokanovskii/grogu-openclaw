@@ -1,0 +1,183 @@
+"""Private host-to-guest framing and validation. No member-facing transport."""
+
+import base64
+import binascii
+import json
+import re
+import struct
+import time
+import uuid
+from member_worker_resources import SCRATCH_BYTES, TEXT_BYTES
+from member_worker_relay_network import VERSION as NETWORK_VERSION, validate_host_packets
+
+
+VERSION = "member-worker-private-v1"
+PORT = 4051
+FRAME_BYTES = 96 * 1024
+CHUNK_BYTES = 48 * 1024
+FRAME_SECONDS = 5
+IDLE_SECONDS = 600
+HANDLE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+FIELDS = {
+    "readiness": set(),
+    "workspace.open": {"workspaceId", "memberKey"},
+    "workspace.write": {
+        "workspaceId", "path", "transferId", "offset", "totalBytes", "sha256", "data",
+    },
+    "workspace.read": {"workspaceId", "path", "offset", "limit"},
+    "workspace.edit": {"workspaceId", "path", "start", "end", "data"},
+    "workspace.execute": {"workspaceId", "jobId", "language", "path"},
+    "workspace.status": {"workspaceId", "jobId"},
+    "workspace.cancel": {"workspaceId", "jobId"},
+    "workspace.output": {"workspaceId", "jobId", "offset", "limit"},
+    "workspace.close": {"workspaceId"},
+    "network.exchange": {"workspaceId", "jobId", "channelId", "networkVersion", "messages", "maxMessages"},
+}
+ERROR_CODES = {
+    "invalid-request", "capacity", "not-found", "conflict", "not-ready",
+    "execution-failed", "internal-error",
+}
+
+
+class Refused(Exception):
+    """A fixed, bounded error code safe to return across the private channel."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def relative_path(value):
+    if not isinstance(value, str) or len(value) > 1024:
+        raise Refused("invalid_path")
+    parts = value.split("/")
+    if not 1 <= len(parts) <= 16 or any(not COMPONENT.fullmatch(p) for p in parts):
+        raise Refused("invalid_path")
+    return parts
+
+
+def handle(value):
+    if not isinstance(value, str) or not HANDLE.fullmatch(value):
+        raise Refused("invalid_handle")
+    if str(uuid.UUID(value)) != value or uuid.UUID(value).int == 0:
+        raise Refused("invalid_handle")
+    return value
+
+
+def integer(value, low, high):
+    if type(value) is not int or not low <= value <= high:
+        raise Refused("invalid_range")
+    return value
+
+
+def decode_chunk(value):
+    if not isinstance(value, str) or len(value) > 4 * ((CHUNK_BYTES + 2) // 3):
+        raise Refused("invalid_bytes")
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        raise Refused("invalid_bytes") from None
+    if len(decoded) > CHUNK_BYTES or base64.b64encode(decoded).decode("ascii") != value:
+        raise Refused("invalid_bytes")
+    return decoded
+
+
+def validate_request(value):
+    if not isinstance(value, dict):
+        raise Refused("invalid_request")
+    op = value.get("op")
+    if not isinstance(op, str) or op not in FIELDS:
+        raise Refused("unknown_operation")
+    if set(value) != {"version", "requestId", "op"} | FIELDS[op]:
+        raise Refused("invalid_fields")
+    if value["version"] != VERSION:
+        raise Refused("invalid_version")
+    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId"):
+        if name in value:
+            handle(value[name])
+    if "path" in value:
+        relative_path(value["path"])
+    for name in ("offset", "totalBytes", "start", "end"):
+        if name in value:
+            integer(value[name], 0, SCRATCH_BYTES)
+    if "limit" in value:
+        integer(value["limit"], 1, CHUNK_BYTES)
+    if "data" in value:
+        decode_chunk(value["data"])
+    if op == "workspace.write":
+        if not isinstance(value["sha256"], str) or not SHA256.fullmatch(value["sha256"]):
+            raise Refused("invalid_digest")
+        if value["offset"] + len(decode_chunk(value["data"])) > value["totalBytes"]:
+            raise Refused("invalid_range")
+    if op == "workspace.edit" and value["end"] < value["start"]:
+        raise Refused("invalid_range")
+    if op == "workspace.execute" and value["language"] not in ("bash", "python", "node"):
+        raise Refused("invalid_language")
+    if op == "network.exchange":
+        if value["networkVersion"] != NETWORK_VERSION:
+            raise Refused("invalid-request")
+        integer(value["maxMessages"], 1, 8)
+        validate_host_packets(value["messages"], handle, integer, Refused)
+    return value
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise Refused("invalid_json")
+        result[key] = value
+    return result
+
+
+def invalid_constant(_):
+    raise Refused("invalid_json")
+
+
+def receive_exact(connection, count, deadline):
+    result = bytearray()
+    while len(result) < count:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Refused("transport_timeout")
+        connection.settimeout(remaining)
+        chunk = connection.recv(count - len(result))
+        if not chunk:
+            raise Refused("truncated_frame")
+        result.extend(chunk)
+    return bytes(result)
+
+
+def receive(connection):
+    deadline = time.monotonic() + FRAME_SECONDS
+    size = struct.unpack("!I", receive_exact(connection, 4, deadline))[0]
+    if not 0 < size <= FRAME_BYTES:
+        raise Refused("invalid_frame")
+    payload = receive_exact(connection, size, deadline)
+    try:
+        value = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_object,
+                           parse_constant=invalid_constant)
+    except (UnicodeError, ValueError, RecursionError):
+        raise Refused("invalid_json") from None
+    return validate_request(value)
+
+
+def send(connection, value, deadline=None):
+    payload = json.dumps(value, separators=(",", ":"), ensure_ascii=True,
+                         allow_nan=False).encode("ascii")
+    if len(payload) > FRAME_BYTES:
+        raise Refused("invalid_frame")
+    remaining = FRAME_SECONDS if deadline is None else deadline - time.monotonic()
+    if remaining <= 0:
+        raise Refused("transport_timeout")
+    connection.settimeout(remaining)
+    connection.sendall(struct.pack("!I", len(payload)) + payload)
+
+
+def response(request, **fields):
+    result = {name: request[name] for name in
+              ("version", "requestId", "op", "workspaceId", "jobId", "channelId",
+               "networkVersion") if name in request}
+    return {**result, **fields}

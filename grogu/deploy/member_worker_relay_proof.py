@@ -1,0 +1,246 @@
+"""Release-only synthetic Linux proof using the real relay, containers, and scratch.
+
+The trusted guest bootstrap invokes run() after admitting the same pinned image.
+This file does not provision, boot, import, or enable a worker.
+"""
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import threading
+import time
+import uuid
+
+from member_worker_relay import Relay, Service
+from member_worker_relay_engine import ROOT, Engine, Workspace
+from member_worker_resources import CGROUP
+from member_worker_relay_protocol import VERSION, CHUNK_BYTES, send, receive_exact
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+class Client:
+    def __init__(self, service):
+        self.service = service
+
+    def call(self, op, **fields):
+        request = {"version": VERSION, "requestId": str(uuid.uuid4()), "op": op, **fields}
+        guest, host = socket.socketpair()
+        self.service.slots.acquire()
+        thread = threading.Thread(target=self.service.connection,
+                                  args=(guest, (socket.VMADDR_CID_HOST, 0)))
+        thread.start()
+        with host:
+            send(host, request)
+            deadline = time.monotonic() + 5
+            size = int.from_bytes(receive_exact(host, 4, deadline), "big")
+            result = json.loads(receive_exact(host, size, deadline))
+        thread.join(timeout=5)
+        require(not thread.is_alive(), "Private framed request did not settle.")
+        require(all(result.get(key) == request[key] for key in
+                    ("version", "requestId", "op", "workspaceId", "jobId") if key in request),
+                "Response binding differs from its request.")
+        return result
+
+    def write(self, workspace, path, data):
+        transfer = str(uuid.uuid4())
+        for offset in range(0, max(1, len(data)), CHUNK_BYTES):
+            result = self.call(
+                "workspace.write", workspaceId=workspace, path=path, transferId=transfer,
+                offset=offset, totalBytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                data=base64.b64encode(data[offset:offset + CHUNK_BYTES]).decode(),
+            )
+            require("error" not in result, "Exact-byte staging failed.")
+        require(result["complete"], "Staging never promoted the complete input.")
+
+    def execute(self, workspace, language, code):
+        path = "script." + {"python": "py", "node": "js", "bash": "sh"}[language]
+        self.write(workspace, path, code.encode())
+        identity = str(uuid.uuid4())
+        result = self.call("workspace.execute", workspaceId=workspace, jobId=identity,
+                           language=language, path=path)
+        require(result.get("accepted"), "Real execution was not admitted.")
+        return identity
+
+    def status(self, workspace, job):
+        return self.call("workspace.status", workspaceId=workspace, jobId=job)
+
+    def wait(self, workspace, job, seconds=70):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            result = self.status(workspace, job)
+            require("error" not in result, "Execution status became unavailable.")
+            if result["settled"]:
+                return result
+            time.sleep(0.05)
+        raise AssertionError("Execution did not settle before the proof deadline.")
+
+    def text(self, workspace, job):
+        result = self.call("workspace.output", workspaceId=workspace, jobId=job,
+                           offset=0, limit=CHUNK_BYTES)
+        return base64.b64decode(result["data"])
+
+    def close(self, workspace):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            result = self.call("workspace.close", workspaceId=workspace)
+            if result.get("settled"):
+                return
+            time.sleep(0.05)
+        raise AssertionError("Turn scratch did not settle.")
+
+
+def run(engine):
+    require(os.geteuid() == 0 and os.uname().machine == "aarch64", "Use the owned arm64 guest.")
+    relay = Relay(engine)
+    client = Client(Service(relay))
+    parent, child, key = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    evidence = {"image": engine.image, "transport": "real framed socketpair, synthetic host CID",
+                "browserAccepted": False, "networkAvailable": False}
+    try:
+        for workspace in (parent, child):
+            require(client.call("workspace.open", workspaceId=workspace, memberKey=key).get("opened"),
+                    "Idle parent blocked same-member specialist workspace.")
+        for language, code, expected in (
+            ("bash", "printf 'bash-real\\n'\n", b"bash-real\n"),
+            ("python", "from pathlib import Path\nPath('selected.bin').write_bytes(b'\\x00\\xffREAL')\nprint('python-real')\n",
+             b"python-real\n"),
+            ("node", "console.log('node-real');\n", b"node-real\n"),
+        ):
+            job = client.execute(parent, language, code)
+            status = client.wait(parent, job)
+            require(status["exitCode"] == 0 and status["state"] == "exited", "Interpreter failed.")
+            require(status["executionSettled"] and not status["workspaceClosed"],
+                    "Normal execution confused process settlement with turn cleanup.")
+            require(client.text(parent, job) == expected, "Interpreter text was not relayed exactly.")
+        result = client.call("workspace.read", workspaceId=parent, path="selected.bin", offset=0,
+                             limit=CHUNK_BYTES)
+        require(base64.b64decode(result["data"]) == b"\x00\xffREAL", "Selected output retrieval failed.")
+        ipc_code = (
+            "const net=require('node:net');\n"
+            "const body=Buffer.from(JSON.stringify({version:'member-network-job-v1',"
+            "requestId:'11111111-1111-4111-8111-111111111111',messages:[],maxMessages:8}));\n"
+            "const header=Buffer.alloc(4);header.writeUInt32BE(body.length);\n"
+            "const socket=net.createConnection('/run/member-network.sock');let data=Buffer.alloc(0);\n"
+            "socket.on('connect',()=>socket.write(Buffer.concat([header,body])));\n"
+            "socket.on('error',e=>{console.error(e.code);process.exitCode=1});\n"
+            "socket.on('data',chunk=>{data=Buffer.concat([data,chunk]);"
+            "if(data.length>=4&&data.length>=4+data.readUInt32BE(0)){"
+            "const reply=JSON.parse(data.subarray(4).toString());"
+            "if(reply.error?.code!=='pending')process.exitCode=1;"
+            "console.log(reply.error?.code);socket.end()}});\n"
+        )
+        job = client.execute(parent, "node", ipc_code)
+        require(client.wait(parent, job)["exitCode"] == 0
+                and client.text(parent, job) == b"pending\n",
+                "Job IPC/mount/UID binding did not deny the missing host grant.")
+        require(not list((ROOT / "channels").iterdir()), "Settled execution retained its IPC endpoint.")
+        binary = bytes(range(256)) * 8192
+        group = CGROUP / ("grogu-relay-" + child)
+        before = int(dict(line.split() for line in (group / "memory.stat").read_text().splitlines())["file"])
+        client.write(child, "input.bin", binary)
+        after = int(dict(line.split() for line in (group / "memory.stat").read_text().splitlines())["file"])
+        require(after - before >= len(binary), "Staged page-cache bytes escaped the workspace leaf.")
+        require(int((group / "memory.current").read_text()) <= 512 * 1024**2,
+                "Idle staged workspace exceeded its memory budget.")
+        evidence["stagingChargedBytes"] = after - before
+        result = client.call("workspace.edit", workspaceId=child, path="input.bin", start=0, end=2,
+                             data=base64.b64encode(b"EDIT").decode())
+        require(result.get("writtenBytes") == len(binary) + 2, "Atomic byte edit failed.")
+        # Detached process groups must not escape Docker/cgroup cancellation.
+        code = (
+            "import subprocess,sys,time\n"
+            "subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],"
+            "start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
+            "print('READY',flush=True)\ntime.sleep(120)\n"
+        )
+        job = client.execute(parent, "python", code)
+        ready_deadline = time.monotonic() + 10
+        while b"READY" not in client.text(parent, job):
+            require(time.monotonic() < ready_deadline, "Detached descendant never started.")
+            time.sleep(0.05)
+        blocked = client.call(
+            "workspace.execute", workspaceId=child, jobId=str(uuid.uuid4()),
+            language="python", path="input.bin",
+        )
+        require(blocked.get("error") == "capacity", "Concurrent same-member execution was admitted.")
+        require(client.call("workspace.cancel", workspaceId=parent, jobId=job)["cancelRequested"],
+                "Cancellation was not recorded.")
+        cancelled = client.wait(parent, job, 10)
+        require(cancelled["state"] == "cancelled" and cancelled["executionSettled"]
+                and cancelled["workspaceClosed"], "Cancellation did not settle processes and scratch.")
+        require(not (CGROUP / ("grogu-relay-" + parent)).exists(),
+                "Cancelled execution retained descendants or scratch custody.")
+        # The idle parent no longer blocks its specialist.
+        job = client.execute(child, "python", "print('specialist-return')\n")
+        require(client.wait(child, job)["exitCode"] == 0, "Specialist handoff failed.")
+        require(client.text(child, job) == b"specialist-return\n", "Specialist result was lost.")
+        parent = str(uuid.uuid4())
+        require(client.call("workspace.open", workspaceId=parent, memberKey=key).get("opened"),
+                "Cancelled workspace did not free its slot.")
+        job = client.execute(parent, "python", "print('x'*200000)\n")
+        status = client.wait(parent, job)
+        require(status["settled"] and status["textBytes"] == 65536 and status["textTruncated"],
+                "Combined returned text escaped its limit.")
+        io_code = (
+            "import json,mmap,os,time\nb=mmap.mmap(-1,1048576)\n"
+            "fd=os.open('io.bin',os.O_CREAT|os.O_WRONLY|os.O_DIRECT,0o600)\nt=time.monotonic()\n"
+            "for i in range(32): os.write(fd,b)\nos.close(fd)\nw=time.monotonic()-t\n"
+            "fd=os.open('io.bin',os.O_RDONLY|os.O_DIRECT)\nt=time.monotonic()\n"
+            "for i in range(32): os.readv(fd,[b])\nos.close(fd)\nr=time.monotonic()-t\n"
+            "print(json.dumps({'writeSeconds':w,'readSeconds':r}))\n"
+        )
+        job = client.execute(parent, "python", io_code)
+        require(client.wait(parent, job)["exitCode"] == 0, "Actual loop-backed direct I/O failed.")
+        io = json.loads(client.text(parent, job))
+        require(io["writeSeconds"] >= 3 and io["readSeconds"] >= 3,
+                "Loop-backed I/O bypassed aggregate backing-device throttling.")
+        evidence["loopIO"] = io
+        quota_code = (
+            "import errno,json\nn=0\n"
+            "try:\n"
+            " with open('fill.bin','wb',buffering=0) as f:\n"
+            "  while True:\n   n+=f.write(b'x'*1048576)\n"
+            "except OSError as e: print(json.dumps({'bytes':n,'errno':e.errno}))\n"
+        )
+        job = client.execute(child, "python", quota_code)
+        require(client.wait(child, job)["exitCode"] == 0, "Scratch quota did not return a controlled error.")
+        quota = json.loads(client.text(child, job))
+        require(quota["errno"] == 28 and 0 < quota["bytes"] <= 256 * 1024**2,
+                "Scratch escaped its fixed filesystem limit.")
+        evidence["scratchQuota"] = quota
+        client.close(child)
+        job = client.execute(parent, "python", "import time\ntime.sleep(120)\n")
+        started = time.monotonic()
+        status = client.wait(parent, job)
+        require(status["state"] == "failed" and 58 <= time.monotonic() - started < 70,
+                "Per-execution 60-second deadline did not settle.")
+        client.close(parent)
+        require(not list((ROOT / "images").iterdir()) and not list((ROOT / "mounts").iterdir()),
+                "Closed turn retained scratch.")
+        idle = str(uuid.uuid4())
+        require(client.call("workspace.open", workspaceId=idle, memberKey=key).get("opened"),
+                "Settled close did not free residency.")
+        relay.expire(time.monotonic() + 601)
+        client.close(idle)
+        # Leave a real helper/mount behind, then let the startup owner settle it.
+        orphan = Workspace(str(uuid.uuid4()), key)
+        engine.release()
+        replacement = Engine(engine.image, engine.seccomp,
+                             hashlib.sha256(engine.seccomp.read_bytes()).hexdigest())
+        require(replacement.available and not orphan.mount.exists()
+                and not orphan.image_path.exists() and not orphan.group.exists(),
+                "Restart owner retained a known orphan workspace.")
+        orphan.worker.connection.close()
+        orphan.worker.process.wait(timeout=5)
+        replacement.release()
+        evidence["completed"] = True
+        return evidence
+    finally:
+        require(relay.shutdown(), "Proof retained unsettled custody. Do not remove its disk.")

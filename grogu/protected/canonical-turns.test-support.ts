@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { publishConfiguredModelRuntimeSnapshots } from "../../src/gateway/server-startup-model-runtime.js";
+import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { onAgentEvent } from "../../src/infra/agent-events.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import type { FixtureCleanup } from "./sharing-fixture.test-support.js";
@@ -24,6 +24,17 @@ export async function canonicalProtectedTurns(
   responder?: SyntheticModelResponder,
   notify = false,
 ) {
+  const previousStateDir = process.env.OPENCLAW_STATE_DIR;
+  if (previousStateDir !== stateDir) {
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    t.after(() => {
+      if (previousStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousStateDir;
+      }
+    });
+  }
   const completeTopics = completion !== "active";
   const requests: string[] = [];
   let completedRequests = 0;
@@ -347,6 +358,13 @@ export async function canonicalProtectedTurns(
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const config = protectedOpenClawConfig(stateDir, process.cwd());
+  config.agents = {
+    ...config.agents,
+    defaults: {
+      ...config.agents?.defaults,
+      model: { primary: "sparky/synthetic" },
+    },
+  };
   config.models = {
     mode: "replace",
     providers: {
@@ -382,7 +400,13 @@ export async function canonicalProtectedTurns(
     }
   });
   await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
-  await publishConfiguredModelRuntimeSnapshots({ cfg: config, workspaceDir });
+  await refreshPreparedModelRuntimeSnapshots(config, {
+    gatewayLifecycle: true,
+    startup: true,
+    catalogMode: "static",
+    allowGatewaySubagentBinding: false,
+    defaultWorkspaceDir: workspaceDir,
+  });
   const turns = createCanonicalProtectedTurns({
     config,
     workspaceDir,

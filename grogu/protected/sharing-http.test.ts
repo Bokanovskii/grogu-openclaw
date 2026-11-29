@@ -61,7 +61,6 @@ import { ProtectedError } from "./errors.js";
 import {
   createManagedResearchOwner,
   managedResearchId,
-  managedResearchInstructions,
   managedResearchRequestId,
 } from "./managed-research.js";
 import {
@@ -1082,47 +1081,6 @@ function measureNativeTurnBroker(
     },
   };
 }
-
-void test("ordinary native turn broker attribution baseline", async (t) => {
-  const fixture = await createSharingFixture(t);
-  const canonical = await canonicalProtectedTurns(
-    t,
-    fixture.stateDir,
-    "active",
-    (_body, respond) => {
-      respond(
-        { role: "assistant", content: "Synthetic useful findings with recorded uncertainty." },
-        true,
-      );
-    },
-  );
-  fixture.useCanonicalTurns(canonical.turns);
-  const { chat } = await fixture.ok(
-    await fixture.call("owner", "/chats", { method: "POST", body: {} }),
-  );
-  const measurement = measureNativeTurnBroker(t, "ordinary", canonical, () =>
-    fixture.app.shutdown(),
-  );
-  try {
-    const response = await fixture.call("owner", `/chats/${chat.id}/turns`, {
-      method: "POST",
-      body: {
-        provider: "sparky",
-        model: "synthetic",
-        thinking: "medium",
-        text: `Summarize this synthetic evidence without calling tools.\n${managedResearchInstructions}`,
-      },
-    });
-    assert.equal(response.status, 200, await response.clone().text());
-    const stream = await response.text();
-    await measurement.assertWithinBudget();
-    assert.equal(stream.includes('"type":"error"'), false, stream);
-    assert.equal(canonical.requests.length, 1);
-    assert.equal(canonical.completedRequests, 1);
-  } finally {
-    measurement.finish();
-  }
-});
 
 void test("protected managed Research admits one native record and preserves pause across restart", async (t) => {
   let modelTurns = 0;

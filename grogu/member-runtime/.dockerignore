@@ -8,6 +8,7 @@
 !artifacts.sha256
 !smoke.py
 !smoke.mjs
+!browser-process.mjs
 !artifacts/
 !artifacts/apt-repo/
 !artifacts/apt-repo/**

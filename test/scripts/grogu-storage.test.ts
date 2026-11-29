@@ -220,7 +220,10 @@ describe("Grogu small-disk storage policy", () => {
     );
     await fs.mkdir(failed, { mode: 0o700 });
     const failureReceipt = path.join(failed, "release-build-failed.json");
-    await fs.writeFile(failureReceipt, JSON.stringify({ sourceCommit: "1".repeat(40) }));
+    await fs.writeFile(
+      failureReceipt,
+      JSON.stringify({ sourceCommit: "1".repeat(40), stdout: "build diagnostics\n".repeat(6000) }),
+    );
     const unknown = await artifact(profile.recoveryDir, freshName, "backup");
     await fs.writeFile(path.join(unknown, "unfinished-restore.json"), "{}");
     await fs.writeFile(profile.configFile, "preserve live configuration");

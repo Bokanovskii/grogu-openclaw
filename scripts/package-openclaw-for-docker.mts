@@ -42,8 +42,7 @@ const DEFAULT_TIMEOUT_KILL_AFTER_MS = 5_000;
 const PROCESS_GROUP_EXIT_POLL_MS = 25;
 const POST_FORCE_KILL_WAIT_MS = 1_000;
 const DEFAULT_CAPTURED_STDOUT_MAX_BYTES = 1024 * 1024;
-const AI_RUNTIME_PACKAGE = "@openclaw/ai";
-const AI_RUNTIME_BACKUP_DIR = ".openclaw-ai-package-backup";
+const BUNDLED_RUNTIME_PACKAGES = ["@openclaw/ai", "@openclaw/gateway-protocol"];
 
 type KillChild = (signal: NodeJS.Signals) => void;
 type RunOptions = {
@@ -88,7 +87,6 @@ type PackageWorkerBundleRestoreLifecycle = {
 type PackageOptions = RunOptions & {
   bundlePlugins?: string[];
   allowUnreleasedChangelog?: unknown;
-  extractAiRuntime?: (tarballPath: string, destination: string) => Promise<unknown>;
   normalizeTarballModes?: (tarballPath: string) => Promise<unknown>;
   onCleanupFailure?: (error: unknown) => void;
   outputName?: string;
@@ -545,10 +543,6 @@ async function writePackJson(
   await fs.writeFile(target, `${JSON.stringify(entries, null, 2)}\n`);
 }
 
-function isPackedAiRuntimeTarball(filename: string) {
-  return /^openclaw-ai-[A-Za-z0-9._-]+\.tgz$/u.test(filename);
-}
-
 function runPackageTar(
   operation: "extract" | "create",
   tarballPath: string,
@@ -586,20 +580,64 @@ export async function prepareBundledAiRuntimePackage(
   runCaptureImpl: RunImpl = runCapture,
   packageOptions: PackageOptions = {},
 ) {
+  const cleanups: Array<() => Promise<void>> = [];
+  const cleanup = async () => {
+    let failure: unknown;
+    for (const restore of cleanups.toReversed()) {
+      try {
+        await restore();
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure) {
+      throw toErrorObject(failure, "Workspace runtime package cleanup failed.");
+    }
+  };
+  try {
+    for (const runtimePackage of BUNDLED_RUNTIME_PACKAGES) {
+      cleanups.push(
+        await prepareBundledRuntimePackage(
+          sourceDir,
+          outputDir,
+          runtimePackage,
+          runCaptureImpl,
+          packageOptions,
+        ),
+      );
+    }
+    return cleanup;
+  } catch (error) {
+    try {
+      await cleanup();
+    } catch (restoreError) {
+      packageOptions.onCleanupFailure?.(restoreError);
+      throw packagePreparationRestoreError(error, restoreError);
+    }
+    throw error;
+  }
+}
+
+async function prepareBundledRuntimePackage(
+  sourceDir: string,
+  outputDir: string,
+  runtimePackage: string,
+  runCaptureImpl: RunImpl,
+  packageOptions: PackageOptions,
+) {
+  const runtimeName = runtimePackage.slice("@openclaw/".length);
+  const runtimeDirectory = `packages/${runtimeName}`;
+  const tarballPrefix = `openclaw-${runtimeName}-`;
   const packageJsonPath = path.join(sourceDir, "package.json");
-  const aiRuntimePackageJsonPath = path.join(sourceDir, "packages", "ai", "package.json");
-  const aiRuntimeSourceDir = path.dirname(aiRuntimePackageJsonPath);
-  const aiRuntimePath = path.join(sourceDir, "node_modules", "@openclaw", "ai");
-  const aiRuntimeBackupPath = path.join(
+  const runtimePackageJsonPath = path.join(sourceDir, runtimeDirectory, "package.json");
+  const runtimeSourceDir = path.dirname(runtimePackageJsonPath);
+  const runtimePath = path.join(sourceDir, "node_modules", runtimePackage);
+  const runtimeBackupPath = path.join(
     sourceDir,
     "node_modules",
     "@openclaw",
-    AI_RUNTIME_BACKUP_DIR,
+    `.openclaw-${runtimeName}-package-backup`,
   );
-  const extractAiRuntime =
-    packageOptions.extractAiRuntime ??
-    ((tarballPath: string, destination: string) =>
-      runPackageTar("extract", tarballPath, destination, ["--strip-components=1"]));
   const prepareManifest = packageOptions.prepareManifest ?? (async () => false);
   const restoreManifest = packageOptions.restoreManifest ?? (async () => false);
   const originalPackageJson = await fs.readFile(packageJsonPath, "utf8");
@@ -612,40 +650,44 @@ export async function prepareBundledAiRuntimePackage(
   } catch (error) {
     throw new Error(`failed to parse ${packageJsonPath}`, { cause: error });
   }
-  const aiRuntimeDependency = packageJson.dependencies?.[AI_RUNTIME_PACKAGE];
-  let hasAiRuntimeWorkspace = false;
-  try {
-    await fs.access(aiRuntimePackageJsonPath);
-    hasAiRuntimeWorkspace = true;
-  } catch (error) {
-    if (!hasErrorCode(error, "ENOENT")) {
-      throw error;
-    }
-  }
-  // Release checks can package refs from before the AI runtime was split into a workspace package.
-  if (!hasAiRuntimeWorkspace && aiRuntimeDependency === undefined) {
+  const runtimeDependency = packageJson.dependencies?.[runtimePackage];
+  // Frozen refs contained the protocol workspace before the root runtime used it.
+  if (runtimePackage === "@openclaw/gateway-protocol" && runtimeDependency === undefined) {
     return async () => {};
   }
-  if (!hasAiRuntimeWorkspace) {
-    throw new Error("@openclaw/ai dependency requires the packages/ai workspace");
+  let hasRuntimeWorkspace = false;
+  try {
+    await fs.access(runtimePackageJsonPath);
+    hasRuntimeWorkspace = true;
+  } catch (error) {
+    if (!hasErrorCode(error, "ENOENT")) {
+      throw error;
+    }
   }
-  if (typeof aiRuntimeDependency !== "string") {
-    throw new Error("root package.json must declare @openclaw/ai as a dependency");
+  // Frozen sources can predate either runtime workspace.
+  if (!hasRuntimeWorkspace && runtimeDependency === undefined) {
+    return async () => {};
+  }
+  if (!hasRuntimeWorkspace) {
+    throw new Error(`${runtimePackage} dependency requires the ${runtimeDirectory} workspace`);
+  }
+  if (typeof runtimeDependency !== "string") {
+    throw new Error(`root package.json must declare ${runtimePackage} as a dependency`);
   }
 
   try {
-    await fs.access(aiRuntimeBackupPath);
-    throw new Error(`refusing to overwrite existing ${aiRuntimeBackupPath}`);
+    await fs.access(runtimeBackupPath);
+    throw new Error(`refusing to overwrite existing ${runtimeBackupPath}`);
   } catch (error) {
     if (!hasErrorCode(error, "ENOENT")) {
       throw error;
     }
   }
 
-  let packedAiTarballs: string[] = [];
+  let packedRuntimeTarballs: string[] = [];
   let packageJsonChanged = false;
-  let originalAiRuntimeMoved = false;
-  let stagedAiRuntimeCreated = false;
+  let originalRuntimeMoved = false;
+  let stagedRuntimeCreated = false;
   const cleanup = async (): Promise<void> => {
     let cleanupError: unknown;
     const attempt = async (action: () => Promise<unknown>): Promise<void> => {
@@ -658,19 +700,19 @@ export async function prepareBundledAiRuntimePackage(
     if (packageJsonChanged) {
       await attempt(async () => await fs.writeFile(packageJsonPath, originalPackageJson));
     }
-    if (stagedAiRuntimeCreated) {
-      await attempt(async () => await fs.rm(aiRuntimePath, { force: true, recursive: true }));
+    if (stagedRuntimeCreated) {
+      await attempt(async () => await fs.rm(runtimePath, { force: true, recursive: true }));
     }
-    if (originalAiRuntimeMoved) {
-      await attempt(async () => await fs.rename(aiRuntimeBackupPath, aiRuntimePath));
+    if (originalRuntimeMoved) {
+      await attempt(async () => await fs.rename(runtimeBackupPath, runtimePath));
     }
     await attempt(async () => {
-      await Promise.all(packedAiTarballs.map((filename) => fs.rm(filename, { force: true })));
+      await Promise.all(packedRuntimeTarballs.map((filename) => fs.rm(filename, { force: true })));
     });
     packageJsonChanged = false;
-    stagedAiRuntimeCreated = false;
-    originalAiRuntimeMoved = false;
-    packedAiTarballs = [];
+    stagedRuntimeCreated = false;
+    originalRuntimeMoved = false;
+    packedRuntimeTarballs = [];
     if (cleanupError) {
       packageOptions.onCleanupFailure?.(cleanupError);
       throw toErrorObject(cleanupError, "Package cleanup failed.");
@@ -679,13 +721,13 @@ export async function prepareBundledAiRuntimePackage(
 
   try {
     let packError: Error | undefined;
-    await prepareManifest(aiRuntimeSourceDir);
+    await prepareManifest(runtimeSourceDir);
     try {
       await runCaptureImpl(
         "pnpm",
         [
           "--dir",
-          "packages/ai",
+          runtimeDirectory,
           "pack",
           "--loglevel=error",
           "--use-stderr",
@@ -701,10 +743,10 @@ export async function prepareBundledAiRuntimePackage(
         },
       );
     } catch (error) {
-      packError = toErrorObject(error, "AI runtime package failed.");
+      packError = toErrorObject(error, `${runtimePackage} runtime package failed.`);
     }
     try {
-      await restoreManifest(aiRuntimeSourceDir);
+      await restoreManifest(runtimeSourceDir);
     } catch (restoreError) {
       packageOptions.onCleanupFailure?.(restoreError);
       throw packError ? packagePreparationRestoreError(packError, restoreError) : restoreError;
@@ -712,29 +754,35 @@ export async function prepareBundledAiRuntimePackage(
     if (packError) {
       throw packError;
     }
-    packedAiTarballs = (await fs.readdir(outputDir))
-      .filter(isPackedAiRuntimeTarball)
+    packedRuntimeTarballs = (await fs.readdir(outputDir))
+      .filter(
+        (filename) =>
+          filename.startsWith(tarballPrefix) &&
+          /^[A-Za-z0-9._-]+\.tgz$/u.test(filename.slice(tarballPrefix.length)),
+      )
       .map((filename) => path.join(outputDir, filename));
-    if (packedAiTarballs.length !== 1) {
+    if (packedRuntimeTarballs.length !== 1) {
       throw new Error(
-        `expected one packed @openclaw/ai tarball in ${outputDir}, found ${packedAiTarballs.length}`,
+        `expected one packed ${runtimePackage} tarball in ${outputDir}, found ${packedRuntimeTarballs.length}`,
       );
     }
 
     try {
-      await fs.lstat(aiRuntimePath);
-      await fs.rename(aiRuntimePath, aiRuntimeBackupPath);
-      originalAiRuntimeMoved = true;
+      await fs.lstat(runtimePath);
+      await fs.rename(runtimePath, runtimeBackupPath);
+      originalRuntimeMoved = true;
     } catch (error) {
       if (!hasErrorCode(error, "ENOENT")) {
         throw error;
       }
     }
-    await fs.mkdir(aiRuntimePath, { recursive: true });
-    stagedAiRuntimeCreated = true;
-    await extractAiRuntime(packedAiTarballs[0]!, aiRuntimePath);
+    await fs.mkdir(runtimePath, { recursive: true });
+    stagedRuntimeCreated = true;
+    await runPackageTar("extract", packedRuntimeTarballs[0]!, runtimePath, [
+      "--strip-components=1",
+    ]);
 
-    const stagedPackageJsonPath = path.join(aiRuntimePath, "package.json");
+    const stagedPackageJsonPath = path.join(runtimePath, "package.json");
     const stagedPackageJson = JSON.parse(
       await fs.readFile(stagedPackageJsonPath, "utf8"),
     ) as MutableJsonRecord & {
@@ -742,11 +790,11 @@ export async function prepareBundledAiRuntimePackage(
       version?: unknown;
     };
     if (typeof stagedPackageJson.version !== "string" || !stagedPackageJson.version) {
-      throw new Error("packed @openclaw/ai package must declare a version");
+      throw new Error(`packed ${runtimePackage} package must declare a version`);
     }
     const alignedDependencies = validateBundledPackageDependencyAlignment({
       bundledDependencies: stagedPackageJson.dependencies,
-      bundledPackageLabel: "packed @openclaw/ai",
+      bundledPackageLabel: `packed ${runtimePackage}`,
       rootDependencies: packageJson.dependencies,
     });
     for (const [name, version] of alignedDependencies) {
@@ -757,12 +805,12 @@ export async function prepareBundledAiRuntimePackage(
     delete stagedPackageJson.dependencies;
     await fs.writeFile(stagedPackageJsonPath, `${JSON.stringify(stagedPackageJson, null, 2)}\n`);
 
-    packageJson.dependencies![AI_RUNTIME_PACKAGE] = stagedPackageJson.version;
+    packageJson.dependencies![runtimePackage] = stagedPackageJson.version;
     const bundleDependencies = packageJson.bundleDependencies ?? [];
     if (!Array.isArray(bundleDependencies)) {
       throw new Error("root package.json bundleDependencies must be an array when present");
     }
-    packageJson.bundleDependencies = [...new Set([...bundleDependencies, AI_RUNTIME_PACKAGE])];
+    packageJson.bundleDependencies = [...new Set([...bundleDependencies, runtimePackage])];
     packageJsonChanged = true;
     await fs.writeFile(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
     return cleanup;

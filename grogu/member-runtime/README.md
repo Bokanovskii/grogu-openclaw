@@ -265,6 +265,20 @@ above and copies that module into future builds. Source regressions use syntheti
 procfs files and the tagged Chromium refusal contract; they are not Linux,
 Chromium, sandbox or resource acceptance.
 
+Source `57a3a191ad6cfcd1bc4b61de5d9d609efb366218` included the procfs module,
+but its `.dockerignore` excluded that required `COPY` input.
+The current source admits only the exact `browser-process.mjs` path.
+The captured recipe archive with SHA-256
+`057a2338b8fa90e0a88255ce198539bff18c22977ac5de21fc506f7ac433308a`
+remains unchanged and does not contain this context correction.
+A fresh recipe needs its own source and payload hashes after authorized composition.
+
+The browser owner's compiled `member-tools/browser.mjs` episode wrapper is a
+different artifact for trusted per-job staging.
+It belongs in the actual job workspace through the browser/broker owner.
+This recipe neither installs that wrapper nor supplies its broker call site.
+Its bundled procfs code does not depend on an image-level copy of this smoke helper.
+
 The active candidate and build inputs remain unchanged. A standalone corrected
 script against the old candidate does not repair its baked files. A corrected
 image build and acceptance remain separate work for the existing build owner

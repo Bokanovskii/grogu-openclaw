@@ -1,9 +1,12 @@
 # Member script worker foundation
 
-The native host can support the proposed VM. The complete worker is not ready.
-This foundation supplies a read-only host preflight, not a launcher or member tool.
-It does not install Docker, start a VM, reserve storage, or change a service.
-Guest isolation and Chromium capacity remain unproven.
+The native host supports an isolated, networkless Ubuntu Noble prototype.
+The complete member worker is not ready.
+This foundation supplies a read-only preflight and a synthetic native boot probe.
+The health probe reserves a temporary disk and exchanges one fixed message.
+A separate trusted operator mode installs offline engines and runs fixed image-build operations.
+Neither mode accepts member jobs or changes a service.
+Chromium capacity and final sandbox acceptance still need successful guest proof.
 
 ## Inspect the native host
 
@@ -26,6 +29,240 @@ The deployment owner must reserve the full fixed disk before boot.
 It must also measure host overhead under bounded synthetic load.
 Do not derive a production memory threshold from free pages or the VM memory setting.
 macOS also needs memory for the launcher, virtualization, filesystem cache, and existing services.
+
+## Boot the offline prototype
+
+Run this procedure as the operator on an arm64 Mac with Swift Command Line Tools.
+Use a reviewed source checkout and a new absolute directory under an operator-owned parent.
+The parent cannot be writable by other users or contain symbolic links.
+Do not use service configuration, member files, or secrets as staging inputs.
+
+```sh
+python3 -B -I -S grogu/deploy/member-worker-prepare.py /absolute/private/member-prototype
+bash grogu/deploy/member-worker-build.sh /absolute/private/member-prototype
+/absolute/private/member-prototype/member-worker /absolute/private/member-prototype 120
+```
+
+The preparation owner downloads official Ubuntu release `20261017` over HTTPS.
+[`member-worker-prepare.py`](../deploy/member-worker-prepare.py) pins SHA-256 digests
+for the arm64 raw-root archive, compressed kernel, and initial ramdisk.
+It refuses unexpected archive entries, links, oversized artifacts, or digest mismatches.
+The archive supplies raw ext4, so preparation needs no QCOW2 converter.
+The prepared kernel and initial ramdisk come from the same official release.
+The guest uses packages already present in that image, including Python standard library.
+
+Preparation creates a private `root.img`, `kernel`, `initrd`, and `seed.iso`.
+The seed is read-only NoCloud media with the trusted synthetic probe.
+NoCloud reads local boot instructions without a network service.
+The guest never has a NIC, including its first boot.
+The boot command masks `systemd-networkd-wait-online.service` because an online interface cannot exist.
+It does not remove kernel cgroup, namespace, or seccomp support.
+Those capabilities still need direct enforcement proof in the next layer.
+
+The build uses the public `com.apple.security.virtualization` entitlement and ad-hoc signing.
+It requires no sudo, private entitlement, or installed daemon.
+Ad-hoc signing is prototype evidence, not a production distribution identity.
+The launcher rejects arguments outside an absolute stage and a deadline from 1 through 120 seconds.
+
+Each invocation exclusively creates `run/disk.img`.
+It reserves all 8 GiB with `F_PREALLOCATE` and `F_ALLOCATEALL`, then copies the raw root without cloning.
+It refuses boot unless the disk has exactly 8 GiB capacity and at least 8 GiB allocated host blocks.
+There is no sparse fallback, snapshot, saved VM state, or disk growth operation.
+The health probe keeps the original ext4 size.
+The trusted bootstrap resizes ext4 inside the same fixed device before image imports.
+
+The native configuration requires two CPUs, 2 GiB memory, zero NICs, and zero shared directories.
+Its only devices are two block devices, one virtio socket, entropy, and a write-only console.
+The seed block device is read-only.
+There are no graphics, USB controllers, audio, input devices, or memory balloons.
+The launcher validates this configuration before `VZVirtualMachine.start`.
+
+The host connects only to virtio port `4050`.
+Both peers accept one fixed health request and response with a four-byte big-endian length.
+They reject lengths above 256 bytes before body allocation.
+The connection has a five-second total lifetime.
+The guest refuses a non-host peer, a non-Noble system, a non-arm64 system, a network interface, or a shared filesystem.
+The protocol carries no command, path, identity, credentials, grants, or arbitrary host operation.
+
+Success reports `Bounded Noble virtio handshake passed` and `featureReady=false`.
+The VM must stop before the launcher removes its reserved disk and exclusive run directory.
+SIGINT, SIGTERM, startup failure, bad frames, and the boot deadline use the same stop owner.
+A stop has five seconds to complete.
+An unconfirmed stop exits with an inspection instruction and retains disk custody.
+No command deletes another invocation's run directory.
+Guest diagnostics retain only the last 16 KiB in memory and print them on failure.
+
+Exit 64 rejects arguments, 65 rejects a handshake, 69 reports preparation or VM failure,
+70 reports unconfirmed stop, 74 reports cleanup failure, and 124 reports a deadline.
+Signals use exit 130 or 143.
+Make sure that the process exited and no VM owns the disk before removing retained prototype files.
+Delete only the named files in the owned stage, then remove its empty directory.
+Do not keep prototype disks, downloads, console logs, or backups after their owner settles the run.
+
+Run these focused source tests on the native host after preparation:
+
+```sh
+python3 -B -I grogu/deploy/member-worker-test.py
+bash grogu/deploy/member-worker-build.sh /absolute/private/member-prototype --tests
+```
+
+The Python tests cover guest framing, total deadlines, archive refusal, and digest refusal.
+The native tests cover device refusals and fragmented, invalid, and truncated host frames.
+They do not boot a VM.
+The real boot probe remains separate from source tests and always ends its VM.
+Run the explicit lifecycle campaign only in an owned prepared stage with its built launcher:
+
+```sh
+python3 -B -I grogu/deploy/member-worker-test.py --boot-probe /absolute/private/member-prototype
+```
+
+This campaign boots once for health and exercises deadline, SIGTERM, SIGINT during reservation, and invalid boot inputs.
+It checks disk reservation during startup and run-directory removal after each child exits.
+It retains unsettled run custody instead of deleting an active disk.
+
+## Build with the trusted guest controller
+
+Use this same networkless arm64 guest, not a second VM or a temporary NIC.
+[`member-worker-media.py`](../deploy/member-worker-media.py) owns the official arm64 engine pins.
+It supplies Docker 29.10.1, containerd 2.4.2, runc 1.5.3, and BuildKit 0.35.1.
+These are maintained static archives, not a replacement APT repository.
+The source pins their archive hashes and the maintained Docker seccomp profile.
+The browser-only profile adds the user/PID/network `clone` flags, exactly `unshare(CLONE_NEWUSER)`, and `chroot` needed by Chromium 159's sandbox.
+These operations follow the pinned browser's [namespace owner](https://chromium.googlesource.com/chromium/src/+/159.0.8154.6/sandbox/linux/services/namespace_sandbox.cc) and [credential checks](https://chromium.googlesource.com/chromium/src/+/159.0.8154.6/sandbox/linux/services/credentials.cc).
+It does not allow mount/cgroup/UTS/IPC namespace creation, `setns`, or `clone3`.
+The maintained AF_VSOCK socket restriction stays intact.
+Both ordinary and browser profiles have direct non-root transport and isolation probes.
+Neither profile grants capabilities, disables no-new-privileges, or turns off Chromium's own sandbox.
+The ordinary job identity still cannot call `chroot`; Chromium uses it inside its nested user namespace to discard filesystem access.
+Preparation runs on the operator Mac and creates one additional read-only block medium.
+The guest checks every manifest entry, byte count, and hash before extraction or execution.
+The bootstrap copies admitted ordinary seccomp bytes into its private guest directory.
+The copy is root-owned, singly linked, and mode `0600`.
+Ordinary containers and the relay use this copy, not the operator-owned metadata inside the ISO.
+The profile bytes and reviewed relay ownership checks stay unchanged.
+The seed pins the manifest itself.
+The host checks the medium hash before boot.
+The seed also supplies the trusted operator clock because this VM has no RTC or network time.
+APT keeps signature and release-date checks enabled.
+Guest build-context files are readable by APT's `_apt` user inside read-only mounts.
+Operator staging stays private on the host.
+
+First prepare a new stage with the native commands above.
+Run a fixed bootstrap operation:
+
+```sh
+python3 -B -I -S grogu/deploy/member-worker-media.py /absolute/private/member-prototype bootstrap
+/absolute/private/member-prototype/member-worker /absolute/private/member-prototype 180 --control bootstrap
+```
+
+Exit zero reports completed bootstrap, not an enabled worker.
+`control-report.json` records engine versions and actual cgroup/device settings.
+The controller runs as root only inside the private guest.
+Docker, containerd, and BuildKit expose private guest Unix sockets only.
+The guest has no bridge, iptables mutation, forwarding, or external interface.
+The launcher's device check still requires two CPUs, 2 GiB, zero NICs, and zero shares.
+Only trusted control mode permits the third read-only block device.
+
+The [image recipe owner](https://github.com/Bokanovskii/grogu-openclaw/blob/302195736d600a1ac41327b00a49ee19f72e76df/grogu/member-runtime/README.md) supplies a reviewed recipe archive and exact-hash input archive.
+The input archive contains `apt-repo`, `base-oci`, `binaries`, `npm-cache`, and `wheels` at its root.
+Do not add an `artifacts/` wrapper.
+Extracting the archive under the build context's `artifacts/` directory preserves recipe ownership.
+The controller imports digest references into containerd namespace `grogu`.
+BuildKit and Docker consume that same namespace.
+The exact `docker.io/library/ubuntu@sha256:cd04f18ea6639206fcecf4c148bde909cd08098e1d0569117c2af59242059558` reference must exist.
+No failed import or resolution falls back to a pull.
+BuildKit 0.35.1 checks `ubuntu:latest` internally even when `FROM` specifies a digest.
+The adapter registers that private alias against the verified descriptor.
+BuildKit must still match the canonical digest.
+The alias is not a release pin or a replacement image.
+
+After a completed operation, inspect its report and remove only its named control media and output files.
+Do not replace media while `run/` exists.
+For a reviewed recipe archive and operator handoff, run:
+
+```sh
+python3 -B -I -S grogu/deploy/member-worker-media.py /absolute/private/member-prototype apt-plan \
+  --inputs /absolute/private/image-inputs.tar --inputs-sha256 <verified-input-sha256> \
+  --recipe /absolute/private/reviewed-recipe.tar
+/absolute/private/member-prototype/member-worker /absolute/private/member-prototype 600 --control apt-plan
+```
+
+The builtin `dockerfile.v0` frontend uses `image-resolve-mode=local` and `force-network-mode=none`.
+Its local exporter returns only the bounded `apt-plan.txt` in the report's `evidence.aptPlan` field.
+Use `member-worker-media.py /absolute/private/member-prototype apt-plan --export-plan` to write that text to the fixed handoff path.
+Return that text to the image owner.
+That owner supplies the missing DEBs from its pinned signed indexes.
+APT signature verification stays enabled inside the real guest build.
+After verified DEB completion, prepare `runtime` media with the completed handoff.
+That operation uses the OCI exporter and returns `runtime.oci.tar` plus its SHA-256 transport hash and image manifest digest.
+The separate `proof` operation imports that exact archive without rebuilding it.
+It runs fixed synthetic container jobs and the image owner's content/sandbox smoke.
+It does not add a member-facing execution API.
+
+```sh
+python3 -B -I -S grogu/deploy/member-worker-media.py /absolute/private/member-prototype proof \
+  --inputs /absolute/private/verified-runtime.oci.tar --inputs-sha256 <verified-archive-sha256> \
+  --image-digest sha256:<verified-image-manifest-digest>
+/absolute/private/member-prototype/member-worker /absolute/private/member-prototype 180 --control proof
+```
+
+`proof` accepts no recipe or package-install request.
+It returns a bounded report, not another image archive.
+An input archive hash and image manifest digest are separate required pins.
+The guest checks both before import.
+Only `runtime` mode can return image bytes to the host.
+The fixed `sandbox` operation accepts the same OCI-only inputs as `proof`.
+It repeats only transport/isolation and image-content/Chromium checks after a browser-policy correction.
+Its report records `operation: "sandbox"` and does not claim a new resource campaign.
+Use it to reuse valid resource evidence rather than repeat OOM, fork, I/O, and timeout jobs.
+
+Trusted control operations have an explicit maximum of 1200 seconds.
+Reports have a 64 KiB limit.
+OCI returns use at most 1 MiB per frame and 2 GiB in total.
+The host chooses all output paths.
+It checks the streamed archive digest before reporting success.
+The VM must stop before any final output moves out of `run/`.
+Timeouts, signals, and failed operations retain the native stop and disk-custody rules.
+Remove settled `control.iso`, `control.sha256`, `control-manifest.sha256`, `control-report.json`, `apt-plan.txt`, and `runtime.oci.tar` when no active handoff needs them.
+Failed media preparation retains only its named private files for inspection.
+For a source-only controller correction, `--refresh-seed` rebuilds the seed against the unchanged verified medium.
+It refuses a live run or changed medium.
+Do not keep backups, completed caches, or guest disks.
+
+The fixed `relay-proof` operation accepts the same OCI-only inputs as `proof`.
+It packages nine exact-hash relay and resource modules from a published source revision.
+The read-only seed installs these files as root-owned mode `0600` without changing their bytes.
+The guest checks their hashes before relay admission.
+The canonical resource module owns the aggregate, workspace, and container limits.
+Its I/O verifier accepts the kernel's field order and optional unlimited IOPS fields.
+It still requires exactly one fixed-device record and both 10 MiB/sec byte limits.
+The relay production pin remains unset.
+
+The first single same-image relay run failed before workspace admission.
+It reported `Fixed relay proof refused: not-ready` and native exit 65 after 20.134 seconds.
+All nine source hashes, image import, engine bootstrap, and package inventory passed.
+The ISO stored ordinary seccomp metadata as operator UID 501, which violated relay root ownership.
+The source repair above preserves that ownership check.
+The run also exposed the kernel's extra `riops=max wiops=max` fields.
+The source-owned verifier repair handles these fields without changing the limits.
+Neither repair has a subsequent physical acceptance run.
+Both protected health endpoints returned 200 before and after the failed run.
+The native process stopped its VM and removed its reserved disk and run directory.
+
+The remaining relay campaign must prove charged staging, loop I/O, quota enforcement, and two resident workspaces.
+It must also prove normal retention, cancellation, execution deadlines, close, and orphan recovery.
+The harness injects a clock value over the 600-second idle threshold to test actual cleanup.
+That result cannot prove 600 seconds of elapsed idle or the installed native listener.
+Separate source tests cover the threshold and the timeout-driven cleanup scheduler.
+
+The production installer must add a fixed, reviewed worker bootstrap and lifecycle operation
+alongside the existing protected macOS deployment owner.
+That operation must create separate service ownership, reserve storage, and control the worker process.
+Its installation needs an administrator platform gate.
+Prepared releases can carry reviewed source and binaries, but do not supply this separate worker ownership.
+Do not broaden operator sudo or reuse the protected service-account helper.
+The separate [fixed worker installation owner](member-worker-installation.md)
+defines source-only custody and lifecycle. Its production pin is unset, so installation and start remain disabled.
 
 ## Keep one native VM owner
 
@@ -50,7 +287,13 @@ Reuse compatible container policy contracts inside the guest in the later execut
 
 ## Preserve the approved resource envelope
 
-These are requirements for the next layer, not controls implemented by the preflight.
+The preflight does not implement these controls.
+The trusted guest controller creates aggregate and per-job cgroup v2 limits for synthetic proof.
+Its job path is not available to members.
+Docker runs rootfully inside the guest, but every synthetic job uses UID/GID 10001.
+The trusted supervisor alone controls the engine.
+Synthetic proof admits at most two jobs and one browser.
+Member identity and one-job-per-member admission belong to the later broker.
 A cgroup is a Linux group with shared resource limits.
 Both aggregate and per-job controls must exist before the guest accepts a job.
 
@@ -58,7 +301,7 @@ Both aggregate and per-job controls must exist before the guest accepts a job.
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | VM                     | Two vCPUs, 2 GiB guest memory, fixed 8 GiB disk with host reservation, no snapshots |
 | Aggregate job cgroup   | One CPU, 1 GiB memory                                                               |
-| Each job               | One CPU, 512 MiB memory, 64 processes, 256 MiB private scratch                      |
+| Each job               | One CPU, 512 MiB memory, 64 tasks (processes and threads), 256 MiB private scratch  |
 | Execution and output   | 60 seconds, 64 KiB returned text                                                    |
 | Admission              | One active job per member, two across the worker, at most one browser job           |
 | Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                            |
@@ -74,7 +317,8 @@ The Ubuntu 24.04 LTS/Noble arm64 image must include only the approved tool set:
 Bash, Python standard library, pandas, NumPy, openpyxl, Pillow, Node.js,
 maintained `@playwright/mcp`, and Chromium.
 Record exact compatible versions, the arm64 base digest, and the final image digest after an isolated build.
-This foundation supplies no image pins because no guest build or compatibility run completed.
+The image owner records candidate build and digest evidence.
+The controller accepts an explicit verified OCI digest, not a production image selection.
 Never use a mutable image tag as a release pin.
 
 The separate [member image recipe](../member-runtime/README.md) owns pinned
@@ -83,10 +327,44 @@ It is not a built image or an enabled worker; its guest build and runtime gates
 must complete before those pins become a verified release.
 
 Chromium must retain its own sandbox.
-Prove user, PID, and network namespace support under the actual rootless job and reviewed seccomp profile.
+Prove user, PID, and network namespace support under the actual non-root job and reviewed seccomp profile.
 Do not use `--no-sandbox`, `SYS_ADMIN`, or privileged containers.
 Reduce concurrency before proposing a larger budget.
 Missing isolation must refuse execution with a visible reason.
+The pinned stock browser smoke currently reaches the 64-task ceiling during thread creation.
+Its memory peak stays below 512 MiB, and no memory OOM occurs.
+Do not raise the task ceiling without revised approval.
+A browser-only budget trial or a supported reduction of browser tasks must precede acceptance.
+The exact minimum above 64 remains unmeasured.
+The fixed `capacity` operation is a separate trusted predeployment measurement.
+It accepts the same verified OCI-only inputs, never member scripts or resource overrides.
+Only its browser probe uses 128 task slots and 32 MiB private shared memory.
+The member/default policy remains 64 tasks.
+Its report labels the operator trial and the task peak sampled every 50 milliseconds.
+It does not approve deployment, claim an exact peak, or supply a model-selectable limit.
+Run it only for an approved bounded capacity investigation.
+If 128 fails, stop and report without another increase.
+
+The single approved 128-task trial also failed during maintained MCP navigation with `Target crashed`.
+The 50-millisecond sampler observed 128 tasks, and the kernel recorded a PID-controller fork refusal in that container's leaf.
+The collected parent `pids.events` counter stayed zero, so it does not establish the leaf counter value.
+The job used 282,464,256 bytes at its memory peak and recorded no memory OOM.
+The job ended after 1.012 seconds, and the complete native operation ended after 24.631 seconds.
+The native process reached 2,289,811,456 bytes of maximum resident memory.
+Both protected health endpoints returned 200 before and after the trial.
+The VM stopped and removed its run directory and reserved disk.
+These observations do not establish a usable browser, successful page evaluation, or final sandbox-page acceptance.
+No further task increase or browser relaunch belongs to this investigation.
+
+The operator probe uses the SDK bundled in the pinned `playwright-core`, not an added SDK dependency.
+Stock MCP retains `--disable-dev-shm-usage` and adds `--disable-blink-features=AutomationControlled`.
+The direct browser smoke uses different launch arguments.
+The probe does not normalize the page or HTTP user agent.
+Its planned process inspection reads only bounded, job-owned procfs data after a successful browser connection.
+That inspection did not run because navigation failed.
+The baked smoke also contains an unexecuted `Browser.getBrowserCommandLine` assertion that requires the absent `--enable-automation` flag.
+The image owner must repair that assertion before claiming complete smoke acceptance.
+Do not add the flag, disable a sandbox layer, or treat the operator probe as production browser-policy integration.
 
 ## Bound transport and keep grants on the host
 
@@ -104,6 +382,9 @@ Reuse the existing [egress proxy](browser/egress-proxy.ts) and its core SSRF own
 HTTPS CONNECT cannot enforce read-only encrypted methods.
 MCP JavaScript can use the job proxy, so the grant is not enforceably browser-only.
 Do not enable either network path in this foundation.
+The source-only [private host network boundary](member-network/README.md)
+owns recipe fetches, pinned public streams, grants, and the job-bound exchange contract.
+It requires the protected broker, native producer, and guest adapter before egress can work.
 
 Scripts, profiles, downloads, screenshots, and intermediate files remain temporary.
 Use fresh unsigned-in browser profiles only.
@@ -114,13 +395,16 @@ This foundation adds no upload ingestion, member library, or competing artifact 
 
 ## Complete the feasibility gates
 
-The next stage must boot an entitled networkless VM and inspect its actual device configuration.
-It must prove fixed disk reservation, bounded transport, guest namespaces, and aggregate and per-job resource enforcement.
+The next stage must repeat the entitled networkless boot under the installed worker lifecycle owner.
+It must preserve fixed disk reservation and bounded transport.
+It must prove guest namespaces and aggregate and per-job resource enforcement.
 Measure idle VM overhead and bounded synthetic script and Chromium/MCP load on the host.
 Derive admission thresholds from those measurements without changing the approved budgets.
 
-The guest image, container engine, package pins, complete Chromium sandbox, and load capacity remain unverified.
-No supported installed VM launcher or Docker command was available in the foundation host inspection.
-This absence is a setup gap, not a sudo refusal or proof that the architecture is impossible.
+The official Noble boot artifacts are pinned and the synthetic boot path is available.
+Offline engine bootstrap, candidate image build/import, and synthetic resource/transport enforcement have prototype proof.
+Complete Chromium sandbox acceptance, browser capacity, production installation, and full feature load remain unverified.
+The prototype requires no installed VM command or Docker command.
+The remaining container setup gap is not a sudo refusal.
 No denied helper was bypassed.
 The complete feature needs security review and integration proof before member enablement or protected-service deployment.

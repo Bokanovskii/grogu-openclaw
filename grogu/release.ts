@@ -12,7 +12,6 @@ import {
   writePrivateReceipt,
   type OperatorProfile,
 } from "./operator.js";
-import { refreshGroguStorageCleanupRuntime } from "./storage.js";
 
 const execute = promisify(execFile);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -203,14 +202,19 @@ export async function buildRelease(profile: OperatorProfile, source: string) {
     );
   } catch (error) {
     const failure = error as Error & { stdout?: string; stderr?: string };
-    const receipt = await writePrivateReceipt(directory, "release-build-failed.json", {
-      sourceCommit,
+    const diagnostics = await writePrivateReceipt(directory, "release-build-output.json", {
       stdout: failure.stdout,
       stderr: failure.stderr,
     });
-    throw new Error(`Release build failed; candidate not admitted. Private receipt: ${receipt}`, {
-      cause: error,
+    const receipt = await writePrivateReceipt(directory, "release-build-failed.json", {
+      sourceCommit,
     });
+    throw new Error(
+      `Release build failed; candidate not admitted. Private diagnostics: ${diagnostics}. Receipt: ${receipt}`,
+      {
+        cause: error,
+      },
+    );
   }
   await writePrivateReceipt(directory, "release-build-output.json", output);
   for (const entry of ["grogu-maint.js", "model-request-telemetry-store.worker.js"]) {
@@ -407,6 +411,7 @@ export async function activatePersonalRelease(
   launcher: string,
   assertCurrent: () => void,
 ) {
+  const { refreshGroguStorageCleanupRuntime } = await import("./storage.js");
   const previous = await readPersonalLauncher(profile, launcher);
   const directory = path.dirname(manifestFile);
   const manifest = manifestSchema.parse(JSON.parse(await readFile(manifestFile, "utf8")));

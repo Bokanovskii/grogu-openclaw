@@ -293,7 +293,7 @@ Native calls write owner-only receipts under the profile's `recoveryDir`.
 
 ### Deploy personal Grogu
 
-Use one command from a reviewed checkout or the installed maintenance entrypoint:
+Run this command from a reviewed checkout that contains the maintenance fixes required by the release:
 
 ```sh
 node --import ./scripts/tsx.mjs grogu/maint.mts \
@@ -301,6 +301,12 @@ node --import ./scripts/tsx.mjs grogu/maint.mts \
   release-deploy /path/to/independent/clean/source \
   --launcher /path/to/personal/state/bin/gateway-service
 ```
+
+The `<source>` argument selects package inputs, not preparation code.
+Preparation code comes from the maintenance entrypoint you invoke.
+An installed entrypoint keeps the producer from its selected release until
+adoption succeeds. When upgrading preparation or cleanup code, use the reviewed
+checkout's maintenance entrypoint so its fixes apply before the first build.
 
 The source must be an absolute, clean Git checkout at the intended commit,
 with the repository toolchain and build dependencies installed. Do not build

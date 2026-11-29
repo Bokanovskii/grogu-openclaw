@@ -1251,13 +1251,18 @@ describe("package-openclaw-for-docker", () => {
     }
   });
 
-  it("bundles and restores the separately packed AI runtime", async () => {
+  it("bundles pinned workspace runtime code and restores both installations", async () => {
     const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-docker-ai-source-"));
     const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-docker-ai-output-"));
     const packageJsonPath = path.join(sourceDir, "package.json");
     const originalPackageJson = `${JSON.stringify(
       {
-        dependencies: { "@openclaw/ai": "workspace:*", "dep-a": "workspace:1.2.3" },
+        dependencies: {
+          "@openclaw/ai": "workspace:*",
+          "@openclaw/gateway-protocol": "workspace:*",
+          "dep-a": "workspace:1.2.3",
+          typebox: "1.3.34",
+        },
         devDependencies: { "@openclaw/session-url-contract": "workspace:*" },
         files: ["dist"],
         name: "openclaw",
@@ -1269,55 +1274,72 @@ describe("package-openclaw-for-docker", () => {
     const installedAiPath = path.join(sourceDir, "node_modules", "@openclaw", "ai");
     const aiPackageJsonPath = path.join(sourceDir, "packages", "ai", "package.json");
     const originalAiPackageJson =
-      '{"name":"@openclaw/ai","version":"2026.6.17","devDependencies":{"@openclaw/normalization-core":"workspace:*"}}\n';
+      '{"name":"@openclaw/ai","version":"2026.6.17","dependencies":{"@openclaw/private-runtime":"0.0.0-private","dep-a":"1.2.3"},"devDependencies":{"@openclaw/normalization-core":"workspace:*"}}\n';
+    const protocolSourcePath = path.join(sourceDir, "packages", "gateway-protocol");
+    const installedProtocolPath = path.join(
+      sourceDir,
+      "node_modules",
+      "@openclaw",
+      "gateway-protocol",
+    );
+    const originalProtocolPackageJson =
+      '{"name":"@openclaw/gateway-protocol","version":"2026.6.17","dependencies":{"typebox":"1.3.34"},"devDependencies":{"@openclaw/normalization-core":"workspace:*"}}\n';
     fs.mkdirSync(path.join(sourceDir, "packages", "ai"), { recursive: true });
     fs.writeFileSync(aiPackageJsonPath, originalAiPackageJson);
     fs.mkdirSync(installedAiPath, { recursive: true });
     fs.writeFileSync(path.join(installedAiPath, "original-marker"), "workspace package");
+    fs.writeFileSync(
+      path.join(sourceDir, "packages", "ai", "runtime.mjs"),
+      "export const runtime = 'pinned-ai';\n",
+    );
+    fs.mkdirSync(protocolSourcePath, { recursive: true });
+    fs.writeFileSync(path.join(protocolSourcePath, "package.json"), originalProtocolPackageJson);
+    fs.writeFileSync(
+      path.join(protocolSourcePath, "runtime.mjs"),
+      "export const runtime = 'pinned-protocol';\n",
+    );
+    fs.mkdirSync(installedProtocolPath, { recursive: true });
+    fs.writeFileSync(path.join(installedProtocolPath, "original-marker"), "protocol workspace");
     fs.writeFileSync(packageJsonPath, originalPackageJson);
 
+    const packWorkspace = async (command: string, args: string[], cwd: string) => {
+      expect(command).toBe("pnpm");
+      const workspacePath = path.join(cwd, args[1]!);
+      const metadata = JSON.parse(
+        fs.readFileSync(path.join(workspacePath, "package.json"), "utf8"),
+      );
+      expect(metadata.devDependencies).toBeUndefined();
+      const archiveRoot = path.join(outputDir, path.basename(workspacePath));
+      fs.mkdirSync(path.join(archiveRoot, "package"), { recursive: true });
+      for (const filename of ["package.json", "runtime.mjs"]) {
+        fs.copyFileSync(
+          path.join(workspacePath, filename),
+          path.join(archiveRoot, "package", filename),
+        );
+      }
+      await tar.c(
+        {
+          cwd: archiveRoot,
+          gzip: true,
+          file: path.join(
+            outputDir,
+            `${metadata.name.slice(1).replace("/", "-")}-${metadata.version}.tgz`,
+          ),
+        },
+        ["package"],
+      );
+      return "";
+    };
+    const manifestLifecycle = {
+      prepareManifest: preparePackageManifest,
+      restoreManifest: restorePackageManifest,
+    };
     try {
       const cleanup = await prepareBundledAiRuntimePackage(
         sourceDir,
         outputDir,
-        async (command: string, args: string[], cwd: string) => {
-          expect({ args, command, cwd }).toEqual({
-            args: [
-              "--dir",
-              "packages/ai",
-              "pack",
-              "--loglevel=error",
-              "--use-stderr",
-              "--pack-destination",
-              outputDir,
-            ],
-            command: "pnpm",
-            cwd: sourceDir,
-          });
-          expect(
-            JSON.parse(fs.readFileSync(aiPackageJsonPath, "utf8")).devDependencies,
-          ).toBeUndefined();
-          fs.writeFileSync(path.join(outputDir, "openclaw-ai-2026.6.17.tgz"), "ai package");
-          return "";
-        },
-        {
-          extractAiRuntime: async (_tarballPath: string, destination: string) => {
-            fs.writeFileSync(
-              path.join(destination, "package.json"),
-              `${JSON.stringify({
-                dependencies: {
-                  "@openclaw/private-runtime": "0.0.0-private",
-                  "dep-a": "1.2.3",
-                },
-                name: "@openclaw/ai",
-                version: "2026.6.17",
-              })}\n`,
-            );
-            fs.writeFileSync(path.join(destination, "runtime.js"), "export {};\n");
-          },
-          prepareManifest: preparePackageManifest,
-          restoreManifest: restorePackageManifest,
-        },
+        packWorkspace,
+        manifestLifecycle,
       );
 
       expect(fs.readFileSync(aiPackageJsonPath, "utf8")).toBe(originalAiPackageJson);
@@ -1327,21 +1349,67 @@ describe("package-openclaw-for-docker", () => {
         devDependencies?: Record<string, string>;
       };
       expect(packageJson.dependencies["@openclaw/ai"]).toBe("2026.6.17");
+      expect(packageJson.dependencies["@openclaw/gateway-protocol"]).toBe("2026.6.17");
       expect(packageJson.dependencies["@openclaw/private-runtime"]).toBeUndefined();
       expect(packageJson.dependencies["dep-a"]).toBe("1.2.3");
       expect(packageJson.devDependencies?.["@openclaw/session-url-contract"]).toBe("workspace:*");
       expect(packageJson.bundleDependencies).toContain("@openclaw/ai");
+      expect(packageJson.bundleDependencies).toContain("@openclaw/gateway-protocol");
       expect(fs.existsSync(path.join(installedAiPath, "original-marker"))).toBe(false);
-      expect(fs.existsSync(path.join(installedAiPath, "runtime.js"))).toBe(true);
+      expect(fs.readFileSync(path.join(installedAiPath, "runtime.mjs"), "utf8")).toContain(
+        "pinned-ai",
+      );
+      expect(fs.readFileSync(path.join(installedProtocolPath, "runtime.mjs"), "utf8")).toContain(
+        "pinned-protocol",
+      );
+      expect(fs.readFileSync(path.join(protocolSourcePath, "package.json"), "utf8")).toBe(
+        originalProtocolPackageJson,
+      );
       const stagedAiPackageJson = JSON.parse(
         fs.readFileSync(path.join(installedAiPath, "package.json"), "utf8"),
       ) as { dependencies?: Record<string, string> };
       expect(stagedAiPackageJson.dependencies).toBeUndefined();
+      expect(
+        JSON.parse(fs.readFileSync(path.join(installedProtocolPath, "package.json"), "utf8"))
+          .dependencies,
+      ).toBeUndefined();
 
       await cleanup();
       expect(fs.readFileSync(packageJsonPath, "utf8")).toBe(originalPackageJson);
       expect(fs.readFileSync(path.join(installedAiPath, "original-marker"), "utf8")).toBe(
         "workspace package",
+      );
+      expect(fs.existsSync(path.join(outputDir, "openclaw-ai-2026.6.17.tgz"))).toBe(false);
+      expect(fs.readFileSync(path.join(installedProtocolPath, "original-marker"), "utf8")).toBe(
+        "protocol workspace",
+      );
+      expect(fs.existsSync(path.join(outputDir, "openclaw-gateway-protocol-2026.6.17.tgz"))).toBe(
+        false,
+      );
+      const protocolPackError = new Error("Protocol pack failed after AI staging");
+      await expect(
+        prepareBundledAiRuntimePackage(
+          sourceDir,
+          outputDir,
+          async (command, args, cwd) => {
+            if (args[1] === "packages/gateway-protocol") {
+              throw protocolPackError;
+            }
+            return packWorkspace(command, args, cwd);
+          },
+          manifestLifecycle,
+        ),
+      ).rejects.toBe(protocolPackError);
+      expect(fs.readFileSync(packageJsonPath, "utf8")).toBe(originalPackageJson);
+      expect(fs.readFileSync(aiPackageJsonPath, "utf8")).toBe(originalAiPackageJson);
+      expect(fs.readFileSync(path.join(protocolSourcePath, "package.json"), "utf8")).toBe(
+        originalProtocolPackageJson,
+      );
+      expect(fs.readFileSync(path.join(installedAiPath, "original-marker"), "utf8")).toBe(
+        "workspace package",
+      );
+      expect(fs.readFileSync(path.join(installedProtocolPath, "original-marker"), "utf8")).toBe(
+        "protocol workspace",
       );
       expect(fs.existsSync(path.join(outputDir, "openclaw-ai-2026.6.17.tgz"))).toBe(false);
     } finally {
@@ -1485,6 +1553,11 @@ describe("package-openclaw-for-docker", () => {
       version: "2026.7.1",
     })}\n`;
     fs.writeFileSync(packageJsonPath, originalPackageJson);
+    fs.mkdirSync(path.join(sourceDir, "packages", "gateway-protocol"), { recursive: true });
+    fs.writeFileSync(
+      path.join(sourceDir, "packages", "gateway-protocol", "package.json"),
+      '{"name":"@openclaw/gateway-protocol","version":"2026.7.1"}\n',
+    );
     const runCapture = vi.fn();
 
     try {

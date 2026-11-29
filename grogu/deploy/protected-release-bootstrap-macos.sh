@@ -42,9 +42,13 @@ for file in "$helpers/$label-release" "$helpers/$label-entry" \
 done
 printf '%s  %s\n' \
   3fd1221c1f7fc79877e8edb602ad15866fe3bbd997093a13c72b8668d7815c4c "$helpers/$label-runtime" \
-  d548f30ff825394a3beb467c5dbb22b9efbca9e0a4d542bfe71318fbaf069f9b "$helpers/$label-control" \
   e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410 "$helpers/$label-maintain" |
   shasum -a 256 -c - >/dev/null
+control_digest="$(shasum -a 256 "$helpers/$label-control" | cut -d ' ' -f 1)"
+case "$control_digest" in
+  d548f30ff825394a3beb467c5dbb22b9efbca9e0a4d542bfe71318fbaf069f9b|59ef7e38f8f27cef3d639a5fd0b40d22b84cac878148cedfc675532f49bb78c9) ;;
+  *) echo "Installed control differs from the reviewed predecessors." >&2; exit 65 ;;
+esac
 lock="/var/run/$label.release"
 mkdir "$lock" || { echo "Another release owns the deployment lock." >&2; exit 75; }
 stage="$(mktemp -d "$helpers/.grogu-release-adoption.XXXXXX")"
@@ -182,7 +186,9 @@ PLIST
 plutil -lint "$stage/entry.plist" >/dev/null
 printf '%s ALL=(root) NOPASSWD: %s/%s-release\n' "$operator" "$helpers" "$label" > "$stage/sudoers"
 visudo -cf "$stage/sudoers" >/dev/null
-service() { /usr/bin/sudo -n -u groguProtected "$@"; }
+service() {
+  /usr/bin/sudo -n -u groguProtected /usr/bin/env -i HOME="$home" PATH="$PATH" "$@"
+}
 # Preparation remains online. The installed runtime must already support runtime-control.sock.
 service /bin/mkdir -m 700 "$home/entry" "$home/client"
 cat "$stage/entry.tar" | service /usr/bin/tar -xf - -C "$home/entry"
@@ -192,6 +198,16 @@ service /usr/bin/ditto "$home/service/protected-client" "$home/client"
 # The adopted runtime still owns state during the drain; entry takes its existing port only after stop.
 service "$home/runtime/node/bin/node" "$home/entry/release.mjs" drain
 "$helpers/$label-control" stop runtime
+# Legacy control reports bootout admission before native unload finishes.
+attempts=0
+while "$helpers/$label-control" status runtime >/dev/null 2>&1; do
+  attempts=$((attempts + 1))
+  if [ "$attempts" -ge 30 ]; then
+    echo "Runtime did not unload after 30 seconds; adoption stopped." >&2
+    exit 75
+  fi
+  sleep 1
+done
 install -o root -g wheel -m 755 "$stage/runtime" "$helpers/$label-runtime"
 install -o root -g wheel -m 755 "$stage/maintain" "$helpers/$label-maintain"
 install -o root -g wheel -m 755 "$stage/entry" "$helpers/$label-entry"

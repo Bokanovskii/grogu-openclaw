@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
-import { loadGuestBrowserModule } from "./member-script-browser.js";
+import { loadGuestBrowserModule, validateGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-contract.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
@@ -142,7 +143,9 @@ function tools(bindings: unknown, assertInvocationCurrent = () => {}) {
 }
 
 test("maintained browser jobs stage trusted bytes and share one browser admission slot", async (t) => {
-  const module = await loadGuestBrowserModule();
+  const module = process.env.GROGU_BROWSER_MODULE_FIXTURE
+    ? validateGuestBrowserModule(await readFile(process.env.GROGU_BROWSER_MODULE_FIXTURE))
+    : await loadGuestBrowserModule();
   const code = Buffer.from("async (page) => ({ title: await page.title() })");
   const f = fixture(
     async (request) =>
@@ -167,7 +170,7 @@ test("maintained browser jobs stage trusted bytes and share one browser admissio
   assert.deepEqual(Buffer.from(staged.data, "base64"), module);
   const accepted = f.calls.find((call) => call.op === "workspace.execute");
   assert.ok(accepted?.op === "workspace.execute");
-  assert.equal(accepted.language, "node");
+  assert.equal(accepted.language, "browser");
   assert.notEqual(accepted.path, "browse.js");
   assert.equal(
     (await second.bindings.execute({ language: "browser", path: "browse.js" })).state,
@@ -185,7 +188,7 @@ test("an enabled maintained-browser binding refuses an unverified guest module",
   const f = fixture(undefined, (options) =>
     createProtectedScriptBroker({
       ...options,
-      loadBrowserModule: async () => Buffer.alloc(29905),
+      loadBrowserModule: async () => Buffer.alloc(30451),
     }),
   );
   t.after(() => f.broker.shutdown());
@@ -212,6 +215,114 @@ test("a bound not-ready peer closes only after its actual terminal job receipt",
   assert.equal(exchanges.length, 1, "The closed peer must not receive a fabricated ack or retry.");
   assert.equal(f.calls.filter((call) => call.op === "workspace.status").length, 1);
   assert.deepEqual(f.errors, []);
+});
+
+test("an early bound peer refusal waits for the existing native watcher without network retries", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const observed = Promise.withResolvers<void>();
+  const f = fixture(async (request) => {
+    if (request.op === "network.exchange") {
+      return { error: "not-ready" };
+    }
+    if (request.op === "workspace.status") {
+      observed.resolve();
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  const execution = session.bindings.execute({ language: "node", path: "script.js" });
+  await observed.promise;
+  await setImmediate();
+  const accepted = f.calls.find((call) => call.op === "workspace.execute");
+  assert.ok(accepted?.op === "workspace.execute");
+  assert.equal((await session.bindings.status()).settled, false);
+  f.statuses.set(accepted.jobId, "exited");
+  t.mock.timers.tick(250);
+  const result = await execution;
+  assert.equal(result.state, "exited");
+  assert.equal(result.settled, true);
+  assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test("a bound refused peer with unavailable native status stays unavailable", async (t) => {
+  const f = fixture(async (request) => {
+    if (request.op === "network.exchange") {
+      return { error: "not-ready" };
+    }
+    if (request.op === "workspace.status") {
+      return { error: "not-found" };
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await assert.rejects(
+    session.bindings.execute({ language: "node", path: "script.js" }),
+    /unavailable/u,
+  );
+  assert.equal(f.broker.availability().available, false);
+  assert.equal(f.calls.filter((call) => call.op === "workspace.status").length, 1);
+  assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
+  assert.equal(f.errors.length, 1);
+  await session.close();
+});
+
+test("a refused peer cannot turn its existing observation timeout into successful settlement", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const observed = Promise.withResolvers<void>();
+  const f = fixture(async (request) => {
+    if (request.op === "network.exchange") {
+      return { error: "not-ready" };
+    }
+    if (request.op === "workspace.status") {
+      observed.resolve();
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    await assert.rejects(f.broker.shutdown(), /cleanup did not settle/u);
+  });
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  const execution = session.bindings.execute({ language: "node", path: "script.js" });
+  const rejected = assert.rejects(execution, /unavailable/u);
+  await observed.promise;
+  await setImmediate();
+  t.mock.timers.tick(65_000);
+  await rejected;
+  assert.equal(f.broker.availability().available, false);
+  assert.equal((await session.bindings.status()).settled, false);
+  assert.ok(
+    f.errors.some(
+      (error) => error instanceof Error && error.message.includes("existing observation deadline"),
+    ),
+  );
+  assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
+});
+
+test("a genuine closing network write failure remains reported despite a whole-workspace receipt", async (t) => {
+  const f = fixture(async (request) => {
+    if (
+      request.op === "network.exchange" &&
+      request.messages.some((message) => message.type === "revoked")
+    ) {
+      throw new Error("Genuine closing network write failure.");
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    await assert.rejects(f.broker.shutdown(), /cleanup did not settle/u);
+  });
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await session.bindings.execute({ language: "node", path: "script.js" });
+  await assert.rejects(session.bindings.stop(), /unconfirmed operation/u);
+  assert.equal((await session.bindings.status()).settled, false);
+  assert.ok(f.calls.some((call) => call.op === "workspace.close"));
 });
 
 test("uncertain network transport is not reclassified by probing a terminal status", async (t) => {

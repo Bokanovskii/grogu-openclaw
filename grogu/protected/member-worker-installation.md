@@ -32,6 +32,14 @@ Distribution identity and installed boot acceptance remain future gates.
 The installer checks the source pin, native file format, signature validity, and entitlement.
 Signature validity alone does not prove a distribution identity or member readiness.
 
+The private browser-language parser and matching relay source require new
+future native binary/signature and six-artifact measurements. Historical
+candidate/evidence identities do not change and do not qualify these new bytes.
+Source composition with portable test custody and intercepted Docker is not
+installed UID/root, VM, kernel, browser, or network attestation. It does not
+authorize a production build, signing, installation, service start, member
+enablement, or the still-unapproved synthetic acceptance caller.
+
 The service must use only these resources:
 
 | Resource               | Fixed contract                                                                                       |

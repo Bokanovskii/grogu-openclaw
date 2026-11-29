@@ -189,14 +189,19 @@ let executeObject: [String: Any] = [
   "version": workerVersion, "op": "workspace.execute", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID, "language": "python", "path": "test.py",
 ]
-let run = try ControlRequest(json(executeObject))
-try run.validateResponse(
-  json([
-    "version": workerVersion, "op": "workspace.execute", "requestId": requestID,
-    "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
-  ]))
+for language in ["bash", "python", "node", "browser"] {
+  var object = executeObject
+  object["language"] = language
+  let run = try ControlRequest(json(object))
+  try run.validateResponse(
+    json([
+      "version": workerVersion, "op": "workspace.execute", "requestId": requestID,
+      "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
+    ]))
+}
 for change in [
-  ["jobId": "not-a-uuid"], ["language": "/bin/sh"],
+  ["jobId": "not-a-uuid"], ["language": "/bin/sh"], ["language": "Browser"],
+  ["language": "browser", "profile": "browser"],
   ["path": "../test.py"], ["path": "/tmp/escape"], ["path": "a//b"],
   ["path": "unicode-\u{00E9}"], ["hostPath": "/tmp/escape"],
 ] as [[String: Any]] {

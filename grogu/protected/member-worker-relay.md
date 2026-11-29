@@ -124,8 +124,38 @@ Staging and replacement copies consume the same scratch filesystem budget.
 
 File operations require a settled execution.
 Execution reads a previously staged, nonempty script of at most 64 KiB.
-`language` is `bash`, `python`, or `node`.
+`language` is `bash`, `python`, `node`, or `browser`.
 The relay chooses fixed interpreter paths. It does not execute code on the host.
+
+`browser` is the existing broker's explicit private execution kind, not a
+profile option inferred from Node code, paths, or network grants. The native
+parser forwards it unchanged. Old producers and unknown kinds refuse; there
+is no retry as Node and no public schema or capability change.
+
+The broker stages the maintained module, job-specific UTF-8 code, and exact
+launcher as its last three acknowledged writes. The file worker consumes those
+current inode/generation/hash facts once. It verifies the 30,451-byte module
+SHA-256 `385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087`,
+the canonical Job/code/launcher relationship, and nonempty code at most 48 KiB.
+Edits, replacements, incomplete transfers, stale acknowledgments, and
+cross-workspace or reused Jobs cannot supply browser admission.
+
+The same file worker creates one root-private, bounded temporary input snapshot
+inside the existing charged staging filesystem. Three read-only file mounts
+overlay the canonical container input paths; mutable `work` cannot replace the
+executed bytes. No stage directory enters the container. The actual Job binds
+the fixed `browser-seccomp.json` policy before its first network exchange and
+rechecks held input metadata/hashes and live workspace/Job authority at container
+creation. Only then does browser dispatch use the fixed Node interpreter.
+The inputs are removed after container/network settlement, before the Job is
+reported settled. Cleanup failures retain custody; these inputs are neither
+backups nor durable outputs.
+
+Boot materializes or verifies only the existing generated browser policy,
+SHA-256 `aad7d66c4d3bf181f4d659943e052a60cc3f103b2c9d211335bc1b8439ceb364`,
+under root-owned `0700`/regular `0600` custody. Ordinary Bash, Python, and Node
+retain policy `3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406`
+and all existing resource, UID, namespace, capability, and network limits.
 
 ## Execution and temporary custody
 
@@ -171,6 +201,14 @@ At launch, `GROGU_JOB_DEADLINE_UNIX_MS` carries this Job's deadline as decimal U
 The relay derives it from the remaining monotonic execution budget and the guest's trusted bootstrap clock.
 The helper uses `min(Date.now() + 58000, deadline - 2000)` and refuses missing, invalid, or expired facts.
 This environment fact reserves helper cleanup time. It is not authority and cannot change the supervisor's monotonic deadline.
+
+A bound `not-ready` network reply can precede whole-Job cleanup. The broker
+requires that exact Job/workspace response and a current, validated native
+status before retiring its peer. It stops network writes and revokes host
+grants immediately, then lets its existing bounded status watcher obtain
+actual execution settlement. Peer closure alone never releases the execution
+reservation or reports success. Missing transport/status, stale bindings,
+observation timeout, and real host-network settlement failures remain errors.
 Combined stdout/stderr retain at most 64 KiB. Excess output ends the execution with `textTruncated: true`.
 `state` is `running`, `exited`, `cancelled`, or `failed`.
 `exitCode` is an integer or null. `settled` stays false until container descendants are gone.

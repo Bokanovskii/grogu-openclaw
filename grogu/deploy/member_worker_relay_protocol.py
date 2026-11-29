@@ -125,7 +125,7 @@ def validate_request(value):
             raise Refused("invalid_range")
     if op == "workspace.edit" and value["end"] < value["start"]:
         raise Refused("invalid_range")
-    if op == "workspace.execute" and value["language"] not in ("bash", "python", "node"):
+    if op == "workspace.execute" and value["language"] not in ("bash", "python", "node", "browser"):
         raise Refused("invalid_language")
     if op == "network.exchange":
         if value["networkVersion"] != NETWORK_VERSION:

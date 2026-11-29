@@ -549,6 +549,7 @@ class BootstrapTests(unittest.TestCase):
                                      else Path(value)), \
                         patch.object(control, "execute", side_effect=execute), \
                         patch.object(control, "verify_media"), \
+                        patch.object(control, "install_browser_profile"), \
                         patch.object(control, "extract",
                                      side_effect=RuntimeError("Stop before engine installation.")), \
                         patch.dict(os.environ):

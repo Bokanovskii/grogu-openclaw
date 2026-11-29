@@ -40,7 +40,12 @@ export type WorkspaceRequest =
     }
   | { op: "workspace.read"; path: string; offset: number; limit: number }
   | { op: "workspace.edit"; path: string; start: number; end: number; data: string }
-  | { op: "workspace.execute"; jobId: string; language: "bash" | "python" | "node"; path: string }
+  | {
+      op: "workspace.execute";
+      jobId: string;
+      language: "bash" | "python" | "node" | "browser";
+      path: string;
+    }
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "workspace.output"; jobId: string; offset: number; limit: number }
   | { op: "workspace.close" };

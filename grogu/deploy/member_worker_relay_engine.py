@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from member_worker_relay_files import UID, GID
+from member_worker_relay_files import UID, GID, browser_paths
 from member_worker_relay_protocol import Refused, SCRATCH_BYTES, TEXT_BYTES, receive_exact
 from member_worker_relay_protocol import handle
 from member_worker_relay_network import JobNetwork
@@ -271,6 +271,7 @@ class Job:
         self._profile_binding_attempted = False
         self._browser_profile = None
         self._launch_started = False
+        self._browser_inputs = False
         self.started = time.monotonic()
         self.network = JobNetwork(self)
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -284,7 +285,7 @@ class Job:
             raise Refused("not-ready")
 
     def _bind_browser_profile(self, workspace, identity):
-        """Trusted fixed-proof call only; no private wire request exposes this binding."""
+        """Trusted staged member or fixed-proof caller; never a member-selected profile."""
         # Network binding and profile admission share this ordering lock, not authority.
         with self.network.lock, self.lock:
             self._require_current(workspace, identity)
@@ -295,6 +296,18 @@ class Job:
             held = browser_profile_custody()
             self._require_current(workspace, identity)
             self._browser_profile = workspace, identity, held
+
+    def _admit_browser(self):
+        self._require_current(self.workspace, self.identity)
+        admitted = self.workspace.worker.call({
+            "op": "browser-admit", "jobId": self.identity, "path": self.request["path"],
+        })
+        self._require_current(self.workspace, self.identity)
+        if admitted != {"ready": True}:
+            raise Refused("not-ready")
+        self._bind_browser_profile(self.workspace, self.identity)
+        self._require_current(self.workspace, self.identity)
+        self._browser_inputs = True
 
     def _container_args(self):
         with self.network.lock, self.lock:
@@ -312,19 +325,36 @@ class Job:
                     raise Refused("not-ready")
                 seccomp = GUEST_ROOT / "browser-seccomp.json"
             self._require_current(self.workspace, self.identity)
-            return container_args(self.name, self.workspace.name, self.engine.image,
+            args = container_args(self.name, self.workspace.name, self.engine.image,
                                   seccomp, self.workspace.mount / "work",
                                   self.network.endpoint.path)
+            if self.request["language"] == "browser":
+                if not self._browser_inputs or self._browser_profile is None:
+                    raise Refused("not-ready")
+                if self.workspace.worker.call({
+                    "op": "browser-check", "jobId": self.identity,
+                }) != {"ready": True}:
+                    raise Refused("not-ready")
+                self._require_current(self.workspace, self.identity)
+                for path in browser_paths(self.identity):
+                    source = self.workspace.mount / "stage/browser" / Path(path).name
+                    args += ["--mount", f"type=bind,src={source},dst=/work/{path},readonly"]
+            return args
 
     def run(self):
         process = None
         failed = False
         create_attempted = False
         try:
-            self.workspace.worker.call({"op": "script-check", "path": self.request["path"]})
+            browser = self.request["language"] == "browser"
+            if browser:
+                if not self._browser_inputs:
+                    raise Refused("not-ready")
+            else:
+                self.workspace.worker.call({"op": "script-check", "path": self.request["path"]})
             self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
             self.network.start()
-            interpreter, *flags = LANGUAGES[self.request["language"]]
+            interpreter, *flags = LANGUAGES["node" if browser else self.request["language"]]
             args = self._container_args()
             wall = time.time()
             remaining = max(0, self.started + EXECUTION_SECONDS - time.monotonic())
@@ -386,6 +416,11 @@ class Job:
                 if any(path.is_dir() and path != self.workspace.staging_group
                        for path in self.workspace.group.iterdir()):
                     raise Refused("not-ready")
+                if self.request["language"] == "browser":
+                    if self.workspace.worker.call({
+                        "op": "browser-release", "jobId": self.identity,
+                    }) != {"settled": True}:
+                        raise Refused("not-ready")
                 with self.lock:
                     self.settled = True
                     self.state = "cancelled" if self.cancel.is_set() else "failed" if failed else "exited"

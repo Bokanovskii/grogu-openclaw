@@ -3,12 +3,19 @@ set -euo pipefail
 umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
-# Adoption is separate from ordinary releases. Neither the tunnel nor personal Gateway changes.
+# Native entry changes are separate from ordinary releases.
 [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] && [ "$(id -u)" -eq 0 ] || exit 77
-[ "$#" -eq 3 ] || {
+upgrade=0
+if [ "${1-}" = --upgrade-entry ]; then
+  upgrade=1
+  shift
+fi
+if { [ "$upgrade" -eq 0 ] && [ "$#" -ne 3 ]; } ||
+  { [ "$upgrade" -eq 1 ] && [ "$#" -ne 8 ]; }; then
   echo "Usage: sudo /bin/bash $0 OPERATOR /absolute/private/entry.tar SHA256" >&2
+  echo "Upgrade: sudo /bin/bash $0 --upgrade-entry OPERATOR ARCHIVE SHA256 SOURCE_COMMIT OLD_ENTRY_SHA256 OLD_RELEASE_SHA256 ENTRY_SHA256 RELEASE_SHA256" >&2
   exit 64
-}
+fi
 operator="$1"
 archive="$2"
 sha256="$3"
@@ -32,9 +39,10 @@ done
   [ ! -L "$home" ] && [ ! -L "$archive" ] &&
   [ "$(stat -f '%u:%Lp:%l' "$archive")" = "$operator_uid:600:1" ] || exit 77
 printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c - >/dev/null
+if [ "$upgrade" -eq 0 ]; then
 for file in "$helpers/$label-release" "$helpers/$label-entry" \
   "/Library/LaunchDaemons/$label.entry.plist" "/private/etc/sudoers.d/ai-grogu-protected-release" \
-  "$home/entry" "$home/client" "$home/releases"; do
+  "$home/entry" "$home/client" "$home/releases" "$helpers/.$label.entry-upgrade"; do
   [ ! -e "$file" ] && [ ! -L "$file" ] || {
     echo "An existing prepared-release installation requires its owner. Nothing was replaced." >&2
     exit 73
@@ -44,6 +52,7 @@ printf '%s  %s\n' \
   3fd1221c1f7fc79877e8edb602ad15866fe3bbd997093a13c72b8668d7815c4c "$helpers/$label-runtime" \
   e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410 "$helpers/$label-maintain" |
   shasum -a 256 -c - >/dev/null
+fi
 control_digest="$(shasum -a 256 "$helpers/$label-control" | cut -d ' ' -f 1)"
 case "$control_digest" in
   d548f30ff825394a3beb467c5dbb22b9efbca9e0a4d542bfe71318fbaf069f9b|59ef7e38f8f27cef3d639a5fd0b40d22b84cac878148cedfc675532f49bb78c9) ;;
@@ -51,15 +60,54 @@ case "$control_digest" in
 esac
 lock="/var/run/$label.release"
 mkdir "$lock" || { echo "Another release owns the deployment lock." >&2; exit 75; }
-stage="$(mktemp -d "$helpers/.grogu-release-adoption.XXXXXX")"
+if [ "$upgrade" -eq 1 ]; then
+  stage="$helpers/.$label.entry-upgrade"
+  mkdir -m 755 "$stage" || {
+    rmdir "$lock"
+    echo "An unsettled entry upgrade requires its owner. Nothing was replaced." >&2
+    exit 73
+  }
+else
+  stage="$(mktemp -d "$helpers/.grogu-release-adoption.XXXXXX")"
+fi
+entry_pid=
+entry_interrupted=0
 cleanup() {
+  if [ "$upgrade" -eq 1 ]; then
+    if [ "$entry_interrupted" -eq 1 ] || [ -d "$stage" ]; then
+      echo "Entry upgrade is unsettled. Retaining its deployment lock and complete bundles for the native owner." >&2
+    else
+      /bin/rmdir "$lock"
+    fi
+    return
+  fi
   /bin/rm -f "$stage/entry.tar" "$stage/release" "$stage/entry" "$stage/runtime" "$stage/maintain" "$stage/entry.plist" "$stage/sudoers"
   /bin/rmdir "$stage"
   /bin/rmdir "$lock"
 }
+interrupt_entry() {
+  entry_interrupted=1
+  trap '' INT TERM
+  # Waiting on a background transaction admits the owner's trap immediately.
+  # Capture the sole job too if interruption preceded the $! assignment.
+  if [ -z "$entry_pid" ]; then entry_pid="$(jobs -pr)"; fi
+  if [ -n "$entry_pid" ]; then
+    if ! /bin/kill -TERM "$entry_pid" 2>/dev/null; then
+      echo "Entry transaction signal failed or it already ended; native ownership remains retained." >&2
+    fi
+    wait "$entry_pid" || :
+  fi
+  echo "Native entry change interrupted; inspect its owner before settling staging or locks." >&2
+  exit "$1"
+}
 trap cleanup EXIT
+if [ "$upgrade" -eq 1 ]; then
+  trap 'interrupt_entry 130' INT
+  trap 'interrupt_entry 143' TERM
+fi
 install -o root -g wheel -m 600 "$archive" "$stage/entry.tar"
 printf '%s  %s\n' "$sha256" "$stage/entry.tar" | shasum -a 256 -c - >/dev/null
+if [ "$upgrade" -eq 0 ]; then
 /usr/bin/python3 -I -S - "$stage/entry.tar" <<'PY'
 import sys, tarfile
 with tarfile.open(sys.argv[1]) as archive:
@@ -69,6 +117,7 @@ with tarfile.open(sys.argv[1]) as archive:
     if any(not entry.isfile() or entry.size > 64 * 1024 * 1024 for entry in entries):
         raise SystemExit("Entry artifact requires bounded regular files, without links.")
 PY
+fi
 cat > "$stage/entry" <<'SCRIPT'
 #!/bin/sh
 set -eu
@@ -98,6 +147,10 @@ retain_lock=0
 trap '[ "$retain_lock" -eq 1 ] || rmdir "$lock"' EXIT
 trap 'retain_lock=1; echo "Release interrupted. Inspect active preparation before recovering its lock." >&2; exit 130' INT
 trap 'retain_lock=1; echo "Release interrupted. Inspect active preparation before recovering its lock." >&2; exit 143' TERM
+[ ! -e "$HELPERS/.$LABEL.entry-upgrade" ] && [ ! -L "$HELPERS/.$LABEL.entry-upgrade" ] || {
+  echo "An unsettled entry upgrade requires its native deployment owner." >&2
+  exit 73
+}
 case "${1-}" in
   frontend|backend)
     [ "$#" -eq 3 ] || exit 64
@@ -147,6 +200,204 @@ case "${1-}" in
   *) exit 64 ;;
 esac
 SCRIPT
+if [ "$upgrade" -eq 1 ]; then
+  /bin/sh -n "$stage/release"
+  /usr/bin/python3 -I -S - "$@" <<'ENTRY_UPGRADE' &
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+
+home = Path("/Users/groguProtected")
+helpers = Path("/Library/PrivilegedHelperTools")
+label = "ai.grogu.protected"
+stage = helpers / f".{label}.entry-upgrade"
+installed = home / "entry"
+candidate = stage / "candidate"
+operator, archive, transport, source, old_entry, old_release, new_entry, new_release = sys.argv[1:]
+old = {"entry.mjs": old_entry, "release.mjs": old_release}
+new = {"entry.mjs": new_entry, "release.mjs": new_release}
+changed = False
+native_started = False
+stopped = False
+
+def digest(file):
+    metadata = file.lstat()
+    if (
+        not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
+        or metadata.st_mode & 0o022 or metadata.st_size > 129 * 1024 * 1024
+    ):
+        raise ValueError("Entry upgrade requires regular, single-link, non-writable artifacts.")
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+def pair(directory, expected):
+    if not stat.S_ISDIR(directory.lstat().st_mode):
+        raise ValueError("Entry bundle must be a real directory.")
+    names = {item.name for item in directory.iterdir()}
+    if names != set(expected):
+        raise ValueError("Entry bundle is incomplete or contains unexpected artifacts.")
+    for name, sha in expected.items():
+        if digest(directory / name) != sha:
+            raise ValueError("Entry module differs from the reviewed digest.")
+
+def run(arguments, check=True):
+    return subprocess.run(arguments, check=check, env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+
+def prepared(action):
+    run([
+        "/usr/bin/sudo", "-n", "-u", "groguProtected", "/usr/bin/env", "-i",
+        f"HOME={home}", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+        str(home / "runtime/node/bin/node"), str(installed / "release.mjs"), action,
+    ])
+
+def entry_loaded():
+    return run(["/bin/launchctl", "print", f"system/{label}.entry"], check=False).returncode == 0
+
+def stop_entry():
+    run(["/bin/launchctl", "bootout", f"system/{label}.entry"])
+    deadline = time.monotonic() + 30
+    while entry_loaded():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Entry did not unload within 30 seconds. Keep its deployment lock.")
+        time.sleep(1)
+
+def start_entry():
+    run(["/bin/launchctl", "bootstrap", "system", f"/Library/LaunchDaemons/{label}.entry.plist"])
+
+def exchange():
+    # Darwin exchanges whole directories atomically: the installed path is never a mixed pair.
+    swap = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).renameatx_np
+    swap.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    swap.restype = ctypes.c_int
+    if swap(-2, os.fsencode(installed), -2, os.fsencode(candidate), 2) != 0:
+        raise OSError(ctypes.get_errno(), "Atomic entry bundle exchange failed.")
+
+try:
+    if not re.fullmatch("[a-f0-9]{40}", source) or any(
+        not re.fullmatch("[a-f0-9]{64}", sha) for sha in [transport, *old.values(), *new.values()]
+    ):
+        raise ValueError("Select the full reviewed source and exact SHA256 digests.")
+    if digest(stage / "entry.tar") != transport:
+        raise ValueError("Entry transport digest differs.")
+    pair(installed, old)
+    for name in ("entry", "release"):
+        helper = helpers / f"{label}-{name}"
+        metadata = helper.lstat()
+        if (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode)) != (0, 0, 0o755):
+            raise ValueError("Installed entry helpers differ from native ownership.")
+        actual = digest(helper)
+        expected = digest(stage / name)
+        if actual != expected and not (
+            name == "release"
+            and actual == "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c"
+        ):
+            raise ValueError("Installed entry helpers differ from reviewed predecessors.")
+    plist = Path(f"/Library/LaunchDaemons/{label}.entry.plist")
+    metadata = plist.lstat()
+    digest(plist)
+    if (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode)) != (0, 0, 0o644):
+        raise ValueError("Entry launch definition differs from native ownership.")
+    if plistlib.loads(plist.read_bytes()) != {
+        "Label": f"{label}.entry", "UserName": "groguProtected", "GroupName": "groguProtected",
+        "WorkingDirectory": str(installed),
+        "ProgramArguments": ["/usr/bin/env", "-i", f"HOME={home}", str(helpers / f"{label}-entry")],
+        "RunAtLoad": True, "KeepAlive": True, "ProcessType": "Background",
+        "ThrottleInterval": 30, "ExitTimeOut": 120,
+    }:
+        raise ValueError("Entry launch definition differs from the reviewed entry boundary.")
+    for name in ("candidate", "candidate.tar", "preflight-home"):
+        file = home / "releases" / name
+        if file.exists() or file.is_symlink():
+            raise ValueError("A backend candidate requires its deployment owner before entry upgrade.")
+    with tarfile.open(stage / "entry.tar", "r:") as bundle:
+        entries = []
+        for item in bundle:
+            entries.append(item)
+            if len(entries) > 2:
+                raise ValueError("Entry artifact must contain exactly entry.mjs and release.mjs.")
+        if len(entries) != 2 or {item.name for item in entries} != set(new):
+            raise ValueError("Entry artifact must contain exactly entry.mjs and release.mjs.")
+        contents = {}
+        for item in entries:
+            if not item.isfile() or not 0 < item.size <= 64 * 1024 * 1024:
+                raise ValueError("Entry artifact requires bounded regular files, without links.")
+            contents[item.name] = bundle.extractfile(item).read()
+        for name, sha in new.items():
+            if hashlib.sha256(contents[name]).hexdigest() != sha:
+                raise ValueError("Packaged entry module differs from its reviewed digest.")
+            if not contents[name].startswith(f"// grogu-entry-source: {source}\n".encode("ascii")):
+                raise ValueError("Packaged entry module differs from the reviewed source commit.")
+    candidate.mkdir(mode=0o755)
+    candidate.chmod(0o755)
+    for name, data in contents.items():
+        (candidate / name).write_bytes(data)
+        (candidate / name).chmod(0o644)
+    for name in new:
+        run([
+            "/usr/bin/sudo", "-n", "-u", "groguProtected", "/usr/bin/env", "-i",
+            f"HOME={home}", "PATH=/usr/bin:/bin",
+            str(home / "runtime/node/bin/node"), "--check", str(candidate / name),
+        ])
+    pair(candidate, new)
+    run([str(helpers / f"{label}-control"), "status", "runtime"])
+    if not entry_loaded():
+        raise ValueError("The installed entry is not loaded. Its native owner must settle it first.")
+    # Publish the refusal guard before any entry replacement; it survives a reboot's /var/run cleanup.
+    (stage / "release").chmod(0o755)
+    if installed.parent.stat().st_dev != stage.stat().st_dev:
+        raise ValueError("Entry upgrade requires an atomic bundle exchange on the same volume.")
+    os.chown(stage / "release", 0, 0)
+    os.replace(stage / "release", helpers / f"{label}-release")
+    native_started = True
+    stop_entry()
+    stopped = True
+    pair(installed, old)
+    pair(candidate, new)
+    exchange()
+    changed = True
+    pair(installed, new)
+    start_entry()
+    prepared("ready")
+    pair(installed, new)
+    changed = False
+    stopped = False
+    shutil.rmtree(stage)
+    print(json.dumps({"status": "installed", "sourceCommit": source, "transportSha256": transport,
+                      "entrySha256": new_entry, "releaseSha256": new_release}))
+except Exception as error:
+    print(f"Entry upgrade failed: {error}", file=sys.stderr)
+    if changed or stopped:
+        try:
+            if entry_loaded():
+                stop_entry()
+            if changed:
+                pair(installed, new)
+                pair(candidate, old)
+                exchange()
+            pair(installed, old)
+            start_entry()
+            prepared("ready")
+            shutil.rmtree(stage)
+            print("The complete previous entry bundle recovered; the upgrade still failed.", file=sys.stderr)
+        except Exception as recovery_error:
+            print(f"Entry recovery is unsettled: {recovery_error}. Keep staging and the lock.", file=sys.stderr)
+    elif not native_started:
+        shutil.rmtree(stage)
+    sys.exit(1)
+ENTRY_UPGRADE
+  entry_pid=$!
+  wait "$entry_pid"
+  exit 0
+fi
 # Preserve the installed credential launcher, adding only the private listener selection.
 sed '/^export SPARKY_API_KEY$/a\
 export OPENCLAW_PROTECTED_RELEASE_ENTRY=1

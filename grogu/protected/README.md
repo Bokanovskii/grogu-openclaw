@@ -270,8 +270,8 @@ still runs. It drains user requests, then stops runtime through its fixed contro
 helper. It retires legacy receive, install, update, dependencies, and toolchain
 provisioning commands. Native state maintenance and runtime control remain available.
 Service commands run with a clean environment and the isolated service account's
-home, never the operator's inherited `HOME`. Only this initial root installation
-requires native authentication. Ordinary releases use the fixed `sudo -n` helper
+home, never the operator's inherited `HOME`. Adoption and native entry upgrades
+require native authentication. Ordinary releases use the fixed `sudo -n` helper
 below without a password prompt or unrestricted root access.
 Native control waits for confirmed unload before returning from stop or restart.
 Adoption also waits when using the reviewed older, asynchronous control helper;
@@ -298,6 +298,68 @@ sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready
 
 This command verifies the unchanged runtime without restarting it.
 It refuses an unsettled candidate and never clears failed runtime readiness.
+
+### Upgrade the installed entry
+
+Entry code is separate from `service/`. A backend release does not update the
+installed recovery caller. Before deploying a backend that needs a newer caller,
+build both standalone modules from the same reviewed source revision. Preserve
+the existing two-file archive; bind the source in each module's first banner line:
+
+```sh
+source_commit='<full reviewed source commit>'
+banner="$(printf '// grogu-entry-source: %s\nimport { createRequire as createEntryRequire } from "node:module"; const require = createEntryRequire(import.meta.url);' "$source_commit")"
+node_modules/.bin/esbuild grogu/protected/release-entry-main.ts \
+  --bundle --platform=node --format=esm --banner:js="$banner" \
+  --outfile=/absolute/private/entry/entry.mjs
+node_modules/.bin/esbuild grogu/protected/prepared-release-main.ts \
+  --bundle --platform=node --format=esm --banner:js="$banner" \
+  --outfile=/absolute/private/entry/release.mjs
+tar -cf /absolute/private/entry.tar -C /absolute/private/entry entry.mjs release.mjs
+chmod 600 /absolute/private/entry.tar
+shasum -a 256 /absolute/private/entry.tar /absolute/private/entry/entry.mjs /absolute/private/entry/release.mjs
+```
+
+Record the full source commit, transport digest, both new module digests, and
+both installed module digests in the reviewed release handoff. Verify the native
+bootstrap script's exact reviewed bytes too. Coordinate native authentication
+and the deployment window with the current live owner, then use that same owner:
+
+```sh
+sudo /bin/bash grogu/deploy/protected-release-bootstrap-macos.sh \
+  --upgrade-entry USER /absolute/private/entry.tar \
+  <archive SHA256> <full reviewed source commit> \
+  <installed entry.mjs SHA256> <installed release.mjs SHA256> \
+  <new entry.mjs SHA256> <new release.mjs SHA256>
+```
+
+The command holds the ordinary deployment lock throughout. It rejects unexpected
+helpers, launch definitions, source banners, digests, archive entries, links,
+unsettled backend candidates, and unloaded entries before replacement. It checks
+the new modules' syntax as the service account while the installed entry runs.
+It replaces only the existing fixed release wrapper's pending-upgrade guard and
+the entry modules. No new helper or sudo permission is installed.
+
+The owner briefly unloads and reloads only the entry, using its existing native
+launch definition. Its atomic directory exchange never exposes a mixed module
+pair. The protected runtime, its scheduler, personal Gateway, tunnel, Access
+policy, client files, and member state do not move or restart. Entry connections
+can be interrupted during this native upgrade; stream continuity is not promised.
+The new entry starts in maintenance, and only verified runtime readiness clears it.
+
+Success reports the source and all three new digests and removes the previous
+entry code. Failed exchange after confirmed unload or failed new-entry readiness
+attempts recovery of the complete old pair; even successful recovery returns failure.
+An uncertain native stop, failed recovery, or interruption keeps
+the full deployment lock and the root-owned
+`/Library/PrivilegedHelperTools/.ai.grogu.protected.entry-upgrade/` staging.
+The owner forwards interruption to its replacement transaction and waits for it
+to exit before returning; it does not remove the retained lock.
+The guarded release wrapper refuses
+all ordinary actions while that directory remains, even after a reboot loses
+the `/var/run` lock. Do not blindly retry, break a live lock, copy individual
+modules, or restart an unknown pair. The native owner must inspect and settle
+the retained complete bundles and active work before removing its staging or lock.
 
 ### Release through one command
 

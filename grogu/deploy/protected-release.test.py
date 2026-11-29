@@ -1,7 +1,13 @@
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
+import plistlib
+import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -184,6 +190,289 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 ["/bin/sh", str(retired), "run"], capture_output=True, text=True, check=True,
             )
             self.assertEqual(result.stdout, "original action:run\n")
+
+
+class EntryUpgradeFixture:
+    def __init__(self, root, fault="", source=None):
+        self.root = root
+        self.home, self.helpers = root / "home", root / "helpers"
+        self.plists = root / "plists"
+        self.home.mkdir(mode=0o700)
+        self.helpers.mkdir()
+        self.plists.mkdir()
+        (root / "sudoers").mkdir()
+        (self.home / "entry").mkdir(mode=0o700)
+        (self.home / "runtime/node/bin").mkdir(parents=True)
+        self.events = root / "events"
+        self.loaded = root / "loaded"
+        self.loaded.touch()
+        self.old = {"entry.mjs": b"export const version = 'old';\n",
+                    "release.mjs": b"export const version = 'old';\n"}
+        header = f"// grogu-entry-source: {'a' * 40}\n".encode()
+        self.new = {"entry.mjs": header + b"export const version = 'new';\n",
+                    "release.mjs": header + b"export const version = 'new';\n"}
+        for name, data in self.old.items():
+            (self.home / "entry" / name).write_bytes(data)
+        self.node = self.home / "runtime/node/bin/node"
+        self.node.write_text(
+            "#!/bin/sh\n"
+            f'echo "node:$2" >> "{self.events}"\n'
+            f'if [ "$2" = ready ] && [ "{fault}" = ready ] && [ ! -f "{root}/failed" ]; then\n'
+            f' touch "{root}/failed"; exit 1\nfi\n'
+            f'if [ "$2" = ready ] && [ "{fault}" = owner-interrupt ]; then\n'
+            f' echo PAUSED; read resumed < "{root}/pause"\nfi\n'
+        )
+        self.node.chmod(0o700)
+        if fault == "owner-interrupt":
+            os.mkfifo(root / "pause", 0o600)
+        sudo = root / "sudo"
+        sudo.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+        sudo.chmod(0o700)
+        control = self.helpers / "ai.grogu.protected-control"
+        control.write_text(
+            "#!/bin/sh\n"
+            f'echo "control:$*" >> "{self.events}"\n'
+            '[ "$1:$2" = status:runtime ] || exit 99\n'
+        )
+        control.chmod(0o755)
+        for name in ("runtime", "maintain"):
+            file = self.helpers / f"ai.grogu.protected-{name}"
+            file.write_text("#!/bin/sh\nexit 99\n")
+            file.chmod(0o755)
+        launchctl = root / "launchctl"
+        launchctl.write_text(
+            "#!/bin/sh\n"
+            f'echo "entry:$1" >> "{self.events}"\n'
+            'case "$1" in\n'
+            f' print) [ -f "{self.loaded}" ] ;;\n'
+            f' bootout) [ "{fault}" != stop ] || exit 1; rm "{self.loaded}" ;;\n'
+            f' bootstrap) touch "{self.loaded}"; '
+            f'if [ "{fault}" = interrupt ]; then kill -TERM "$PPID"; fi ;;\n'
+            ' *) exit 99 ;;\nesac\n'
+        )
+        launchctl.chmod(0o700)
+        source = source or Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
+        source = (
+            source.replace("home=/Users/groguProtected", f'home="{self.home}"')
+            .replace("HOME=/Users/groguProtected", f'HOME="{self.home}"')
+            .replace("helpers=/Library/PrivilegedHelperTools", f'helpers="{self.helpers}"')
+            .replace("HELPERS=/Library/PrivilegedHelperTools", f'HELPERS="{self.helpers}"')
+            .replace("/Library/LaunchDaemons", str(self.plists))
+            .replace("/private/etc/sudoers.d", str(root / "sudoers"))
+            .replace('lock="/var/run/$label.release"', f'lock="{root}/lock"')
+            .replace('lock="/var/run/$LABEL.release"', f'lock="{root}/lock"')
+            .replace("/usr/bin/sudo", str(sudo))
+            .replace("/usr/bin/python3", sys.executable)
+            .replace('\n[ "$(id -u)" -eq 0 ] || exit 77', '\nid() { echo 0; }')
+            .replace("/bin/launchctl", str(launchctl))
+            .replace('home = Path("/Users/groguProtected")', f'home = Path("{self.home}")')
+            .replace('helpers = Path("/Library/PrivilegedHelperTools")', f'helpers = Path("{self.helpers}")')
+            .replace('(0, 0, 0o755)', '(os.getuid(), os.getgid(), 0o755)')
+            .replace('(0, 0, 0o644)', '(os.getuid(), os.getgid(), 0o644)')
+            .replace('os.chown(stage / "release", 0, 0)',
+                     'os.chown(stage / "release", os.getuid(), os.getgid())')
+            .replace("d548f30ff825394a3beb467c5dbb22b9efbca9e0a4d542bfe71318fbaf069f9b",
+                     self.sha(control.read_bytes()))
+        )
+        # Linux exercises its matching atomic exchange primitive; production is Darwin-only.
+        if sys.platform.startswith("linux"):
+            source = source.replace('"/usr/lib/libSystem.B.dylib"', '"libc.so.6"')
+            source = source.replace(".renameatx_np", ".renameat2").replace("swap(-2,", "swap(-100,")
+            source = source.replace("os.fsencode(installed), -2,", "os.fsencode(installed), -100,")
+        if fault == "exchange":
+            source = source.replace(
+                "swap = ctypes.CDLL",
+                'raise OSError("synthetic exchange I/O failure")\n    swap = ctypes.CDLL',
+            )
+        entry = source.split('cat > "$stage/entry" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
+        release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
+        guard = (
+            '[ ! -e "$HELPERS/.$LABEL.entry-upgrade" ] && [ ! -L "$HELPERS/.$LABEL.entry-upgrade" ] || {\n'
+            '  echo "An unsettled entry upgrade requires its native deployment owner." >&2\n'
+            '  exit 73\n}\n'
+        )
+        legacy = release.replace(guard, "")
+        source = source.replace(
+            "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c",
+            self.sha((legacy + "\n").encode()),
+        )
+        for name, data in (("entry", entry), ("release", legacy)):
+            helper = self.helpers / f"ai.grogu.protected-{name}"
+            helper.write_text(data + "\n")
+            helper.chmod(0o755)
+        (self.plists / "ai.grogu.protected.entry.plist").write_bytes(plistlib.dumps({
+            "Label": "ai.grogu.protected.entry", "UserName": "groguProtected", "GroupName": "groguProtected",
+            "WorkingDirectory": str(self.home / "entry"),
+            "ProgramArguments": ["/usr/bin/env", "-i", f"HOME={self.home}",
+                                 str(self.helpers / "ai.grogu.protected-entry")],
+            "RunAtLoad": True, "KeepAlive": True, "ProcessType": "Background",
+            "ThrottleInterval": 30, "ExitTimeOut": 120,
+        }))
+        self.script = root / "bootstrap"
+        native_adapters = (
+            'uname() { [ "$1" = -s ] && echo Darwin || echo arm64; }\n'
+            f'id() {{ [ "$#" -eq 1 ] && echo 0 || echo {os.getuid()}; }}\n'
+            'stat() { case "$2" in\n'
+            ' "%u:%g:%Lp") echo 0:0:755 ;;\n'
+            ' "%u:%g:%Lp:%l") echo 0:0:755:1 ;;\n'
+            f' "%u:%Lp") echo {os.getuid()}:700 ;;\n'
+            f' "%u:%Lp:%l") echo {os.getuid()}:600:1 ;;\n'
+            ' esac; }\n'
+            'install() { shift 6; cp "$1" "$2"; chmod 600 "$2"; }\n'
+        )
+        self.script.write_text(source.replace(
+            "# Native entry changes", native_adapters + "# Native entry changes", 1,
+        ).replace(
+            "# Adoption is separate", native_adapters + "# Adoption is separate", 1,
+        ))
+        self.arguments = ["operator", str(root / "entry.tar"), "", "a" * 40,
+                          *[self.sha(self.old[name]) for name in self.old],
+                          *[self.sha(self.new[name]) for name in self.new]]
+        self.package()
+        self.stage = self.helpers / ".ai.grogu.protected.entry-upgrade"
+
+    @staticmethod
+    def sha(data):
+        return hashlib.sha256(data).hexdigest()
+
+    def package(self, extra=False):
+        contents = {**self.new}
+        if extra:
+            contents["unexpected"] = b"must not be installed"
+        with tarfile.open(self.arguments[1], "w") as archive:
+            for name, data in contents.items():
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                archive.addfile(item, io.BytesIO(data))
+        Path(self.arguments[1]).chmod(0o600)
+        self.arguments[2] = self.sha(Path(self.arguments[1]).read_bytes())
+
+    def run(self):
+        return subprocess.run(
+            ["/bin/bash", str(self.script), "--upgrade-entry", *self.arguments],
+            capture_output=True, text=True, check=False,
+        )
+
+    def assert_pair(self, test, expected):
+        for name, data in expected.items():
+            test.assertEqual((self.home / "entry" / name).read_bytes(), data, name)
+
+
+class EntryUpgradeTest(unittest.TestCase):
+    def test_complete_upgrade_preserves_runtime_and_removes_its_previous_code(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = EntryUpgradeFixture(Path(temporary))
+            untouched = fixture.home / "member-state"
+            untouched.write_bytes(b"synthetic private state")
+            result = fixture.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            fixture.assert_pair(self, fixture.new)
+            self.assertEqual((fixture.home / "entry").stat().st_mode & 0o777, 0o755)
+            self.assertEqual(untouched.read_bytes(), b"synthetic private state")
+            self.assertFalse(fixture.stage.exists())
+            self.assertFalse((fixture.root / "lock").exists())
+            self.assertTrue(fixture.loaded.exists())
+            receipt = json.loads(result.stdout.splitlines()[-1])
+            self.assertEqual(receipt["sourceCommit"], fixture.arguments[3])
+            self.assertEqual(receipt["entrySha256"], fixture.arguments[6])
+            events = fixture.events.read_text().splitlines()
+            self.assertEqual(events.count("entry:bootout"), 1)
+            self.assertEqual(events.count("entry:bootstrap"), 1)
+            self.assertEqual([event for event in events if event.startswith("control:")],
+                             ["control:status runtime"])
+
+    def test_all_input_mismatches_refuse_before_helper_or_listener_replacement(self):
+        for mismatch in ("transport", "source", "old-entry", "old-release", "entry", "release", "extra"):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as temporary:
+                fixture = EntryUpgradeFixture(Path(temporary))
+                before = (fixture.helpers / "ai.grogu.protected-release").read_bytes()
+                if mismatch == "source":
+                    fixture.arguments[3] = "c" * 40
+                elif mismatch == "extra":
+                    fixture.package(extra=True)
+                else:
+                    index = {"transport": 2, "old-entry": 4, "old-release": 5,
+                             "entry": 6, "release": 7}[mismatch]
+                    fixture.arguments[index] = "b" * 64
+                result = fixture.run()
+                self.assertNotEqual(result.returncode, 0)
+                expected = {
+                    "transport": "computed checksum did NOT match",
+                    "source": "reviewed source commit",
+                    "old-entry": "Entry module differs",
+                    "old-release": "Entry module differs",
+                    "entry": "Packaged entry module differs",
+                    "release": "Packaged entry module differs",
+                    "extra": "exactly entry.mjs and release.mjs",
+                }[mismatch]
+                self.assertIn(expected, result.stderr)
+                fixture.assert_pair(self, fixture.old)
+                self.assertEqual((fixture.helpers / "ai.grogu.protected-release").read_bytes(), before)
+                self.assertTrue(fixture.loaded.exists())
+                self.assertFalse(fixture.events.exists())
+
+    def test_existing_deployment_lock_is_never_recovered_by_upgrade(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = EntryUpgradeFixture(Path(temporary))
+            (fixture.root / "lock").mkdir()
+            result = fixture.run()
+            self.assertEqual(result.returncode, 75, result.stderr)
+            fixture.assert_pair(self, fixture.old)
+            self.assertFalse(fixture.stage.exists())
+            self.assertFalse(fixture.events.exists())
+
+    def test_failed_exchange_or_readiness_restores_the_complete_previous_pair_and_reports_failure(self):
+        for fault in ("exchange", "ready"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                fixture = EntryUpgradeFixture(Path(temporary), fault=fault)
+                result = fixture.run()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                fixture.assert_pair(self, fixture.old)
+                self.assertTrue(fixture.loaded.exists())
+                self.assertFalse(fixture.stage.exists())
+                self.assertFalse((fixture.root / "lock").exists())
+                self.assertIn("previous entry bundle recovered", result.stderr)
+
+    def test_native_failure_or_interruption_keeps_complete_pairs_and_blocks_other_actions(self):
+        for fault in ("stop", "interrupt"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                fixture = EntryUpgradeFixture(Path(temporary), fault=fault)
+                result = fixture.run()
+                self.assertNotEqual(result.returncode, 0)
+                fixture.assert_pair(self, fixture.new if fault == "interrupt" else fixture.old)
+                self.assertTrue((fixture.root / "lock").is_dir())
+                self.assertTrue((fixture.stage / "candidate").is_dir())
+                # The fixture process has exited. Simulate reboot losing only /var/run's lock.
+                (fixture.root / "lock").rmdir()
+                events = fixture.events.read_text()
+                result = subprocess.run(
+                    ["/bin/sh", str(fixture.helpers / "ai.grogu.protected-release"), "ready"],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 73, result.stderr)
+                self.assertEqual(fixture.events.read_text(), events)
+
+    def test_signaling_the_outer_owner_stops_its_transaction_before_settlement(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = EntryUpgradeFixture(Path(temporary), fault="owner-interrupt")
+            process = subprocess.Popen(
+                ["/bin/bash", str(fixture.script), "--upgrade-entry", *fixture.arguments],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(process.stdout.readline(), "PAUSED\n")
+                process.send_signal(signal.SIGTERM)
+                status = process.wait(timeout=10)
+            finally:
+                descriptor = os.open(fixture.root / "pause", os.O_RDWR | os.O_NONBLOCK)
+                os.write(descriptor, b"resume\n")
+                os.close(descriptor)
+                stdout, stderr = process.communicate(timeout=10)
+            self.assertEqual(status, 143, stderr)
+            self.assertNotIn('"status": "installed"', stdout)
+            fixture.assert_pair(self, fixture.new)
+            self.assertTrue(fixture.stage.is_dir())
+            self.assertTrue((fixture.root / "lock").is_dir())
 
 
 if __name__ == "__main__":

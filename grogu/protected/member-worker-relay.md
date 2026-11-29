@@ -372,6 +372,15 @@ Later exchanges use the existing bounded packets, credits, and stream retirement
 The fixture refuses other destinations and fetch recipes.
 It does not resolve member-selected names or supply production host authority.
 
+The fixture records at most 32 terminal outcomes with stream identities, fixed-route classification, and actual transfer bytes.
+It does not retain denied hostnames.
+The proof matches every returned network outcome against these fixture-owned records, including repeated outcomes.
+Only off-fixture `policy_denied/destination_blocked` outcomes with no transfer bytes can accompany successful fixture transfers.
+Every admitted fixture route must complete with positive upload and download bytes.
+Missing required transfers, mismatched outcomes, unsupported recipes, truncation, limits, errors, and unfinished routes refuse.
+Normal Job completion and fixture shutdown retire authority.
+Other revocation reasons refuse.
+
 The proof requires successful structured wrapper output, an actual HTTP 200 document, its fixed title and text, and sandbox evidence.
 The independently observed origin User-Agent must match the browser result and maintained identity evidence.
 The fixed in-Job launcher also records its UID, private cgroup view, shared-memory size, and supervisor deadline.

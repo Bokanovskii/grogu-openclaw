@@ -11,7 +11,7 @@ RUN --mount=type=bind,source=artifacts/apt-repo,target=/opt/artifacts/apt-repo \
     (cd /opt/artifacts/apt-repo/dists && sha256sum --check /tmp/apt-releases.sha256) \
     && apt-get update \
     && apt-get --print-uris --yes --no-install-recommends install \
-       bash python3 ca-certificates fonts-liberation \
+       bash python3 ca-certificates fonts-liberation libatomic1 \
        libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
        libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 \
        libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
@@ -25,7 +25,7 @@ RUN --mount=type=bind,source=artifacts/apt-repo,target=/opt/artifacts/apt-repo \
     (cd /opt/artifacts/apt-repo/dists && sha256sum --check /tmp/apt-releases.sha256) \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-       bash python3 ca-certificates fonts-liberation \
+       bash python3 ca-certificates fonts-liberation libatomic1 \
        libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
        libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 \
        libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \

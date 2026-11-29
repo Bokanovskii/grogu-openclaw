@@ -7,8 +7,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ProtectedChatSummary } from "@openclaw/gateway-protocol/protected";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
-import { root } from "../../src/infra/fs-safe.js";
+import {
+  createAuthorizedUserFiles,
+  verifyAuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
+import { FsSafeError, root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
@@ -19,9 +22,12 @@ import { listProtectedArtifacts } from "./artifacts.js";
 import { createStorageAdmission, measureProtectedStorage } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
+import { parseRollbackPreparationReceipt } from "./rollback-preparation.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
+
+const olderLimit = 2 * 1024 * 1024;
 
 // Cached database workers close before another process owns the state or the directory disappears.
 async function closeDatabases(stateDir: string) {
@@ -171,7 +177,7 @@ void test("rollback restore returns migrated chat files and widgets to the older
     });
     return { admit, owner };
   };
-  // Offline maintenance has no listener ledger, as in `maintain.ts restore-legacy-artifacts`.
+  // Offline maintenance has no listener ledger, as in `maintain.ts rollback-prepare`.
   const restore = (dryRun: boolean) =>
     createProtectedMemberArtifacts({
       stateDir,
@@ -209,6 +215,32 @@ void test("rollback restore returns migrated chat files and widgets to the older
   const olderReleaseView = () =>
     listProtectedArtifacts({ files, chats, cursor: null, maxFileBytes: 2 * 1024 * 1024 });
   const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  // The older release decrypts every member file at startup and refuses any above its limit.
+  const olderFiles = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId,
+    assertCurrent() {},
+    maxBytes: olderLimit,
+    encryption,
+  });
+  t.after(() => olderFiles.dispose());
+  const olderStartupRead = async (directory = ""): Promise<void> => {
+    for (const name of await olderFiles.list(directory)) {
+      const entry = directory ? `${directory}/${name}` : name;
+      await ((
+        await olderFiles.stat(entry)
+      ).isDirectory
+        ? olderStartupRead(entry)
+        : olderFiles.read(entry));
+    }
+  };
+  const readChunks = async (location: string) => {
+    const names = await files.list(location);
+    assert.deepEqual(names.toSorted(), ["0", "1", "2"]);
+    return Buffer.concat(
+      await Promise.all(["0", "1", "2"].map((i) => files.read(`${location}/${i}`))),
+    );
+  };
 
   // Older-release layout: requested and fetched files, a generated page, and a widget with assets.
   const attachment = `attachment-${randomUUID()}.txt`;
@@ -231,11 +263,21 @@ void test("rollback restore returns migrated chat files and widgets to the older
   const original = await tree("chats");
   const originalView = await olderReleaseView();
   assert.equal(originalView.artifacts.length, 8);
+  await olderStartupRead();
+
+  // This release has no file size limit, so a turn can leave a chat file above the older limit.
+  const large = Buffer.alloc(olderLimit + 1, 7);
+  large[olderLimit] = 42;
+  await files.create(`chats/${chatA}/web-fetch/large.bin`, large);
 
   // The new release migrates, then members save, link, rename, and edit artifacts.
   const first = listener().owner;
   await first.migrate(scope);
   assert.deepEqual(Object.keys(await tree("chats")), [`chats/${chatA}/web-fetch/${attachment}`]);
+  const largeSaved = await first.resolve(scope, `${chatA}~large.bin`);
+  await assert.rejects(olderStartupRead(), (error) => {
+    return error instanceof FsSafeError && error.code === "too-large";
+  });
   const note = await first.execute(scope, {
     action: "create",
     filename: "note.md",
@@ -267,16 +309,30 @@ void test("rollback restore returns migrated chat files and widgets to the older
     content: "Edited on the new release",
   });
   const migrated = await rows();
-  assert.equal(migrated.length, 8);
+  assert.equal(migrated.length, 9);
+  const largeMigrated = migrated.find((row) => row.id === largeSaved.artifact.id)?.current;
+  assert.equal(largeMigrated?.layout, "legacy");
 
   // A dry run reports the plan and changes nothing.
-  const retained = { "linked-to-other-chats": 1, "saved-by-new-release": 1, standalone: 1 };
+  const retained = {
+    "larger-than-older-release-limit": 1,
+    "linked-to-other-chats": 1,
+    "saved-by-new-release": 1,
+    standalone: 1,
+  };
   const plan = {
     restoredFiles: 4,
     restoredWidgets: 1,
     alreadyRestored: 0,
     settledJournals: 0,
+    convertedFiles: 1,
     retained,
+  };
+  // Once converted, the large file is a chunked saved file that later restores leave in place.
+  const settledPlan = {
+    ...plan,
+    convertedFiles: 0,
+    retained: { "linked-to-other-chats": 1, "saved-by-new-release": 2, standalone: 1 },
   };
   assert.deepEqual(await restore(true), { ...plan, migrationMarkerCleared: false });
   assert.deepEqual(await rows(), migrated);
@@ -307,9 +363,17 @@ void test("rollback restore returns migrated chat files and widgets to the older
     ),
     false,
   );
+  // The large file keeps its identity and version as chunks that the older release can start with.
+  await olderStartupRead();
+  const largeConverted = (await rows()).find((row) => row.id === largeSaved.artifact.id)?.current;
+  assert.equal(largeConverted?.layout, "chunks");
+  assert.deepEqual(largeConverted?.artifact, largeMigrated?.artifact);
+  assert.deepEqual(largeConverted?.aliases, largeMigrated?.aliases);
+  assert.deepEqual(await readChunks(largeConverted.location), large);
+  await assert.rejects(files.stat(largeMigrated!.location), { code: "not-found" });
   // Retained items keep their rows and bytes for the next roll-forward.
   const parked = await rows();
-  assert.equal(parked.length, 8);
+  assert.equal(parked.length, 9);
   assert.equal(parked.filter((row) => row.pending?.restored).length, 5);
   for (const id of [note.artifact.id, shared.artifact.id, edited.artifact.id]) {
     assert.deepEqual(
@@ -318,7 +382,7 @@ void test("rollback restore returns migrated chat files and widgets to the older
     );
   }
   assert.deepEqual(await restore(false), {
-    ...plan,
+    ...settledPlan,
     restoredFiles: 0,
     restoredWidgets: 0,
     alreadyRestored: 5,
@@ -339,7 +403,7 @@ void test("rollback restore returns migrated chat files and widgets to the older
   const before = new Map(migrated.map((row) => [row.id, row]));
   assert.ok(rolled.every((row) => row.current && !row.pending));
   await assert.rejects(forward.resolve(scope, `${chatA}~old.txt`), /Artifact not found/u);
-  assert.equal(rolled.length, 8);
+  assert.equal(rolled.length, 9);
   const fresh = rolled.filter((row) => !before.has(row.id));
   assert.equal(fresh.length, 1);
   assert.deepEqual(fresh[0]?.current?.aliases, [`${chatB}~fresh.txt`]);
@@ -350,9 +414,11 @@ void test("rollback restore returns migrated chat files and widgets to the older
   assert.equal(notes.artifact.version, sha256(changedNotes));
   assert.equal(notes.artifact.kind === "file" && notes.artifact.size, changedNotes.length);
   assert.deepEqual(await files.read(notes.location), changedNotes);
-  const renamed = byId.get(draft.artifact.id)?.current;
-  assert.equal(renamed?.artifact.kind === "file" && renamed.artifact.name, "final.csv");
-  assert.equal(renamed?.artifact.version, sha256(Buffer.from("a,b\r\n1,2\r\n")));
+  // A rename keeps the bytes, so roll-forward keeps its version, time, and quota charge.
+  const renamed = byId.get(draft.artifact.id);
+  assert.notEqual(renamed?.current?.artifact.version, sha256(Buffer.from("a,b\r\n1,2\r\n")));
+  assert.deepEqual(renamed?.current, before.get(draft.artifact.id)?.current);
+  assert.equal(renamed?.storedBytes, before.get(draft.artifact.id)?.storedBytes);
   for (const alias of [`generated~${chatA}~${generated}`, `${chatA}~${widget.id}`]) {
     const unchanged = await forward.resolve(scope, alias);
     assert.deepEqual(
@@ -363,10 +429,21 @@ void test("rollback restore returns migrated chat files and widgets to the older
   for (const id of [note.artifact.id, shared.artifact.id, edited.artifact.id]) {
     assert.deepEqual(byId.get(id)?.current, before.get(id)?.current);
   }
+  assert.deepEqual(byId.get(largeSaved.artifact.id)?.current, largeConverted);
+  // The read tool crosses the last chunk boundary of the converted file.
+  const tail = await forward.execute(scope, {
+    action: "read",
+    id: largeSaved.artifact.id,
+    offset: olderLimit - 2,
+    length: 3,
+  });
+  assert.ok("content" in tail);
+  assert.equal(tail.content, large.subarray(olderLimit - 2).toString("base64"));
   assert.deepEqual(Object.keys(await tree("chats")), [`chats/${chatA}/web-fetch/${attachment}`]);
 
   // A second restore and roll-forward cycle is idempotent: same rows and no quota drift.
-  assert.deepEqual(await restore(false), { ...plan, migrationMarkerCleared: true });
+  assert.deepEqual(await restore(false), { ...settledPlan, migrationMarkerCleared: true });
+  await olderStartupRead();
   await rollForward();
   assert.deepEqual(
     new Map((await rows()).map((row) => [row.id, row.current])),
@@ -374,7 +451,7 @@ void test("rollback restore returns migrated chat files and widgets to the older
   );
 });
 
-void test("rollback restore refuses before moving anything when the older release cannot start", async (t) => {
+void test("rollback preparation refuses before any change when the older release cannot start, then converts saved files", async (t) => {
   const home = path.resolve(".artifacts", `member-artifacts-restore-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   const keyPath = path.join(home, "secrets", "storage-key");
@@ -414,6 +491,9 @@ void test("rollback restore refuses before moving anything when the older releas
   t.after(() => files.dispose());
   const legacy = `chats/${chatId}/web-fetch/report.txt`;
   await files.create(legacy, "Older release file");
+  // A turn on this release left a chat file above the older limit, and import made it a saved file.
+  const large = Buffer.alloc(olderLimit + 1, 5);
+  await files.create(`chats/${chatId}/web-fetch/large.bin`, large);
   await createProtectedMemberArtifacts({ stateDir, chats }).migrate({
     profileId,
     chatId,
@@ -421,33 +501,97 @@ void test("rollback restore refuses before moving anything when the older releas
     assertCurrent() {},
     async revalidate() {},
   });
-  const migrated = await runProtectedArtifacts(
-    stateDir,
-    "protectedArtifacts.list",
-    profileId,
-    () => {},
-  );
-  // This release saves working files with no size limit; the older release starts only to 2 MiB.
-  const large = `chats/${chatId}/working/web-fetch/page.txt`;
-  await files.create(large, Buffer.alloc(2 * 1024 * 1024 + 1, 97));
-  await closeDatabases(stateDir);
-  const refused = spawnSync(
-    process.execPath,
-    ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "restore-legacy-artifacts"],
-    {
-      cwd: fileURLToPath(new URL("../../", import.meta.url)),
-      env: { ...process.env, HOME: home, OPENCLAW_CONFIG_PATH: configPath },
-      encoding: "utf8",
-    },
-  );
+  const list = async () => {
+    const result = await runProtectedArtifacts(
+      stateDir,
+      "protectedArtifacts.list",
+      profileId,
+      () => {},
+    );
+    await closeDatabases(stateDir);
+    return result;
+  };
+  const migrated = await list();
+  const largeRow = migrated.find((row) => row.current?.aliases.includes(`${chatId}~large.bin`));
+  assert.equal(largeRow?.current?.layout, "legacy");
+  // Working files are not saved files, so nothing can convert them for the older release.
+  const working = `chats/${chatId}/working/web-fetch/page.txt`;
+  await files.create(working, Buffer.alloc(olderLimit + 1, 97));
+  const predecessor = "a".repeat(40);
+  const prepare = (...extra: string[]) => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "grogu/protected/maintain.ts",
+        "rollback-prepare",
+        "--predecessor",
+        predecessor,
+        ...extra,
+      ],
+      {
+        cwd: fileURLToPath(new URL("../../", import.meta.url)),
+        env: { ...process.env, HOME: home, OPENCLAW_CONFIG_PATH: configPath },
+        encoding: "utf8",
+      },
+    );
+    return { ...result, receipt: () => JSON.parse(result.stdout.trimEnd().split("\n").at(-1)!) };
+  };
+  const refused = prepare();
   assert.equal(refused.status, 1, refused.stdout);
   assert.equal(
     refused.stderr,
-    "A member file is larger than 2 MiB, so the older release cannot start. Nothing was restored. Do not roll back; start this release again.\n",
+    "1 member file(s) other than saved files are larger than 2 MiB, so the older release cannot start. Nothing was changed, and this release stays installed. Start it again with the runtime control and protected-release ready. Remove those files or their chats, then run recover again.\n",
   );
   await assert.rejects(files.stat(legacy), { code: "not-found" });
+  assert.deepEqual(await list(), migrated);
+
+  // A dry run reports both the conversion and the blocking file, and changes nothing.
+  const totals = {
+    restoredFiles: 1,
+    restoredWidgets: 0,
+    alreadyRestored: 0,
+    settledJournals: 0,
+    convertedFiles: 1,
+    "larger-than-older-release-limit": 1,
+  };
+  const plan = prepare("--dry-run");
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.deepEqual(plan.receipt(), {
+    preparation: "rollback-prepare-v1",
+    predecessor,
+    dryRun: true,
+    complete: false,
+    profiles: 1,
+    oversizedFiles: { converted: 1, blocking: 1 },
+    totals,
+  });
+  assert.deepEqual(await list(), migrated);
+
+  // Without the working file, the saved file becomes chunks and the older release can start.
+  await files.remove(working);
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const receipt = parseRollbackPreparationReceipt(prepared.receipt(), predecessor);
+  assert.deepEqual(receipt.oversizedFiles, { converted: 1, blocking: 0 });
+  assert.deepEqual(receipt.totals, totals);
+  assert.equal((await files.read(legacy)).toString(), "Older release file");
+  await verifyAuthorizedUserFiles({
+    usersRoot,
+    assertCurrent() {},
+    maxBytes: olderLimit,
+    encryption,
+  });
+  const converted = (await list()).find((row) => row.id === largeRow?.id)?.current;
+  assert.equal(converted?.layout, "chunks");
+  assert.deepEqual(converted?.artifact, largeRow?.current?.artifact);
+  const chunks = await files.list(converted.location);
+  assert.deepEqual(chunks.toSorted(), ["0", "1", "2"]);
   assert.deepEqual(
-    await runProtectedArtifacts(stateDir, "protectedArtifacts.list", profileId, () => {}),
-    migrated,
+    Buffer.concat(
+      await Promise.all(["0", "1", "2"].map((i) => files.read(`${converted.location}/${i}`))),
+    ),
+    large,
   );
 });

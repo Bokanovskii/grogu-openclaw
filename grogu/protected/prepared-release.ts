@@ -1,13 +1,19 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { t as listArchive, x as extractArchive } from "tar";
 import { parsePackageMetadata } from "../release.js";
 import { callProtectedDeploymentControl } from "./deployment-control.js";
+import {
+  parseRollbackPreparation,
+  parseRollbackPreparationReceipt,
+  releaseEntryCapabilitiesVariable,
+  rollbackPreparation,
+} from "./rollback-preparation.js";
 
 const execute = promisify(execFile);
 const sourcePattern = /^[a-f0-9]{40}$/u;
@@ -152,6 +158,8 @@ export function createProtectedPreparedRelease(home: string) {
     OPENCLAW_STATE_DIR: path.join(home, "state"),
     OPENCLAW_CONFIG_PATH: path.join(home, "config/openclaw.json"),
     OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets/storage-key"),
+    // A candidate that declares rollbackPreparation refuses activation by an entry without this.
+    [releaseEntryCapabilitiesVariable]: rollbackPreparation,
   };
   const check = async (directory: string) => {
     const result = await execute(
@@ -168,6 +176,61 @@ export function createProtectedPreparedRelease(home: string) {
   };
   const metadata = async (directory: string) =>
     parsePackageMetadata(JSON.parse(await readFile(path.join(directory, "package.json"), "utf8")));
+  // The installed code returns member state to the layout the predecessor reads. The command is
+  // fixed here; the manifest only selects this one supported version.
+  const prepareRollback = async (candidateCommit: string, predecessor: string) => {
+    const receiptFile = path.join(releases, "rollback-preparation.json");
+    await rm(receiptFile, { force: true });
+    let stdout: string;
+    try {
+      ({ stdout } = await execute(
+        node,
+        [
+          "--import",
+          path.join(service, "scripts/tsx.mjs"),
+          path.join(service, "grogu/protected/maintain.ts"),
+          "rollback-prepare",
+          "--predecessor",
+          predecessor,
+        ],
+        { cwd: service, env: environment, timeout: 30 * 60_000, maxBuffer: 1024 * 1024 },
+      ));
+    } catch (error) {
+      if (error instanceof Error && "stderr" in error && typeof error.stderr === "string") {
+        process.stderr.write(error.stderr);
+      }
+      throw new Error(
+        "Rollback preparation did not finish. The current release stays installed. Keep maintenance active.",
+        { cause: error },
+      );
+    }
+    let output: unknown;
+    try {
+      output = JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
+    } catch {
+      output = undefined;
+    }
+    const record = {
+      schemaVersion: 1,
+      preparation: rollbackPreparation,
+      candidate: candidateCommit,
+      predecessor,
+      completedAt: new Date().toISOString(),
+      receipt: parseRollbackPreparationReceipt(output, predecessor),
+    };
+    const staged = `${receiptFile}.${randomUUID()}`;
+    await writeFile(staged, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: "wx" });
+    try {
+      await rename(staged, receiptFile);
+    } catch (error) {
+      await rm(staged, { force: true });
+      throw error;
+    }
+    if (!isDeepStrictEqual(JSON.parse(await readFile(receiptFile, "utf8")), record)) {
+      throw new Error("Rollback preparation receipt did not persist. Keep maintenance active.");
+    }
+    process.stdout.write(`${JSON.stringify(record)}\n`);
+  };
   return {
     async prepare(
       kind: "backend" | "frontend",
@@ -336,6 +399,16 @@ export function createProtectedPreparedRelease(home: string) {
         throw new Error(
           "Previous code is not compatible with current storage. Keep maintenance active.",
         );
+      }
+      if (parseRollbackPreparation(candidateManifest)) {
+        if (
+          !("sourceCommit" in candidateManifest) ||
+          typeof candidateManifest.sourceCommit !== "string" ||
+          !sourcePattern.test(candidateManifest.sourceCommit)
+        ) {
+          throw new Error("Installed release manifest is invalid. Keep maintenance active.");
+        }
+        await prepareRollback(candidateManifest.sourceCommit, previousManifest.sourceCommit);
       }
       await check(previous);
       await rename(service, candidate);

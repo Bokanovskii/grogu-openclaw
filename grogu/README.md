@@ -913,7 +913,7 @@ and the [Control UI guide](../docs/web/control-ui.md).
    manual checklist for every code update. The native updater owns temporary migration recovery
    copies. Release manifests are never certified for rollback because state
    migrations can be one-way. No routine local full backup is required.
-   Before a protected rollback to a release without the artifact registry, run
+   Protected recovery to a release without the artifact registry runs
    [the legacy artifact restore](protected/README.md#restore-legacy-artifacts-before-a-rollback).
 
 ## Invariants checked in code

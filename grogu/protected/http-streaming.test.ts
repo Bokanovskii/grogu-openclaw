@@ -102,7 +102,12 @@ void test("protected chunks publish without remote access work and stop at local
     turns: {
       models: [
         { provider: "sparky", id: "synthetic", label: "Synthetic" },
-        { provider: "anthropic", id: "synthetic-anthropic", label: "Synthetic alternate" },
+        {
+          provider: "anthropic",
+          id: "synthetic-anthropic",
+          label: "Synthetic alternate",
+          attachments: { inputs: ["text", "image"], maxImages: 1 },
+        },
       ],
       run: (turn) => run(turn),
       async steer() {
@@ -698,6 +703,11 @@ void test("protected chunks publish without remote access work and stop at local
       assert.equal((await stale.json()).error.code, "task_stale");
       const parentStarted = Promise.withResolvers<void>();
       const releaseParent = Promise.withResolvers<void>();
+      const image = {
+        name: "original.png",
+        mimeType: "image/png",
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=",
+      };
       releaseHeld = releaseParent.resolve;
       run = async (turn) => {
         await turn.saveUserMessage();
@@ -707,15 +717,21 @@ void test("protected chunks publish without remote access work and stop at local
       };
       const noResult = await call("task-retry", `${member.route}/turns`, {
         method: "POST",
-        headers,
+        headers: {
+          ...headers,
+          "x-alcove-capabilities": `${headers["x-alcove-capabilities"]},chat-attachments-v1`,
+        },
         body: JSON.stringify({
           provider: "anthropic",
           model: "synthetic-anthropic",
           text: "No-result prompt.",
+          requestId: randomUUID(),
+          attachments: [image],
           credential: { accessToken: "synthetic-original-token" },
           mentions: [{ agentId: "helper" }],
         }),
       });
+      assert.equal(noResult.status, 200);
       await parentStarted.promise;
       const pendingParent: ProtectedSpecialistTask = (await read()).chat.specialistTasks.at(-1);
       const parentBusy = await call(
@@ -753,6 +769,10 @@ void test("protected chunks publish without remote access work and stop at local
         assert.equal(turn.input.provider, "anthropic");
         assert.equal(turn.input.model, "synthetic-anthropic");
         assert.equal(turn.input.credential?.accessToken, "synthetic-renewed-token");
+        assert.deepEqual(
+          turn.input.attachments?.map(({ bytes }) => bytes.toString("base64")),
+          [image.data],
+        );
         await execute(turn, "helper");
       };
       const noResultRetry = await call(

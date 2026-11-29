@@ -242,6 +242,7 @@ async function main() {
       "Child ownership is ambiguous. Inspect the isolated state before starting.",
     );
   }
+  await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
   await app.startAutomations(stateOwner.assertCurrent).catch((error: unknown) => {
     throw new ProtectedStartupError(
       `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,

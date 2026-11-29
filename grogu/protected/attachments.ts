@@ -244,6 +244,19 @@ export function protectedSavedAttachments(message: unknown): ProtectedAttachment
   });
 }
 
+export async function storeTurnAttachments(
+  files: AuthorizedUserFiles,
+  attachments: readonly PreparedAttachment[],
+  revalidate: () => Promise<void>,
+  created?: PreparedAttachment[],
+) {
+  for (const attachment of attachments) {
+    await revalidate();
+    await files.create(attachmentPath(attachment.metadata), attachment.bytes);
+    created?.push(attachment);
+  }
+}
+
 export async function removeUnattachedFiles(
   files: AuthorizedUserFiles,
   attachments: readonly PreparedAttachment[],

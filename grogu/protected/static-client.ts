@@ -18,7 +18,8 @@ const headers = {
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'",
 };
 const asset = /^assets\/(?:[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.(?:js|css)|[A-Za-z0-9_-]+\.woff2)$/u;
-const publicAsset = /^request-access\/assets\/[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.(?:js|css|woff2)$/u;
+const publicAsset =
+  /^request-access\/assets\/[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.(?:js|css|woff2|png)$/u;
 const standalone = new Set([
   "sw.js",
   "manifest.webmanifest",

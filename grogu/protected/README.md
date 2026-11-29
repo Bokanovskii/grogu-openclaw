@@ -6,7 +6,9 @@ with a private `HOME` and state directory. Forward the hostname's traffic to
 loopback port 19789. Cloudflare Access protects the private app and API; Cloudflare
 owns `/cdn-cgi/access/*`. When the approved public policy is activated, only
 `/request-access` and its necessary descendants bypass Access. The listener serves
-the public entry and its assets separately from the private app shell.
+the public entry and its assets separately from the private app shell. Public
+assets are content-hashed `js`, `css`, `woff2`, or `png` files under
+`/request-access/assets/`, such as a favicon that browsers fetch without cookies.
 
 For the public request route, the loopback listener uses a single valid
 `CF-Connecting-IP` value for rate limiting only. Cloudflare Tunnel supplies

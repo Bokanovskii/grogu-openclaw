@@ -71,7 +71,7 @@ directory outside git (`/task` below is a placeholder, not a host-specific path)
 
 ```sh
 python3 grogu/member-runtime/prepare-artifacts.py /task/artifacts
-tar -cf /task/ubuntu-base.oci.tar -C /task/artifacts/base-oci .
+COPYFILE_DISABLE=1 tar -cf /task/ubuntu-base.oci.tar -C /task/artifacts/base-oci .
 shasum -a 256 /task/ubuntu-base.oci.tar
 ```
 
@@ -113,7 +113,7 @@ channel. On the operator, complete the exact DEB closure from the pinned indexes
 ```sh
 python3 grogu/member-runtime/prepare-artifacts.py /task/artifacts \
   --apt-plan /task/apt-plan.txt
-tar -cf /task/member-build-inputs.tar -C /task artifacts
+COPYFILE_DISABLE=1 tar -cf /task/member-build-inputs.tar -C /task artifacts
 shasum -a 256 /task/member-build-inputs.tar
 ```
 

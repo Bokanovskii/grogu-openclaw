@@ -12,7 +12,6 @@ import {
   writePrivateReceipt,
   type OperatorProfile,
 } from "./operator.js";
-import { refreshGroguStorageCleanupRuntime } from "./storage.js";
 
 const execute = promisify(execFile);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -407,6 +406,7 @@ export async function activatePersonalRelease(
   launcher: string,
   assertCurrent: () => void,
 ) {
+  const { refreshGroguStorageCleanupRuntime } = await import("./storage.js");
   const previous = await readPersonalLauncher(profile, launcher);
   const directory = path.dirname(manifestFile);
   const manifest = manifestSchema.parse(JSON.parse(await readFile(manifestFile, "utf8")));

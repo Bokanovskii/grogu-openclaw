@@ -146,6 +146,9 @@ describe("request-only image projection", () => {
       ),
     ).toThrow(/this turn contains 3/);
     vi.stubEnv("GROGU_PROFILE_FILE", undefined);
-    expect(projectSparkyImageHistory({ provider: "sparky" }, context)).toBe(context);
+    expect(projectSparkyImageHistory({ provider: "sparky" }, context).messages).toEqual(
+      projected.messages,
+    );
+    expect(projectSparkyImageHistory({ provider: "other" }, context)).toBe(context);
   });
 });

@@ -1,0 +1,163 @@
+"""Focused bootstrap tests. No VM, service, network, or real guest state."""
+
+import importlib.util
+import io
+from pathlib import Path
+import socket
+import struct
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+health = load("member-worker-health")
+prepare = load("member-worker-prepare")
+
+
+class BootstrapTests(unittest.TestCase):
+    def test_health_request_and_response(self):
+        host, guest = socket.socketpair()
+        with host, guest:
+            host.sendall(struct.pack("!I", len(health.REQUEST)) + health.REQUEST)
+            health.handshake(guest)
+            self.assertEqual(host.recv(256), struct.pack("!I", len(health.RESPONSE)) + health.RESPONSE)
+
+    def test_refuse_length_before_body_read(self):
+        for count in (0, 257, 0xFFFFFFFF):
+            with self.subTest(count=count):
+                host, guest = socket.socketpair()
+                with host, guest:
+                    host.sendall(struct.pack("!I", count))
+                    with self.assertRaises(ValueError):
+                        health.handshake(guest)
+
+    def test_refuse_unknown_and_truncated_request(self):
+        for data in (b"X" * len(health.REQUEST), b"x"):
+            host, guest = socket.socketpair()
+            with host, guest:
+                host.sendall(struct.pack("!I", len(health.REQUEST)) + data)
+                host.shutdown(socket.SHUT_WR)
+                with self.assertRaises(ValueError):
+                    health.handshake(guest)
+
+    def test_deadline_does_not_reset_per_read(self):
+        host, guest = socket.socketpair()
+        with host, guest:
+            host.sendall(b"\x00")
+            with patch.object(health.time, "monotonic", side_effect=[0, 0, 6]):
+                with self.assertRaises(TimeoutError):
+                    health.handshake(guest)
+
+    def test_seed_only_contains_trusted_probe(self):
+        seed = prepare.seed_user_data("print('synthetic')")
+        self.assertIn("      print('synthetic')", seed)
+        self.assertIn("package_update: false", seed)
+        self.assertIn("resize_rootfs: false", seed)
+
+    def test_refuse_unsafe_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "source.tar.gz"
+            with tarfile.open(archive, "w:gz") as output:
+                for name in ("README", "noble-server-cloudimg-arm64.img"):
+                    entry = tarfile.TarInfo(name)
+                    entry.type = tarfile.SYMTYPE
+                    entry.linkname = "/etc/passwd"
+                    output.addfile(entry)
+            with self.assertRaises(ValueError):
+                prepare.extract_root(archive, Path(directory) / "root.img")
+            self.assertFalse((Path(directory) / "root.img").exists())
+
+    def test_refuse_unpinned_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(prepare.urllib.request, "urlopen", return_value=io.BytesIO(b"not Ubuntu")):
+                with self.assertRaisesRegex(ValueError, "source pin"):
+                    prepare.download(next(iter(prepare.PINS)), Path(directory) / "download")
+
+
+def boot_probe(stage):
+    """Operator-only live proof. Every child must exit and release its private run."""
+    if sys.platform != "darwin" or os.getuid() == 0 or not stage.is_absolute():
+        raise ValueError("Use an absolute prepared stage on the native operator Mac.")
+    binary = stage / "member-worker"
+
+    def run(label, seconds, expected, interrupt=None, before_boot=False, inputs=stage):
+        started = time.monotonic()
+        process = subprocess.Popen(
+            [str(binary), str(inputs), str(seconds)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        prefix = b""
+        try:
+            if interrupt is not None:
+                if before_boot:
+                    end = time.monotonic() + 20
+                    while not (inputs / "run/disk.img").exists():
+                        if process.poll() is not None or time.monotonic() >= end:
+                            raise RuntimeError("The reservation phase did not start.")
+                        time.sleep(0.01)
+                else:
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(process.stdout, selectors.EVENT_READ)
+                        if not selector.select(timeout=30):
+                            raise RuntimeError("The boot configuration did not arrive.")
+                    prefix = process.stdout.readline()
+                    if b"reserved=true nic=0 shares=0" not in prefix:
+                        raise RuntimeError("The boot configuration is not isolated.")
+                    info = (inputs / "run/disk.img").stat()
+                    if info.st_size != prepare.DISK_BYTES or info.st_blocks * 512 < prepare.DISK_BYTES:
+                        raise RuntimeError("The launched disk is not fully reserved.")
+                process.send_signal(interrupt)
+            output, errors = process.communicate(timeout=seconds + 40)
+        except BaseException:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                process.communicate(timeout=10)
+            raise
+        output = prefix + output
+        if process.returncode != expected or (inputs / "run").exists():
+            raise RuntimeError(f"{label} failed ({process.returncode}): {errors[-2000:]!r}")
+        if len(output) > 2048 or len(errors) > 20 * 1024:
+            raise RuntimeError("The prototype returned unbounded output.")
+        if expected == 0 and b"Bounded Noble virtio handshake passed." not in output:
+            raise RuntimeError("The guest handshake is missing.")
+        print(f"{label}: exit={expected} runRemoved=true wallSeconds={time.monotonic() - started:.2f}")
+
+    run("offline boot/handshake", 90, 0)
+    run("boot deadline", 1, 124)
+    run("SIGTERM during boot", 90, 143, interrupt=signal.SIGTERM)
+    run("SIGINT during reservation", 90, 130, interrupt=signal.SIGINT, before_boot=True)
+    failure = stage / "failure-inputs"
+    failure.mkdir(mode=0o700)
+    try:
+        for name in ("root.img", "kernel", "initrd", "seed.iso"):
+            path = failure / name
+            path.write_bytes(b"invalid synthetic boot artifact\n")
+            path.chmod(0o600)
+        run("invalid boot inputs", 90, 69, inputs=failure)
+    finally:
+        if (failure / "run").exists():
+            raise RuntimeError("Failed boot retained custody. Inspect failure-inputs/run before cleanup.")
+        for name in ("root.img", "kernel", "initrd", "seed.iso"):
+            (failure / name).unlink()
+        failure.rmdir()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--boot-probe":
+        boot_probe(Path(sys.argv[2]))
+    else:
+        unittest.main()

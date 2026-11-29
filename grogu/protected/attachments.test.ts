@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  attachmentRequestMaxBytes,
+  prepareProtectedAttachments,
+  protectedAttachmentPolicy,
+  protectedModelAttachments,
+} from "./attachments.js";
+import { ProtectedError } from "./errors.js";
+import { protectedMaxFileBytes } from "./settings.js";
+
+const policy = protectedAttachmentPolicy(protectedMaxFileBytes);
+const mebibyte = 1024 * 1024;
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
+const image = { name: "synthetic.png", mimeType: "image/png", data: png };
+const text = (name: string, size: number) => ({
+  name,
+  mimeType: "text/plain",
+  data: Buffer.alloc(size, 97).toString("base64"),
+});
+const prepare = (
+  inputs: Parameters<typeof prepareProtectedAttachments>[1],
+  provider = "github-copilot",
+  modelInputs: readonly string[] = ["text", "image"],
+) =>
+  prepareProtectedAttachments(
+    "chat",
+    inputs,
+    policy,
+    protectedModelAttachments(provider, modelInputs),
+  );
+const refused = (status: number, code: string) => (error: unknown) =>
+  error instanceof ProtectedError && error.status === status && error.code === code;
+
+void test("the production policy admits exactly 10 items and 2 MiB decoded", async () => {
+  assert.equal((await prepare(Array.from({ length: 10 }, () => image))).length, 10);
+  await assert.rejects(
+    prepare(Array.from({ length: 11 }, () => image)),
+    refused(422, "attachment_invalid"),
+  );
+
+  assert.equal((await prepare([text("whole.txt", 2 * mebibyte)]))[0]?.metadata.size, 2 * mebibyte);
+  await assert.rejects(
+    prepare([text("over.txt", 2 * mebibyte + 1)]),
+    refused(413, "attachment_too_large"),
+  );
+
+  assert.equal((await prepare([text("a.txt", mebibyte), text("b.txt", mebibyte)])).length, 2);
+  await assert.rejects(
+    prepare([text("a.txt", mebibyte), text("b.txt", mebibyte), text("c.txt", 1)]),
+    refused(413, "attachment_too_large"),
+  );
+});
+
+void test("the model decides how many images it receives", async () => {
+  assert.equal((await prepare([image, image], "sparky")).length, 2);
+  await assert.rejects(
+    prepare([image, image, image], "sparky"),
+    refused(422, "attachment_images_unavailable"),
+  );
+  await assert.rejects(
+    prepare([image], "github-copilot", ["text"]),
+    refused(422, "attachment_images_unavailable"),
+  );
+  assert.equal((await prepare([text("note.txt", 4)], "sparky", ["text"])).length, 1);
+});
+
+void test("unsupported document types and malformed text are refused", async () => {
+  const bytes = Buffer.from("x").toString("base64");
+  for (const input of [
+    { name: "paper.pdf", mimeType: "application/pdf", data: bytes },
+    { name: "bundle.zip", mimeType: "application/zip", data: bytes },
+    { name: "tool.exe", mimeType: "text/plain", data: bytes },
+    { name: "bad.json", mimeType: "application/json", data: bytes },
+    { name: "nul.txt", mimeType: "text/plain", data: Buffer.from([97, 0]).toString("base64") },
+    {
+      name: "utf8.txt",
+      mimeType: "text/plain",
+      data: Buffer.from([0xc3, 0x28]).toString("base64"),
+    },
+  ]) {
+    await assert.rejects(prepare([input]), refused(422, "attachment_invalid"), input.name);
+  }
+  const supported = [
+    { name: "a.md", mimeType: "text/markdown", data: bytes },
+    { name: "b.csv", mimeType: "text/csv", data: bytes },
+    { name: "c.json", mimeType: "application/json", data: Buffer.from("{}").toString("base64") },
+  ];
+  assert.equal((await prepare(supported)).length, 3);
+});
+
+void test("the request ceiling is the approved size and fits a representative maximal batch", () => {
+  assert.equal(attachmentRequestMaxBytes, 2_844_204);
+  assert.equal(policy.maxRequestBytes, attachmentRequestMaxBytes);
+  const files = Array.from({ length: 10 }, (_, index) => ({
+    name: `${"n".repeat(120)}${index}.txt`,
+    mimeType: "text/plain",
+    data: Buffer.alloc(Math.floor((2 * mebibyte) / 10), 97).toString("base64"),
+  }));
+  const body = JSON.stringify({
+    requestId: "00000000-0000-4000-8000-000000000000",
+    text: "t".repeat(16_000),
+    provider: "github-copilot",
+    model: "synthetic-model",
+    attachments: files,
+  });
+  assert.ok(Buffer.byteLength(body) <= attachmentRequestMaxBytes);
+});

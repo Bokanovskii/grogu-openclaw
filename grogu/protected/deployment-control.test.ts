@@ -44,7 +44,9 @@ test("private control carries only fixed empty acceptance and drain requests", a
     });
   }
   assert.deepEqual(actions, ["member-worker-acceptance", "drain"]);
-  assert.throws(() => callProtectedDeploymentControl(f.socketPath, "execute"), /Unknown/u);
+  for (const action of ["execute", "begin", "ready", "status"]) {
+    assert.throws(() => callProtectedDeploymentControl(f.socketPath, action), /Unknown/u);
+  }
 });
 
 test("private control rejects methods, payloads and caller-selected options before dispatch", async (t) => {
@@ -57,6 +59,10 @@ test("private control rejects methods, payloads and caller-selected options befo
     { method: "GET", route: "/member-worker-acceptance" },
     { method: "POST", route: "/member-worker-acceptance?runId=chosen" },
     { method: "POST", route: "/execute" },
+    { method: "POST", route: "/begin" },
+    { method: "POST", route: "/ready" },
+    { method: "POST", route: "/status" },
+    { method: "POST", route: "/begin?target=entry" },
     { method: "POST", route: "/member-worker-acceptance/", body: "" },
     {
       method: "POST",

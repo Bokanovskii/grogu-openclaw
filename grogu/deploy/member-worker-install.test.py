@@ -18,6 +18,7 @@ SOURCE = Path(__file__).with_name("member-worker-install.py")
 spec = importlib.util.spec_from_file_location("worker_install", SOURCE)
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
+read_protected_identity = worker.protected_identity
 
 
 class WorkerCustodyTest(unittest.TestCase):
@@ -32,6 +33,8 @@ class WorkerCustodyTest(unittest.TestCase):
         stack.enter_context(patch.object(worker, "ROOT", os.getuid()))
         stack.enter_context(patch.object(worker, "IDENTITY", os.getuid()))
         stack.enter_context(patch.object(worker, "GROUP_ID", os.getgid()))
+        self.peer = {"uid": 900, "gid": 901, "uuid": "synthetic-protected-uuid"}
+        stack.enter_context(patch.object(worker, "protected_identity", return_value=self.peer))
 
     def file(self, name, contents=b"synthetic reviewed input"):
         path = self.path / name
@@ -153,6 +156,22 @@ class WorkerCustodyTest(unittest.TestCase):
                     with self.assertRaisesRegex(worker.Refused, "already exists"):
                         worker.create_identities("synthetic-user", "synthetic-group")
 
+    def test_protected_peer_derives_existing_identity_and_refuses_duplicate_uid(self):
+        record = plistlib.dumps({
+            "dsAttrTypeStandard:GeneratedUID": ["synthetic-protected-uuid"],
+            "dsAttrTypeStandard:UniqueID": ["1234"],
+            "dsAttrTypeStandard:PrimaryGroupID": ["5678"],
+        })
+        with patch.object(worker, "checked", return_value=record), \
+                patch.object(worker, "identity_inventory",
+                             return_value={worker.PROTECTED_ACCOUNT: 1234}):
+            self.assertEqual(read_protected_identity(),
+                             {"uid": 1234, "gid": 5678, "uuid": "synthetic-protected-uuid"})
+            with patch.object(worker, "identity_inventory",
+                              return_value={worker.PROTECTED_ACCOUNT: 1234, "alias": 1234}):
+                with self.assertRaisesRegex(worker.Refused, "UID must remain exclusive"):
+                    read_protected_identity()
+
     def test_stop_refuses_an_unrelated_definition_without_touching_launchd(self):
         self.file(worker.LABEL + ".plist", plistlib.dumps({"Label": "unrelated"})).chmod(0o644)
 
@@ -182,6 +201,7 @@ class WorkerCustodyTest(unittest.TestCase):
 
         with patch.object(worker, "directory", synthetic_directory), \
                 patch.object(worker, "command", side_effect=native), \
+                patch.object(worker, "protected_identity", side_effect=AssertionError("stop uses installed identity")), \
                 patch.object(worker.time, "monotonic", side_effect=[0, 121]):
             with self.assertRaisesRegex(worker.Refused, "stop is unconfirmed"):
                 worker.lifecycle("stop")
@@ -194,7 +214,7 @@ class WorkerCustodyTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "Native APFS reservation contract")
     def test_pinned_bootstrap_admits_custody_and_start_rejects_later_permission_reuse(self):
-        roots = {name: self.path / name for name in ("db", "inputs", "helpers", "daemons", "adopted")}
+        roots = {name: self.path / name for name in ("db", "inputs", "helpers", "daemons", "adopted", "run")}
         for path in roots.values():
             path.mkdir(mode=0o700)
         (roots["adopted"] / SOURCE.name).write_bytes(SOURCE.read_bytes())
@@ -212,6 +232,7 @@ class WorkerCustodyTest(unittest.TestCase):
             "/Library/PrivilegedHelperTools": roots["helpers"],
             "/Library/LaunchDaemons": roots["daemons"],
             str(SOURCE.parent): roots["adopted"],
+            "/private/var/run": roots["run"],
         }
         records = {"Users": {}, "Groups": {}}
         calls = []
@@ -267,6 +288,7 @@ class WorkerCustodyTest(unittest.TestCase):
             receipt = worker.admission()
             installed = roots["db"] / worker.LABEL
             self.assertEqual(receipt["pins"], pins)
+            self.assertEqual(receipt["protectedPeer"], self.peer)
             self.assertEqual(receipt["userUUID"],
                              records["Users"][worker.ACCOUNT]["GeneratedUID"][0])
             self.assertEqual(receipt["groupUUID"],
@@ -277,6 +299,15 @@ class WorkerCustodyTest(unittest.TestCase):
                              ["ProgramArguments"],
                              ["/usr/bin/env", "-i", "HOME=/var/empty",
                               "PATH=/usr/bin:/bin", worker.BASE + "/payload/worker"])
+            socket = plistlib.loads((roots["daemons"] / (worker.LABEL + ".plist")).read_bytes())["Sockets"]["Control"]
+            self.assertEqual(socket["SockPathName"], "/private/var/run/ai.grogu.member-worker.sock")
+            self.assertEqual((socket["SockPathOwner"], socket["SockPathGroup"], socket["SockPathMode"]),
+                             (900, 901, 0o600))
+            self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))
+            with patch.object(worker, "protected_identity",
+                              return_value={**self.peer, "uid": 902}):
+                with self.assertRaisesRegex(worker.Refused, "peer identity differs"):
+                    worker.lifecycle("start")
             self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))
             extra_group = True
             with self.assertRaisesRegex(worker.Refused, "supplemental permissions"):

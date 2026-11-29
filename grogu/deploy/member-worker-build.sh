@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] && [ "${2-}" = "" -o "${2-}" = --tests ] &&
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] && [ "${2-}" = "" -o "${2-}" = --tests -o "${2-}" = --service ] &&
   [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] && [ "$(id -u)" -ne 0 ] || {
-  echo "Usage: bash member-worker-build.sh /absolute/private/stage [--tests] (arm64 operator, no sudo)" >&2
+  echo "Usage: bash member-worker-build.sh /absolute/private/stage [--tests|--service] (arm64 operator, no sudo)" >&2
   exit 64
 }
 stage="$1"
@@ -16,10 +16,25 @@ if [ "${2-}" = --tests ]; then
   cp "$source_dir/member-worker-tests.swift" "$stage/main.swift"
   trap 'rm -f "$stage/main.swift"' EXIT
   xcrun swiftc -warnings-as-errors -D MEMBER_WORKER_TEST \
-    "$source_dir/member-worker.swift" "$stage/main.swift" -o "$stage/member-worker-tests"
+    "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
+    "$source_dir/member-worker-network.swift" \
+    "$source_dir/member-worker-json.swift" \
+    "$source_dir/member-worker-boot.swift" \
+    "$stage/main.swift" -o "$stage/member-worker-tests"
   /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" "$stage/member-worker-tests"
   /usr/bin/codesign --verify --strict "$stage/member-worker-tests"
   "$stage/member-worker-tests" "$stage"
+  exit 0
+fi
+if [ "${2-}" = --service ]; then
+  [ ! -e "$stage/worker" ] && [ ! -L "$stage/worker" ] || exit 73
+  xcrun swiftc -warnings-as-errors -parse-as-library -D MEMBER_WORKER_SERVICE \
+    "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
+    "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" \
+    "$source_dir/member-worker-boot.swift" -o "$stage/worker"
+  /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" "$stage/worker"
+  /usr/bin/codesign --verify --strict "$stage/worker"
+  echo "Built production entrypoint source. Ad-hoc signing is not distribution acceptance; boot remains disabled."
   exit 0
 fi
 [ ! -e "$stage/member-worker" ] && [ ! -L "$stage/member-worker" ] || exit 73

@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -42,15 +43,21 @@ class WorkerCustodyTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
-    def test_missing_producer_refuses_real_cli_before_any_privileged_operation(self):
-        for action in ("bootstrap", "start", "verify"):
-            result = subprocess.run(
-                [sys.executable, "-B", "-I", "-S", str(SOURCE), action],
-                capture_output=True, text=True, check=False,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Production payload is absent", result.stderr)
-            self.assertEqual(result.stdout, "")
+    def test_candidate_source_cannot_supply_payload_pins_to_real_cli(self):
+        overrides = {
+            "PRODUCTION_DISTRIBUTION": "member-worker-source-qualified-candidate-v1",
+            "PRODUCTION_PINS": json.dumps({name: "0" * 64 for name in worker.LIMITS}),
+        }
+        for environment in (os.environ.copy(), {**os.environ, **overrides}):
+            for action in ("bootstrap", "start", "verify"):
+                with self.subTest(action=action, overrides=bool(environment.get("PRODUCTION_PINS"))):
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-I", "-S", str(SOURCE), action],
+                        capture_output=True, text=True, check=False, env=environment,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Production payload is absent", result.stderr)
+                    self.assertEqual(result.stdout, "")
 
     def test_cli_never_accepts_paths_services_programs_or_pin_overrides(self):
         for args in (["start", "/bin/sh"], ["stop", "ai.grogu.protected"],

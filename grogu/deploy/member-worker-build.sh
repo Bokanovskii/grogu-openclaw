@@ -34,7 +34,7 @@ if [ "${2-}" = --service ]; then
     "$source_dir/member-worker-boot.swift" -o "$stage/worker"
   /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" "$stage/worker"
   /usr/bin/codesign --verify --strict "$stage/worker"
-  echo "Built production entrypoint source. Ad-hoc signing is not distribution acceptance; boot remains disabled."
+  echo "Built candidate entrypoint source. Ad-hoc signing is not final distribution or installed acceptance; installer payload pins remain required."
   exit 0
 fi
 [ ! -e "$stage/member-worker" ] && [ ! -L "$stage/member-worker" ] || exit 73

@@ -215,6 +215,27 @@ class BootstrapTests(unittest.TestCase):
                     control.extract(path, Path(directory) / "output", limit=4)
                 self.assertFalse((Path(directory) / "escape").exists())
 
+    def test_build_admits_canonical_recipe_but_refuses_unknown_files_before_inputs(self):
+        recipe = Path(__file__).resolve().parents[1] / "member-runtime"
+        for unknown in (False, True):
+            with self.subTest(unknown=unknown), tempfile.TemporaryDirectory() as directory:
+                root, inputs = Path(directory) / "root", Path(directory) / "media"
+                root.mkdir()
+                inputs.mkdir()
+                with tarfile.open(inputs / "recipe.tar", "w") as archive:
+                    for source in sorted(recipe.iterdir()):
+                        if source.is_file():
+                            archive.add(source, arcname=source.name)
+                    if unknown:
+                        archive.addfile(tarfile.TarInfo("unknown.mjs"))
+                with tarfile.open(inputs / "inputs.tar", "w"):
+                    pass
+                refusal = "reviewed recipe has unknown or missing files" if unknown \
+                    else "image handoff has unknown artifact roots"
+                with patch.multiple(control, ROOT=root, MEDIA=inputs, EVIDENCE={}):
+                    with self.assertRaisesRegex(ValueError, refusal):
+                        control.build()
+
     def test_control_result_has_bounded_report_and_artifact_frames(self):
         host, guest = socket.socketpair()
         control.END = time.monotonic() + 5

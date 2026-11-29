@@ -92,6 +92,18 @@ export const ProtectedAutomationScheduleCatalogSchema = node({
   cron: Type.Optional(ProtectedAutomationCronCatalogSchema),
   pacing: Type.Optional(node({ minimumMs: pacingDelayMs, maximumMs: pacingDelayMs })),
 });
+export const PROTECTED_AUTOMATION_INTRADAY_CAPABILITY = "automations-intraday-v1";
+export const protectedAutomationIntradayLimits = {
+  minuteList: { minimum: 0, maximum: 59 },
+  step: { minimum: 2, maximum: 59 },
+  hourRange: { minimum: 0, maximum: 23 },
+} as const;
+const intradayBounds = node({ minimum: Type.Integer(), maximum: Type.Integer() });
+export const ProtectedIntradayAutomationScheduleCatalogSchema = node({
+  ...ProtectedAutomationScheduleCatalogSchema.properties,
+  cron: ProtectedAutomationCronCatalogSchema,
+  intraday: node({ minuteList: intradayBounds, step: intradayBounds, hourRange: intradayBounds }),
+});
 const protectedAutomationDraftFields = {
   name: Type.String({ minLength: 1, maxLength: 80, pattern: "\\S" }),
   instructions: Type.String({ minLength: 1, maxLength: 16_384, pattern: "\\S" }),

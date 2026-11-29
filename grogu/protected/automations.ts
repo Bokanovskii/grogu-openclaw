@@ -1,6 +1,7 @@
 import { Value } from "typebox/value";
 import {
   isValidProtectedAutomationPacing,
+  protectedAutomationIntradayLimits,
   ProtectedAutomationDraftSchema,
   type ProtectedAgentCatalogDto,
   type ProtectedAutomationCatalog,
@@ -11,6 +12,10 @@ import {
   type ProtectedModel,
 } from "../../packages/gateway-protocol/src/protected.js";
 import { MAX_DATE_TIMESTAMP_MS } from "../../packages/gateway-protocol/src/schema/cron-shared.js";
+
+export type AutomationValidationCatalog = ProtectedAutomationCatalog & {
+  schedule: { intraday?: typeof protectedAutomationIntradayLimits };
+};
 
 const limits = {
   definitionBytes: 32_768,
@@ -107,7 +112,7 @@ export function createProtectedAutomationCatalog(input: {
 
 export function validateProtectedAutomationDraft(
   input: unknown,
-  catalog: ProtectedAutomationCatalog,
+  catalog: AutomationValidationCatalog,
   retainedAgent?: Pick<ProtectedAgentCatalogDto["agents"][number], "id">,
   options?: { intraday?: boolean },
 ): ProtectedAutomationDraftValidation {
@@ -180,7 +185,13 @@ export function validateProtectedAutomationDraft(
       errors.push(error("thinking", "unsupported_thinking", "Choose a supported reasoning level."));
     }
   }
-  const schedule = draft && resolveSchedule(draft.schedule, catalog, options?.intraday === true);
+  const schedule =
+    draft &&
+    resolveSchedule(
+      draft.schedule,
+      catalog,
+      options?.intraday === true || catalog.schedule.intraday !== undefined,
+    );
   if (schedule && "error" in schedule) {
     errors.push(schedule.error);
   }
@@ -259,14 +270,21 @@ const calendarCronPattern = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|6)$/u;
 const intradayMinutesPattern = /^(\d{1,2}(?:,\d{1,2})*) \* \* \* \*$/u;
 const intradayStepPattern = /^\*\/(\d{1,2}) (\*|(\d{1,2})-(\d{1,2})) \* \* \*$/u;
 
+export function isProtectedIntradaySchedule(schedule: ProtectedAutomationDraft["schedule"]) {
+  return schedule.kind === "cron" && canonicalIntradayCron(schedule.expr) !== undefined;
+}
+
 function canonicalIntradayCron(expr: string): string | undefined {
+  const { minuteList, step: steps, hourRange } = protectedAutomationIntradayLimits;
   const rawMinutes = intradayMinutesPattern.exec(expr)?.[1];
   if (rawMinutes !== undefined) {
     const minutes = rawMinutes
       .split(",")
       .map(Number)
       .toSorted((a, b) => a - b);
-    if (minutes.some((minute, index) => minute > 59 || minute === minutes[index - 1])) {
+    if (
+      minutes.some((minute, index) => minute > minuteList.maximum || minute === minutes[index - 1])
+    ) {
       return undefined;
     }
     return `${minutes.join(",")} * * * *`;
@@ -277,7 +295,7 @@ function canonicalIntradayCron(expr: string): string | undefined {
   }
   const [, rawStep, hours, rawStart, rawEnd] = stepMatch;
   const step = Number(rawStep);
-  if (step < 2 || step > 59) {
+  if (step < steps.minimum || step > steps.maximum) {
     return undefined;
   }
   if (hours === "*") {
@@ -285,7 +303,7 @@ function canonicalIntradayCron(expr: string): string | undefined {
   }
   const start = Number(rawStart);
   const end = Number(rawEnd);
-  return start < end && end <= 23 ? `*/${step} ${start}-${end} * * *` : undefined;
+  return start < end && end <= hourRange.maximum ? `*/${step} ${start}-${end} * * *` : undefined;
 }
 
 function resolveSchedule(

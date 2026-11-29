@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   protectedAutomationPacingLimits,
-  type ProtectedAutomationCatalog,
   type ProtectedAutomationDraft,
   type ProtectedAutomationDraftValidation,
   type ProtectedAutomationPatchRequest,
@@ -23,7 +22,11 @@ import {
   protectedAutomationStorageLeaseKeys,
   protectedAutomationStorageLeases,
 } from "./automation-storage-leases.js";
-import { applyProtectedAutomationPatch, validateProtectedAutomationDraft } from "./automations.js";
+import {
+  applyProtectedAutomationPatch,
+  validateProtectedAutomationDraft,
+  type AutomationValidationCatalog,
+} from "./automations.js";
 import type { StorageAdmission } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
@@ -379,7 +382,7 @@ export async function saveProtectedAutomationPatch(
     automationId: string;
     expectedVersion: string;
     patch: ProtectedAutomationPatchRequest;
-    catalog: ProtectedAutomationCatalog;
+    catalog: AutomationValidationCatalog;
     retainedAgent: (agentId: string) => { id: string } | undefined;
   },
   authority: ProtectedAutomationMutationAuthority,
@@ -443,10 +446,13 @@ export async function saveProtectedAutomationPatch(
           schedule: { ...input.catalog.schedule, pacing: protectedAutomationPacingLimits },
         }
       : input.catalog;
+  // Older clients can pause a stored intraday schedule, but cannot resubmit it.
+  const pauseOnly = input.patch.enabled === false && Object.keys(input.patch).length === 1;
   const validation = validateProtectedAutomationDraft(
     applyProtectedAutomationPatch(current, input.patch),
     catalog,
     input.retainedAgent(current.agentId),
+    { intraday: pauseOnly },
   );
   if (!validation.valid) {
     return { status: "invalid", validation };
@@ -465,7 +471,10 @@ export async function saveProtectedAutomationPatch(
         profileId: authority.profileId,
         automationId: input.automationId,
         expectedRevision: Number(input.expectedVersion),
-        definition: validation.draft,
+        definition: {
+          ...validation.draft,
+          schedule: input.patch.schedule ? validation.draft.schedule : current.schedule,
+        },
         enabled: input.patch.enabled ?? current.enabled,
         now: Date.now(),
       },

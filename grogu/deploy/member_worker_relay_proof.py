@@ -22,6 +22,7 @@ from member_worker_relay_engine import command, docker
 from member_worker_relay_network import VERSION as NETWORK_VERSION
 from member_worker_resources import (
     CGROUP, EXECUTION_SECONDS, LEAF_LIMITS, TEXT_BYTES, verify_aggregate,
+    BROWSER_TASKS,
 )
 from member_worker_relay_protocol import VERSION, CHUNK_BYTES, Refused, send, receive_exact
 
@@ -96,6 +97,12 @@ class _PidsCensus:
         self.result["baselineObservedAt"] = self.previous
         self.baselines = {row["path"]: row for row in self.result["baseline"]}
         evidence["pidsCensus"] = self.result
+        self.task_rows = {}
+        self.tasks = {"state": "observing", "groups": [], "samples": 0, "truncated": False,
+                      "omittedGroups": 0,
+                      "claim": "sampled current peaks; kernel peaks cover cgroup lifetime, not just this Job"}
+        evidence["pidsTasks"] = self.tasks
+        self.record_tasks(self.result["baseline"], baseline_started, self.previous)
 
     def scope(self):
         workspace, job = self.workspace, self.job
@@ -166,22 +173,66 @@ class _PidsCensus:
                         "container" if self.workspace.group in path.parents else "ancestor",
                 "events": self.counter(path / "pids.events", "events") if state == "ok" else {"state": state},
                 "current": self.counter(path / "pids.current", "current") if state == "ok" else {"state": state},
-                "maximum": self.counter(path / "pids.max", "maximum") if state == "ok" else {"state": state}}
+                "maximum": self.counter(path / "pids.max", "maximum") if state == "ok" else {"state": state},
+                "peak": self.counter(path / "pids.peak", "peak") if state == "ok" else {"state": state}}
+
+    def record_tasks(self, groups, started, ended):
+        for group in groups:
+            row = self.task_rows.get(group["path"])
+            if row is None:
+                if len(self.task_rows) >= len(self.paths) + 8:
+                    self.tasks["truncated"] = True
+                    continue
+                row = {"path": group["path"], "role": group["role"],
+                       "baselineKind": "pre-release" if group["path"] in
+                       {str(path) for path in self.paths} else "first-discovered",
+                       "baselineCurrent": group["current"], "baselineKernelPeak": group["peak"],
+                       "sampledPeak": None, "sampledPeakObservedAt": None,
+                       "largestObservedMaximum": None, "largestObservedKernelPeak": None,
+                       "kernelPeakObservedAt": None}
+                self.task_rows[group["path"]] = row
+            current, peak, maximum = group["current"], group["peak"], group["maximum"]
+            if current["state"] == "ok" and (
+                    row["sampledPeak"] is None or current["value"] > row["sampledPeak"]):
+                row["sampledPeak"], row["sampledPeakObservedAt"] = current["value"], ended
+            if maximum["state"] == "ok" and type(maximum["value"]) is int:
+                previous = row["largestObservedMaximum"]
+                row["largestObservedMaximum"] = (maximum["value"] if previous is None
+                                                 else max(previous, maximum["value"]))
+            previous = row.get("kernelPeak")
+            if peak["state"] == "ok" and (
+                    row["largestObservedKernelPeak"] is None
+                    or peak["value"] > row["largestObservedKernelPeak"]):
+                row["largestObservedKernelPeak"], row["kernelPeakObservedAt"] = peak["value"], ended
+            if (peak["state"] == "ok" and previous is not None and previous["state"] == "ok"
+                    and peak["value"] < previous["value"]):
+                peak = {**peak, "state": "inconsistent"}
+                row["kernelPeakDecreased"] = True
+            row.update(current=current, maximum=maximum, kernelPeak=peak)
+        self.tasks.update(groups=list(self.task_rows.values()), samples=self.tasks["samples"] + 1,
+                          omittedGroups=0,
+                          lastSampleStartedAt=started, lastSampleEndedAt=ended)
+        while len(json.dumps(self.tasks).encode()) > 4 * 1024 and self.tasks["groups"]:
+            self.tasks["groups"].pop()
+            self.tasks["truncated"] = True
+            self.tasks["omittedGroups"] = len(self.task_rows) - len(self.tasks["groups"])
+        require(len(json.dumps(self.tasks).encode()) <= 4 * 1024, "Task peaks exceed their report budget.")
 
     def descendants(self):
         from itertools import islice
         pending, found = [(self.workspace.group, 0)], []
+        bounds = self.result if self.result["state"] == "armed" else self.tasks
         while pending and len(found) < 8 and self.scope() is None:
             path, depth = pending.pop(0)
             found.append(path)
             if depth == 4:
-                self.result["truncated"] = True
+                bounds["truncated"] = True
                 continue
             try:
                 with os.scandir(path) as entries:
                     entries = list(islice(entries, 129))
                 if len(entries) > 128:
-                    self.result["truncated"] = True
+                    bounds["truncated"] = True
                 children = []
                 for entry in entries[:128]:
                     if entry.is_symlink():
@@ -189,13 +240,13 @@ class _PidsCensus:
                     if entry.is_dir(follow_symlinks=False):
                         children.append(entry)
                 if len(children) > 8:
-                    self.result["truncated"] = True
+                    bounds["truncated"] = True
                 pending.extend((Path(entry.path), depth + 1) for entry in
                                sorted(children[:8], key=lambda item: item.name))
             except FileNotFoundError:
-                self.result["subtreeState"] = "removed"
+                bounds["subtreeState"] = "removed"
         if pending:
-            self.result["truncated"] = True
+            bounds["truncated"] = True
         return found
 
     def process(self, pid, group):
@@ -245,28 +296,38 @@ class _PidsCensus:
 
     def bounded(self):
         for section in ("processes", "firstDiscoveredChildren", "latest"):
-            while len(json.dumps(self.result).encode()) > 16 * 1024 and self.result.get(section):
+            while len(json.dumps(self.result).encode()) > 12 * 1024 and self.result.get(section):
                 self.result[section].pop()
                 self.result["truncated"] = True
-        require(len(json.dumps(self.result).encode()) <= 16 * 1024, "Census exceeds its report budget.")
+        require(len(json.dumps(self.result).encode()) <= 12 * 1024, "Census exceeds its report budget.")
 
     def observe(self):
-        if self.result["state"] != "armed":
+        armed = self.result["state"] == "armed"
+        if not armed and self.tasks["state"] != "observing":
             return
         try:
             workspace, job = self.workspace, self.job
             scope = self.scope()
             if scope is not None:
-                self.result.update(state="unavailable" if scope == "replaced" else "no-event",
-                                   scopeState=scope)
+                if armed:
+                    self.result.update(state="unavailable" if scope == "replaced" else "no-event",
+                                       scopeState=scope)
+                self.tasks.update(state=scope)
                 return
             started = time.monotonic()
             if self.group(workspace.group, "current")["events"]["state"] == "reused":
-                self.result.update(state="unavailable", scopeState="reused")
+                if armed:
+                    self.result.update(state="unavailable", scopeState="reused")
+                self.tasks.update(state="reused")
                 return
             children = self.descendants()
-            paths = list(dict.fromkeys([*self.paths, *children]))
+            paths = list(dict.fromkeys([*self.paths, *children,
+                                        *(Path(path) for path in self.task_rows)]))
             groups = [self.group(path, "current") for path in paths]
+            detected = time.monotonic()
+            self.record_tasks(groups, started, detected)
+            if not armed:
+                return
             if any(row["events"]["state"] == "truncated" for row in groups):
                 self.result["truncated"] = True
             changes = []
@@ -286,7 +347,6 @@ class _PidsCensus:
                         row["events"] = {"state": "inconsistent"}
                     elif delta > 0:
                         changes.append({"path": row["path"], "role": row["role"], "delta": delta})
-            detected = time.monotonic()
             self.result.update(latest=groups, lastSampleStartedAt=started, lastSampleEndedAt=detected)
             if changes:
                 self.result.update(state="captured", changes=changes, lastUnchangedObservedAt=self.previous,
@@ -327,11 +387,15 @@ class _PidsCensus:
         except (OSError, ValueError, Refused, AssertionError) as error:
             self.evidence.setdefault("censusRefusal", {"type": type(error).__name__,
                                                      "message": str(error)[:256]})
-            self.result.update(state="unavailable")
+            if armed:
+                self.result.update(state="unavailable")
+            self.tasks.update(state="unavailable")
 
     def finish(self):
         if self.result["state"] == "armed":
             self.result["state"] = "no-event"
+        if self.tasks["state"] == "observing":
+            self.tasks["state"] = "finished"
 
 
 class Client:
@@ -868,13 +932,14 @@ def run_mcp(engine, wrapper, evidence=None):
             peak_memory = int((workspace.group / "memory.peak").read_text())
             memory_events = dict(line.split() for line in
                                  (workspace.group / "memory.events").read_text().splitlines())
-            require(1 < peak_tasks <= int(LEAF_LIMITS["pids.max"])
+            require(1 < peak_tasks <= BROWSER_TASKS
                     and 0 < peak_memory <= int(LEAF_LIMITS["memory.max"])
                     and memory_events.get("oom") == "0" and memory_events.get("oom_kill") == "0",
                     "The actual MCP processes escaped their quota or exhausted memory.")
             verify_aggregate()
             evidence["resources"] = {
                 "leaf": limits, "pidsPeak": peak_tasks, "memoryPeak": peak_memory,
+                "browserTaskBudget": BROWSER_TASKS, "restoredTaskBudget": int(limits["pids.max"]),
                 "memoryEvents": memory_events,
                 "pidsEvents": (workspace.group / "pids.events").read_text().strip(),
                 "ioMax": (CGROUP / "io.max").read_text().strip(),

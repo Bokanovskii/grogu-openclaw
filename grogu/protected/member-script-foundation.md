@@ -297,15 +297,25 @@ This wiring preserves both existing policy byte sets and does not prove Chromium
 Without this artifact, the existing relay campaign runs unchanged.
 Other operations, including `service`, reject the option.
 
-This proof uses the actual 64-task, 512 MiB, 60-second Job with its private proxy and a guest-contained controlled HTTP fixture.
+Trusted browser Jobs use an initial bounded 128-task budget, including the charged staging helper and Docker child.
+Ordinary Bash, Python, and Node Jobs remain at 64 tasks; every Job keeps 512 MiB, no swap, private 64 MiB shared memory, and the 60-second deadline.
+Only the existing trusted browser binding selects the higher budget, for both staged member-browser admission and the fixed MCP proof.
+The workspace starts at 64 tasks, borrows 128 only at browser launch, and restores 64 after complete child and input settlement, before another Job can be admitted.
+Controller writes require the creation owner's root-owned directory/file custody and current Job authority; failed writes or restoration disable admission and retain unsettled custody when necessary.
+No aggregate PID ceiling is changed: this bootstrap configures no finite ancestor PID ceiling, while CPU, memory, swap, I/O, workspace count, and concurrency controls remain unchanged.
+The 128-task value is a diagnostic starting budget, not measured production headroom.
+This proof uses that browser Job with its private proxy and a guest-contained controlled HTTP fixture.
 Fixture policy and host identity are synthetic.
 This result cannot establish production host policy, private native routing, or public egress.
-Preparation and execution each require separate admission of the complete published proof and network source closure.
-Source changes do not authorize a new candidate, browser run, runtime rebuild, or limit increase.
+Preparation and execution require exact-source and artifact custody checks for the complete published proof and network closure.
+Bounded operator testing keeps members disabled and requires its task authority; source changes alone do not authorize production installation, enablement, image rebuilds, or sandbox weakening.
 
 The fixed MCP proof also arms a parent-side PID census through its held accepted Job before the first network bind.
 Only its existing status-wait loop observes the owned workspace subtree and ancestor PID counters; ordinary proofs do not observe them.
-The first observed positive counter delta freezes one census of at most 64 TGIDs and 16 KiB in the existing bounded control report, including on semantic browser failure.
+The first observed positive counter delta freezes one census of at most 64 TGIDs and 12 KiB in the existing bounded control report, including on semantic browser failure.
+The same wait loop continues a separate bounded 4 KiB task summary, including when no controller refusal occurs.
+It retains sampled current peaks, latest counts and limits, and available kernel `pids.peak` values; sampled peaks are not kernel peaks, and kernel peaks include earlier cgroup lifetime activity.
+First-discovered children have no invented pre-launch baseline, removed or reused groups remain explicit, and later samples never overwrite the frozen refusal census.
 It records actual sampling intervals, per-cgroup counts and limits, staging demand, and guarded process command names and thread counts.
 Child counters first discovered after launch are not pre-launch baselines.
 Unsupported, missing, malformed, replaced, truncated, and no-event observations remain explicit; diagnostics never replace primary or cleanup failures.

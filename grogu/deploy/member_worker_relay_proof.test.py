@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import member_worker_relay_engine as engine_module
 import member_worker_relay_network as network_module
 import member_worker_relay_proof as proof
+import member_worker_resources as resources
 
 
 IDENTITY = "11111111-1111-4111-8111-111111111111"
@@ -32,6 +33,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
             policy.write_bytes(payload)
             policy.chmod(0o600)
             original_fstat, original_lstat = engine_module.os.fstat, engine_module.os.lstat
+            original_stat = engine_module.os.stat
 
             def root_metadata(info):
                 fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
@@ -40,20 +42,26 @@ class OperatorDiagnosticsTest(unittest.TestCase):
 
             stack.enter_context(patch.object(engine_module, "GUEST_ROOT", root))
             stack.enter_context(patch("member_worker_resources.GUEST_ROOT", root))
+            stack.enter_context(patch.object(resources, "CGROUP", root))
+            stack.enter_context(patch.object(proof, "CGROUP", root))
             stack.enter_context(patch.object(engine_module, "BROWSER_SECCOMP_SHA256",
                                              hashlib.sha256(payload).hexdigest(), create=True))
             stack.enter_context(patch.object(engine_module.os, "fstat",
                                              side_effect=lambda fd: root_metadata(original_fstat(fd))))
             stack.enter_context(patch.object(engine_module.os, "lstat",
                                              side_effect=lambda *a, **k: root_metadata(original_lstat(*a, **k))))
+            stack.enter_context(patch.object(engine_module.os, "stat",
+                                             side_effect=lambda *a, **k: root_metadata(original_stat(*a, **k))))
             yield root, policy
 
     def profile_workspace(self, root, identity=IDENTITY, key=IDENTITY):
         group = root / ("grogu-relay-" + identity)
         staging = group / "staging"
         staging.mkdir(parents=True)
+        (group / "pids.max").write_text("64\n")
         return SimpleNamespace(
             identity=identity, member_key=key, name=group.name, group=group, staging_group=staging,
+            task_custody=resources.task_budget_custody(group),
             mount=root / "relay/mounts" / identity, closing=False, settled=False, job=None,
             used_jobs=set(), file_busy=False, last_used=proof.time.monotonic(),
             worker=SimpleNamespace(call=lambda _: {"complete": True}),
@@ -97,6 +105,10 @@ class OperatorDiagnosticsTest(unittest.TestCase):
             def unavailable_engine(args, **_):
                 if "create" in args:
                     created.append(args)
+                    owned = next(item for item in workspaces if
+                                 "--cgroup-parent=/grogu-jobs/" + item.name in args)
+                    self.assertEqual((owned.group / "pids.max").read_text().strip(),
+                                     "128" if len(created) == 1 else "64")
                     raise proof.Refused("not-ready")
                 return b""
 
@@ -118,6 +130,8 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                     self.assertFalse(owned.job.thread.is_alive())
                 self.assertEqual(len(created), 1)
                 self.assertIn("--security-opt=seccomp=" + str(policy), created[0])
+                self.assertIn("--pids-limit=128", created[0])
+                self.assertEqual((workspaces[0].group / "pids.max").read_text().strip(), "64")
                 self.assertEqual(engine.seccomp, root / "ordinary-seccomp.json")
 
                 relay = proof.Relay(engine)
@@ -138,11 +152,105 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                 self.assertEqual(identity, ordinary.job.identity)
                 self.assertEqual(len(created), 2)
                 self.assertIn("--security-opt=seccomp=" + str(engine.seccomp), created[1])
+                self.assertIn("--pids-limit=64", created[1])
                 for args in created:
                     for flag in ("--network=none", "--user=10001:10001", "--cap-drop=ALL",
                                  "--security-opt=no-new-privileges", "--cpus=1", "--memory=512m",
-                                 "--memory-swap=512m", "--pids-limit=64", "--shm-size=64m"):
+                                 "--memory-swap=512m", "--shm-size=64m"):
                         self.assertIn(flag, args)
+
+    def test_browser_parent_task_budget_refuses_custody_and_settles_before_reuse(self):
+        for fault in ("cancelled", "closing", "write", "short-write", "restore", "cleanup", "replaced-job",
+                      "controller-replaced", "controller-replaced-during-read", "controller-mode",
+                      "controller-missing", "controller-symlink", "controller-malformed"):
+            with self.subTest(fault=fault), self.browser_policy_fixture() as (root, _):
+                job = self.profile_job(root)
+                job._bind_browser_profile(job.workspace, IDENTITY)
+                controller = job.workspace.group / "pids.max"
+                foreign = root / "foreign-max"
+                foreign.write_text("37\n")
+                if fault == "controller-replaced":
+                    replacement = controller.with_suffix(".replacement")
+                    replacement.write_text("64\n")
+                    replacement.replace(controller)
+                elif fault == "controller-mode":
+                    controller.chmod(0o666)
+                elif fault == "controller-malformed":
+                    controller.write_text("65\n")
+                elif fault in ("controller-missing", "controller-symlink"):
+                    controller.unlink()
+                    if fault == "controller-symlink":
+                        controller.symlink_to(foreign)
+                job.network.exchange(IDENTITY, [], 1, proof.Refused)
+                original_write = engine_module.os.write
+                original_read = engine_module.os.read
+                created = []
+                replaced_during_read = False
+
+                def read(fd, size):
+                    nonlocal replaced_during_read
+                    data = original_read(fd, size)
+                    if (fault == "controller-replaced-during-read" and not replaced_during_read
+                            and data.strip() == b"64"):
+                        controller.rename(controller.with_suffix(".retired"))
+                        controller.write_text("64\n")
+                        replaced_during_read = True
+                    return data
+
+                def write(fd, data):
+                    if fault == "write" and data == b"128\n" or fault == "restore" and data == b"64\n":
+                        raise OSError("Synthetic task controller write refused.")
+                    if fault == "short-write" and data == b"128\n":
+                        return original_write(fd, data[:-1])
+                    count = original_write(fd, data)
+                    if data == b"128\n":
+                        if fault == "cancelled":
+                            job.cancel.set()
+                        elif fault == "closing":
+                            job.workspace.closing = True
+                    return count
+
+                def command(args, **_):
+                    if "create" in args:
+                        created.append(args)
+                        self.assertEqual(controller.read_text().strip(), "128")
+                        raise proof.Refused("not-ready")
+                    if "rm" in args:
+                        self.assertFalse(job.settled)
+                        self.assertEqual(controller.read_text().strip(), "128")
+                        if fault == "cleanup":
+                            raise proof.Refused("not-ready")
+                        if fault == "replaced-job":
+                            job.workspace.job = object()
+                    return b""
+
+                with patch.object(engine_module.JobNetwork, "start"), \
+                        patch.object(engine_module.os, "write", side_effect=write), \
+                        patch.object(engine_module.os, "read", side_effect=read), \
+                        patch.object(engine_module, "command", side_effect=command), \
+                        patch.object(engine_module.subprocess, "Popen",
+                                     side_effect=AssertionError("No Docker/kernel execution.")), \
+                        patch.object(engine_module.logging.getLogger(engine_module.__name__), "error"):
+                    job.run()
+                self.assertEqual(foreign.read_text(), "37\n")
+                settled = fault in ("cancelled", "closing", "write", "short-write")
+                self.assertEqual(job.status()["settled"], settled)
+                self.assertEqual(job.engine.available, fault in ("cancelled", "closing"))
+                if settled:
+                    self.assertEqual(controller.read_text().strip(), "64")
+                if fault in ("cancelled", "closing", "write", "short-write") or fault.startswith("controller-"):
+                    self.assertEqual(created, [])
+                if fault == "controller-replaced-during-read":
+                    self.assertEqual(controller.with_suffix(".retired").read_text().strip(), "64")
+                if not job.engine.available:
+                    relay = proof.Relay(job.engine)
+                    relay.workspaces[IDENTITY] = job.workspace
+                    reply = relay.dispatch({
+                        "version": proof.VERSION, "requestId": IDENTITY, "op": "workspace.execute",
+                        "workspaceId": IDENTITY, "jobId": "22222222-2222-4222-8222-222222222222",
+                        "language": "node", "path": "ordinary.js",
+                    })
+                    self.assertEqual(reply["error"], "not-ready")
 
     def test_browser_binding_refuses_stale_identity_lifecycle_and_reuse(self):
         mutations = {
@@ -438,11 +546,13 @@ class OperatorDiagnosticsTest(unittest.TestCase):
 
 
 class FiniteMcpProofTest(unittest.TestCase):
-    def cgroup(self, path, current=1, maximum="64", events=5, procs=""):
+    def cgroup(self, path, current=1, maximum="64", events=5, procs="", peak=None):
         path.mkdir(parents=True, exist_ok=True)
         for name, value in (("pids.current", str(current)), ("pids.max", maximum),
                             ("pids.events", f"max {events}"), ("cgroup.procs", procs)):
             (path / name).write_text(value + "\n")
+        if peak is not None:
+            (path / "pids.peak").write_text(str(peak) + "\n")
 
     @contextmanager
     def census_fixture(self):
@@ -465,9 +575,9 @@ class FiniteMcpProofTest(unittest.TestCase):
         (path / "comm").write_text(command + "\n")
         (path / "cgroup").write_text("0::/" + str(group.relative_to(proof.CGROUP.parent)) + "\n")
 
-    def census_job(self, aggregate):
+    def census_job(self, aggregate, peak=None):
         group = aggregate / ("grogu-relay-" + IDENTITY)
-        self.cgroup(group)
+        self.cgroup(group, peak=peak)
         self.cgroup(group / "staging", events=0)
         workspace = SimpleNamespace(identity=IDENTITY, name=group.name, group=group,
                                     staging_group=group / "staging", closing=False, settled=False,
@@ -499,12 +609,49 @@ class FiniteMcpProofTest(unittest.TestCase):
             self.assertLessEqual(census.result["lastUnchangedObservedAt"], census.result["lastSampleStartedAt"])
             self.assertLessEqual(census.result["lastSampleStartedAt"], census.result["detectedAt"])
             self.assertLessEqual(census.result["detectedAt"], census.result["censusEndedAt"])
-            frozen = json.dumps(evidence, sort_keys=True)
-            self.cgroup(child, events=100)
+            frozen = json.dumps(evidence["pidsCensus"], sort_keys=True)
+            self.cgroup(child, events=100, current=7)
+            census.observe()
+            tasks = next(row for row in evidence["pidsTasks"]["groups"] if row["path"] == str(child))
+            self.assertEqual(tasks["sampledPeak"], 7)
             job.cancel.set()
             census.observe()
             census.finish()
-            self.assertEqual(json.dumps(evidence, sort_keys=True), frozen)
+            self.assertEqual(json.dumps(evidence["pidsCensus"], sort_keys=True), frozen)
+            self.assertEqual(evidence["pidsTasks"]["state"], "cancelled")
+
+    def test_task_peaks_survive_no_event_and_do_not_claim_kernel_or_child_baselines(self):
+        with self.census_fixture() as (aggregate, proc):
+            job, census, evidence = self.census_job(aggregate, peak=3)
+            group, child = job.workspace.group, job.workspace.group / "container"
+            self.cgroup(group, current=91, maximum="128", peak=124)
+            self.cgroup(child, current=90, maximum="128", events=0, peak=110)
+            census.observe()
+            self.cgroup(group, current=95, maximum="128", peak=127)
+            self.cgroup(child, current=85, maximum="128", events=0, peak=123)
+            census.observe()
+            self.cgroup(group, current=2, maximum="64", peak=127)
+            for path in child.iterdir():
+                path.unlink()
+            child.rmdir()
+            census.observe()
+            census.finish()
+            self.assertEqual(evidence["pidsCensus"]["state"], "no-event")
+            rows = {row["path"]: row for row in evidence["pidsTasks"]["groups"]}
+            parent = rows[str(group)]
+            self.assertEqual(parent["baselineKernelPeak"]["value"], 3)
+            self.assertEqual(parent["sampledPeak"], 95)
+            self.assertEqual(parent["kernelPeak"]["value"], 127)
+            self.assertEqual(parent["current"]["value"], 2)
+            self.assertEqual(parent["largestObservedMaximum"], 128)
+            self.assertEqual(parent["maximum"]["value"], 64)
+            self.assertEqual(rows[str(child)]["baselineKind"], "first-discovered")
+            self.assertEqual(rows[str(child)]["baselineKernelPeak"]["value"], 110)
+            self.assertEqual(rows[str(child)]["sampledPeak"], 90)
+            self.assertEqual(rows[str(child)]["largestObservedKernelPeak"], 123)
+            self.assertEqual(rows[str(child)]["current"]["state"], "removed")
+            self.assertEqual(evidence["pidsTasks"]["state"], "finished")
+            self.assertLessEqual(len(json.dumps(evidence["pidsTasks"]).encode()), 4 * 1024)
 
     def test_census_scope_and_no_event_states_do_not_read_another_job(self):
         for fault in ("replaced", "identity", "cancelled", "closing", "settled", "engine-unavailable",
@@ -552,10 +699,13 @@ class FiniteMcpProofTest(unittest.TestCase):
                 self.assertEqual(census.result["processes"], [])
                 if fault in ("replaced", "identity", "group-path"):
                     self.assertEqual(census.result["scopeState"], "replaced")
+                    self.assertEqual(evidence["pidsTasks"]["state"], "replaced")
                 elif fault == "group-replaced":
                     self.assertEqual(census.result["scopeState"], "reused")
+                    self.assertEqual(evidence["pidsTasks"]["state"], "reused")
                 elif fault in ("cancelled", "closing", "settled", "engine-unavailable", "deadline"):
                     self.assertEqual(census.result["scopeState"], fault)
+                    self.assertEqual(evidence["pidsTasks"]["state"], fault)
                 elif fault in ("removed", "unsupported"):
                     self.assertEqual(census.result["latest"][0]["events"]["state"],
                                      "removed" if fault == "removed" else "unsupported")
@@ -618,6 +768,8 @@ class FiniteMcpProofTest(unittest.TestCase):
             self.assertTrue(census.result["truncated"])
             self.assertLessEqual(len(census.result["processes"]), 64)
             self.assertLessEqual(len(json.dumps(census.result).encode()), 16 * 1024)
+            self.assertLessEqual(len(json.dumps(census.result).encode())
+                                 + len(json.dumps(evidence["pidsTasks"]).encode()), 16 * 1024)
             ordinary = proof.Client(SimpleNamespace(), {})
             with patch.object(ordinary, "status", return_value={"settled": True}) as status, \
                     patch.object(ordinary, "stop_pump"), \
@@ -919,6 +1071,10 @@ class FiniteMcpProofTest(unittest.TestCase):
         self.assertEqual(census["firstDiscoveredChildren"][0]["baselineKind"], "first-discovered")
         self.assertLessEqual(len(json.dumps(census).encode()), 16 * 1024)
         self.assertLessEqual(len(json.dumps(evidence).encode()), 64 * 1024)
+        tasks = evidence["pidsTasks"]
+        parent = next(row for row in tasks["groups"] if row["role"] == "workspace")
+        self.assertEqual(parent["sampledPeak"], 64)
+        self.assertEqual(parent["kernelPeak"]["state"], "unsupported")
         fixture.snapshot.assert_not_called()
 
 

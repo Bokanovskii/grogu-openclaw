@@ -1,6 +1,8 @@
 """One fixed guest resource policy for trusted proof and private member execution."""
 
 import os
+import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -21,6 +23,80 @@ AGGREGATE_LIMITS = {
 EXECUTION_SECONDS = 60
 SCRATCH_BYTES = 256 * 1024**2
 TEXT_BYTES = 64 * 1024
+BROWSER_TASKS = 128
+
+
+class TaskBudgetRefused(ValueError):
+    """The owned workspace controller cannot safely admit or restore its task budget."""
+
+
+def _task_identity(info, directory=False):
+    if (not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            or info.st_uid != 0 or info.st_mode & 0o022 or info.st_nlink < 1
+            or not directory and info.st_nlink != 1):
+        raise TaskBudgetRefused("Workspace task controller custody is unavailable.")
+    return info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid
+
+
+@contextmanager
+def _task_controller(group):
+    directory = controller = None
+    try:
+        if (group.parent != CGROUP or not group.name.startswith("grogu-relay-")
+                or group.resolve(strict=True) != group):
+            raise TaskBudgetRefused("Workspace task controller is outside its owned root.")
+        directory = os.open(group, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        controller = os.open("pids.max", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=directory)
+        held = (_task_identity(os.fstat(directory), True), _task_identity(os.fstat(controller)))
+
+        def unchanged():
+            if (_task_identity(os.fstat(directory), True) != held[0]
+                    or _task_identity(group.lstat(), True) != held[0]
+                    or _task_identity(os.fstat(controller)) != held[1]
+                    or _task_identity(os.stat("pids.max", dir_fd=directory, follow_symlinks=False)) != held[1]):
+                raise TaskBudgetRefused("Workspace task controller was replaced.")
+
+        unchanged()
+        yield controller, held, unchanged
+        unchanged()
+    except OSError as error:
+        raise TaskBudgetRefused("Workspace task controller I/O refused.") from error
+    finally:
+        if controller is not None:
+            os.close(controller)
+        if directory is not None:
+            os.close(directory)
+
+
+def _task_max(controller):
+    os.lseek(controller, 0, os.SEEK_SET)
+    data = os.read(controller, 33)
+    value = data.strip()
+    if len(data) > 32 or value not in (b"64", b"128"):
+        raise TaskBudgetRefused("Workspace task controller has an unexpected budget.")
+    return value
+
+
+def task_budget_custody(group):
+    with _task_controller(group) as (controller, held, _):
+        if _task_max(controller) != b"64":
+            raise TaskBudgetRefused("A new workspace must retain the ordinary task budget.")
+        return held
+
+
+def set_browser_task_budget(group, custody, enabled, admit):
+    """Only the held trusted browser Job may borrow this parent budget until settlement."""
+    with _task_controller(group) as (controller, held, unchanged):
+        value = _task_max(controller)
+        if held != custody or enabled and value != b"64":
+            raise TaskBudgetRefused("Workspace task budget admission was replaced or reused.")
+        payload = (str(BROWSER_TASKS) if enabled else LEAF_LIMITS["pids.max"]).encode() + b"\n"
+        os.lseek(controller, 0, os.SEEK_SET)
+        unchanged()
+        admit()
+        if os.write(controller, payload) != len(payload) or _task_max(controller) != payload.strip():
+            raise TaskBudgetRefused("Workspace task budget write did not take effect.")
 
 
 def install_aggregate():
@@ -62,15 +138,17 @@ def verify_aggregate():
         raise RuntimeError("The fixed backing-device I/O limit is unavailable.")
 
 
-def job_policy(name, capacity_trial=False):
+def job_policy(name, capacity_trial=False, browser=False):
     if not name.startswith(("grogu-proof-", "grogu-relay-")) or not all(
             c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in name):
         raise ValueError("Invalid supervisor-generated cgroup name.")
     if capacity_trial:
+        if browser:
+            raise ValueError("Browser jobs cannot use the separate capacity diagnostic policy.")
         if not name.startswith("grogu-proof-"):
             raise ValueError("Capacity diagnostics cannot change member resource policy.")
         return {**LEAF_LIMITS, "pids.max": "128"}, 32
-    return LEAF_LIMITS, 64
+    return ({**LEAF_LIMITS, "pids.max": str(BROWSER_TASKS)} if browser else LEAF_LIMITS), 64
 
 
 def create_leaf(name, capacity_trial=False):
@@ -88,9 +166,9 @@ def docker(*args):
 
 
 def container_args(name, group_name, image, seccomp, scratch=None, network_socket=None,
-                   capacity_trial=False):
+                   capacity_trial=False, browser=False):
     """Inputs are supervisor-held facts, never fields from a member request."""
-    limits, shm_mib = job_policy(group_name, capacity_trial)
+    limits, shm_mib = job_policy(group_name, capacity_trial, browser)
     if capacity_trial and not name.startswith("grogu-proof-"):
         raise ValueError("Capacity diagnostics cannot change member container policy.")
     args = docker(

@@ -145,7 +145,12 @@ const ProtectedWidgetDraftEventSchema = node({
   ),
 });
 export const ProtectedTurnEventSchema = Type.Union([
-  node({ type: Type.Literal("start"), runId: id, requestId: Type.Optional(id) }),
+  node({
+    type: Type.Literal("start"),
+    runId: id,
+    requestId: Type.Optional(id),
+    chatId: Type.Optional(id),
+  }),
   node({ type: Type.Literal("delta"), text: Type.String() }),
   node({ type: Type.Literal("child-start"), runId: id, agentId: protectedAgentId }),
   node({
@@ -301,6 +306,7 @@ export const ProtectedMeSchema = node({
     memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
     sharing: Type.Optional(Type.Boolean()),
     sideChats: Type.Optional(Type.Boolean()),
+    firstTurn: Type.Optional(Type.Boolean()),
     attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   }),
 });
@@ -535,6 +541,14 @@ export const ProtectedCreateChatSchema = node({
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
   selectedAgentId: Type.Optional(protectedAgentId),
 });
+export const ProtectedFirstTurnRequestSchema = node({
+  ...ProtectedTurnRequestSchema.properties,
+  ...ProtectedCreateChatSchema.properties,
+  requestId: ProtectedAutomationIdSchema,
+});
+export type ProtectedFirstTurnRequest = Static<typeof ProtectedFirstTurnRequestSchema>;
+export const isProtectedFirstTurnRequest = (value: unknown): value is ProtectedFirstTurnRequest =>
+  Value.Check(ProtectedFirstTurnRequestSchema, value);
 export const ProtectedCreateSideChatSchema = node({
   requestId: ProtectedAutomationIdSchema,
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),

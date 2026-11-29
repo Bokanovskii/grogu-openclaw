@@ -67,7 +67,10 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../src/plugins/runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "../../src/plugins/runtime/generation-scope.js";
-import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
+import {
+  createUserTurnTranscriptRecorder,
+  type UserTurnTranscriptRecorder,
+} from "../../src/sessions/user-turn-transcript.js";
 import {
   OPENCLAW_DELIVERY_MIRROR_MODEL,
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
@@ -155,6 +158,7 @@ export type ProtectedTurn = {
     lifecycleRevision: string | null;
   };
   input: TurnInput;
+  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   availableAttachments?: readonly ProtectedAttachment[];
   automationChat?: AutomationsChatBindings | AutomationsAuthoringBindings;
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
@@ -1246,24 +1250,26 @@ export function createCanonicalProtectedTurns(options: {
                   images: protectedAttachmentImages(turn.input.attachments ?? []),
                   ...(turn.input.requestId || turn.input.attachments?.length
                     ? {
-                        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-                          message: protectedUserMessage({
-                            text: turn.input.text,
-                            runId: turn.runId,
-                            requestId: turn.input.requestId,
-                            attachments: turn.input.attachments,
+                        userTurnTranscriptRecorder:
+                          turn.userTurnTranscriptRecorder ??
+                          createUserTurnTranscriptRecorder({
+                            message: protectedUserMessage({
+                              text: turn.input.text,
+                              runId: turn.runId,
+                              requestId: turn.input.requestId,
+                              attachments: turn.input.attachments,
+                            }),
+                            target: {
+                              sessionId: turn.id,
+                              expectedSessionId: turn.target.nativeSessionId,
+                              sessionKey: turn.target.sessionKey,
+                              sessionEntry: turn.sessionEntry,
+                              storePath: turn.target.storePath,
+                              agentId: turn.target.agentId,
+                              config,
+                            },
+                            assertOriginalInputCommit: turn.assertCurrent,
                           }),
-                          target: {
-                            sessionId: turn.id,
-                            expectedSessionId: turn.target.nativeSessionId,
-                            sessionKey: turn.target.sessionKey,
-                            sessionEntry: turn.sessionEntry,
-                            storePath: turn.target.storePath,
-                            agentId: turn.target.agentId,
-                            config,
-                          },
-                          assertOriginalInputCommit: turn.assertCurrent,
-                        }),
                       }
                     : {}),
                   extraSystemPrompt: systemPrompt,

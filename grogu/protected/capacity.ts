@@ -62,6 +62,7 @@ export type StorageAdmission = {
   charge(bytes: number): void;
   chargeChatCreation(): void;
   recordCreatedChat(id: string, sessionKey: string): void;
+  rollbackFirstTurn(): void;
   chargeAutomationCreate(storedBytes: number): void;
   settleAutomationCreate(storedBytes: number, created: boolean, automationId?: string): void;
   retainPendingWrite(): () => void;
@@ -409,7 +410,7 @@ export function createStorageAdmission(
   const admit = async (
     profileId: string,
     assertCurrent: () => void,
-    operation: "create" | "turn" | "automation" | "stored-data" | "delete",
+    operation: "create" | "first-turn" | "turn" | "automation" | "stored-data" | "delete",
     // null exempts the caller (the owner) from member and shared budgets, not the disk floor.
     userLimitBytes: number | null = options.limits.userBytes,
   ): Promise<StorageAdmission> => {
@@ -471,10 +472,13 @@ export function createStorageAdmission(
       // Replacements and deletes still request their exact canonical entry receipts.
       const prepared = idle;
       idle = undefined;
+      const initial =
+        (operation === "create" || operation === "first-turn" ? chatBytes : 0) +
+        (operation === "turn" || operation === "first-turn" ? 16 * 1024 : 0);
       if (
         !ledger &&
         prepared &&
-        (operation === "turn" || operation === "create" || operation === "automation") &&
+        (initial > 0 || operation === "automation") &&
         performance.now() - prepared.at < idleMeasurementLifetimeMs
       ) {
         options.idleMeasurement?.assertCurrent();
@@ -491,7 +495,6 @@ export function createStorageAdmission(
         await measure();
       } else {
         accountMemory(ledger, profileId);
-        const initial = operation === "create" ? chatBytes : operation === "turn" ? 16 * 1024 : 0;
         if (
           pendingFileWrites === 0 &&
           (ledger.globalBytes + initial > options.limits.globalBytes ||
@@ -525,6 +528,7 @@ export function createStorageAdmission(
       }
       accountMemory(account, profileId);
       const reservation: Reservation = { profileId };
+      let firstChatRecorded = false;
       currentLedger = account;
       currentReservation = reservation;
       account.active.add(reservation);
@@ -561,10 +565,8 @@ export function createStorageAdmission(
           throw error;
         }
       };
-      if (operation === "create") {
-        charge(chatBytes);
-      } else if (operation === "turn") {
-        charge(16 * 1024);
+      if (initial > 0) {
+        charge(initial);
       }
       const refund = (bytes: number) => {
         account.globalBytes -= bytes;
@@ -618,7 +620,7 @@ export function createStorageAdmission(
           charge(chatBytes);
         },
         recordCreatedChat(id: string, sessionKey: string) {
-          if (operation !== "create") {
+          if (operation !== "create" && operation !== "first-turn") {
             throw new Error("Only chat creation can record a new chat");
           }
           account.baseline.set(entryKey({ profileId, id, sessionKey }), {
@@ -626,6 +628,13 @@ export function createStorageAdmission(
             id,
             bytes: chatBytes,
           });
+          firstChatRecorded = operation === "first-turn";
+        },
+        rollbackFirstTurn() {
+          if (operation !== "first-turn" || firstChatRecorded || !active || pendingWrites !== 0) {
+            throw new Error("Only an unsettled first-turn admission can roll back.");
+          }
+          refund(admissionByteLimit - remaining);
         },
         chargeAutomationCreate(storedBytes) {
           if (operation !== "automation") {

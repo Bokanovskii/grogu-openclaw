@@ -7,6 +7,7 @@ import {
   isProtectedAutomationPatchRequest,
   protectedAutomationPacingLimits,
   isProtectedCreateChat,
+  isProtectedFirstTurnRequest,
   isProtectedCreateSideChat,
   isProtectedAccountIcon,
   isProtectedAccountName,
@@ -29,6 +30,7 @@ import {
   type ProtectedChatSummary,
   type ProtectedCreateSideChatResponse,
   type ProtectedDeleteChatResponse,
+  type ProtectedFirstTurnRequest,
   type ProtectedMessage,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
@@ -62,7 +64,10 @@ import { buildSandboxHostDocument } from "../../src/agents/sandbox-host.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import {
+  authorizedUserFilesDirectory,
+  createAuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
@@ -114,7 +119,7 @@ import {
 import {
   attachmentsCapability,
   attachmentRequestMaxBytes,
-  attachmentPath,
+  storeTurnAttachments,
   prepareProtectedAttachments,
   protectedAttachmentPolicy,
   protectedModelAttachments,
@@ -179,6 +184,7 @@ import {
 } from "./chat-pages.js";
 import {
   createProtectedChats,
+  firstTurnChatId,
   draftMismatch,
   readAuthoringDraft,
   type ProtectedChatAuthority,
@@ -201,6 +207,11 @@ import {
   type ProtectedReportRecord,
   type ProtectedTurnTelemetryInput,
 } from "./feedback-store.js";
+import {
+  beginFirstTurnFiles,
+  recoverFirstTurnFiles,
+  settleFirstTurnFiles,
+} from "./first-turn-files.js";
 import {
   iconImageMime,
   iconPreference,
@@ -260,6 +271,7 @@ const automationContextCapability = "automations-context-v1";
 const automationPacingCapability = "automations-pacing-v1";
 const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
+const firstTurnCapability = "first-turn-v1";
 
 function assertRunChatWritable(
   entry: { protectedAutomationRunId?: string },
@@ -917,6 +929,10 @@ export function createProtectedHttp(options: {
   const startProtectedTurn = async (context: {
     request: Request;
     id: string;
+    first?: {
+      input: ProtectedFirstTurnRequest;
+      entry: Awaited<ReturnType<typeof chats.readEntry>>;
+    };
     profile: { id: string; displayName?: string | null };
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
@@ -955,15 +971,15 @@ export function createProtectedHttp(options: {
     } = context;
     const automationCatalog = catalogFor(request);
     const attachmentClient = hasClientCapability(request.headers, attachmentsCapability);
-    const requestBody = await body(
-      request,
-      false,
-      attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes,
-    );
+    const requestBody =
+      context.first?.input ??
+      (await body(request, false, attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes));
     timing.at("bodyParsed");
     let data: ProtectedTurnRequest;
     let authoringInput: ProtectedAuthoringTurnRequest["authoring"] | undefined;
-    if (isProtectedAuthoringTurnRequest(requestBody)) {
+    if (context.first) {
+      data = context.first.input;
+    } else if (isProtectedAuthoringTurnRequest(requestBody)) {
       const { authoring, ...turnRequest } = requestBody;
       data = turnRequest;
       authoringInput = authoring;
@@ -1131,6 +1147,7 @@ export function createProtectedHttp(options: {
     mutations.add(id);
     const admission = await (async () => {
       let storage: Awaited<ReturnType<NonNullable<typeof admitStorage>>> | undefined;
+      let firstAbsent = true;
       try {
         const profileAuthority = await prepareCurrentUserProfileAliases(profile.id, {
           env: chats.env,
@@ -1144,7 +1161,7 @@ export function createProtectedHttp(options: {
         storage = await admitStorage?.(
           profile.id,
           assertGrant,
-          "turn",
+          context.first ? "first-turn" : "turn",
           await storageLimit(assertGrant),
         );
         if (storage) {
@@ -1158,9 +1175,10 @@ export function createProtectedHttp(options: {
         if (request.signal.aborted) {
           request.signal.throwIfAborted();
         }
-        const currentEntry = await chats.readEntry(authority, id);
+        let currentEntry = context.first?.entry ?? (await chats.readEntry(authority, id));
         assertRunChatWritable(currentEntry, context.automationId);
         if (
+          !context.first &&
           data.requestId &&
           (await chats.read(authority, id)).messages.some(
             (message) => message.requestId === data.requestId,
@@ -1247,8 +1265,89 @@ export function createProtectedHttp(options: {
         if (shutdown.signal.aborted || runs.has(id)) {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }
+        const runId = context.first ? randomUUID() : (data.requestId ?? randomUUID());
+        let firstRecorder: ProtectedTurn["userTurnTranscriptRecorder"];
+        if (context.first) {
+          const assertAdmission = () => {
+            context.assertCurrent();
+            profileAuthority.assertCurrent();
+          };
+          const attachments = input.attachments;
+          const firstRequestId = context.first.input.requestId;
+          // The storage owner must finish a started write even after the HTTP session expires.
+          const assertSettlement = () => {
+            assertStorageHostCurrent?.();
+            if (!mutations.has(id) || !creating.has(profile.id)) {
+              throw new Error("First-turn storage no longer owns admission.");
+            }
+          };
+          const settleFiles = (saved: boolean) =>
+            files(
+              (owned) => settleFirstTurnFiles(owned, id, firstRequestId, saved),
+              assertSettlement,
+              new AbortController().signal,
+            );
+          try {
+            // The chat was absent under the creation fence. Settle a previous interrupted upload
+            // before a retry, even when the member has removed every attachment from the draft.
+            await settleFiles(false);
+            if (attachments) {
+              firstAbsent = false;
+              await files(async (owned) => {
+                await beginFirstTurnFiles(owned, id, firstRequestId);
+                await storeTurnAttachments(storage?.files(owned) ?? owned, attachments, revalidate);
+              }, assertAdmission);
+            }
+            await revalidate();
+            assertAdmission();
+            const save = () =>
+              chats.admitFirstMessage(
+                { profileId: profile.id, assertCurrent: assertAdmission },
+                currentEntry,
+                {
+                  runId,
+                  requestId: input.requestId,
+                  text: input.text,
+                  attachments: input.attachments,
+                },
+              );
+            firstAbsent = false;
+            const saved = await (storage
+              ? withTranscriptWriteBudget(storage.charge, save)
+              : save());
+            firstRecorder = saved.recorder;
+            currentEntry = saved.entry;
+            storage?.recordCreatedChat(id, chats.scope(authority, id).sessionKey);
+            if (attachments) {
+              await settleFiles(true);
+            }
+            assertGrant();
+            profileAuthority.assertCurrent();
+          } catch (error) {
+            if (!firstAbsent && !firstRecorder) {
+              let saved = true;
+              try {
+                await chats.readEntry(
+                  { profileId: profile.id, assertCurrent: assertSettlement },
+                  id,
+                );
+              } catch (readError) {
+                if (!(readError instanceof ProtectedError && readError.status === 404)) {
+                  throw readError;
+                }
+                saved = false;
+              }
+              if (attachments) {
+                await settleFiles(saved);
+              }
+              firstAbsent = !saved;
+            }
+            storage?.assertResult();
+            throw error;
+          }
+        }
         const run: Run = {
-          id: data.requestId ?? randomUUID(),
+          id: runId,
           ...(data.requestId ? { requestId: data.requestId } : {}),
           profileId: profile.id,
           ...(sessionHash === undefined ? {} : { sessionHash }),
@@ -1260,6 +1359,7 @@ export function createProtectedHttp(options: {
         timing.note("activeTurns", runs.size);
         return {
           run,
+          firstRecorder,
           authoring,
           durableDraft,
           browserEligible,
@@ -1272,6 +1372,9 @@ export function createProtectedHttp(options: {
           parentSessionId: currentEntry.sessionId,
         };
       } catch (error) {
+        if (context.first && firstAbsent) {
+          storage?.rollbackFirstTurn();
+        }
         storage?.release();
         throw error;
       } finally {
@@ -1280,6 +1383,7 @@ export function createProtectedHttp(options: {
     })();
     const {
       run,
+      firstRecorder,
       authoring,
       durableDraft,
       browserEligible,
@@ -1394,6 +1498,9 @@ export function createProtectedHttp(options: {
     };
     const saveUserMessage: ProtectedTurn["saveUserMessage"] = async () => {
       await checkRun();
+      if (firstRecorder) {
+        return;
+      }
       const save = () =>
         chats.saveUserMessage(runAuthority, id, {
           runId: run.id,
@@ -1534,9 +1641,12 @@ export function createProtectedHttp(options: {
             send({
               type: "start",
               runId: run.id,
-              ...(attachmentClient && run.requestId ? { requestId: run.requestId } : {}),
+              ...(firstRecorder ? { chatId: id } : {}),
+              ...((attachmentClient || firstRecorder) && run.requestId
+                ? { requestId: run.requestId }
+                : {}),
             });
-            const before = await chats.read(runAuthority, id);
+            const before = firstRecorder ? { messages: [] } : await chats.read(runAuthority, id);
             timing.at("historyRead");
             // Returned side replies point at another chat's widgets; they never join this chat's chain.
             const widgetChain = createWidgetChain(
@@ -1553,21 +1663,19 @@ export function createProtectedHttp(options: {
                 );
                 timing.at("artifactsListed");
                 const storageFiles = storage?.files(owned);
-                const storedAttachments = [];
-                try {
-                  for (const attachment of input.attachments ?? []) {
-                    await checkRun();
-                    await (storageFiles ?? owned).create(
-                      attachmentPath(attachment.metadata),
-                      attachment.bytes,
+                if (!firstRecorder) {
+                  try {
+                    await storeTurnAttachments(
+                      storageFiles ?? owned,
+                      input.attachments ?? [],
+                      checkRun,
+                      createdAttachments,
                     );
-                    storedAttachments.push(attachment);
-                    createdAttachments.push(attachment);
+                  } catch (error) {
+                    await removeUnattachedFiles(storageFiles ?? owned, createdAttachments);
+                    createdAttachments.length = 0;
+                    throw error;
                   }
-                } catch (error) {
-                  await removeUnattachedFiles(storageFiles ?? owned, storedAttachments);
-                  createdAttachments.length = 0;
-                  throw error;
                 }
                 const execute = () =>
                   options.turns.run({
@@ -1597,6 +1705,7 @@ export function createProtectedHttp(options: {
                       lifecycleRevision: parentLifecycleRevision,
                     },
                     input,
+                    userTurnTranscriptRecorder: firstRecorder,
                     availableAttachments: [
                       ...before.messages.flatMap((message) => message.attachments ?? []),
                       ...(input.attachments ?? []).map(({ metadata }) => metadata),
@@ -3036,6 +3145,7 @@ export function createProtectedHttp(options: {
           (connection !== null && (method === "POST" || method === "DELETE")) ||
           (method === "POST" &&
             (pathname === "/chats" ||
+              pathname === "/first-turns" ||
               pathname === "/automations" ||
               pathname === "/automations/drafts/validate" ||
               pathname === "/providers/github-copilot/models" ||
@@ -3953,6 +4063,9 @@ export function createProtectedHttp(options: {
             ...(reportChatCapability ? { reportChat: true } : {}),
             ...(sharingCapability ? { sharing: identity.kind !== "development" } : {}),
             ...(supportsSideChats(request) ? { sideChats: true } : {}),
+            ...(hasClientCapability(request.headers, firstTurnCapability)
+              ? { firstTurn: true }
+              : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),
@@ -5442,9 +5555,45 @@ export function createProtectedHttp(options: {
         }
         return json({ chats: result });
       }
-      if (pathname === "/chats" && method === "POST") {
-        const data = await body(request);
-        if (!isProtectedCreateChat(data)) {
+      const postTurn = async (
+        id: string,
+        first?: Parameters<typeof startProtectedTurn>[0]["first"],
+      ) => {
+        requireProfile();
+        const turn = await startProtectedTurn({
+          request,
+          id,
+          first,
+          profile,
+          sessionHash: session.sessionHash,
+          authority,
+          assertCurrent,
+          assertGrant,
+          revalidate,
+          checkGrant,
+          storageLimit,
+          files,
+          timing,
+        });
+        return turn.response;
+      };
+      const firstTurn =
+        pathname === "/first-turns" && hasClientCapability(request.headers, firstTurnCapability);
+      if ((pathname === "/chats" || firstTurn) && method === "POST") {
+        if (firstTurn) {
+          requireProfile();
+        }
+        const data = await body(
+          request,
+          false,
+          firstTurn && hasClientCapability(request.headers, attachmentsCapability)
+            ? attachmentRequestMaxBytes
+            : maxBodyBytes,
+        );
+        const firstInput = firstTurn && isProtectedFirstTurnRequest(data) ? data : undefined;
+        const selection =
+          firstInput ?? (!firstTurn && isProtectedCreateChat(data) ? data : undefined);
+        if (!selection) {
           return invalid();
         }
         if (creating.has(profile.id)) {
@@ -5453,22 +5602,27 @@ export function createProtectedHttp(options: {
         creating.add(profile.id);
         let storage;
         try {
-          const selectedAgentId = data.selectedAgentId ?? agentCatalog.defaultAgentId;
+          const selectedAgentId = selection.selectedAgentId ?? agentCatalog.defaultAgentId;
           if (!agentCatalog.getSelectable(selectedAgentId)) {
             throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
           }
           await revalidate();
+          const title = selection.title === undefined ? "New chat" : text(selection.title, 160);
+          if (firstInput) {
+            const id = firstTurnChatId(
+              authorizedUserFilesDirectory(profile.id),
+              firstInput.requestId,
+            );
+            const entry = await chats.prepareNewEntry(authority, id, title, selectedAgentId, true);
+            return await postTurn(id, { input: firstInput, entry });
+          }
           storage = await admitStorage?.(
             profile.id,
             assertCurrent,
             "create",
             await storageLimit(assertCurrent),
           );
-          const chat = await chats.create(
-            authority,
-            data.title === undefined ? undefined : text(data.title, 160),
-            selectedAgentId,
-          );
+          const chat = await chats.create(authority, title, selectedAgentId);
           storage?.recordCreatedChat(chat.id, chats.scope(authority, chat.id).sessionKey);
           await revalidate();
           return json({ chat });
@@ -5709,7 +5863,23 @@ export function createProtectedHttp(options: {
         }
         notFound();
       }
-      const match = /^\/chats\/([^/]+)(?:\/(.*))?$/u.exec(pathname);
+      const recoveryRequest =
+        method === "GET" && hasClientCapability(request.headers, firstTurnCapability)
+          ? /^\/first-turns\/([^/]+)$/u.exec(pathname)?.[1]
+          : undefined;
+      let chatPath = pathname;
+      if (recoveryRequest) {
+        requireProfile();
+        if (creating.has(profile.id)) {
+          throw new ProtectedError(
+            409,
+            "busy",
+            "Admission is in progress. Read the first turn again.",
+          );
+        }
+        chatPath = `/chats/${firstTurnChatId(authorizedUserFilesDirectory(profile.id), recoveryRequest)}`;
+      }
+      const match = /^\/chats\/([^/]+)(?:\/(.*))?$/u.exec(chatPath);
       if (!match?.[1]) {
         return notFound();
       }
@@ -6401,22 +6571,7 @@ export function createProtectedHttp(options: {
         }
       }
       if (rest === "turns" && method === "POST") {
-        requireProfile();
-        const turn = await startProtectedTurn({
-          request,
-          id,
-          profile,
-          sessionHash: session.sessionHash,
-          authority,
-          assertCurrent,
-          assertGrant,
-          revalidate,
-          checkGrant,
-          storageLimit,
-          files,
-          timing,
-        });
-        return turn.response;
+        return await postTurn(id);
       }
       const receipt =
         /^turns\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/u.exec(
@@ -6689,6 +6844,17 @@ export function createProtectedHttp(options: {
     },
     recoverTransient(assertCurrent: () => void) {
       return chats.recoverTransient(assertCurrent);
+    },
+    recoverFirstTurnFiles(assertCurrent: () => void) {
+      return recoverFirstTurnFiles(
+        {
+          usersRoot: options.usersRoot,
+          maxBytes: options.maxFileBytes,
+          encryption,
+          assertCurrent,
+        },
+        chats,
+      );
     },
     storageLimitFor,
     async shutdown() {

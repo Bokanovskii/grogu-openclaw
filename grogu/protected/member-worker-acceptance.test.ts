@@ -4,6 +4,7 @@ import { setImmediate as yieldControl } from "node:timers/promises";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
   MemberWorkerAcceptanceFailure,
+  createProtectedMemberWorkerAcceptance,
   runMemberWorkerAcceptance,
   type MemberWorkerAcceptanceEvidence,
 } from "./member-worker-acceptance.js";
@@ -23,6 +24,10 @@ async function fixture(
     retain?: (value: MemberWorkerAcceptanceEvidence) => Promise<void>;
     revalidate?: () => Promise<void>;
     revokeOnRetain?: boolean;
+    restricted?: boolean;
+    readinessError?: string;
+    readinessGate?: Promise<void>;
+    readinessEntered?: () => void;
   } = {},
 ) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: epoch });
@@ -70,6 +75,11 @@ async function fixture(
           : {}),
       };
       if (request.op === "readiness") {
+        options.readinessEntered?.();
+        await options.readinessGate;
+        if (options.readinessError) {
+          return { ...envelope, error: options.readinessError };
+        }
         return { ...envelope, ready: true };
       }
       if (request.op === "workspace.open") {
@@ -150,21 +160,27 @@ async function fixture(
   };
   const broker = createProtectedScriptBroker({
     control,
-    enabled: true,
+    enabled: !options.restricted,
     onCleanupError: (error) => errors.push(error),
   });
-  assert.equal((await broker.start()).available, true);
-  const result = runMemberWorkerAcceptance({
+  assert.equal((await broker.start()).available, !options.restricted);
+  const owner = createProtectedMemberWorkerAcceptance({
     broker,
-    invocation,
-    async retainEvidence(value) {
-      reports.push(value);
-      if (options.revokeOnRetain) {
-        controller.abort();
-      }
-      await options.retain?.(value);
-    },
+    assertCurrent: () => controller.signal.throwIfAborted(),
   });
+  const result = options.restricted
+    ? owner.run(controller.signal).then((value) => value.evidence)
+    : runMemberWorkerAcceptance({
+        broker,
+        invocation,
+        async retainEvidence(value) {
+          reports.push(value);
+          if (options.revokeOnRetain) {
+            controller.abort();
+          }
+          await options.retain?.(value);
+        },
+      });
   // Observe failures immediately even while a test waits at an explicit guest boundary.
   const observed = result.then(
     (value) => ({ value }),
@@ -176,6 +192,9 @@ async function fixture(
     reports,
     workspaces,
     controller,
+    broker,
+    invocation,
+    owner,
     observed,
     async idle() {
       await Promise.race([
@@ -197,6 +216,148 @@ async function fixture(
     },
   };
 }
+
+test("service-held test readiness never publishes member bindings and retains a private receipt", async (t) => {
+  const f = await fixture(t, { restricted: true });
+  await f.idle();
+  assert.deepEqual(f.broker.availability(), { available: false, reason: "disabled" });
+  assert.throws(() => f.broker.openSession(f.invocation), /unavailable/u);
+  assert.throws(() => f.owner.run(new AbortController().signal), /unavailable/u);
+  assert.equal(f.owner.currentResult(), undefined);
+  f.advance(601_000);
+  const result = await f.observed;
+  assert.ok("value" in result);
+  assert.equal(result.value.outcome, "passed");
+  assert.equal(result.value.cleanup, "confirmed");
+  assert.equal(result.value.scopesRetired, true);
+  const receipt = f.owner.currentResult();
+  assert.equal(receipt?.ownership, "operator-synthetic");
+  assert.equal(receipt?.scope, "clock-idle-expiry");
+  assert.equal(receipt?.evidence.retention, "confirmed");
+  assert.ok(Buffer.byteLength(JSON.stringify(receipt)) < 8192);
+  assert.throws(() => f.broker.openSession(f.invocation), /unavailable/u);
+  assert.ok([...f.workspaces.values()].every((workspace) => workspace.closed));
+  await f.owner.shutdown();
+  assert.equal(f.owner.currentResult(), undefined);
+  await f.broker.shutdown();
+});
+
+test("restricted test admission mints only held synthetic identities and refuses cross-run reuse", async (t) => {
+  const f = await fixture(t);
+  await f.idle();
+  await assert.rejects(
+    f.broker.admitTest({ signal: new AbortController().signal, assertCurrent() {} }),
+    /unavailable/u,
+  );
+  f.controller.abort();
+  await f.observed;
+  const broker = createProtectedScriptBroker({
+    enabled: false,
+    control: {
+      async exchange(request, current) {
+        current();
+        assert.equal(request.op, "readiness");
+        return { ...request, ready: true };
+      },
+    },
+    onCleanupError(error) {
+      throw error;
+    },
+  });
+  const admission = await broker.admitTest({
+    signal: new AbortController().signal,
+    assertCurrent() {},
+  });
+  assert.match(admission.invocation.memberId, /^operator-synthetic-/u);
+  assert.notEqual(admission.invocation.runId, f.invocation.runId);
+  assert.deepEqual(admission.invocation.inputs, []);
+  assert.equal(admission.invocation.files, undefined);
+  await assert.rejects(
+    runMemberWorkerAcceptance({
+      broker,
+      admission,
+      invocation: { ...admission.invocation, runId: "other-run" },
+      retainEvidence: async () => {},
+    }),
+    (error: unknown) =>
+      error instanceof MemberWorkerAcceptanceFailure && error.evidence.failure === "admission",
+  );
+  await admission.retire();
+  assert.throws(() => admission.openSession(new AbortController().signal), /abort|unavailable/u);
+  await broker.shutdown();
+});
+
+test("service drain or shutdown cancels the held idle test and permanently closes admission", async (t) => {
+  const f = await fixture(t, { restricted: true });
+  await f.idle();
+  f.owner.beginClose();
+  assert.throws(() => f.owner.run(new AbortController().signal), /unavailable/u);
+  const result = await f.observed;
+  assert.ok("value" in result);
+  assert.equal(result.value.outcome, "failed");
+  assert.equal(result.value.cleanup, "confirmed");
+  assert.ok([...f.workspaces.values()].every((workspace) => workspace.closed));
+  assert.equal(f.owner.currentResult()?.evidence.outcome, "failed");
+  await f.owner.shutdown();
+  assert.equal(f.owner.currentResult(), undefined);
+  await f.broker.shutdown();
+});
+
+test("service authority revoked during native readiness cannot mint a usable invocation", async (t) => {
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const f = await fixture(t, {
+    restricted: true,
+    readinessGate: gate.promise,
+    readinessEntered: entered.resolve,
+  });
+  await entered.promise;
+  f.controller.abort();
+  gate.resolve();
+  const result = await f.observed;
+  assert.ok("value" in result);
+  assert.equal(result.value.outcome, "failed");
+  assert.equal(result.value.stage, "admission");
+  assert.equal(result.value.cleanup, "not-opened");
+  assert.equal(f.workspaces.size, 0);
+  assert.equal(f.broker.availability().available, false);
+  await f.owner.shutdown();
+  await f.broker.shutdown();
+});
+
+for (const cleanupError of [undefined, "not-found"] as const) {
+  test(`restricted cancellation retains ${cleanupError ? "unconfirmed" : "confirmed"} cleanup`, async (t) => {
+    const f = await fixture(t, { restricted: true, cleanupError });
+    await f.idle();
+    f.controller.abort();
+    const result = await f.observed;
+    assert.ok("value" in result);
+    assert.equal(result.value.outcome, "failed");
+    assert.equal(result.value.cleanup, cleanupError ? "unconfirmed" : "confirmed");
+    assert.equal(result.value.failure, "aborted");
+    assert.equal(f.broker.availability().available, false);
+    if (cleanupError) {
+      await assert.rejects(f.owner.shutdown(), /cleanup/u);
+      await assert.rejects(f.broker.shutdown(), /cleanup/u);
+    } else {
+      await f.owner.shutdown();
+      await f.broker.shutdown();
+    }
+  });
+}
+
+test("unavailable native readiness returns bounded failed operator evidence without workspace admission", async (t) => {
+  const f = await fixture(t, { restricted: true, readinessError: "not-ready" });
+  const result = await f.observed;
+  assert.ok("value" in result);
+  assert.equal(result.value.outcome, "failed");
+  assert.equal(result.value.failure, "admission-failed");
+  assert.equal(f.workspaces.size, 0);
+  assert.equal(f.broker.availability().available, false);
+  assert.ok(Buffer.byteLength(JSON.stringify(f.owner.currentResult())) < 8192);
+  await f.owner.shutdown();
+  await f.broker.shutdown();
+});
 
 test("requires traffic-free elapsed idle, bound expiry, same resident guest, and owned retirement", async (t) => {
   const f = await fixture(t);

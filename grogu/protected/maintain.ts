@@ -122,13 +122,41 @@ async function main() {
   resolveProtectedStorageKeyFile();
   const configDir = path.dirname(configPath);
   const runtimePath = path.join(configDir, "protected.json");
-  if (action === "drain" && arg === undefined && rest.length === 0) {
+  if (
+    (action === "drain" || action === "member-worker-acceptance") &&
+    arg === undefined &&
+    rest.length === 0
+  ) {
     const { callProtectedDeploymentControl } = await import("./deployment-control.js");
     const result = await callProtectedDeploymentControl(
       path.join(configDir, "runtime-control.sock"),
-      "drain",
+      action,
     );
     process.stdout.write(`${JSON.stringify(result)}\n`);
+    if (
+      action === "member-worker-acceptance" &&
+      (!result ||
+        typeof result !== "object" ||
+        !("ownership" in result) ||
+        result.ownership !== "operator-synthetic" ||
+        !("scope" in result) ||
+        result.scope !== "clock-idle-expiry" ||
+        !("evidence" in result) ||
+        !result.evidence ||
+        typeof result.evidence !== "object" ||
+        !("outcome" in result.evidence) ||
+        result.evidence.outcome !== "passed" ||
+        !("cleanup" in result.evidence) ||
+        result.evidence.cleanup !== "confirmed" ||
+        !("scopesRetired" in result.evidence) ||
+        result.evidence.scopesRetired !== true ||
+        !("retention" in result.evidence) ||
+        result.evidence.retention !== "confirmed" ||
+        !("expired" in result.evidence) ||
+        result.evidence.expired !== true)
+    ) {
+      process.exitCode = 1;
+    }
     return;
   }
   if (action === "automations" && arg === "--json" && rest.length === 0) {

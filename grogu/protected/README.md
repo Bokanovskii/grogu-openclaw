@@ -207,6 +207,35 @@ interruption outcomes. No command kills processes or writes member databases.
 The runtime has a private, mode 0600 deployment socket in its configuration
 directory. It exposes no drain operation on the public HTTP listener.
 
+### Restricted worker acceptance
+
+The same private deployment socket supports the fixed, empty-request
+`member-worker-acceptance` operation through
+`ai.grogu.protected-maintain run member-worker-acceptance`. It uses the existing
+isolated service-account custody, not a public HTTP route or a new privilege
+rule. Matching reviewed artifacts and administrator installation remain
+prerequisites; source coverage does not authorize an installed run.
+
+The service lease admits one current, explicitly operator-synthetic invocation
+with fresh identities and no member records, inputs, library, or file-publication
+capability. Its existing broker may prepare internally for this invocation while
+member availability and ordinary `openSession` remain disabled. Enabled member
+mode, concurrent tests, stale authority, cancellation, and unresolved cleanup
+refuse admission. The browser loader remains part of runtime preparation.
+
+This fixed cell checks ordinary Python guest clocks, a traffic-free 601-second
+workspace idle interval, and actual cleanup receipts. It is not the full
+browser, files, network, or every-member acceptance campaign. The private
+control timeout covers the cell and bounded cleanup; each Job retains its
+existing 60-second deadline. Disconnect and shutdown cancel the owned test.
+
+One current in-memory result, bounded to 8192 bytes, is returned privately with
+`ownership: "operator-synthetic"` and `scope: "clock-idle-expiry"`. It is not a
+member artifact, persistent evidence store, or generic log receipt. Failed
+acceptance returns explicit failed evidence and a nonzero maintenance-client
+exit status. Unconfirmed cleanup keeps the admission held; it never enables
+members or claims settlement.
+
 ### Prepare exact artifacts
 
 Build each backend archive from one clean, reviewed source revision.

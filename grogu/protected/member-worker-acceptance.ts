@@ -8,6 +8,7 @@ import { ProtectedError } from "./errors.js";
 import type {
   ProtectedScriptBroker,
   ProtectedScriptSession,
+  ProtectedScriptTestAdmission,
   ScriptInvocation,
 } from "./member-scripts.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
@@ -20,6 +21,8 @@ const evidenceMilliseconds = 5_000;
 const outputBytes = 2048;
 const probePath = "installed_acceptance.py";
 const idleNanoseconds = BigInt(idleMilliseconds) * 1_000_000n;
+export const memberWorkerAcceptanceControlMs =
+  idleMilliseconds + 2 * probeMilliseconds + 3 * cleanupMilliseconds + expiryMilliseconds + 20_000;
 
 type Probe = {
   nonce: string;
@@ -48,6 +51,159 @@ export class MemberWorkerAcceptanceFailure extends Error {
   constructor(readonly evidence: MemberWorkerAcceptanceEvidence) {
     super(`Installed member-worker acceptance failed at ${evidence.stage}.`);
   }
+}
+
+export type PrivateMemberWorkerAcceptanceResult = {
+  ownership: "operator-synthetic";
+  scope: "clock-idle-expiry";
+  evidence: MemberWorkerAcceptanceEvidence;
+};
+
+/** The live service lease owns admission and one bounded private result, not member records. */
+export function createProtectedMemberWorkerAcceptance(options: {
+  broker: ProtectedScriptBroker;
+  assertCurrent: () => void;
+}) {
+  let closed = false;
+  let controller: AbortController | undefined;
+  let admission: ProtectedScriptTestAdmission | undefined;
+  let running: Promise<PrivateMemberWorkerAcceptanceResult> | undefined;
+  let result: PrivateMemberWorkerAcceptanceResult | undefined;
+
+  function beginClose() {
+    closed = true;
+    controller?.abort();
+  }
+
+  function retain(evidence: MemberWorkerAcceptanceEvidence) {
+    const value: PrivateMemberWorkerAcceptanceResult = {
+      ownership: "operator-synthetic",
+      scope: "clock-idle-expiry",
+      evidence: structuredClone(evidence),
+    };
+    if (Buffer.byteLength(JSON.stringify(value)) > 8192) {
+      throw new Error("Private worker acceptance evidence exceeded its bound.");
+    }
+    result = value;
+    return value;
+  }
+
+  async function execute(signal: AbortSignal) {
+    const lifetime = new AbortController();
+    controller = lifetime;
+    const current = () => {
+      options.assertCurrent();
+      signal.throwIfAborted();
+      lifetime.signal.throwIfAborted();
+      if (closed || controller !== lifetime) {
+        throw new Error("The service test admission is retired.");
+      }
+    };
+    let evidence: MemberWorkerAcceptanceEvidence = {
+      version: 1,
+      outcome: "failed",
+      stage: "admission",
+      expired: false,
+      cleanup: "not-opened",
+      scopesRetired: false,
+      retention: "pending",
+    };
+    try {
+      current();
+      admission = await options.broker.admitTest({
+        signal: AbortSignal.any([signal, lifetime.signal]),
+        assertCurrent: current,
+      });
+      evidence = await runMemberWorkerAcceptance({
+        broker: options.broker,
+        invocation: admission.invocation,
+        admission,
+        retainEvidence: async (value) => {
+          retain(value);
+        },
+      });
+    } catch (error) {
+      if (error instanceof MemberWorkerAcceptanceFailure) {
+        evidence = structuredClone(error.evidence);
+      } else {
+        evidence.failure = "admission-failed";
+      }
+    } finally {
+      if (admission) {
+        try {
+          await admission.retire();
+          admission = undefined;
+        } catch {
+          evidence.outcome = "failed";
+          evidence.stage = "admission-retirement";
+          evidence.cleanup = "unconfirmed";
+          evidence.failure ??= "cleanup-unconfirmed";
+        }
+      }
+      lifetime.abort();
+      controller = undefined;
+    }
+    if (evidence.outcome === "passed") {
+      try {
+        options.assertCurrent();
+        signal.throwIfAborted();
+        if (closed) {
+          throw new Error("The service test admission is retired.");
+        }
+      } catch {
+        evidence.stage = "final-authority";
+        evidence.outcome = "failed";
+        evidence.failure = "authority-lost";
+      }
+    }
+    // Receipt retention is this owner-held bounded current result, not a file/log save.
+    evidence.retention = "confirmed";
+    return structuredClone(retain(evidence));
+  }
+
+  return {
+    run(signal: AbortSignal) {
+      options.assertCurrent();
+      signal.throwIfAborted();
+      if (closed || running || admission || options.broker.availability().available) {
+        throw new ProtectedError(
+          409,
+          "script_test_unavailable",
+          "Restricted worker test unavailable.",
+        );
+      }
+      result = undefined;
+      const operation = execute(signal);
+      running = operation;
+      void operation.then(
+        () => {
+          if (running === operation) {
+            running = undefined;
+          }
+        },
+        () => {
+          if (running === operation) {
+            running = undefined;
+          }
+        },
+      );
+      return operation;
+    },
+    currentResult() {
+      options.assertCurrent();
+      return !running && result ? structuredClone(result) : undefined;
+    },
+    beginClose,
+    async shutdown() {
+      beginClose();
+      await running;
+      if (admission) {
+        await admission.retire();
+        admission = undefined;
+      }
+      result = undefined;
+    },
+  };
 }
 
 class AcceptanceCheckFailure extends Error {}
@@ -123,6 +279,7 @@ function parseProbe(text: string, nonce: string, start: bigint, end: bigint): Pr
 export async function runMemberWorkerAcceptance(options: {
   broker: ProtectedScriptBroker;
   invocation: ScriptInvocation;
+  admission?: ProtectedScriptTestAdmission;
   retainEvidence: (evidence: MemberWorkerAcceptanceEvidence) => Promise<void>;
 }): Promise<MemberWorkerAcceptanceEvidence> {
   const { broker, invocation } = options;
@@ -178,7 +335,9 @@ export async function runMemberWorkerAcceptance(options: {
   signal.addEventListener("abort", onAbort, { once: true });
   async function probe(): Promise<{ session: ProtectedScriptSession; result: Probe }> {
     await assertCurrent();
-    const session = broker.openSession(current);
+    const session = options.admission
+      ? options.admission.openSession(signal)
+      : broker.openSession(current);
     sessions.add(session);
     evidence.cleanup = "unconfirmed";
     const nonce = randomUUID();
@@ -228,13 +387,16 @@ export async function runMemberWorkerAcceptance(options: {
   try {
     await assertCurrent();
     if (
-      !broker.availability().available ||
+      (options.admission
+        ? options.admission.invocation !== invocation
+        : !broker.availability().available) ||
       invocation.inputs.length ||
       invocation.files ||
       invocation.parentRunId !== undefined
     ) {
       fail("admission");
     }
+    options.admission?.assertCurrent();
     evidence.stage = "first-probe";
     const before = await probe();
     evidence.before = before.result;

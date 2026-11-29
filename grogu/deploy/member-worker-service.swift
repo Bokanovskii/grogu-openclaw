@@ -18,7 +18,8 @@ let chunkLimit = 48 * 1024
 let workspaceLimit = 256 * 1024 * 1024
 
 // Distribution acceptance is a source-owned gate, never a flag or caller digest.
-// The installer pins remain unset until the guest relay and installed proof exist.
+// Qualify the native/guest candidate before pinning its final artifacts.
+// Installed acceptance follows stopped installation and still precedes member enablement.
 let productionDistribution: String? = nil
 
 struct PeerIdentity {

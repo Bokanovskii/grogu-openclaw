@@ -19,7 +19,8 @@ const [
   { createProtectedHttp },
   { createProtectedMemoryReview },
   { createProtectedMemberMemory },
-  { createProtectedServer, closeProtectedServer },
+  { createProtectedServer },
+  { closeProtectedServer },
 ] = await Promise.all([
   import("../../src/infra/fs-safe.js"),
   import("../../src/infra/authorized-user-files.js"),
@@ -28,6 +29,7 @@ const [
   import("./memory-review.js"),
   import("./member-memory.js"),
   import("./server.js"),
+  import("./server-close.js"),
 ]);
 
 const uiOrigin = process.env.GROGU_MEMORY_UI_ORIGIN ?? "http://127.0.0.1:4173";

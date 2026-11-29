@@ -17,7 +17,11 @@ export const AlcoveBrowserOpenParametersSchema = node({
 });
 export const AlcoveBrowserSnapshotParametersSchema = node({});
 export const AlcoveBrowserFollowLinkParametersSchema = node({
-  ref: Type.String({ minLength: 2, maxLength: 16, pattern: "^e[1-9][0-9]{0,6}$" }),
+  ref: Type.String({
+    minLength: 2,
+    maxLength: 16,
+    pattern: "^(?:f[1-9][0-9]{0,6})?e[1-9][0-9]{0,6}$",
+  }),
 });
 export const AlcoveBrowserBackParametersSchema = node({});
 
@@ -28,6 +32,7 @@ export type AlcoveBrowserFollowLinkParameters = Static<
 
 export type AlcoveBrowserPage = {
   status: "ok";
+  httpStatus: number;
   url: string;
   title: string;
   snapshot: string;
@@ -35,6 +40,12 @@ export type AlcoveBrowserPage = {
 };
 export type AlcoveBrowserResult =
   | AlcoveBrowserPage
+  | {
+      status: "blocked" | "rate_limited" | "failed";
+      reason: string;
+      url: string;
+      httpStatus: number;
+    }
   | {
       status: "blocked" | "invalid" | "unavailable" | "failed";
       reason: string;

@@ -90,7 +90,8 @@ import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedMemoryReview } from "./memory-review.js";
 import { withThinking } from "./models.js";
 import { createProviderRelay } from "./provider-relay.js";
-import { closeProtectedServer, createProtectedServer } from "./server.js";
+import { closeProtectedServer } from "./server-close.js";
+import { createProtectedServer } from "./server.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import {
   captureProtectedStateWorkerContext,

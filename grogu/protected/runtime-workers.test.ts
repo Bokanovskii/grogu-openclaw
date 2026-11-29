@@ -9,7 +9,10 @@ import {
   setRuntimeProcessEntrypointsRoot,
 } from "../../src/infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
-import { configureProtectedRuntimeWorkers } from "./runtime-workers.js";
+import {
+  configureProtectedRuntimeWorkers,
+  prepareProtectedRuntimeDistribution,
+} from "./runtime-workers.js";
 
 void test("protected runtime selects complete production workers and retains source fallback", async (t) => {
   const serviceRoot = path.resolve(".artifacts", `protected-workers-${randomUUID()}`);
@@ -36,6 +39,20 @@ void test("protected runtime selects complete production workers and retains sou
     fileURLToPath(resolveRuntimeWorkerUrl(worker)),
     path.join(dist, "config/sessions/session-transcript.worker.js"),
   );
+  await assert.rejects(
+    prepareProtectedRuntimeDistribution(serviceRoot),
+    /missing extensions\/duckduckgo/u,
+  );
+  for (const name of [
+    "extensions/duckduckgo/openclaw.plugin.json",
+    "extensions/memory-core/openclaw.plugin.json",
+    "extensions/memory-core/src/memory/manager-ephemeral.worker.ts",
+  ]) {
+    const file = path.join(serviceRoot, name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, "");
+  }
+  await prepareProtectedRuntimeDistribution(serviceRoot);
   await rm(path.join(dist, worker.distWorkerPath));
   await assert.rejects(
     configureProtectedRuntimeWorkers(serviceRoot),

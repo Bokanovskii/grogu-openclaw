@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -7,8 +6,12 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { protectedResearchAgent } from "./agents.js";
 import { createProtectedBrowserBroker } from "./browser/broker.js";
+import { createProtectedDeploymentControl } from "./deployment-control.js";
 import { publicError } from "./errors.js";
-import { configureProtectedRuntimeWorkers, ProtectedWorkerBuildError } from "./runtime-workers.js";
+import {
+  prepareProtectedRuntimeDistribution,
+  ProtectedWorkerBuildError,
+} from "./runtime-workers.js";
 import {
   parseRuntimeSettings,
   protectedMaxFileBytes,
@@ -57,30 +60,8 @@ async function main() {
     throw new Error("Protected runtime requires isolated process state and an unprivileged user");
   }
   const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
-  if (!existsSync(path.join(serviceRoot, "extensions", "duckduckgo", "openclaw.plugin.json"))) {
-    throw new ProtectedStartupError(
-      "The runtime archive is missing extensions/duckduckgo, which web search needs. Repackage it.",
-    );
-  }
-  if (
-    !existsSync(path.join(serviceRoot, "extensions", "memory-core", "openclaw.plugin.json")) ||
-    !existsSync(
-      path.join(
-        serviceRoot,
-        "extensions",
-        "memory-core",
-        "src",
-        "memory",
-        "manager-ephemeral.worker.ts",
-      ),
-    )
-  ) {
-    throw new ProtectedStartupError(
-      "The runtime archive is missing Memory Core or its member memory worker. Repackage it.",
-    );
-  }
   resolveProtectedStorageKeyFile();
-  await configureProtectedRuntimeWorkers(serviceRoot);
+  await prepareProtectedRuntimeDistribution(serviceRoot);
   const { acquireProtectedStateOwner } = await import("./state-owner.js");
   const stateOwner = await acquireProtectedStateOwner(stateDir);
   if (!stateOwner) {
@@ -92,9 +73,10 @@ async function main() {
   const { root } = await import("../../src/infra/fs-safe.js");
   const { createProtectedStaticClient } = await import("./static-client.js");
   const bundleDir = fileURLToPath(new URL("../../protected-client/", import.meta.url));
-  const staticClient = await createProtectedStaticClient(
-    await root(bundleDir, { symlinks: "reject" }),
-  );
+  const staticClient =
+    process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1"
+      ? undefined
+      : await createProtectedStaticClient(await root(bundleDir, { symlinks: "reject" }));
   const stateRoot = await root(stateDir);
   await stateRoot.mkdir("users", { private: true });
   await stateRoot.mkdir("workspace", { private: true });
@@ -144,7 +126,8 @@ async function main() {
   const { createProtectedHttp } = await import("./http.js");
   const { createProtectedMemberMemory } = await import("./member-memory.js");
   const { createProtectedMemoryReview } = await import("./memory-review.js");
-  const { closeProtectedServer, createProtectedServer } = await import("./server.js");
+  const { createProtectedServer } = await import("./server.js");
+  const { closeProtectedServer } = await import("./server-close.js");
   const admissionStore = await import("./admission-store.js");
   const { startProtectedUsageRetention } = await import("./usage-retention.js");
   const { createProtectedPolicySync } = await import("./policy-sync.js");
@@ -259,16 +242,24 @@ async function main() {
       "Child ownership is ambiguous. Inspect the isolated state before starting.",
     );
   }
-  try {
-    await app.startAutomations(stateOwner.assertCurrent);
-  } catch (error) {
-    process.stderr.write(
-      `Protected automations could not start (${publicError(error).code}); scheduling is unavailable. Check owner access and protected storage recovery before restarting.\n`,
+  await app.startAutomations(stateOwner.assertCurrent).catch((error: unknown) => {
+    throw new ProtectedStartupError(
+      `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
+      { cause: error },
     );
-  }
+  });
   const retention = await startProtectedUsageRetention(stateDir);
   policySync.trigger();
   const server = createProtectedServer(origin, app.fetch, staticClient);
+  const deploymentControl = await createProtectedDeploymentControl(
+    path.join(path.dirname(configPath), "runtime-control.sock"),
+    async (action) => {
+      if (action !== "drain") {
+        throw new Error("Unknown runtime deployment operation.");
+      }
+      return app.drainUserRequests();
+    },
+  );
   const stopKeyRefresh = verifyIdentity.startKeyRefresh();
   server.on("error", () => {
     process.stderr.write("Protected listener failed.\n");
@@ -289,6 +280,7 @@ async function main() {
             app.shutdown().finally(() => browser?.shutdown()),
             retention.stop(),
             policySync.stop(),
+            deploymentControl.close(),
           ]);
         },
       },
@@ -304,11 +296,13 @@ async function main() {
       })
       .finally(() => clearTimeout(deadline));
   });
-  server.listen(port, "127.0.0.1");
+  server.listen(
+    process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1" ? port + 2 : port,
+    "127.0.0.1",
+  );
 }
 
 void main().catch((error: unknown) => {
-  releaseStateOwner();
   const storageFailure =
     error instanceof Error &&
     /Protected storage key|Protected storage encryption|is encrypted but its key is unavailable|could not be opened with the configured storage key|invalid encryption key check/iu.test(
@@ -326,5 +320,6 @@ void main().catch((error: unknown) => {
     detail = "Startup failure details could not be formatted.";
   }
   process.stderr.write(`${detail}\n`);
-  process.exitCode = 1;
+  // A failed startup can already own database workers. Keep the lease until process death.
+  process.exit(1);
 });

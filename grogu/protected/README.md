@@ -67,6 +67,162 @@ means that the barrier needs reconciliation, not that a write is in progress.
 
 ## Entrypoint
 
+The prepared-release entry keeps the public loopback port, client files, and
+maintenance response available while the protected runtime restarts. It opens
+no member database. The runtime remains the only owner of member state.
+The tunnel, Access policy, hostname, and personal Grogu Gateway stay unchanged.
+
+### Maintenance contract
+
+`GET /api/protected/v1/service-status` returns HTTP 200 with exactly
+`{"status":"ready"}`, `{"status":"maintenance"}`, or
+`{"status":"unavailable"}`. Responses use `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. The shared protocol exports
+`ProtectedServiceStatusSchema`, `ProtectedServiceStatus`, and
+`isProtectedServiceStatus` from its existing `protected` entry.
+
+`ready` requires successful protected scheduler startup and runtime health.
+`maintenance` means that the deployment owner closed admission.
+`unavailable` means that runtime readiness failed outside maintenance.
+The response contains no member identities, work identifiers, or counts.
+Poll every three seconds while the app is visible, with one request in flight.
+Only verified `ready` clears a maintenance banner. A network or sign-in error
+does not establish or clear maintenance.
+
+Maintenance rejects new API mutations with HTTP 503, `Retry-After: 3`, and
+`{"error":{"code":"service_maintenance","message":"The service is updating. Try again shortly."}}`.
+During the drain, reads and accepted streams remain available.
+Only `POST /api/protected/v1/logout` and
+`POST /api/protected/v1/chats/:chatId/runs/:runId/stop` pass through the mutation
+gate. Their existing authentication and live run checks still apply.
+When the runtime stops, these requests also receive the maintenance response.
+
+The deployment owner stops scheduler admission immediately.
+It waits at most 120 seconds for accepted user requests and their saved replies.
+Automation execution does not join this wait, including manually started
+automation runs. Native shutdown interrupts remaining work and records existing
+interruption outcomes. No command kills processes or writes member databases.
+The runtime has a private, mode 0600 deployment socket in its configuration
+directory. It exposes no drain operation on the public HTTP listener.
+
+### Prepare exact artifacts
+
+Build each backend archive from one clean, reviewed source revision.
+Run the production build and package the complete generated workers with their
+matching source. Include `grogu-release.json` at the archive root:
+
+```json
+{
+  "kind": "backend",
+  "sourceCommit": "<full reviewed backend commit>",
+  "rollbackCompatibleWith": "<full installed backend commit>"
+}
+```
+
+Add `rollbackCompatibleWith` only when review proves compatibility with that
+exact predecessor. Record the paired-revision compatibility test and both full
+commits in the release PR. Matching schema numbers alone do not certify recovery.
+Do not certify a release that changes stored formats,
+schema versions, or update admission. Without certification, failed startup
+keeps maintenance active until the operator resolves compatibility.
+Never add private configuration, credentials, state, or member files to an archive.
+
+A frontend archive contains only its built client files and
+`grogu-release.json` with `kind: "frontend"` and its full reviewed source commit.
+Keep its hashed asset names. The publisher refuses a retained asset name with
+different bytes and replaces entry HTML last. Old hashed assets remain available
+for already open tabs. Frontend publication never drains or restarts either backend.
+
+### Adopt the stable entry once
+
+First deploy the runtime maintenance and scheduler-readiness changes through the
+existing protected deployment owner. Make sure that
+`ai.grogu.protected-maintain run drain` is available. This command starts
+maintenance, so use it only during the approved adoption window.
+
+Build the separate entry artifacts from that reviewed backend source:
+
+```sh
+node_modules/.bin/esbuild grogu/protected/release-entry-main.ts \
+  --bundle --platform=node --format=esm \
+  --banner:js='import { createRequire as createEntryRequire } from "node:module"; const require = createEntryRequire(import.meta.url);' \
+  --outfile=/absolute/private/entry/entry.mjs
+node_modules/.bin/esbuild grogu/protected/prepared-release-main.ts \
+  --bundle --platform=node --format=esm \
+  --banner:js='import { createRequire as createEntryRequire } from "node:module"; const require = createEntryRequire(import.meta.url);' \
+  --outfile=/absolute/private/entry/release.mjs
+tar -cf /absolute/private/entry.tar -C /absolute/private/entry entry.mjs release.mjs
+chmod 600 /absolute/private/entry.tar
+shasum -a 256 /absolute/private/entry.tar
+```
+
+Use a private operator-owned staging directory on the protected Mac.
+Coordinate this one-time adoption with the current live deployment owner.
+The installer accepts only the reviewed predecessor helper digests:
+
+```sh
+sudo /bin/bash grogu/deploy/protected-release-bootstrap-macos.sh \
+  USER /absolute/private/entry.tar <reviewed archive SHA256>
+```
+
+The installer prepares the entry and copies the installed client while runtime
+still runs. It drains user requests, then stops runtime through its fixed control
+helper. It retires legacy receive, install, update, dependencies, and toolchain
+provisioning commands. Native state maintenance and runtime control remain available.
+The runtime moves to loopback port 19791. The new entry keeps port 19789.
+It starts both listeners and waits up to ten minutes for runtime readiness.
+This startup wait is separate from the 120-second user drain.
+It never restarts a candidate merely because startup exceeds the drain budget.
+The entry starts in maintenance after a process restart. The release owner must
+make sure that runtime is ready before it clears that barrier. If only the entry
+restarts, use the following command:
+
+```sh
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready
+```
+
+This command verifies the unchanged runtime without restarting it.
+It refuses an unsettled candidate and never clears failed runtime readiness.
+
+### Release through one command
+
+After adoption, select the full source commit and exact archive digest:
+
+```sh
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
+  frontend <full frontend commit> <archive SHA256> < frontend.tar
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
+  backend <full backend commit> <archive SHA256> < backend.tar
+```
+
+One deployment lock protects preparation, activation, and recovery.
+The backend command extracts and checks the exact archive, installs frozen
+dependencies, and runs synthetic candidate tests while the installed runtime runs.
+It then starts maintenance and the bounded user drain.
+After native stop, both installed and candidate code must pass `release-check`.
+Only code moves between `service/` and `releases/previous/`.
+State, secrets, configuration, and the independent client tree never move.
+Retain one previous code release for recovery, not a copy of member data.
+
+Failed candidate startup triggers automatic recovery only when the exact
+predecessor certification and storage metadata agree. The previous code must
+also pass `release-check` against the current stopped state.
+Recovered runtime readiness clears maintenance, but the release command still
+fails and reports that the candidate did not deploy.
+Unknown compatibility leaves maintenance active and the listener stopped.
+An explicit recovery uses the same checks:
+
+```sh
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release recover
+```
+
+Failed preparation leaves the installed runtime running and removes only its
+own settled candidate files. Existing or interrupted custody requires inspection.
+Do not remove a deployment lock or staging files owned by active work.
+Resolve the reported failure before another release.
+
+### Earlier installations
+
 Place the reviewed client build output in `protected-client/` at the installed
 service root, alongside `grogu/` and `scripts/`. Install only the compiled
 `dist` contents there, not the separate client checkout. Keep the build's hashed
@@ -735,6 +891,20 @@ automation turns the Research Topics tool. Automation IDs are canonical
 lowercase UUID v4 values; the protocol's `ProtectedAutomationIdSchema` defines
 the accepted form.
 
+For each queued automation push, runtime stderr records one JSON
+`automation-alert-push` event with its `runId` and a fixed `outcome`.
+Skipped sends name the gate: `owner-not-configured`, `no-bound-subscriptions`,
+`owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`, or
+`inbox-ineligible`. A completed transport records `attempted`, `accepted`,
+`expired`, `failed`, and distinct numeric `statusCodes`.
+Its outcome is `accepted`, `rejected`, or `expired`; preparation or authority
+errors record `failed`. An accepted push means the provider accepted it, not
+that a phone displayed it. These private logs contain no endpoints, credentials,
+member IDs, automation names, report text, or provider error messages.
+Quiet runs can record `inbox-ineligible` because they commit delivery without an
+inbox entry. Inspect the encrypted decision and retained run before interpreting
+that outcome as a defect. Logs do not change retention or authorize a replay.
+
 Unsaved automation chats appear in the member's `GET /chats` list with
 `authoring.kind: "automation"` and no `authoring.automationId`. Clients that send
 `automations-chat-v1, automations-authoring-v1, automations-draft-recovery-v1`
@@ -1223,6 +1393,17 @@ give interactive member turns and automation runs, isolated ones included, four 
 `browser_snapshot`, `browser_follow_link`, and `browser_back`. Each turn gets a new,
 empty headless Chromium context that the turn closes when it ends. No cookies,
 storage, or history survive the turn or are shared between members or chats.
+The broker reads Chromium's browser identifier once per browser lifetime.
+It replaces only `HeadlessChrome/` with `Chrome/` for each context's User-Agent.
+The actual browser version and platform stay unchanged. Other browser signals
+stay unchanged. This does not guarantee access to sites that restrict automation.
+
+Results include the final main-document HTTP status and URL. HTTP 401 and 403
+report a site access refusal. HTTP 429 reports `rate_limited`. Other HTTP errors
+report `failed`. Proxy refusals identify the local network policy separately.
+Later snapshots keep the current document's HTTP result, including after a
+same-document history change. A new document response replaces that result.
+An error page never becomes a successful snapshot merely because it rendered.
 
 Authoring turns, follow-ups in stored automation run chats, and delegated
 children never get the tools. The browser holds no profile, memory, or session data, so isolated runs

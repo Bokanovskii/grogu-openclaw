@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -9,6 +10,32 @@ export class ProtectedWorkerBuildError extends Error {}
 
 const incompleteBuildMessage =
   "Protected worker build is incomplete. Rebuild and include the complete dist directory.";
+
+export async function prepareProtectedRuntimeDistribution(serviceRoot: string) {
+  if (!existsSync(path.join(serviceRoot, "extensions", "duckduckgo", "openclaw.plugin.json"))) {
+    throw new ProtectedWorkerBuildError(
+      "The runtime archive is missing extensions/duckduckgo, which web search needs. Repackage it.",
+    );
+  }
+  if (
+    !existsSync(path.join(serviceRoot, "extensions", "memory-core", "openclaw.plugin.json")) ||
+    !existsSync(
+      path.join(
+        serviceRoot,
+        "extensions",
+        "memory-core",
+        "src",
+        "memory",
+        "manager-ephemeral.worker.ts",
+      ),
+    )
+  ) {
+    throw new ProtectedWorkerBuildError(
+      "The runtime archive is missing Memory Core or its member memory worker. Repackage it.",
+    );
+  }
+  await configureProtectedRuntimeWorkers(serviceRoot);
+}
 
 export async function configureProtectedRuntimeWorkers(serviceRoot: string): Promise<void> {
   const dist = path.join(serviceRoot, "dist");

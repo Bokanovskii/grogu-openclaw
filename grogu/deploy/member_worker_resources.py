@@ -45,7 +45,20 @@ def verify_aggregate():
         if (CGROUP / name).read_text().strip() != value:
             raise RuntimeError("The aggregate resource contract is unavailable.")
     device = Path("/sys/class/block/vda/dev").read_text().strip()
-    if (CGROUP / "io.max").read_text().strip() != f"{device} rbps=10485760 wbps=10485760":
+    records = (CGROUP / "io.max").read_text().splitlines()
+    if len(records) != 1:
+        raise RuntimeError("The fixed backing-device I/O limit is unavailable.")
+    fields = records[0].split()
+    if not fields or fields[0] != device:
+        raise RuntimeError("The fixed backing-device I/O limit is unavailable.")
+    expected = {"rbps": "10485760", "wbps": "10485760", "riops": "max", "wiops": "max"}
+    limits = {}
+    for field in fields[1:]:
+        key, separator, value = field.partition("=")
+        if not separator or key in limits or key not in expected or value != expected[key]:
+            raise RuntimeError("The fixed backing-device I/O limit is unavailable.")
+        limits[key] = value
+    if not {"rbps", "wbps"}.issubset(limits):
         raise RuntimeError("The fixed backing-device I/O limit is unavailable.")
 
 

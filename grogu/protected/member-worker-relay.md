@@ -102,6 +102,8 @@ The resource-limited parent contains no processes, as cgroup v2 requires.
 Its memory and task also consume the leaf budget.
 Resident leaves remain under the aggregate 1 CPU, 1 GiB, zero-swap cgroup.
 The aggregate backing device has 10 MiB/s read and write limits.
+Admission checks the kernel's named I/O fields, not their display order.
+Default `riops=max` and `wiops=max` are valid readback. Missing bandwidth caps, changed limits, duplicate fields, or extra device records refuse admission.
 Loop writeback and idle page-cache charging require direct proof, not inference from these settings.
 
 Executions use non-root, read-only containers with dropped capabilities and no new privileges.

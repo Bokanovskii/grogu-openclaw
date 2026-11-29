@@ -109,6 +109,7 @@ export function validateProtectedAutomationDraft(
   input: unknown,
   catalog: ProtectedAutomationCatalog,
   retainedAgent?: Pick<ProtectedAgentCatalogDto["agents"][number], "id">,
+  options?: { intraday?: boolean },
 ): ProtectedAutomationDraftValidation {
   const model = catalog.models[0];
   if (!model?.thinking) {
@@ -179,18 +180,18 @@ export function validateProtectedAutomationDraft(
       errors.push(error("thinking", "unsupported_thinking", "Choose a supported reasoning level."));
     }
   }
+  const schedule = draft && resolveSchedule(draft.schedule, catalog, options?.intraday === true);
+  if (schedule && "error" in schedule) {
+    errors.push(schedule.error);
+  }
   const resolvedDraft = draft
     ? {
         ...draft,
-        schedule: canonicalSchedule(draft.schedule),
+        schedule: schedule && "schedule" in schedule ? schedule.schedule : draft.schedule,
         thinking: draft.thinking ?? model.thinking.default,
       }
     : undefined;
   if (resolvedDraft) {
-    const scheduleError = validateSchedule(resolvedDraft.schedule, catalog);
-    if (scheduleError) {
-      errors.push(scheduleError);
-    }
     if (resolvedDraft.pacing) {
       if (!catalog.schedule.pacing) {
         errors.push(
@@ -255,50 +256,77 @@ export function applyProtectedAutomationPatch(
 }
 
 const calendarCronPattern = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|6)$/u;
+const intradayMinutesPattern = /^(\d{1,2}(?:,\d{1,2})*) \* \* \* \*$/u;
+const intradayStepPattern = /^\*\/(\d{1,2}) (\*|(\d{1,2})-(\d{1,2})) \* \* \*$/u;
 
-// Clients parse calendar cron strictly, so every accepted draft carries `M H * * D` without
-// leading zeros; otherwise a valid update can be published in a form the member's form rejects.
-function canonicalSchedule(
-  schedule: ProtectedAutomationDraft["schedule"],
-): ProtectedAutomationDraft["schedule"] {
-  if (schedule.kind !== "cron") {
-    return schedule;
+function canonicalIntradayCron(expr: string): string | undefined {
+  const rawMinutes = intradayMinutesPattern.exec(expr)?.[1];
+  if (rawMinutes !== undefined) {
+    const minutes = rawMinutes
+      .split(",")
+      .map(Number)
+      .toSorted((a, b) => a - b);
+    if (minutes.some((minute, index) => minute > 59 || minute === minutes[index - 1])) {
+      return undefined;
+    }
+    return `${minutes.join(",")} * * * *`;
   }
-  const match = calendarCronPattern.exec(schedule.expr);
-  return match
-    ? { ...schedule, expr: `${Number(match[1])} ${Number(match[2])} * * ${match[3]}` }
-    : schedule;
+  const stepMatch = intradayStepPattern.exec(expr);
+  if (!stepMatch) {
+    return undefined;
+  }
+  const [, rawStep, hours, rawStart, rawEnd] = stepMatch;
+  const step = Number(rawStep);
+  if (step < 2 || step > 59) {
+    return undefined;
+  }
+  if (hours === "*") {
+    return `*/${step} * * * *`;
+  }
+  const start = Number(rawStart);
+  const end = Number(rawEnd);
+  return start < end && end <= 23 ? `*/${step} ${start}-${end} * * *` : undefined;
 }
 
-function validateSchedule(
+function resolveSchedule(
   schedule: ProtectedAutomationDraft["schedule"],
   catalog: ProtectedAutomationCatalog,
-) {
+  intraday: boolean,
+): { schedule: ProtectedAutomationDraft["schedule"] } | { error: ReturnType<typeof error> } {
   if (schedule.kind === "every") {
     const every = catalog.schedule.everyMs;
     return catalog.schedule.kinds.includes("every") &&
       every !== undefined &&
       schedule.everyMs >= every.minimum &&
       schedule.everyMs <= every.maximum
-      ? undefined
-      : error("schedule", "unsupported_schedule", "Choose a supported schedule.");
+      ? { schedule }
+      : { error: error("schedule", "unsupported_schedule", "Choose a supported schedule.") };
   }
 
   const cron = catalog.schedule.cron;
-  const match = calendarCronPattern.exec(schedule.expr);
   if (!catalog.schedule.kinds.includes("cron") || !cron) {
-    return error("schedule", "unsupported_schedule", "Choose a supported schedule.");
+    return { error: error("schedule", "unsupported_schedule", "Choose a supported schedule.") };
   }
-  if (!match) {
-    return error("schedule", "unsupported_schedule", "Choose a supported repeat option.");
+  const match = calendarCronPattern.exec(schedule.expr);
+  let expr: string | undefined;
+  if (match) {
+    const minute = Number(match[1]);
+    const hour = Number(match[2]);
+    if (minute > 59 || hour > 23) {
+      return { error: error("schedule", "invalid_value", "Enter a valid local time.") };
+    }
+    // Older clients require fixed times without leading zeros.
+    expr = `${minute} ${hour} * * ${match[3]}`;
+  } else if (intraday) {
+    expr = canonicalIntradayCron(schedule.expr);
   }
-  const minute = Number(match[1]);
-  const hour = Number(match[2]);
-  if (minute > 59 || hour > 23) {
-    return error("schedule", "invalid_value", "Enter a valid local time.");
+  if (expr === undefined) {
+    return {
+      error: error("schedule", "unsupported_schedule", "Choose a supported repeat option."),
+    };
   }
   if (!cron.timeZones.includes(schedule.tz)) {
-    return error("schedule", "unsupported_schedule", "Choose a supported time zone.");
+    return { error: error("schedule", "unsupported_schedule", "Choose a supported time zone.") };
   }
-  return undefined;
+  return { schedule: { ...schedule, expr } };
 }

@@ -4,6 +4,7 @@ import type {
   ProtectedModel,
   ProtectedActivity,
   ProtectedTurnEvent,
+  ProtectedTurnProgressEvent,
   ProtectedTurnRequest,
   ProtectedFileReference,
   ProtectedAttachment,
@@ -125,6 +126,7 @@ import {
   type Source,
   type Widget,
 } from "./tool-events.js";
+import { createTurnProgress } from "./turn-progress.js";
 import { protectedTurnRuntimeInput } from "./turn-runtime.js";
 import type { ProtectedTurnMark } from "./turn-timing.js";
 
@@ -252,6 +254,8 @@ export type ProtectedTurn = {
   sources: (sources: Source[]) => Promise<void>;
   widget: (widget: Widget) => Promise<void>;
   widgetDraft: (draft: Extract<ProtectedTurnEvent, { type: "widget-draft" }>) => Promise<void>;
+  /** Present only for clients that negotiated the provider-load status events. */
+  progress?: (event: ProtectedTurnProgressEvent) => void;
 };
 
 const automationsAuthoringInstructions = [
@@ -1022,7 +1026,18 @@ export function createCanonicalProtectedTurns(options: {
       let lastReasoning = "";
       const draftBytes = new Map<string, number>();
       const observeTool = createToolTimer(turn.toolTiming);
+      const publishProgress = turn.progress;
+      const progress = publishProgress
+        ? createTurnProgress((event) => {
+            try {
+              publishProgress(event);
+            } catch (error) {
+              updateError ??= error;
+            }
+          })
+        : undefined;
       const unsubscribe = onAgentEventForRun(turn.runId, ({ stream, data }) => {
+        progress?.agentEvent(stream, data);
         if (stream === "tool" && (data.phase === "start" || data.phase === "result")) {
           observeTool(data);
           const activity = projectActivity(
@@ -1401,7 +1416,10 @@ export function createCanonicalProtectedTurns(options: {
             }
           };
           await flushMemberMemory(false);
-          beforeCompaction = () => flushMemberMemory(true);
+          beforeCompaction = () => {
+            progress?.savingMemory();
+            return flushMemberMemory(true);
+          };
         }
         turn.markStep("runnerStarting");
         const result = await withProtectedGatewayAuthority(config, turn, () =>
@@ -1479,6 +1497,7 @@ export function createCanonicalProtectedTurns(options: {
                   onExecutionPhase: ({ phase }) => {
                     if (phase === "model_call_started") {
                       turn.markTiming("providerRequestStartMs");
+                      progress?.modelCallStarted();
                       return;
                     }
                     const step = executionPhaseSteps[phase];
@@ -1557,7 +1576,10 @@ export function createCanonicalProtectedTurns(options: {
                   },
                 }),
               ),
-            () => turn.markTiming("firstProviderOutputMs"),
+            () => {
+              turn.markTiming("firstProviderOutputMs");
+              progress?.output();
+            },
             turn.modelRequest,
           ),
         );
@@ -1642,6 +1664,7 @@ export function createCanonicalProtectedTurns(options: {
         }
       } finally {
         try {
+          progress?.close();
           unsubscribe();
           admission.close();
         } finally {

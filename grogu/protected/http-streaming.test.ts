@@ -345,6 +345,65 @@ void test("protected chunks publish without remote access work and stop at local
       remoteFixtureMs: 100,
     }),
   );
+  await t.test("provider-load progress reaches only clients that negotiate it", async () => {
+    const member = await setup("load-progress");
+    const offered: boolean[] = [];
+    run = async (turn) => {
+      offered.push(turn.progress !== undefined);
+      turn.progress?.({
+        type: "progress",
+        phase: "retrying",
+        reason: "busy",
+        attempt: 2,
+        maxAttempts: 10,
+        retryInMs: 15_000,
+      });
+      turn.progress?.({ type: "progress", phase: "responding" });
+      for (const message of [
+        { role: "user", content: turn.input.text },
+        { role: "assistant", content: "Synthetic reply", stopReason: "stop" },
+      ]) {
+        await appendTranscriptMessage(
+          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+          { message },
+        );
+      }
+    };
+    for (const capabilities of [undefined, "files-v1,turn-progress-v1"]) {
+      const turnResponse = await call("load-progress", `${member.route}/turns`, {
+        method: "POST",
+        headers: {
+          "x-grogu-profile": member.profileId,
+          ...(capabilities ? { "x-alcove-capabilities": capabilities } : {}),
+        },
+        body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
+      });
+      const events = (await turnResponse.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(events.at(-1)?.type, "done");
+      const progress = events.filter((event) => event.type === "progress");
+      assert.deepEqual(
+        progress,
+        capabilities
+          ? [
+              {
+                type: "progress",
+                phase: "retrying",
+                reason: "busy",
+                attempt: 2,
+                maxAttempts: 10,
+                retryInMs: 15_000,
+              },
+              { type: "progress", phase: "responding" },
+            ]
+          : [],
+      );
+      assert.ok(progress.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+    }
+    assert.deepEqual(offered, [false, true]);
+  });
   await t.test(
     "last query totals include steering and specialists in both stream and saved chat",
     async () => {

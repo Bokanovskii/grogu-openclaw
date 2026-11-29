@@ -6,6 +6,8 @@ import {
   type ProtectedAgentCatalogDto,
   type ProtectedModel,
 } from "../../packages/gateway-protocol/src/protected.js";
+import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
+import { createProtectedAutomationScheduler } from "./automation-scheduler.js";
 import {
   createProtectedAutomationCatalog,
   validateProtectedAutomationDraft,
@@ -113,6 +115,114 @@ void test("rejects ambiguous, unsupported, or invalid calendar schedules", () =>
       assert.ok(result.errors.some((entry) => entry.field === "schedule"));
     }
   }
+});
+
+void test("intraday authoring is opt-in and returns schedules the protected scheduler can run", async (t) => {
+  const catalog = createProtectedAutomationCatalog({
+    agents,
+    models: [model],
+    calendarDraftValidationAvailable: true,
+  });
+  assert.ok(catalog);
+
+  for (const [expr, canonical, after, next] of [
+    ["42,08,17 * * * *", "8,17,42 * * * *", "01-15T17:09", "01-15T17:17"],
+    ["07 * * * *", "7 * * * *", "01-15T17:07", "01-15T18:07"],
+    ["*/20 * * * *", "*/20 * * * *", "01-15T17:41", "01-15T18:00"],
+    ["*/15 02-04 * * *", "*/15 2-4 * * *", "01-15T12:45", "01-16T10:00"],
+    // Skip the missing 02:xx hour; do not repeat 01:xx after the clock rolls back.
+    ["*/15 2-4 * * *", "*/15 2-4 * * *", "03-08T09:59", "03-08T10:00"],
+    ["12,52 * * * *", "12,52 * * * *", "11-01T08:51", "11-01T08:52"],
+    ["12,52 * * * *", "12,52 * * * *", "11-01T08:52", "11-01T10:12"],
+  ] as const) {
+    const draft = { ...baseDraft, schedule: { kind: "cron", expr, tz: "America/Los_Angeles" } };
+    assert.equal(validateProtectedAutomationDraft(draft, catalog).valid, false, expr);
+    const result = validateProtectedAutomationDraft(draft, catalog, undefined, { intraday: true });
+    assert.ok(result.valid, JSON.stringify(result));
+    assert.deepEqual(result.draft.schedule, { ...draft.schedule, expr: canonical });
+
+    await t.test(`${canonical}: next run after ${after} UTC`, async () => {
+      const updatedAt = Date.parse(`2026-${after}:00Z`);
+      const due = Date.parse(`2026-${next}:00Z`);
+      const time = createGatewaySchedulerClock(updatedAt);
+      const scheduler = createProtectedAutomationScheduler(async () => {}, time.clock);
+      try {
+        scheduler.update({
+          id: "synthetic",
+          version: "1",
+          updatedAt,
+          schedule: result.draft.schedule,
+        });
+        assert.deepEqual(scheduler.nextCheck("synthetic", "1"), { atMs: due });
+      } finally {
+        await scheduler.stop();
+      }
+    });
+  }
+});
+
+void test("intraday opt-in does not admit other cron syntax, zones, or pacing", () => {
+  const catalog = createProtectedAutomationCatalog({
+    agents,
+    models: [model],
+    calendarDraftValidationAvailable: true,
+  });
+  assert.ok(catalog);
+  const validate = (expr: string, tz = "America/Los_Angeles") =>
+    validateProtectedAutomationDraft(
+      { ...baseDraft, schedule: { kind: "cron", expr, tz } },
+      catalog,
+      undefined,
+      { intraday: true },
+    );
+  for (const expr of [
+    "*/1 * * * *",
+    "*/0 * * * *",
+    "*/60 * * * *",
+    "*/15 5-2 * * *",
+    "*/15 2-24 * * *",
+    "*/15 2,4 * * *",
+    "*/15 * * * 1-5",
+    "7 * 1 * *",
+    "7 * * 1 *",
+    "60 * * * *",
+    "7,07 * * * *",
+    "7,60 * * * *",
+    "7,12 2-4 * * *",
+    "5-10 * * * *",
+    "* * * * *",
+    "0 7 * * * *",
+    "@hourly",
+  ]) {
+    const result = validate(expr);
+    assert.ok(!result.valid && result.errors.some(({ field }) => field === "schedule"), expr);
+  }
+  assert.equal(validate("7 * * * *", "America/New_York").valid, false);
+  assert.equal(validate("05 07 * * 1-5").valid, true);
+  const intervalOnlyCatalog = createProtectedAutomationCatalog({ agents, models: [model] });
+  assert.ok(intervalOnlyCatalog);
+  const hourlyDraft = {
+    ...baseDraft,
+    schedule: { kind: "cron", expr: "7 * * * *", tz: "America/Los_Angeles" },
+  };
+  assert.equal(
+    validateProtectedAutomationDraft(hourlyDraft, intervalOnlyCatalog, undefined, {
+      intraday: true,
+    }).valid,
+    false,
+  );
+  assert.equal(
+    validateProtectedAutomationDraft(
+      { ...hourlyDraft, pacing: { minMs: 60_000, maxMs: 120_000 } },
+      {
+        ...catalog,
+        schedule: { ...catalog.schedule, pacing: { minimumMs: 60_000, maximumMs: 120_000 } },
+      },
+      undefined,
+      { intraday: true },
+    ).valid,
+    false,
+  );
 });
 
 void test("retains only the saved resolvable agent when it leaves new-agent discovery", () => {

@@ -1,0 +1,45 @@
+import { Type, type Static } from "typebox";
+import { id, node } from "./protected-fields.js";
+
+export const ProtectedWidgetDraftEventSchema = node({
+  type: Type.Literal("widget-draft"),
+  id,
+  title: Type.Optional(Type.String({ maxLength: 200 })),
+  html: Type.Optional(Type.String({ maxLength: 262144 })),
+  offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 262144 })),
+  receivedChars: Type.Integer({ minimum: 0 }),
+  unavailable: Type.Optional(
+    Type.Union([
+      Type.Literal("limit"),
+      Type.Literal("gap"),
+      Type.Literal("unsupported"),
+      Type.Literal("invalid"),
+    ]),
+  ),
+});
+
+// Observed provider-load states only; Sparky exposes no queue position or prefill progress.
+export const ProtectedTurnProgressEventSchema = Type.Union([
+  node({
+    type: Type.Literal("progress"),
+    phase: Type.Literal("waiting"),
+    elapsedMs: Type.Integer({ minimum: 0 }),
+  }),
+  node({
+    type: Type.Literal("progress"),
+    phase: Type.Literal("retrying"),
+    reason: Type.Union([Type.Literal("busy"), Type.Literal("unavailable")]),
+    attempt: Type.Integer({ minimum: 2 }),
+    maxAttempts: Type.Integer({ minimum: 2 }),
+    retryInMs: Type.Integer({ minimum: 0 }),
+  }),
+  node({
+    type: Type.Literal("progress"),
+    phase: Type.Union([
+      Type.Literal("compacting"),
+      Type.Literal("saving-memory"),
+      Type.Literal("responding"),
+    ]),
+  }),
+]);
+export type ProtectedTurnProgressEvent = Static<typeof ProtectedTurnProgressEventSchema>;

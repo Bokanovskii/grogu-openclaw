@@ -269,6 +269,7 @@ import {
 } from "./storage-limit-route.js";
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
 import { createWidgetChain, widgetIdPattern, type Widget } from "./tool-events.js";
+import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
@@ -1808,7 +1809,8 @@ export function createProtectedHttp(options: {
             published &&
             event.type !== "start" &&
             event.type !== "done" &&
-            event.type !== "error"
+            event.type !== "error" &&
+            event.type !== "progress"
           ) {
             timing.mark("firstClientVisibleOutputMs");
           }
@@ -2204,6 +2206,9 @@ export function createProtectedHttp(options: {
                     widgetDraft: async (draft) => {
                       send(draft);
                     },
+                    ...(hasClientCapability(request.headers, turnProgressCapability)
+                      ? { progress: send }
+                      : {}),
                   });
                 let result: Awaited<ReturnType<ProtectedTurns["run"]>>;
                 try {

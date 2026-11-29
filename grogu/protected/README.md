@@ -101,6 +101,15 @@ node grogu/protected/browser/build-guest.mjs
 ```
 
 The module is `.artifacts/member-runtime/member-tools/browser.mjs`.
+The exact backend release archive must explicitly include the reviewed module at
+`.artifacts/member-runtime/member-tools/browser.mjs`, relative to the archive root.
+After installation, its path relative to the protected home is
+`service/.artifacts/member-runtime/member-tools/browser.mjs`.
+Host and guest admission require 32910 bytes and SHA-256
+`5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.
+The worker's six media/control artifacts do not deliver this production host module.
+A successful `pnpm build`, `git archive`, or health check alone does not qualify its delivery.
+Make sure that the extracted backend release archive contains the exact admitted bytes.
 It is staged in the actual job workspace together with a separately staged
 function and fixed Node launcher. The host never imports or executes guest code.
 Only one controlled browser execution can run at a time.
@@ -110,7 +119,7 @@ receive no browser grant. Generic Node code with a browser grant can use the
 opaque proxy, so this is not a browser-only method or body restriction.
 
 These source adapters do not prove production `4051` readiness, the live clock,
-installed native custody, integrated browser capacity under the 64-task limit,
+installed native custody, integrated browser capacity under the 256-task limit,
 actual file-format readability, or the host bridge's measured memory overhead.
 The production entrypoint remains disabled. Building the module is not permission
 to install, start, deploy, or enable the native worker.
@@ -1256,6 +1265,28 @@ deleted. The parent model sees the copied text on its next turn. A replayed
 without the capability, and recipients of a shared chat, read the message as
 plain parent text without `sideNote` or its widgets.
 
+### Provider load status
+
+Clients opt in with `x-alcove-capabilities: turn-progress-v1` on the turn request.
+The turn stream then can include `progress` events that tell the member why a reply
+has not started. Without the capability the stream is unchanged. Sparky does not
+expose a queue, queue position, or prefill progress, and its cached-token counts
+arrive only when a request ends. So every event reports a state the runtime
+observed, and only a scheduled retry carries a duration:
+
+- `{phase: "waiting", elapsedMs}`: a model request has had no output for 10 s, or
+  a new request started while another status was showing (`elapsedMs: 0`).
+- `{phase: "retrying", reason, attempt, maxAttempts, retryInMs}`: the runner
+  scheduled a retry. `reason` is `busy` when the provider refused admission or was
+  overloaded (Sparky answers HTTP 429 `prefill_budget_exceeded`), otherwise
+  `unavailable`. `attempt` is the next attempt number.
+- `{phase: "compacting"}` and `{phase: "saving-memory"}`: automatic compaction, and
+  the member memory save that runs before it.
+- `{phase: "responding"}`: output began after a status was shown.
+
+Each event replaces the previous status, and `done` or `error` ends it. Events hold
+only these fields, never prompt text. Specialist child runs do not report them.
+
 ### Public automations
 
 Automation definitions record `contextAccess` as `isolated` or `member`.
@@ -1544,6 +1575,23 @@ staggerMs: 0, daylightSaving }` under `schedule`; this is validation metadata,
 not evidence that an automation can be saved or dispatched. Native Cron owns
 the DST behavior, and its isolated schedule tests cover the advertised
 `America/Los_Angeles` zone.
+
+Intraday validation is opt-in in the backend code. No API route enables or
+advertises it. It accepts a fixed minute or a list of distinct minutes with
+wildcard hours. It also accepts `*/N` with wildcard hours or an increasing,
+inclusive hour range. Minutes use 0 through 59, hours use 0 through 23, and
+steps use 2 through 59. Day, month, and weekday must all be `*`. The validator
+sorts minute lists and removes leading zeros. These schedules use the same
+time zone, daylight saving rules, and stored `expr` and `tz` fields as fixed
+calendar schedules. They do not support pacing.
+
+Before enabling intraday authoring, pair a new client capability with catalog
+metadata that describes these choices. Test draft validation, create, and patch
+with and without that capability. An older client must be able to read a saved
+intraday schedule and pause it without sending a replacement schedule. The server
+must preserve the stored expression and time zone when a patch omits the
+schedule. Today, even a pause-only patch revalidates the full saved draft with
+the caller's catalog, so the server must address that before enabling authoring.
 
 List, detail, create, and patch responses use the full record shape: the draft
 fields above plus `id`, opaque `version`, `enabled`, `state: "active" | "paused"`,

@@ -22,10 +22,18 @@ import {
 import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
 import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
+import {
+  ProtectedTurnProgressEventSchema,
+  ProtectedWidgetDraftEventSchema,
+} from "./protected-turn-events.js";
 
 export * from "./protected-automation.js";
 export * from "./protected-files.js";
 export * from "./protected-attachments.js";
+export {
+  ProtectedTurnProgressEventSchema,
+  type ProtectedTurnProgressEvent,
+} from "./protected-turn-events.js";
 export * from "./protected-scripts.js";
 export {
   ProtectedThinkLevelSchema,
@@ -139,22 +147,6 @@ export const ProtectedActivitySchema = node({
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
   script: Type.Optional(ProtectedScriptActivitySchema),
 });
-const ProtectedWidgetDraftEventSchema = node({
-  type: Type.Literal("widget-draft"),
-  id,
-  title: Type.Optional(Type.String({ maxLength: 200 })),
-  html: Type.Optional(Type.String({ maxLength: 262144 })),
-  offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 262144 })),
-  receivedChars: Type.Integer({ minimum: 0 }),
-  unavailable: Type.Optional(
-    Type.Union([
-      Type.Literal("limit"),
-      Type.Literal("gap"),
-      Type.Literal("unsupported"),
-      Type.Literal("invalid"),
-    ]),
-  ),
-});
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,
   node({ type: Type.Literal("specialist-task"), task: ProtectedSpecialistTaskSchema }),
@@ -210,6 +202,7 @@ export const ProtectedTurnEventSchema = Type.Union([
     contextSize: Type.Optional(Type.Integer({ minimum: 1 })),
   }),
   ProtectedWidgetDraftEventSchema,
+  ...ProtectedTurnProgressEventSchema.anyOf,
   node({ type: Type.Literal("done"), chatVersion: Type.String() }),
   node({ type: Type.Literal("error"), code: Type.String(), message: Type.String() }),
 ]);

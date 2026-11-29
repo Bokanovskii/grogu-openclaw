@@ -87,6 +87,10 @@ A frame is a four-byte big-endian length followed by UTF-8 JSON.
 The length must be positive and at most 96 KiB before body allocation.
 At most four host requests remain active.
 Each host read, guest connection, guest exchange, and host response has a five-second deadline.
+The client allows 15 seconds for the response after it finishes writing the complete request:
+five seconds for guest connection, five for the combined guest request/reply, and five for host response writing.
+Client connection/custody and request writing keep their separate five-second bounds.
+This phase sum is not an exact end-to-end wall-clock guarantee; scheduling latency is not bounded here.
 These are transport deadlines, not the guest's separate 60-second limit for each execution.
 The worker does not replay requests or keep a competing workspace or job ledger.
 

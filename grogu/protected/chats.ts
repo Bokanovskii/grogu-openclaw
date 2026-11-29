@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import { ProtectedFileReferenceSchema } from "@openclaw/gateway-protocol/protected";
-import type {
-  ProtectedChat,
-  ProtectedChatSummary,
-  ProtectedActivity,
-  ProtectedMessage,
-  ProtectedChatResponse,
-  ProtectedFileReference,
+import {
+  ProtectedActivitySchema,
+  ProtectedFileReferenceSchema,
+  type ProtectedChat,
+  type ProtectedChatSummary,
+  type ProtectedActivity,
+  type ProtectedMessage,
+  type ProtectedChatResponse,
+  type ProtectedFileReference,
 } from "@openclaw/gateway-protocol/protected";
 import {
   isProtectedAuthoringDraft,
@@ -91,6 +92,7 @@ import {
   projectActivity,
   projectToolCallId,
   projectToolResult,
+  projectScriptActivity,
   widgetIdPattern,
   type Widget,
 } from "./tool-events.js";
@@ -591,7 +593,16 @@ export function createProtectedChats(options: {
         const callId = projectToolCallId(message.toolCallId);
         const prior = callId && activity.get(callId);
         if (prior) {
-          activity.set(prior.id, { ...prior, status: message.isError ? "failed" : "done" });
+          const script = projectScriptActivity(
+            message.toolName,
+            message.details,
+            message.isError ? (message.content ?? []) : undefined,
+          );
+          activity.set(prior.id, {
+            ...prior,
+            status: message.isError ? "failed" : "done",
+            ...(script ? { script } : {}),
+          });
         }
         if (!message.isError) {
           const projected = projectToolResult(message.toolName, message.details);
@@ -761,6 +772,26 @@ export function createProtectedChats(options: {
         typeof event.timestamp === "string" ? Date.parse(event.timestamp) : Number.NaN;
       const attachments = message.role === "user" ? protectedSavedAttachments(message) : [];
       const metadata = message["__openclaw"];
+      const childActivity: ProtectedActivity[] = [];
+      if (childMessage && message.protectedChildActivity !== undefined) {
+        if (!Array.isArray(message.protectedChildActivity)) {
+          throw new ProtectedError(
+            500,
+            "history_invalid",
+            "Saved specialist activity is invalid. Ask the server operator to check this chat.",
+          );
+        }
+        for (const item of message.protectedChildActivity) {
+          if (!Value.Check(ProtectedActivitySchema, item)) {
+            throw new ProtectedError(
+              500,
+              "history_invalid",
+              "Saved specialist activity is invalid. Ask the server operator to check this chat.",
+            );
+          }
+          childActivity.push(item);
+        }
+      }
       const projected: ProtectedMessage = {
         id:
           completedReply?.id ??
@@ -822,6 +853,9 @@ export function createProtectedChats(options: {
           : {}),
         ...(message.role === "assistant" && !childMessage && status !== "failed" && activity.size
           ? { activity: [...activity.values()] }
+          : {}),
+        ...(message.role === "assistant" && childActivity.length
+          ? { activity: childActivity }
           : {}),
         ...(message.role === "assistant" &&
         status === "complete" &&
@@ -1139,6 +1173,7 @@ export function createProtectedChats(options: {
         parentLifecycleRevision: string | null;
         widgets?: Widget[];
         files?: ProtectedFileReference[];
+        activity?: ProtectedActivity[];
         status?: "complete" | "failed";
         usage?: SessionTranscriptUsageSnapshot;
       },
@@ -1164,6 +1199,7 @@ export function createProtectedChats(options: {
         protectedChildStatus: result.status ?? "complete",
         protectedChildWidgets: result.widgets ?? [],
         protectedChildFiles: result.files ?? [],
+        ...(result.activity?.length ? { protectedChildActivity: result.activity } : {}),
         ...(result.usage ? { protectedChildUsage: result.usage } : {}),
       } satisfies SessionTranscriptAssistantMessage & {
         protectedAgentId: string;
@@ -1171,6 +1207,7 @@ export function createProtectedChats(options: {
         protectedChildStatus: "complete" | "failed";
         protectedChildWidgets: Widget[];
         protectedChildFiles: ProtectedFileReference[];
+        protectedChildActivity?: ProtectedActivity[];
         protectedChildUsage?: SessionTranscriptUsageSnapshot;
       };
       const saved = await appendExactAssistantMessageToSessionTranscript({

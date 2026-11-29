@@ -631,6 +631,11 @@ export function createProtectedChats(options: {
       if (message.role !== "user" && message.role !== "assistant") {
         continue;
       }
+      // Hidden runner prompts (retry continuations) are model-only context, not member turns,
+      // so they neither show nor start a new turn.
+      if (message.role === "user" && message.display === false) {
+        continue;
+      }
       const content = transcriptText(message.content);
       const provider = typeof message.provider === "string" ? message.provider : undefined;
       const sideReturn = sideReturnOf(message);
@@ -914,11 +919,17 @@ export function createProtectedChats(options: {
         message.status !== "failed",
     );
     const tasks = collectSpecialistTasks(events.slice(inheritedEvents));
+    // The fork's last inherited message anchors the slice; its stored count predates
+    // projection changes such as hiding runtime prompts.
+    const forkedAt = entry.protectedSideForkedAt;
+    const forkIndex = forkedAt
+      ? visible.findIndex((message) => message.id === forkedAt.messageId)
+      : -1;
     const chat: ProtectedChat = {
       ...summary(entry),
       // The forked prefix stays in the transcript for the model and is never re-sent to the client.
-      messages: entry.protectedSideForkedAt
-        ? visible.slice(entry.protectedSideForkedAt.messageCount)
+      messages: forkedAt
+        ? visible.slice(forkIndex >= 0 ? forkIndex + 1 : forkedAt.messageCount)
         : visible,
       specialistTasks: tasks.map(presentSpecialistTask),
     };

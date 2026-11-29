@@ -294,6 +294,27 @@ describe("mergeOrphanedTrailingUserPrompt", () => {
     expect(result.prompt).not.toContain("aaaa");
   });
 
+  it("detaches a stale hidden retry prompt instead of nesting it into the next prompt", () => {
+    const continuation = "Continue the current task from the existing transcript.";
+    const firstRetry = mergeOrphan({ content: "Not just overnight" }, continuation).prompt;
+    expect(
+      mergeOrphan(
+        { content: firstRetry, provenance: { kind: "internal_system" }, display: false },
+        continuation,
+      ),
+    ).toEqual({ merged: false, removeLeaf: true, prompt: continuation });
+    expect(
+      mergeOrphan(
+        {
+          content: "Continue pursuing the current goal. Note: check the weekend too",
+          provenance: { kind: "internal_system", sourceTool: "session_goal_resume" },
+          display: false,
+        },
+        continuation,
+      ),
+    ).toMatchObject({ merged: true, removeLeaf: false });
+  });
+
   it("removes an empty orphaned user leaf to prevent consecutive user turns", () => {
     expect(mergeOrphan({ content: [] })).toEqual({
       merged: false,

@@ -364,11 +364,20 @@ function promptAlreadyIncludesQueuedUserMessage(prompt: string, orphanText: stri
  */
 export function mergeOrphanedTrailingUserPrompt(params: {
   prompt: string;
-  leafMessage: { content?: unknown; provenance?: unknown };
+  leafMessage: { content?: unknown; provenance?: unknown; display?: unknown };
 }): { prompt: string; merged: boolean; removeLeaf: boolean } {
   const orphanText = extractUserMessagePromptText(params.leafMessage.content);
+  // A hidden runtime prompt already folded any earlier orphan into model-only context.
+  // Re-wrapping it on the next attempt would nest queue markers on every retry. Only the
+  // guard's exact runtime shape (no sourceTool) qualifies; goal resumes carry real requests.
+  const provenance = normalizeInputProvenance(params.leafMessage.provenance);
+  const staleRuntimePrompt =
+    params.leafMessage.display === false &&
+    provenance?.kind === "internal_system" &&
+    !provenance.sourceTool;
   if (
     !orphanText ||
+    staleRuntimePrompt ||
     (params.prompt.trim().length > 0 &&
       shouldPreserveUserFacingSessionStateForInputProvenance(params.leafMessage.provenance))
   ) {
@@ -379,7 +388,6 @@ export function mergeOrphanedTrailingUserPrompt(params: {
     return { prompt: params.prompt, merged: false, removeLeaf: false };
   }
 
-  const provenance = normalizeInputProvenance(params.leafMessage.provenance);
   const marker =
     !provenance || provenance.kind === "external_user"
       ? QUEUED_USER_MESSAGE_MARKER

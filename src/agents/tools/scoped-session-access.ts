@@ -17,6 +17,18 @@ export type HostSessionAccess = {
   creatorProfileId: string;
   /** Set only when the resolver enforces same-owner isolated-run visibility. */
   readonly isolatedAutomationRunReads?: true;
+  postResult?: (request: {
+    reference: string;
+    message: string;
+    operationId: string;
+    contextId?: string;
+    /** Recheck the originating invocation immediately before each host mutation. */
+    assertCurrent: () => void;
+  }) => Promise<{
+    status: "staged";
+    state: "pending-source-commit";
+    operationId: string;
+  }>;
   resolve: (request: {
     action: HostSessionAccessAction;
     requesterSessionKey: string;

@@ -32,6 +32,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { createAgentToolExecutionBudget } from "../agent-tool-source-execution-guard.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import {
   readFollowupRequest,
@@ -108,6 +109,7 @@ describe("sessions_send dispatch admission", () => {
   it.each([
     { sessionKey: targetSessionKey, mode: "followup" },
     { label: "private-label", mode: "steer" },
+    { sessionKey: "main", mode: "post", operationId: "post-without-grant" },
   ])("rejects host-scoped sends before unscoped dispatch", async (target) => {
     const callGateway = vi.fn(async () => {
       throw new Error("Unexpected unscoped Gateway dispatch");
@@ -133,6 +135,128 @@ describe("sessions_send dispatch admission", () => {
     );
     expect(result.details).toMatchObject({ status: "forbidden" });
     expect(callGateway).not.toHaveBeenCalled();
+  });
+
+  it("stages a host result without dispatching or claiming a saved receipt", async () => {
+    const callGateway = vi.fn(async () => {
+      throw new Error("Result posting must not dispatch a model turn");
+    });
+    const postResult = vi.fn(async () => ({
+      status: "staged" as const,
+      state: "pending-source-commit" as const,
+      operationId: "host-publication",
+    }));
+    const result = await withHostSessionAccess(
+      {
+        creatorProfileId: "alice",
+        assertCurrent: () => {},
+        revalidate: async () => {},
+        resolve: async () => undefined,
+        postResult,
+      },
+      () =>
+        createSessionsSendTool({
+          agentSessionKey: requesterSessionKey,
+          config,
+          callGateway,
+        }).execute("host-result", {
+          sessionKey: "main",
+          mode: "post",
+          message: "A synthetic finding.",
+          operationId: "same-source-operation",
+          contextId: "host-completion-context",
+        }),
+    );
+    expect(result.details).toEqual({
+      status: "staged",
+      state: "pending-source-commit",
+      operationId: "host-publication",
+    });
+    expect(postResult).toHaveBeenCalledWith({
+      reference: "main",
+      message: "A synthetic finding.",
+      operationId: "same-source-operation",
+      contextId: "host-completion-context",
+      assertCurrent: expect.any(Function),
+    });
+    expect(callGateway).not.toHaveBeenCalled();
+  });
+
+  it("refuses result staging when awaited host admission retires", async () => {
+    let current = true;
+    const postResult = vi.fn(async () => ({
+      status: "staged" as const,
+      state: "pending-source-commit" as const,
+      operationId: "host-publication",
+    }));
+    await expect(
+      withHostSessionAccess(
+        {
+          creatorProfileId: "alice",
+          assertCurrent: () => {
+            if (!current) {
+              throw new Error("The source authority retired");
+            }
+          },
+          revalidate: async () => {
+            await Promise.resolve();
+            current = false;
+          },
+          resolve: async () => undefined,
+          postResult,
+        },
+        () =>
+          createSessionsSendTool({ agentSessionKey: requesterSessionKey, config }).execute(
+            "retired-result",
+            { sessionKey: "main", mode: "post", message: "A finding.", operationId: "same-source" },
+          ),
+      ),
+    ).rejects.toThrow("The source authority retired");
+    expect(postResult).not.toHaveBeenCalled();
+  });
+
+  it("refuses result staging after a delegated invocation retires but its host stays active", async () => {
+    let current = true;
+    const mutation = vi.fn();
+    const budget = createAgentToolExecutionBudget({
+      signal: new AbortController().signal,
+      abort: vi.fn(),
+      isCurrent: () => current,
+    });
+    await expect(
+      withHostSessionAccess(
+        {
+          creatorProfileId: "alice",
+          assertCurrent: () => {},
+          revalidate: async () => {},
+          resolve: async () => undefined,
+          postResult: async (request) => {
+            await Promise.resolve();
+            current = false;
+            request.assertCurrent();
+            mutation();
+            return {
+              status: "staged",
+              state: "pending-source-commit",
+              operationId: request.operationId,
+            };
+          },
+        },
+        () =>
+          budget.run(() =>
+            createSessionsSendTool({ agentSessionKey: requesterSessionKey, config }).execute(
+              "retired-child-result",
+              {
+                sessionKey: "main",
+                mode: "post",
+                message: "A finding.",
+                operationId: "same-source",
+              },
+            ),
+          ),
+      ),
+    ).rejects.toThrow("Agent tool execution scope is no longer active");
+    expect(mutation).not.toHaveBeenCalled();
   });
 
   it.each(callerKeys)("retains accepted reply source (%s)", async (sourceKey) => {

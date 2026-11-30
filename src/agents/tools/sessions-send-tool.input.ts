@@ -21,7 +21,7 @@ export function readSessionsSendTimeout(
       "mode=resume returns admission only; omit watch and timeoutSeconds or set timeoutSeconds=0. The task owner delivers completion.",
     );
   }
-  return mode === "steer" || mode === "resume"
+  return mode === "steer" || mode === "resume" || mode === "post"
     ? 0
     : (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 30);
 }
@@ -33,9 +33,10 @@ export function readSessionsSendMode(params: Record<string, unknown>) {
     mode !== "notify" &&
     mode !== "steer" &&
     mode !== "followup" &&
-    mode !== "resume"
+    mode !== "resume" &&
+    mode !== "post"
   ) {
-    throw new ToolInputError("mode must be notify, steer, followup, or resume");
+    throw new ToolInputError("mode must be notify, steer, followup, resume, or post");
   }
   return mode;
 }

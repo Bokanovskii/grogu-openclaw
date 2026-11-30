@@ -39,7 +39,7 @@ import {
 import type { ModelCatalogEntry } from "../../model-catalog.types.js";
 import { resolveModelCandidateChain } from "../../model-fallback-candidates.js";
 import type { ModelRef } from "../../model-selection.js";
-import { resolveSelectedOpenAIRuntimeProvider } from "../../openai-routing.js";
+import { OPENAI_PROVIDER_ID, resolveSelectedOpenAIRuntimeProvider } from "../../openai-routing.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
@@ -48,7 +48,10 @@ import { readAdmittedPublishedModelCatalog } from "../../prepared-model-runtime.
 import { assertPreparedModelRuntimeInputCurrent } from "../../prepared-model-runtime.errors.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { capturePreparedModelRuntimeLifetime } from "../../prepared-model-runtime.lifecycle.js";
-import { resolveRequestModelConfig } from "../../request-model-credential.js";
+import {
+  resolveRequestModelConfig,
+  resolveRequestModelCredential,
+} from "../../request-model-credential.js";
 import { resolveTieredModel } from "../model-resolution.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
 import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
@@ -448,6 +451,12 @@ export async function resolveEmbeddedRunModelSetup(params: {
       config: runParams.config,
       workspaceDir: params.workspaceDir,
     });
+    // A verified request credential owns the subscription route. Ambient
+    // profiles must not choose a different route during model discovery.
+    const requestAuth =
+      provider === OPENAI_PROVIDER_ID && runParams.requestModelCredential
+        ? resolveRequestModelCredential(runParams.requestModelCredential, provider, modelId)
+        : undefined;
     const tieredResolution = await resolveTieredModel({
       abortSignal: runParams.abortSignal,
       assertCurrent: params.assertCurrent,
@@ -460,7 +469,9 @@ export async function resolveEmbeddedRunModelSetup(params: {
         : runParams.requestedRouteResolution,
       config: resolveRequestModelConfig(runParams, provider, modelId),
       workspaceDir: params.workspaceDir,
-      authProfileId: runParams.authProfileId,
+      ...(requestAuth?.mode === "oauth"
+        ? { authProfileMode: requestAuth.mode }
+        : { authProfileId: runParams.authProfileId }),
       preparedModelRuntime: params.preparedModelRuntime,
       staticCatalogOwnsTransport: pluginHarnessOwnsTransport,
       localMetadataOnly: runParams.requestModelCredential !== undefined,
@@ -487,7 +498,6 @@ export async function resolveEmbeddedRunModelSetup(params: {
   if (!nativeSessionRuntime) {
     assertOperatorModelAllowed(operatorAuthority, { provider, model: modelId });
   }
-
   return {
     provider,
     modelId,

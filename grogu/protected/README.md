@@ -2078,6 +2078,15 @@ Unsaved automation chats appear in the member's `GET /chats` list with
 `automations-chat-v1, automations-authoring-v1, automations-draft-recovery-v1`
 can use draft recovery when the catalog returns `capabilities.automations.chat.draftRecovery: true`.
 
+Clients that also send `automation-authoring-models-v1` can use the member's
+ordinary chat model choices when `GET /automations/catalog` returns
+`capabilities.automations.chat.authoringModels: true`. If the flag is absent,
+keep the Sparky-only setup choice. Send the capability with each setup turn to
+`POST /chats/:id/turns`. Send the chosen `provider` and `model` in the turn
+request, with the same credential and model options as in ordinary chat.
+The `authoring.draft.model` field still sets the model for scheduled runs.
+The setup turn does not change it.
+
 Send `{draft}` to `POST /automations/authoring` to create the chat and its first
 draft together. `GET /chats/:id` returns `authoringDraft: {draft, draftRevision}`
 and `authoringBusy` for an unsaved authoring chat. Reopen the chat and poll this

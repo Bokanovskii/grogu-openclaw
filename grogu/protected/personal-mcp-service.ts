@@ -1,5 +1,4 @@
 import type { Socket } from "node:net";
-import { Type } from "typebox";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { listenLocalConnectionRpc } from "./local-connection-rpc.js";
@@ -32,7 +31,10 @@ export async function runPersonalMcpService(
   const expiry = AbortSignal.timeout(remainingMs);
   const owner = new AbortController();
   const revoked = AbortSignal.any([shutdown, expiry, owner.signal]);
-  const connector = createLocalPersonalMcpConnector(config.provider, revoked);
+  const connector = createLocalPersonalMcpConnector(
+    { ...config.provider, tools: config.readTools.map(({ name }) => name) },
+    revoked,
+  );
   const active = AbortSignal.any([revoked, connector.signal]);
   const assertCurrent = () => {
     active.throwIfAborted();
@@ -93,10 +95,7 @@ export async function runPersonalMcpService(
       },
       {
         revoked: active,
-        readTools: config.provider.tools.map((name) => ({
-          name,
-          arguments: Type.Object({}, { additionalProperties: false }),
-        })),
+        readTools: config.readTools,
         connector,
       },
     );

@@ -2047,16 +2047,14 @@ owner to admit runs to the connection service and manage connector generations,
 plus host validation. No model tools, result persistence, or provider
 installation is enabled. Hosted Gmail needs its own account-bound transport.
 
-For Apple Calendar, the future composition owner must pass the same reviewed
-calendar IDs to the native launcher and `createAppleCalendarReadPolicy(ids)`.
-Use the returned `readTools` on both sides. The policy rejects an empty or
-duplicate selection, extra arguments, and event requests outside the native
-time and result limits. Do not construct it from the provider's tool list.
-The source-only service below does not use this policy.
+For Apple Calendar, the helper below uses the same reviewed calendar IDs
+for the native executable and `createAppleCalendarReadPolicy(ids)`. A future
+protected runtime caller must use the same policy with the same operator
+selection. Do not construct it from the provider's tool list.
 
 ### Source-only Personal MCP service
 
-The helper serves one synthetic admission for a preselected run. The file is not
+The helper serves one admission for a preselected run. The file is not
 a live protected-runtime grant. Both peers present a certificate on `127.0.0.1`.
 The helper starts neither the Gateway nor the protected runtime. It registers
 no provider or tools in those processes.
@@ -2079,11 +2077,23 @@ The operator file is a UTF-8 JSON object with exactly these fields:
 | `admissionDir`             | The absolute path to the host's private admission directory. Use one fixed path for all pilot generations.             |
 | `port`                     | A fixed operator-selected port on `127.0.0.1`.                                                                         |
 | `tls`                      | Absolute paths `ca`, `cert`, and `key`. They hold the runtime peer trust bundle, service certificate, and service key. |
-| `provider`                 | Absolute paths `command` and `stateDir`, fixed `args`, explicit `env`, and a unique, nonempty list of `tools`.         |
+| `provider`                 | One of the exact provider shapes below. Both require absolute `command` and `stateDir` paths and explicit `env`.       |
 
-This source supports only read tools that take an empty argument object. The
-operator must establish that each named tool only reads data. The helper does
-not infer that property from the provider's metadata.
+- **Synthetic:** `{command, stateDir, env, args, tools}`. Supply fixed `args` and
+  a unique, nonempty list of read-only `tools`. Each tool accepts only `{}`.
+  The operator must verify that the named tools are read-only.
+- **Apple Calendar:** `{mode: "apple-calendar", command, stateDir, env, selectedCalendarIds}`.
+  Point `command` at the reviewed [CalendarMCP executable](calendar-mcp/README.md).
+  Supply a nonempty list of unique, exact native calendar identifiers. Do not
+  supply `args` or `tools`. Each identifier goes to the executable as one
+  positional argument, and those same identifiers bound the helper's read policy.
+  The helper permits `calendar_status` and `calendar_list_calendars` with `{}`,
+  and `calendar_list_events` for a selected ID with a positive RFC 3339 window
+  of at most 31 days and an optional integer limit from 1 to 100. It rejects
+  invalid calls before provider dispatch.
+
+The helper checks the provider's advertised tool names at startup but does not
+take its read policy from provider metadata.
 
 Root must own the operator file, provider executable, and their parent paths.
 Do not use symbolic links or allow group or other users to write to these paths.

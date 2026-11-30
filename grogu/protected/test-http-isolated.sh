@@ -55,6 +55,7 @@ exec_command=(
   OPENCLAW_CONFIG_PATH="$proof/state/openclaw.json"
   OPENCLAW_PROTECTED_ISOLATED_TEST=1
   OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR="${OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR:-}"
+  OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR="${OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
   "$@"
   grogu/protected/http.test.ts

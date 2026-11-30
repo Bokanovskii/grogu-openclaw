@@ -1,0 +1,104 @@
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+import { id, node, ProtectedProviderSchema } from "./protected-fields.js";
+
+export const PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY = "model-accounts-server-v1";
+export const PROTECTED_AUTOMATION_MODELS_CAPABILITY = "automations-models-v1";
+export const PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY = "model-account-delegation-v1";
+export const ProtectedModelAccountGrantPartySchema = node({
+  personId: id,
+  displayName: Type.String({ minLength: 1, maxLength: 40 }),
+});
+export const ProtectedModelAccountGrantSchema = node({
+  id,
+  grantor: ProtectedModelAccountGrantPartySchema,
+  recipient: ProtectedModelAccountGrantPartySchema,
+  provider: Type.Literal("github-copilot"),
+  modelId: id,
+  status: Type.Union([Type.Literal("ready"), Type.Literal("unavailable")]),
+});
+export const ProtectedModelAccountGrantsSchema = node({
+  grants: Type.Array(ProtectedModelAccountGrantSchema),
+  nextCursor: Type.Optional(id),
+});
+export const ProtectedModelAccountGrantRequestSchema = node({
+  recipientPersonId: id,
+  provider: Type.Literal("github-copilot"),
+  modelId: id,
+});
+export const ProtectedModelAccountGrantResponseSchema = node({
+  grant: ProtectedModelAccountGrantSchema,
+});
+export type ProtectedModelAccountGrant = Static<typeof ProtectedModelAccountGrantSchema>;
+export type ProtectedModelAccountGrants = Static<typeof ProtectedModelAccountGrantsSchema>;
+export type ProtectedModelAccountGrantRequest = Static<
+  typeof ProtectedModelAccountGrantRequestSchema
+>;
+export type ProtectedModelAccountGrantResponse = Static<
+  typeof ProtectedModelAccountGrantResponseSchema
+>;
+export const isProtectedModelAccountGrantRequest = (
+  value: unknown,
+): value is ProtectedModelAccountGrantRequest =>
+  Value.Check(ProtectedModelAccountGrantRequestSchema, value);
+export const ProtectedAnsweringModelSchema = node({
+  provider: ProtectedProviderSchema,
+  id,
+  accountGrantId: Type.Optional(id),
+});
+export const ProtectedModelFallbackReasonSchema = Type.Union([
+  Type.Literal("rate_limit"),
+  Type.Literal("server_error"),
+  Type.Literal("overloaded"),
+  Type.Literal("timeout"),
+]);
+export type ProtectedAnsweringModel = Static<typeof ProtectedAnsweringModelSchema>;
+export type ProtectedModelFallbackReason = Static<typeof ProtectedModelFallbackReasonSchema>;
+export const ProtectedServerModelAccountSchema = node({
+  provider: Type.Literal("github-copilot"),
+  storage: Type.Literal("server"),
+  connected: Type.Boolean(),
+  permitted: Type.Boolean(),
+  status: Type.Union([
+    Type.Literal("not-connected"),
+    Type.Literal("not-permitted"),
+    Type.Literal("ready"),
+    Type.Literal("reconnect-required"),
+  ]),
+});
+export const ProtectedServerModelAccountsSchema = node({
+  accounts: Type.Array(ProtectedServerModelAccountSchema),
+});
+export const ProtectedServerModelAccountConnectRequestSchema = node({
+  storage: Type.Literal("server"),
+  consent: Type.Literal(true),
+  allowUse: Type.Literal(true),
+});
+export const ProtectedServerModelAccountPollSchema = Type.Union([
+  node({ status: Type.Literal("pending") }),
+  node({ status: Type.Literal("authorized"), account: ProtectedServerModelAccountSchema }),
+]);
+export const ProtectedServerModelCatalogRequestSchema = node({
+  account: Type.Literal("server"),
+  accountGrantId: Type.Optional(id),
+});
+export const ProtectedServerModelAccountCapabilitiesSchema = node({
+  server: Type.Boolean(),
+  delegation: Type.Optional(Type.Boolean()),
+  providers: Type.Array(Type.Literal("github-copilot")),
+  administratorAccess: Type.Literal(true),
+});
+export type ProtectedServerModelAccount = Static<typeof ProtectedServerModelAccountSchema>;
+export type ProtectedServerModelAccounts = Static<typeof ProtectedServerModelAccountsSchema>;
+export type ProtectedServerModelAccountPoll = Static<typeof ProtectedServerModelAccountPollSchema>;
+export type ProtectedServerModelAccountConnectRequest = Static<
+  typeof ProtectedServerModelAccountConnectRequestSchema
+>;
+export const isProtectedServerModelAccountConnectRequest = (
+  value: unknown,
+): value is ProtectedServerModelAccountConnectRequest =>
+  Value.Check(ProtectedServerModelAccountConnectRequestSchema, value);
+export const isProtectedServerModelCatalogRequest = (
+  value: unknown,
+): value is Static<typeof ProtectedServerModelCatalogRequestSchema> =>
+  Value.Check(ProtectedServerModelCatalogRequestSchema, value);

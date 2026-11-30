@@ -1,0 +1,59 @@
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+import { ProtectedAttachmentPolicySchema } from "./protected-attachments.js";
+import { ProtectedConversationCapabilitiesSchema } from "./protected-conversations.js";
+import { id, node } from "./protected-fields.js";
+import { ProtectedServerModelAccountCapabilitiesSchema } from "./protected-model-accounts.js";
+
+export const protectedMeCapabilities = node({
+  modelAccounts: Type.Optional(ProtectedServerModelAccountCapabilitiesSchema),
+  copilotConnect: Type.Boolean(),
+  openaiConnect: Type.Boolean(),
+  admin: Type.Boolean(),
+  feedback: Type.Optional(Type.Boolean()),
+  telemetry: Type.Optional(Type.Boolean()),
+  reportChat: Type.Optional(Type.Boolean()),
+  memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
+  sharing: Type.Optional(Type.Boolean()),
+  sideChats: Type.Optional(Type.Boolean()),
+  firstTurn: Type.Optional(Type.Boolean()),
+  files: Type.Optional(Type.Boolean()),
+  artifactRetention: Type.Optional(Type.Boolean()),
+  specialistRetry: Type.Optional(Type.Boolean()),
+  personalConnectionsStatus: Type.Optional(Type.Literal(true)),
+  conversations: Type.Optional(ProtectedConversationCapabilitiesSchema),
+  attachments: Type.Optional(ProtectedAttachmentPolicySchema),
+  scripts: Type.Optional(
+    node({
+      available: Type.Boolean(),
+      reason: Type.Union([
+        Type.Literal("disabled"),
+        Type.Literal("unavailable"),
+        Type.Literal("ready"),
+      ]),
+    }),
+  ),
+});
+
+export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY = "personal-connections-status-v1";
+
+export const ProtectedPersonalConnectionsStatusSchema = node({
+  connections: Type.Array(
+    node({
+      id,
+      kind: Type.Union([Type.Literal("seaglass"), Type.Literal("calendar"), Type.Literal("gmail")]),
+      state: Type.Union([
+        Type.Literal("connected"),
+        Type.Literal("unavailable"),
+        Type.Literal("reauthorization_required"),
+      ]),
+    }),
+  ),
+});
+export type ProtectedPersonalConnectionsStatus = Static<
+  typeof ProtectedPersonalConnectionsStatusSchema
+>;
+export const isProtectedPersonalConnectionsStatus = (
+  value: unknown,
+): value is ProtectedPersonalConnectionsStatus =>
+  Value.Check(ProtectedPersonalConnectionsStatusSchema, value);

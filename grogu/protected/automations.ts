@@ -82,6 +82,7 @@ export function createProtectedAutomationCatalog(input: {
   models: readonly ProtectedModel[];
   calendarDraftValidationAvailable?: boolean;
   persistenceAvailable?: boolean;
+  personalModelsAvailable?: boolean;
 }): ProtectedAutomationCatalog | undefined {
   const sparky = input.models.find((model) => model.provider === "sparky");
   if (
@@ -92,10 +93,19 @@ export function createProtectedAutomationCatalog(input: {
     return undefined;
   }
   return {
-    capabilities: { automations: capabilities(input.persistenceAvailable ?? true) },
+    capabilities: {
+      automations: {
+        ...capabilities(input.persistenceAvailable ?? true),
+        ...(input.personalModelsAvailable ? { models: true } : {}),
+      },
+    },
     defaultAgentId: input.agents.defaultAgentId,
     agents: input.agents.agents,
-    models: [sparky],
+    models: input.personalModelsAvailable
+      ? input.models.filter(
+          (model) => model.provider === "sparky" || model.provider === "github-copilot",
+        )
+      : [sparky],
     schedule: {
       kinds: input.calendarDraftValidationAvailable ? ["every", "cron"] : ["every"],
       everyMs: { minimum: 1, maximum: MAX_DATE_TIMESTAMP_MS },
@@ -111,8 +121,7 @@ export function validateProtectedAutomationDraft(
   retainedAgent?: Pick<ProtectedAgentCatalogDto["agents"][number], "id">,
   options?: { intraday?: boolean },
 ): ProtectedAutomationDraftValidation {
-  const model = catalog.models[0];
-  if (!model?.thinking) {
+  if (!catalog.models[0]?.thinking) {
     return {
       valid: false,
       errors: [error("model", "catalog_unavailable", "The Sparky catalog is unavailable.")],
@@ -166,6 +175,14 @@ export function validateProtectedAutomationDraft(
   }
 
   const draft = isProtectedAutomationDraft(candidate) ? candidate : undefined;
+  const model =
+    draft &&
+    catalog.models.find(
+      (catalogModel) =>
+        catalogModel.provider === draft.model.provider &&
+        catalogModel.id === draft.model.id &&
+        catalogModel.accountGrantId === draft.model.accountGrantId,
+    );
   if (draft) {
     if (
       !catalog.agents.some((agent) => agent.id === draft.agentId) &&
@@ -173,11 +190,42 @@ export function validateProtectedAutomationDraft(
     ) {
       errors.push(error("agentId", "unsupported_agent", "Choose an available agent."));
     }
-    if (draft.model.id !== model.id) {
-      errors.push(error("model", "unsupported_model", "Choose the available Sparky model."));
+    if (!model) {
+      errors.push(error("model", "unsupported_model", "Choose a model available to your account."));
     }
-    if (draft.thinking && !model.thinking.levels.includes(draft.thinking)) {
+    if (draft.thinking && model && !model.thinking?.levels.includes(draft.thinking)) {
       errors.push(error("thinking", "unsupported_thinking", "Choose a supported reasoning level."));
+    }
+    if (draft.fallbackModel) {
+      if (!catalog.capabilities.automations.models) {
+        errors.push(
+          error(
+            "fallbackModel",
+            "unsupported_model",
+            "Update Alcove before configuring a fallback model.",
+          ),
+        );
+      } else if (
+        !catalog.models.some(
+          (catalogModel) =>
+            catalogModel.provider === draft.fallbackModel?.provider &&
+            catalogModel.id === draft.fallbackModel.id &&
+            catalogModel.accountGrantId === draft.fallbackModel.accountGrantId,
+        )
+      ) {
+        errors.push(
+          error(
+            "fallbackModel",
+            "unsupported_model",
+            "Choose a fallback model available to your account.",
+          ),
+        );
+      } else if (
+        draft.fallbackModel.provider === draft.model.provider &&
+        draft.fallbackModel.id === draft.model.id
+      ) {
+        errors.push(error("fallbackModel", "invalid_value", "Choose a different fallback model."));
+      }
     }
   }
   const schedule = draft && resolveSchedule(draft.schedule, catalog, options?.intraday === true);
@@ -188,7 +236,7 @@ export function validateProtectedAutomationDraft(
     ? {
         ...draft,
         schedule: schedule && "schedule" in schedule ? schedule.schedule : draft.schedule,
-        thinking: draft.thinking ?? model.thinking.default,
+        thinking: draft.thinking ?? model?.thinking?.default,
       }
     : undefined;
   if (resolvedDraft) {

@@ -4,6 +4,7 @@ import { id, node, protectedAgentId, ProtectedThinkLevelSchema } from "./protect
 import { MAX_DATE_TIMESTAMP_MS } from "./schema/cron-shared.js";
 
 export const ProtectedAutomationCapabilitiesSchema = node({
+  models: Type.Optional(Type.Boolean()),
   catalog: Type.Boolean(),
   draftValidation: Type.Boolean(),
   list: Type.Boolean(),
@@ -92,16 +93,31 @@ export const ProtectedAutomationScheduleCatalogSchema = node({
   cron: Type.Optional(ProtectedAutomationCronCatalogSchema),
   pacing: Type.Optional(node({ minimumMs: pacingDelayMs, maximumMs: pacingDelayMs })),
 });
+export const ProtectedAutomationModelSchema = node({
+  provider: Type.Union([Type.Literal("sparky"), Type.Literal("github-copilot")]),
+  id,
+  accountGrantId: Type.Optional(id),
+});
+export const PROTECTED_AUTOMATION_INTRADAY_CAPABILITY = "automations-intraday-v1";
+export const protectedAutomationIntradayLimits = {
+  minuteList: { minimum: 0, maximum: 59 },
+  step: { minimum: 2, maximum: 59 },
+  hourRange: { minimum: 0, maximum: 23 },
+} as const;
+const intradayBounds = node({ minimum: Type.Integer(), maximum: Type.Integer() });
+export const ProtectedIntradayAutomationScheduleCatalogSchema = node({
+  ...ProtectedAutomationScheduleCatalogSchema.properties,
+  cron: ProtectedAutomationCronCatalogSchema,
+  intraday: node({ minuteList: intradayBounds, step: intradayBounds, hourRange: intradayBounds }),
+});
 const protectedAutomationDraftFields = {
   name: Type.String({ minLength: 1, maxLength: 80, pattern: "\\S" }),
   instructions: Type.String({ minLength: 1, maxLength: 16_384, pattern: "\\S" }),
   whenToNotify: Type.String({ minLength: 1, maxLength: 4_096, pattern: "\\S" }),
   doneWhen: Type.Optional(Type.String({ minLength: 1, maxLength: 2_000, pattern: "\\S" })),
   agentId: protectedAgentId,
-  model: node({
-    provider: Type.Literal("sparky"),
-    id,
-  }),
+  model: ProtectedAutomationModelSchema,
+  fallbackModel: Type.Optional(ProtectedAutomationModelSchema),
   thinking: Type.Optional(ProtectedThinkLevelSchema),
   contextAccess: Type.Optional(Type.Union([Type.Literal("isolated"), Type.Literal("member")])),
   schedule: ProtectedAutomationScheduleSchema,
@@ -118,6 +134,7 @@ export const ProtectedAutomationPatchRequestSchema = node({
   ),
   agentId: Type.Optional(protectedAgentId),
   model: Type.Optional(protectedAutomationDraftFields.model),
+  fallbackModel: Type.Optional(Type.Union([ProtectedAutomationModelSchema, Type.Null()])),
   thinking: Type.Optional(Type.Union([ProtectedThinkLevelSchema, Type.Null()])),
   schedule: Type.Optional(ProtectedAutomationScheduleSchema),
   pacing: Type.Optional(Type.Union([protectedAutomationPacing, Type.Null()])),

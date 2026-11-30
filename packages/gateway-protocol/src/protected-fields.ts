@@ -1,4 +1,5 @@
-import { Type, type TProperties } from "typebox";
+import { Type, type Static, type TProperties } from "typebox";
+import { Value } from "typebox/value";
 
 export const id = Type.String({ minLength: 1, maxLength: 256 });
 export const protectedAgentId = Type.String({ pattern: "^[a-z][a-z0-9-]{0,47}$" });
@@ -28,3 +29,28 @@ export const ProtectedThinkLevelSchema = Type.Union([
   Type.Literal("max"),
   Type.Literal("ultra"),
 ]);
+export const ProtectedServiceStatusSchema = node({
+  status: Type.Union([
+    Type.Literal("ready"),
+    Type.Literal("maintenance"),
+    Type.Literal("unavailable"),
+  ]),
+});
+export type ProtectedServiceStatus = Static<typeof ProtectedServiceStatusSchema>;
+export const isProtectedServiceStatus = (value: unknown): value is ProtectedServiceStatus =>
+  Value.Check(ProtectedServiceStatusSchema, value);
+export const ProtectedSteerSchema = node({
+  id,
+  text: Type.String({ minLength: 1, maxLength: 16000 }),
+});
+export const isProtectedSteer = (value: unknown): value is Static<typeof ProtectedSteerSchema> =>
+  Value.Check(ProtectedSteerSchema, value);
+export const ProtectedAgentSelectionSchema = node({
+  selectedAgentId: protectedAgentId,
+});
+export type ProtectedAgentSelection = Static<typeof ProtectedAgentSelectionSchema>;
+export const isProtectedAgentSelection = (value: unknown): value is ProtectedAgentSelection =>
+  Value.Check(ProtectedAgentSelectionSchema, value);
+export const ProtectedRenewSchema = node({ credential: ProtectedCredentialSchema });
+export const isProtectedRenew = (value: unknown): value is Static<typeof ProtectedRenewSchema> =>
+  Value.Check(ProtectedRenewSchema, value);

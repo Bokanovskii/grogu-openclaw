@@ -10,7 +10,25 @@ import {
   sealSecretStoreValue,
 } from "../secrets/store/secret-store-encryption.js";
 import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
+import { selectResolvedUserProfile, userProfilesDb } from "./user-profiles-internal.js";
+
+export function resolveUserModelAccountOwner(
+  db: DatabaseSync,
+  profileId: string,
+): string | undefined {
+  if (!tableExists(db, "user_profiles")) {
+    return undefined;
+  }
+  const profile = selectResolvedUserProfile(
+    db,
+    profileId,
+    userProfilesDb(db).selectFrom("user_profiles").select(["id", "merged_into"]),
+  );
+  // Profile display reads may return a stranded tombstone; it cannot own secrets.
+  return profile && !profile.merged_into ? profile.id : undefined;
+}
 
 /** Rebind retained credential values without interpreting provider token content. */
 export function transferUserModelAccountRecords(db: DatabaseSync, source: string, target: string) {

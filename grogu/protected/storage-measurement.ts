@@ -1,3 +1,4 @@
+import { readUserModelAccountGrantStorageAsync } from "../../src/state/user-model-account-operations.js";
 import { readProtectedProfileStorageLimit } from "./admission-store.js";
 import { readProtectedAutomationLifecycleStorageUsage } from "./automation-lifecycle-store.js";
 import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
@@ -10,6 +11,7 @@ import {
 import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
 import { runProtectedArtifacts } from "./member-artifacts.js";
 import { runProtectedSharing } from "./sharing-store.js";
+import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 /** The listener and offline maintenance must measure the same stored owners. */
 export function protectedStorageMeasurement(
@@ -42,6 +44,9 @@ export function protectedStorageMeasurement(
         undefined,
         assertCurrent,
       )),
+      ...(await readUserModelAccountGrantStorageAsync({
+        context: captureProtectedStateWorkerContext(options.stateDir),
+      })),
     ],
   };
 }

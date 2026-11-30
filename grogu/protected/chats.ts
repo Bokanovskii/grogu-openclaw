@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   ProtectedActivitySchema,
+  ProtectedAnsweringModelSchema,
+  ProtectedModelFallbackReasonSchema,
   ProtectedFileReferenceSchema,
   type ProtectedChat,
   type ProtectedChatSummary,
@@ -535,6 +537,27 @@ export function createProtectedChats(options: {
       if (task) {
         continue;
       }
+      if (
+        event.message.role === "assistant" &&
+        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        event.message.model === "protected-model-selection"
+      ) {
+        if (
+          reply &&
+          Value.Check(ProtectedAnsweringModelSchema, event.message.protectedAnsweringModel) &&
+          (event.message.protectedFallbackReason === undefined ||
+            Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason))
+        ) {
+          reply.answeringModel = event.message.protectedAnsweringModel;
+          if (
+            Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason)
+          ) {
+            reply.fallbackReason = event.message.protectedFallbackReason;
+          }
+        }
+        continue;
+      }
       const runReceipt = event.message.protectedRunUsage;
       if (
         event.message.role === "assistant" &&
@@ -797,12 +820,18 @@ export function createProtectedChats(options: {
           childActivity.push(item);
         }
       }
+      const answeringModel = { provider, id: message.model };
       const projected: ProtectedMessage = {
         id:
           completedReply?.id ??
           (typeof event.id === "string" ? event.id : `${id}:${messages.length}`),
         role: message.role,
         text,
+        ...(message.role === "assistant" &&
+        status === "complete" &&
+        Value.Check(ProtectedAnsweringModelSchema, answeringModel)
+          ? { answeringModel }
+          : {}),
         ...(message.role === "user" &&
         typeof message.idempotencyKey === "string" &&
         validId(message.idempotencyKey.slice(0, -5)) &&

@@ -1376,6 +1376,23 @@ observed, and only a scheduled retry carries a duration:
 Each event replaces the previous status, and `done` or `error` ends it. Events hold
 only these fields, never prompt text. Specialist child runs do not report them.
 
+### Step durations
+
+Clients opt in with `x-alcove-capabilities: activity-timing-v1`. Activity items in
+the turn stream and in saved chat reads may then include `durationMs`, the whole
+milliseconds between a tool call's start and its result. The runtime measures each
+call with a monotonic clock within one run. Running, interrupted or unmeasured
+steps, chats saved before this field existed, and failed turns have no
+`durationMs`. Clients show nothing then and never estimate. Without the capability
+the field is removed from both the stream and chat reads.
+
+Main-run durations are saved in the run's existing `protectedRunUsage` transcript
+receipt under `activityDurations`, keyed by activity id. Specialist durations are
+saved as `protectedChildActivityDurations` beside `protectedChildActivity`, never
+inside it. Older runtimes read only the token counters from the receipt and validate
+saved specialist activity strictly, so after a rollback every activity row stays
+readable and only the durations disappear. Each record holds at most 256 durations.
+
 ### Public automations
 
 Automation definitions record `contextAccess` as `isolated` or `member`.

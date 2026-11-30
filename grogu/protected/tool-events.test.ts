@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wrapWebContent } from "../../src/security/external-content.js";
-import { createToolTimer, projectScriptActivity, projectToolResult } from "./tool-events.js";
+import {
+  applyActivityDurations,
+  createToolTimer,
+  projectScriptActivity,
+  projectToolResult,
+} from "./tool-events.js";
 
 void test("web search sources show the framed title, not the model safety frame", () => {
   const { sources } = projectToolResult("web_search", {
@@ -30,18 +35,38 @@ void test("tool timer reports each finished call once, under its kind", () => {
   observe({ phase: "start", name: "web_fetch", toolCallId: "b" });
   clock = 100;
   observe({ phase: "update", name: "web_search", toolCallId: "a" });
-  observe({ phase: "result", name: "web_search", toolCallId: "a" });
-  clock = 130;
+  assert.equal(observe({ phase: "result", name: "web_search", toolCallId: "a" }), 100);
+  clock = 130.25;
   // A failed call still took time, but a repeated or unmatched result and a call without an id do not count.
-  observe({ phase: "result", name: "web_fetch", toolCallId: "b", isError: true });
-  observe({ phase: "result", name: "web_fetch", toolCallId: "b" });
-  observe({ phase: "result", name: "web_fetch", toolCallId: "never-started" });
-  observe({ phase: "start", name: "web_fetch" });
-  observe({ phase: "result", name: "web_fetch" });
+  assert.equal(observe({ phase: "result", name: "web_fetch", toolCallId: "b", isError: true }), 90);
+  for (const unmeasured of [
+    { phase: "result", name: "web_fetch", toolCallId: "b" },
+    { phase: "result", name: "web_fetch", toolCallId: "never-started" },
+    { phase: "start", name: "web_fetch" },
+    { phase: "result", name: "web_fetch" },
+  ]) {
+    assert.equal(observe(unmeasured), undefined);
+  }
   assert.deepEqual(finished, [
     ["search", 100],
-    ["fetch", 90],
+    ["fetch", 90.25],
   ]);
+});
+
+void test("saved durations attach only to finished steps with a valid measurement", () => {
+  const activity = [
+    { id: "a", kind: "search", label: "Searching the web", status: "done" },
+    { id: "b", kind: "fetch", label: "Fetching a source", status: "running" },
+    { id: "c", kind: "tool", label: "Reading a skill", status: "failed" },
+    { id: "d", kind: "tool", label: "Saving a memory", status: "done" },
+  ] as const;
+  assert.deepEqual(
+    applyActivityDurations(activity, { a: 120, b: 5, c: -1, toString: 3 }).map(
+      (item) => item.durationMs,
+    ),
+    [120, undefined, undefined, undefined],
+  );
+  assert.deepEqual(applyActivityDurations(activity, undefined), activity);
 });
 
 void test("only committed generic file results publish durable references", () => {

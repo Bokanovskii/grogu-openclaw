@@ -273,7 +273,13 @@ import {
   storageLimitView,
 } from "./storage-limit-route.js";
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
-import { createWidgetChain, widgetIdPattern, type Widget } from "./tool-events.js";
+import {
+  activityDurations,
+  activityTimingCapability,
+  createWidgetChain,
+  widgetIdPattern,
+  type Widget,
+} from "./tool-events.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
@@ -1879,6 +1885,7 @@ export function createProtectedHttp(options: {
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: TerminalModelRequestMetadata[] = [];
+          const timedActivity: { id: string; durationMs: number }[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           try {
             assertRun();
@@ -2215,14 +2222,21 @@ export function createProtectedHttp(options: {
                       send({ type: "reasoning", text: value });
                     },
                     activity: async (item) => {
-                      const { script, ...legacy } = item;
+                      const { script, durationMs, ...legacy } = item;
                       send({
                         type: "activity",
                         ...legacy,
                         ...(hasClientCapability(request.headers, "member-scripts-v1") && script
                           ? { script }
                           : {}),
+                        ...(durationMs !== undefined &&
+                        hasClientCapability(request.headers, activityTimingCapability)
+                          ? { durationMs }
+                          : {}),
                       });
+                    },
+                    activityTimed: (activityId, durationMs) => {
+                      timedActivity.push({ id: activityId, durationMs });
                     },
                     sources: async (sources) => {
                       send({ type: "sources", sources });
@@ -2292,6 +2306,7 @@ export function createProtectedHttp(options: {
                   responseId: completedResponseId,
                   parentLifecycleRevision,
                   requests: modelRequests,
+                  activityDurations: activityDurations(timedActivity),
                 });
               await (storage ? withTranscriptWriteBudget(storage.charge, saveUsage) : saveUsage());
               ({ chat, usage } = await chats.readWithUsage(runAuthority, id));
@@ -4404,6 +4419,13 @@ export function createProtectedHttp(options: {
           for (const message of chat.messages) {
             for (const activity of message.activity ?? []) {
               delete activity.script;
+            }
+          }
+        }
+        if (!hasClientCapability(request.headers, activityTimingCapability)) {
+          for (const message of chat.messages) {
+            for (const activity of message.activity ?? []) {
+              delete activity.durationMs;
             }
           }
         }

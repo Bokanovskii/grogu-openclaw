@@ -25,6 +25,7 @@ import {
   PROTECTED_FILES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
@@ -340,6 +341,7 @@ const directoryPreference = "grogu.protected.directory";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
 const automationsChatCapability = "automations-chat-v1";
 const automationsAuthoringCapability = "automations-authoring-v1";
+const automationAuthoringModelsCapability = "automation-authoring-models-v1";
 const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
 const automationContextCapability = "automations-context-v1";
@@ -2128,7 +2130,8 @@ export function createProtectedHttp(options: {
       if (
         !authoringInput ||
         !supportsAutomationsAuthoring(request) ||
-        model.provider !== "sparky" ||
+        (model.provider !== "sparky" &&
+          !hasClientCapability(request.headers, automationAuthoringModelsCapability)) ||
         data.mentions?.length ||
         !automationCatalog?.capabilities.automations.create ||
         !admitStorage
@@ -7305,6 +7308,12 @@ export function createProtectedHttp(options: {
                             agentCatalog.get(authoringAgentId)
                               ? {
                                   authoring: true,
+                                  ...(hasClientCapability(
+                                    request.headers,
+                                    automationAuthoringModelsCapability,
+                                  )
+                                    ? { authoringModels: true }
+                                    : {}),
                                   ...(supportsDraftRecovery(request)
                                     ? { draftRecovery: true }
                                     : {}),
@@ -8971,6 +8980,15 @@ export function createProtectedHttp(options: {
         const pageRequest = hasClientCapability(request.headers, chatPagesCapability)
           ? parseChatPageQuery(new URL(request.url).searchParams)
           : undefined;
+        const wantsTitleWork =
+          !recoveryRequest &&
+          hasClientCapability(request.headers, PROTECTED_CHAT_TITLE_WORK_CAPABILITY);
+        const hasOwnedTitleWork = () => {
+          const work = namingChats.get(id);
+          return work?.profileId === profile.id && work.sessionHash === identity.sessionId;
+        };
+        // A title can commit and retire while this read still holds the old chat version.
+        const hadTitleWork = wantsTitleWork && hasOwnedTitleWork();
         // If a run finishes during the read, keep the client polling for its final transcript.
         const wasBusy = runs.has(id) || mutations.has(id);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
@@ -9007,6 +9025,7 @@ export function createProtectedHttp(options: {
           ...(active?.profileId === profile.id && active.sessionHash === identity.sessionId
             ? { activeRun: { id: active.id } }
             : {}),
+          ...(wantsTitleWork && (hadTitleWork || hasOwnedTitleWork()) ? { titleWork: true } : {}),
         });
       }
       if (rest === "feedback" && method === "GET") {

@@ -40,6 +40,7 @@ import {
   ProtectedDraftRecoveryChatSchema,
   ProtectedIntradayAutomationCatalogSchema,
   type ProtectedAuthoringTurnEvent,
+  type ProtectedAuthoringTurnRequest,
 } from "../../packages/gateway-protocol/src/protected-authoring.js";
 import {
   ProtectedAutomationInboxResponseSchema,
@@ -11099,6 +11100,183 @@ void test("the owner sets member storage limits and is exempt from them", async 
   const blockedError = (await blocked.json()).error;
   assert.equal(blockedError.code, "quota_exceeded");
   assert.match(blockedError.message, /shared storage/u);
+});
+
+void test("automation setup uses an eligible chat model without changing the saved run model", async (t) => {
+  const stateDir = path.resolve(".artifacts", `automation-setup-model-${randomUUID()}`);
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+
+  const origin = "https://authoring.example";
+  const issuer = "https://identity.example";
+  const subject = randomUUID();
+  const expiresAt = Date.now() + 120_000;
+  assert.equal(await addProtectedSubject(stateDir, { issuer, subject }), "added");
+  const setupModel = { provider: "openai", id: "synthetic-openai" } as const;
+  const scheduledModel = { provider: "sparky", id: "synthetic-sparky" } as const;
+  const usedModels: Pick<ProtectedModel, "provider" | "id">[] = [];
+  const app = createProtectedHttp({
+    origin,
+    stateDir,
+    accessIssuer: issuer,
+    directory: { issuer, allowedSubjects: [subject] },
+    usersRoot: await root(usersDir),
+    verifyIdentity: async (request) => {
+      assert.equal(request.headers.get("cookie"), `synthetic=${subject}`);
+      return {
+        issuer,
+        subject,
+        kind: "human",
+        sessionId: subject,
+        expiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      };
+    },
+    maxChatsPerUser: 5,
+    maxFileBytes: 64_000,
+    storageLimits: { globalBytes: 4_000_000, userBytes: 2_000_000, freeFloorBytes: 1 },
+    turns: {
+      models: [
+        {
+          ...scheduledModel,
+          label: "Synthetic Sparky",
+          thinking: { levels: ["low"], default: "low" },
+        },
+        { ...setupModel, label: "Synthetic OpenAI" },
+      ],
+      async run(turn) {
+        const { provider, model } = turn.input;
+        usedModels.push({ provider, id: model });
+        const tools = turn.automationChat;
+        assert.ok(tools && "authoring" in tools);
+        assert.equal((await tools.save({ draftRevision: "1" })).status, "saved");
+        const reply = "Saved for review.";
+        await turn.delta(reply);
+        await appendTranscriptMessages(
+          { ...turn.target, sessionId: turn.id },
+          {
+            messages: [
+              { message: { role: "user", content: turn.input.text, timestamp: Date.now() } },
+              {
+                message: {
+                  role: "assistant",
+                  content: [{ type: "text", text: reply }],
+                  api: "openai-completions",
+                  provider,
+                  model,
+                  usage: makeZeroUsageSnapshot(),
+                  stopReason: "stop",
+                  timestamp: Date.now(),
+                },
+              },
+            ],
+          },
+        );
+      },
+      async steer() {
+        assert.fail("This setup proof does not steer a turn.");
+      },
+    },
+  });
+  t.after(() => app.shutdown());
+  const legacy = "automations-chat-v1, automations-authoring-v1";
+  const negotiated = `${legacy}, automation-authoring-models-v1`;
+  let profileId: string | undefined;
+  const call = (route: string, init?: RequestInit, capabilities = negotiated) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        ...init,
+        headers: {
+          origin,
+          cookie: `synthetic=${subject}`,
+          "content-type": "application/json",
+          "x-alcove-capabilities": capabilities,
+          ...(profileId ? { "x-grogu-profile": profileId } : {}),
+        },
+      }),
+    );
+  const me = await call("/me");
+  assert.equal(me.status, 200, await me.clone().text());
+  profileId = (await me.json()).user.id;
+  const draft = {
+    name: "Synthetic project updates",
+    instructions: "Summarize public project updates.",
+    whenToNotify: "Only when there is a meaningful update.",
+    agentId: "grogu",
+    model: scheduledModel,
+    schedule: { kind: "every", everyMs: 60_000 },
+  } satisfies ProtectedAutomationDraft;
+  const created = await call("/automations", { method: "POST", body: JSON.stringify(draft) });
+  assert.equal(created.status, 201, await created.clone().text());
+  const { automation } = await created.json();
+  const opened = await call(`/automations/${automation.id}/authoring`, { method: "POST" });
+  assert.equal(opened.status, 201, await opened.clone().text());
+  const { chat } = await opened.json();
+  const turn = (
+    selection: Pick<ProtectedAuthoringTurnRequest, "provider" | "model" | "credential">,
+    capabilities = negotiated,
+  ) =>
+    call(
+      `/chats/${chat.id}/turns`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...selection,
+          text: "Save this draft with the revised name.",
+          authoring: {
+            draft: { ...draft, name: "Revised project updates" },
+            draftRevision: "1",
+            automationVersion: automation.version,
+          },
+        }),
+      },
+      capabilities,
+    );
+  const unconnected = await turn({ provider: "github-copilot", model: "synthetic-copilot" });
+  assert.equal(unconnected.status, 401);
+  assert.equal((await unconnected.json()).error.code, "provider_credential_required");
+  const selection = {
+    provider: setupModel.provider,
+    model: setupModel.id,
+    credential: { accessToken: "synthetic-openai-credential" },
+  };
+  const notNegotiated = await turn(selection, legacy);
+  assert.equal(notNegotiated.status, 409);
+  assert.equal((await notNegotiated.json()).error.code, "authoring_required");
+  const streamed = await turn(selection);
+  const streamBody = await streamed.text();
+  assert.equal(streamed.status, 200, streamBody);
+  const events = streamBody
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as ProtectedAuthoringTurnEvent);
+  assert.equal(events.at(-1)?.type, "done", streamBody);
+  assert.ok(events.some((event) => event.type === "automation-saved"));
+  assert.deepEqual(usedModels, [setupModel]);
+  const saved = await call(`/automations/${automation.id}`);
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const savedRecord: unknown = await saved.json();
+  assert.ok(Value.Check(ProtectedAutomationResponseSchema, savedRecord));
+  assert.equal(savedRecord.automation.name, "Revised project updates");
+  assert.equal(savedRecord.automation.enabled, false);
+  assert.deepEqual(savedRecord.automation.model, scheduledModel);
+
+  const catalog = async (capabilities: string) => {
+    const response = await call("/automations/catalog", {}, capabilities);
+    assert.equal(response.status, 200, await response.clone().text());
+    const data: unknown = await response.json();
+    assert.ok(Value.Check(ProtectedAutomationCatalogSchema, data));
+    return data.capabilities.automations.chat;
+  };
+  assert.equal((await catalog(negotiated))?.authoringModels, true);
+  assert.equal((await catalog(legacy))?.authoringModels, undefined);
+  assert.equal(
+    (await catalog("automations-chat-v1, automation-authoring-models-v1"))?.authoringModels,
+    undefined,
+  );
 });
 
 void test("automation authoring chats hold a server binding and save only the sent draft", async (t) => {

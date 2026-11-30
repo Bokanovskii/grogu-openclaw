@@ -65,6 +65,7 @@ export * from "./protected-specialists.js";
 export * from "./protected-model-accounts.js";
 export {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
   ProtectedPersonalConnectionsStatusSchema,
   isProtectedPersonalConnectionsStatus,
   type ProtectedPersonalConnectionsStatus,
@@ -563,6 +564,8 @@ export const ProtectedChatResponseSchema = node({
   ),
   // A reply that this signed-in session started and that is still running on the server.
   activeRun: Type.Optional(node({ id })),
+  // The signed-in session's title work overlaps this owned chat read.
+  titleWork: Type.Optional(Type.Literal(true)),
 });
 export const ProtectedCreateChatSchema = node({
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),

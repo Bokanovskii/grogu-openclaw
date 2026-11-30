@@ -171,7 +171,10 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
         db.exec("BEGIN IMMEDIATE");
         migrateProtectedSharedStateInTransaction(db);
         db.exec("COMMIT");
-        expect(readCommitted()).toEqual({ version: 21, value: expect.stringMatching(/^OCSEAL1:/) });
+        expect(readCommitted()).toEqual({
+          version: PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+          value: expect.stringMatching(/^OCSEAL1:/),
+        });
         expect(readProtectedSharedStateMarker(db)).toEqual({ cleanupPending: true });
         expect(() => assertSupportedStateSchemaVersion(db, pathname)).toThrow(/cleanup is pending/);
         expect(() => cleanupProtectedSharedStateAfterMigration(db, () => {})).toThrow(/checkpoint/);

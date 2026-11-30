@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { on, once } from "node:events";
 import { readFileSync, watch, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
-import { createServer as createTcpServer, type Server } from "node:net";
+import { createConnection, createServer as createTcpServer, type Server } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { connect } from "node:tls";
+import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { resolveSystemBin } from "../../src/infra/resolve-system-bin.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
@@ -19,6 +21,7 @@ import {
 } from "./local-connection-rpc.js";
 import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { bindLocalPersonalMcpRun, createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
+import { runPersonalMcpService } from "./personal-mcp-service.js";
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
@@ -150,6 +153,154 @@ function postEnvelope(
     req.end(body);
   });
 }
+
+const serviceFixture = String.raw`
+  const fs = require("node:fs");
+  require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+    const request = JSON.parse(line);
+    const result = request.method === "initialize" ? {
+      protocolVersion: request.params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "synthetic-service-provider", version: "1" },
+    } : request.method === "tools/list" ? {
+      tools: [{ name: process.env.FIXTURE_TOOL, inputSchema: { type: "object" } }],
+    } : { content: [{ type: "text", text: "synthetic result" }] };
+    if (request.id !== undefined) {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
+    }
+  }).on("close", () => fs.writeFileSync("provider-stopped", String(process.pid)));
+`;
+
+test("the personal MCP CLI rejects unsupported flags and untrusted configuration", () => {
+  const entry = fileURLToPath(new URL("./personal-mcp-service-main.ts", import.meta.url));
+  const loader = fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url));
+  for (const [arguments_, status, message] of [
+    [["--port", "1"], 64, /^Usage:/],
+    [
+      ["--config", "private-operator-path.json"],
+      78,
+      /^Personal MCP operator configuration was rejected\.$/,
+    ],
+  ] as const) {
+    const result = spawnSync(process.execPath, ["--import", loader, entry, ...arguments_], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr.trim(), message);
+  }
+});
+
+test("one personal MCP service signals readiness and closes the provider and loopback on stop", async () => {
+  await withTestDir({ prefix: "local-rpc-service-" }, async (dir) => {
+    const tls = certificates(dir);
+    const reservation = createTcpServer();
+    const port = await bind(reservation);
+    await reservation[Symbol.asyncDispose]();
+    const shutdown = new AbortController();
+    const ready = createDeferredCore();
+    const config = {
+      binding: {
+        profileId: "profile",
+        connectionId: "connection",
+        generation: "one",
+        runId: "run",
+      },
+      expiresAtMs: Date.now() + 30_000,
+      rpc: { ...tls.server, port },
+      provider: {
+        command: process.execPath,
+        args: ["-e", serviceFixture],
+        env: { FIXTURE_TOOL: "read" },
+        stateDir: dir,
+        tools: ["read"],
+      },
+    };
+    const service = runPersonalMcpService(config, shutdown.signal, ready.resolve);
+    const call = createLocalConnectionRpcClient({ ...tls.client, port });
+    let handshakeClosed: Promise<unknown> | undefined;
+    try {
+      await Promise.race([
+        ready.promise,
+        service.then(() => assert.fail("service stopped before readiness")),
+      ]);
+      const { connectionId, generation, runId } = config.binding;
+      const payload = { connectionId, generation, runId, tool: "read", arguments: {} };
+      assert.deepEqual(await call(payload, { deadlineMs: deadline() }), {
+        content: [{ type: "text", text: "synthetic result" }],
+      });
+      await assert.rejects(
+        call({ ...payload, arguments: { unapproved: true } }, { deadlineMs: deadline() }),
+        /500/,
+      );
+      const halfOpen = createConnection({ port, host: HOST });
+      handshakeClosed = once(halfOpen, "close");
+      await once(halfOpen, "connect");
+    } finally {
+      shutdown.abort();
+      await service;
+    }
+    await handshakeClosed;
+    const pid = Number(await readFile(join(dir, "provider-stopped"), "utf8"));
+    assert.ok(pid > 0);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    const reclaimed = createTcpServer();
+    try {
+      const listening = once(reclaimed, "listening");
+      reclaimed.listen(port, HOST);
+      await listening;
+    } finally {
+      await reclaimed[Symbol.asyncDispose]();
+    }
+  });
+});
+
+test("personal MCP service never reports readiness if provider admission or listener bind fails", async () => {
+  await withTestDir({ prefix: "local-rpc-service-rejected-" }, async (dir) => {
+    const tls = certificates(dir);
+    const reservation = createTcpServer();
+    const port = await bind(reservation);
+    try {
+      for (const [tool, expected] of [
+        ["unexpected", /Provider did not pass startup/],
+        ["read", /Authenticated loopback listener did not start/],
+      ] as const) {
+        const abort = new AbortController();
+        await assert.rejects(
+          runPersonalMcpService(
+            {
+              binding: {
+                profileId: "profile",
+                connectionId: "connection",
+                generation: tool,
+                runId: "run",
+              },
+              expiresAtMs: Date.now() + 30_000,
+              rpc: { ...tls.server, port },
+              provider: {
+                command: process.execPath,
+                args: ["-e", serviceFixture],
+                env: { FIXTURE_TOOL: tool },
+                stateDir: dir,
+                tools: ["read"],
+              },
+            },
+            abort.signal,
+            () => assert.fail("readiness emitted for a failed startup"),
+          ),
+          expected,
+        );
+        const pid = Number(await readFile(join(dir, "provider-stopped"), "utf8"));
+        assert.ok(pid > 0);
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      }
+    } finally {
+      await reservation[Symbol.asyncDispose]();
+    }
+  });
+});
 
 void test("local connection RPC authenticates both peers and bounds calls over loopback", async (t) => {
   await withTestDir({ prefix: "local-rpc-" }, async (dir) => {

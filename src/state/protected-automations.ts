@@ -240,55 +240,47 @@ export function readProtectedAutomationStorageUsage(
   };
 }
 
+export function selectOwnedAutomationRows(db: DatabaseSync, profileId: string) {
+  return (
+    typedDatabase(db)
+      .selectFrom("protected_automations as automation")
+      .leftJoin("protected_automation_members as member", (join) =>
+        join
+          .onRef("member.automation_id", "=", "automation.id")
+          .on("member.profile_id", "=", profileId),
+      )
+      .where((expression) =>
+        expression.exists(
+          expression
+            .selectFrom("protected_admissions as admission")
+            .select("admission.id")
+            .where("admission.profile_id", "=", profileId)
+            .where("admission.status", "=", "approved"),
+        ),
+      )
+      .where((expression) =>
+        expression.exists(
+          expression
+            .selectFrom("protected_admissions as owner_admission")
+            .select("owner_admission.id")
+            .whereRef("owner_admission.profile_id", "=", "automation.central_owner_profile_id")
+            .where("owner_admission.status", "=", "approved"),
+        ),
+      )
+      // Definitions are private even when legacy publication and follow rows still exist.
+      .where("automation.central_owner_profile_id", "=", profileId)
+      .where("member.role", "=", "owner")
+  );
+}
+
 function selectOwnedAutomations(
   db: DatabaseSync,
   profileId: string,
   automationId?: string,
 ): ProtectedAutomationStorageRecord[] {
-  const query = typedDatabase(db)
-    .selectFrom("protected_automations as automation")
-    .leftJoin("protected_automation_members as member", (join) =>
-      join
-        .onRef("member.automation_id", "=", "automation.id")
-        .on("member.profile_id", "=", profileId),
-    )
-    .select([
-      "automation.id",
-      "automation.creator_profile_id",
-      "automation.central_owner_profile_id",
-      "automation.provider",
-      "automation.definition_json",
-      "automation.pacing_min_ms",
-      "automation.pacing_max_ms",
-      "automation.definition_revision",
-      "automation.visibility",
-      "automation.publication_revision",
-      "automation.enabled",
-      "automation.created_at",
-      "automation.updated_at",
-      "member.role as member_role",
-    ])
-    .where((expression) =>
-      expression.exists(
-        expression
-          .selectFrom("protected_admissions as admission")
-          .select("admission.id")
-          .where("admission.profile_id", "=", profileId)
-          .where("admission.status", "=", "approved"),
-      ),
-    )
-    .where((expression) =>
-      expression.exists(
-        expression
-          .selectFrom("protected_admissions as owner_admission")
-          .select("owner_admission.id")
-          .whereRef("owner_admission.profile_id", "=", "automation.central_owner_profile_id")
-          .where("owner_admission.status", "=", "approved"),
-      ),
-    )
-    // Definitions are private even when legacy publication and follow rows still exist.
-    .where("automation.central_owner_profile_id", "=", profileId)
-    .where("member.role", "=", "owner")
+  const query = selectOwnedAutomationRows(db, profileId)
+    .selectAll("automation")
+    .select("member.role as member_role")
     .orderBy("automation.updated_at", "desc")
     .orderBy("automation.id", "asc");
   const rows = executeSqliteQuerySync(

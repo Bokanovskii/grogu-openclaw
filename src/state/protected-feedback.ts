@@ -25,6 +25,7 @@ export type FeedbackDatabase = {
     member_label: string;
     created_at: number;
     feature: string;
+    origin: "chat" | "automation" | null;
     agent_id: string | null;
     provider: string | null;
     model: string | null;
@@ -92,6 +93,7 @@ export type FeedbackDatabase = {
 
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "protected_feedback_runs",
+  migrateExistingTables: ["protected_feedback_runs"],
   additionalTables: [
     "protected_feedback_requests",
     "protected_feedback_reports",
@@ -102,9 +104,12 @@ const ensureSchema = createOpenClawStateSchemaEnsurer({
     "idx_protected_feedback_runs_created",
     "idx_protected_feedback_runs_profile",
     "idx_protected_feedback_runs_response",
+    "idx_protected_feedback_runs_evidence",
     "idx_protected_feedback_requests_run",
     "idx_protected_feedback_reports_status",
     "idx_protected_feedback_reports_member",
+    "idx_protected_feedback_reports_created",
+    "idx_protected_feedback_reports_run",
     "idx_protected_response_feedback_chat",
   ],
   endMarker:
@@ -150,6 +155,7 @@ export type ProtectedTurnTelemetryInput = {
   profileId: string;
   memberLabel: string;
   createdAt: number;
+  origin?: "chat" | "automation";
   agentId: string | null;
   status: "complete" | "failed" | "stopped";
   chatId: string | null;
@@ -189,7 +195,7 @@ export type ProtectedReportSummary = {
   provider: string | null;
   model: string | null;
   agentId: string | null;
-  evidence: ProtectedFeedbackEvidenceState;
+  evidence: ProtectedFeedbackEvidenceState | "expired";
 };
 
 export type ProtectedReportRecord = ProtectedReportSummary & {
@@ -329,6 +335,7 @@ export function insertProtectedTurnTelemetry(
       member_label: input.memberLabel,
       created_at: input.createdAt,
       feature: "chat",
+      origin: input.origin ?? null,
       agent_id: input.agentId,
       provider: attribution.provider,
       model: attribution.model,

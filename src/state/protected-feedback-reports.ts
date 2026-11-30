@@ -427,6 +427,7 @@ function reportRecord(
   row: StoredReport & {
     display_name: string | null;
   },
+  now: number,
 ): ProtectedReportRecord {
   const run = row.run_id
     ? executeSqliteQuerySync(
@@ -437,6 +438,10 @@ function reportRecord(
           .where("id", "=", row.run_id),
       ).rows[0]
     : undefined;
+  const evidence =
+    row.evidence_state === "available" && row.created_at <= now - protectedFeedbackRetentionMs
+      ? "expired"
+      : row.evidence_state;
   return {
     id: row.id,
     status: row.status,
@@ -454,13 +459,13 @@ function reportRecord(
     provider: row.provider,
     model: row.model,
     agentId: row.agent_id,
-    evidence: row.evidence_state,
+    evidence,
     description: openReportDescription(db, row),
     chatId: row.chat_id,
     responseId: row.response_id,
     runId: row.run_id,
     metrics: run ? toRun(run) : null,
-    files: row.evidence_state === "available" && run ? parseProducedFiles(run.files_json) : [],
+    files: evidence === "available" && run ? parseProducedFiles(run.files_json) : [],
   };
 }
 
@@ -489,27 +494,45 @@ const reportSelect = (queries: Db) =>
 
 export function listProtectedFeedbackReports(
   database: OpenClawStateDatabase,
-  input: { status: "open" | "all" },
-): { reports: ProtectedReportRecord[]; openCount: number } {
+  input: {
+    status: "open" | "all";
+    now: number;
+    allTime?: { cursor?: { at: number; id: string } };
+  },
+) {
   ensureProtectedFeedbackSchema(database);
   const queries = getNodeSqliteKysely<FeedbackDatabase>(database.db);
+  const cutoff = input.now - protectedFeedbackRetentionMs;
+  const open = queries
+    .selectFrom("protected_feedback_reports")
+    .select(sql<number>`count(*)`.as("count"))
+    .where("status", "=", "open");
   const openCount = executeSqliteQuerySync(
     database.db,
-    queries
-      .selectFrom("protected_feedback_reports")
-      .select(sql<number>`count(*)`.as("count"))
-      .where("status", "=", "open"),
-  ).rows[0]?.count;
+    input.allTime ? open : open.where("created_at", ">", cutoff),
+  ).rows[0]!.count;
   let list = reportSelect(queries).orderBy("r.created_at", "desc").orderBy("r.id", "desc");
   if (input.status === "open") {
     list = list.where("r.status", "=", "open");
   }
-  const rows = executeSqliteQuerySync(database.db, list).rows;
+  const cursor = input.allTime?.cursor;
+  if (cursor) {
+    list = list.where(sql<boolean>`(r.created_at, r.id) < (${cursor.at}, ${cursor.id})`);
+  }
+  const pageSize = 50;
+  const rows = executeSqliteQuerySync(
+    database.db,
+    input.allTime ? list.limit(pageSize + 1) : list.where("r.created_at", ">", cutoff),
+  ).rows;
+  const page = input.allTime ? rows.slice(0, pageSize) : rows;
+  const last = page.at(-1);
   return {
-    reports: rows.map((row) =>
-      reportRecord(database.db, { ...row, display_name: row.display_name }),
-    ),
-    openCount: openCount ?? 0,
+    reports: page.map((row) => reportRecord(database.db, row, input.now)),
+    openCount,
+    nextCursor:
+      last && rows.length > page.length
+        ? Buffer.from(`${last.created_at}:${last.id}`, "utf8").toString("base64url")
+        : null,
   };
 }
 
@@ -532,11 +555,12 @@ export function readProtectedFeedbackReport(
       .select("reference")
       .where("report_id", "=", id),
   ).rows[0];
+  const report = reportRecord(database.db, row, Date.now());
   return {
-    ...reportRecord(database.db, { ...row, display_name: row.display_name }),
-    chatIncluded: reference !== undefined,
+    ...report,
+    chatIncluded: report.evidence === "available" && reference !== undefined,
     chatReference:
-      row.evidence_state === "available" && reference?.reference
+      report.evidence === "available" && reference?.reference
         ? openReportChatReference(database.db, id, reference.reference)
         : null,
   };
@@ -675,41 +699,4 @@ export function removeProtectedMemberFeedbackRows(
       return { removed: entry, retained: remaining };
     }),
   ];
-}
-
-export function pruneProtectedFeedback(database: OpenClawStateDatabase, now: number): void {
-  if (!tableExists(database.db, "protected_feedback_runs")) {
-    return;
-  }
-  ensureProtectedFeedbackSchema(database);
-  runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
-      const cutoff = now - protectedFeedbackRetentionMs;
-      executeSqliteQuerySync(
-        db,
-        queries
-          .updateTable("protected_response_feedback")
-          .set({ report_id: null })
-          .where(
-            "report_id",
-            "in",
-            queries
-              .selectFrom("protected_feedback_reports")
-              .select("id")
-              .where("created_at", "<", cutoff),
-          ),
-      );
-      executeSqliteQuerySync(
-        db,
-        queries.deleteFrom("protected_feedback_reports").where("created_at", "<", cutoff),
-      );
-      executeSqliteQuerySync(
-        db,
-        queries.deleteFrom("protected_feedback_runs").where("created_at", "<", cutoff),
-      );
-    },
-    { path: database.path },
-    { operationLabel: "protected.feedback.prune" },
-  );
 }

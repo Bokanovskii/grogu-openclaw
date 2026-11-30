@@ -29,6 +29,7 @@ import {
   removeProtectedAdmission,
   addProtectedSubject,
 } from "./protected-admission.js";
+import { expireProtectedReportEvidence } from "./protected-feedback-chat.js";
 import {
   findProtectedFeedbackSubmission,
   findProtectedFeedbackForResponse,
@@ -42,6 +43,7 @@ import {
 } from "./protected-feedback-reports.js";
 import {
   listProtectedAdminTelemetry,
+  listProtectedAdminTelemetryPage,
   readProtectedFeedbackStoredData,
 } from "./protected-feedback-telemetry.js";
 import {
@@ -57,7 +59,7 @@ import {
 } from "./protected-storage-limits.js";
 import {
   listProtectedUsage,
-  pruneProtectedUsage,
+  listProtectedUsageHistory,
   recordProtectedUsage,
 } from "./protected-usage.js";
 import { executeUserChannelIdentityChange } from "./user-channel-identities.worker.js";
@@ -342,8 +344,10 @@ export const userProfileOperations = {
   ) => recordProtectedUsage(open(), input),
   "protectedUsage.list": (input: { profileId: string; now: number }, { open }) =>
     listProtectedUsage(open(), input),
-  "protectedUsage.prune": (input: { now: number }, { open }) =>
-    pruneProtectedUsage(open(), input.now),
+  "protectedUsage.history": (input: { profileId: string; now: number }, { open }) =>
+    listProtectedUsageHistory(open(), input),
+  "protectedFeedback.expireEvidence": (input: { now: number }, { open }) =>
+    expireProtectedReportEvidence(open(), input.now),
   "protectedFeedback.listRatings": (input: { profileId: string; chatId: string }, { open }) =>
     protectedFeedbackRows(open(), input),
   "protectedFeedback.setRating": (
@@ -382,6 +386,10 @@ export const userProfileOperations = {
     input: Parameters<typeof listProtectedAdminTelemetry>[1],
     { open },
   ) => listProtectedAdminTelemetry(open(), input),
+  "protectedFeedback.telemetry.page": (
+    input: Parameters<typeof listProtectedAdminTelemetryPage>[1],
+    { open },
+  ) => listProtectedAdminTelemetryPage(open(), input),
   "protectedAccess.list": (_input: undefined, { open }) => listProtectedAccessRequests(open()),
   "protectedAccess.setStatus": (
     input: {

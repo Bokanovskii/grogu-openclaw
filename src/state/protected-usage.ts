@@ -1,10 +1,10 @@
+import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { ensureProtectedAdmissionSchema } from "./protected-admission.js";
-import { pruneProtectedFeedback } from "./protected-feedback-reports.js";
 import {
   ensureProtectedFeedbackSchema,
   insertProtectedTurnTelemetry,
@@ -37,7 +37,7 @@ export type ProtectedDailyUsage = {
 };
 
 const dayAt = (time: number) => new Date(time).toISOString().slice(0, 10);
-const firstRetainedDay = (now: number) => dayAt(now - 89 * 24 * 60 * 60_000);
+const firstRecentDay = (now: number) => dayAt(now - 89 * 24 * 60 * 60_000);
 
 function parseModels(value: string): string[] {
   const parsed: unknown = JSON.parse(value);
@@ -137,7 +137,7 @@ export function listProtectedUsage(
       .selectFrom("protected_usage_daily")
       .selectAll()
       .where("profile_id", "=", input.profileId)
-      .where("day", ">=", firstRetainedDay(input.now))
+      .where("day", ">=", firstRecentDay(input.now))
       .orderBy("day", "desc"),
   ).rows;
   return rows.map((row) => ({
@@ -151,23 +151,38 @@ export function listProtectedUsage(
   }));
 }
 
-export function pruneProtectedUsage(database: OpenClawStateDatabase, now: number): void {
+export function listProtectedUsageHistory(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; now: number },
+) {
   ensureProtectedAdmissionSchema(database);
-  pruneProtectedFeedback(database, now);
-  runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const queries = getNodeSqliteKysely<UsageDatabase>(db);
-      const firstDay = firstRetainedDay(now);
-      executeSqliteQuerySync(
-        db,
-        queries.deleteFrom("protected_usage_daily").where("day", "<", firstDay),
-      );
-      executeSqliteQuerySync(
-        db,
-        queries.deleteFrom("protected_usage_runs").where("day", "<", firstDay),
-      );
-    },
-    { path: database.path },
-    { operationLabel: "protected.usage.prune" },
-  );
+  const { db } = database;
+  const base = getNodeSqliteKysely<UsageDatabase>(db)
+    .selectFrom("protected_usage_daily")
+    .where("profile_id", "=", input.profileId)
+    .where("day", "<=", dayAt(input.now));
+  const first = executeSqliteQuerySync(db, base.select("day").orderBy("day").limit(1)).rows[0]?.day;
+  const bucket = first && first < dayAt(input.now - 10 * 366 * 24 * 60 * 60_000) ? "year" : "month";
+  const prefixLength = bucket === "year" ? 4 : 7;
+  return {
+    bucket,
+    series: executeSqliteQuerySync(
+      db,
+      base
+        .select(sql<string>`substr(day, 1, ${prefixLength})`.as("period"))
+        .select(({ fn }) => [
+          fn.sum<number>("messages").as("messages"),
+          fn.sum<number>("tokens").as("tokens"),
+          fn.sum<number>("errors").as("errors"),
+          fn.sum<number>("missing_usage").as("missingUsage"),
+          fn.sum<number>("missing_messages").as("missingMessages"),
+        ])
+        .groupBy("period")
+        .orderBy("period"),
+    ).rows.map(({ period, ...counts }) =>
+      Object.assign(counts, {
+        startAt: Date.parse(`${period}${bucket === "year" ? "-01" : ""}-01T00:00:00Z`),
+      }),
+    ),
+  };
 }

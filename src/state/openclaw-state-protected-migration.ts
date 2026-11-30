@@ -21,6 +21,7 @@ import {
 } from "./openclaw-state-db-schema-version.js";
 import {
   createProtectedSharedStateKeyCheck,
+  LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
@@ -31,6 +32,7 @@ import {
 } from "./openclaw-state-protected-schema.js";
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 import { migrateProtectedAutomationsToEncryptedStorageInDatabase } from "./protected-automation-storage-codec.js";
+import { initializeProtectedAutomationUsage } from "./protected-automation-usage.js";
 
 /**
  * Migrate admitted plaintext v20 inside the schema owner's write transaction.
@@ -87,18 +89,40 @@ export function migrateProtectedSharedStateInTransaction(db: DatabaseSync): void
     if (!marker.cleanupPending) {
       throw new Error("Protected shared-state migration could not verify its cleanup marker.");
     }
-    const updated = db
-      .prepare(
-        "UPDATE schema_meta SET schema_version = ?, updated_at = ? WHERE meta_key = 'primary' AND role = 'global'",
-      )
-      .run(PROTECTED_SHARED_STATE_SCHEMA_VERSION, Date.now());
-    if (updated.changes !== 1 && updated.changes !== 1n) {
-      throw new Error("Protected shared-state migration requires canonical ownership metadata.");
-    }
-    db.prepare(
-      `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)
-       ON CONFLICT(state_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms`,
-    ).run(CONTENT_VERSION_KEY, String(PROTECTED_SHARED_STATE_SCHEMA_VERSION), Date.now());
-    db.exec(`PRAGMA user_version = ${PROTECTED_SHARED_STATE_SCHEMA_VERSION}`);
+    publishProtectedSharedStateVersion(db, OPENCLAW_STATE_SCHEMA_VERSION);
   });
+}
+
+/** Leave every stored row intact, but refuse older binaries that prune protected usage. */
+export function migrateProtectedUsageRetentionInTransaction(db: DatabaseSync): void {
+  const previous = LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION;
+  if (
+    !db.isTransaction ||
+    readSqliteUserVersion(db) !== previous ||
+    readStateSchemaContentVersion(db) !== previous ||
+    readProtectedSharedStateMarker(db).cleanupPending ||
+    readStateSchemaPublicationBlocker(db)
+  ) {
+    throw new Error("Protected usage retention requires settled v21 shared state.");
+  }
+  publishProtectedSharedStateVersion(db, previous);
+}
+
+function publishProtectedSharedStateVersion(db: DatabaseSync, previousVersion: number): void {
+  const now = Date.now();
+  initializeProtectedAutomationUsage(db, now);
+  const updated = db
+    .prepare(
+      `UPDATE schema_meta SET schema_version = ?, updated_at = ?
+       WHERE meta_key = 'primary' AND role = 'global' AND schema_version = ?`,
+    )
+    .run(PROTECTED_SHARED_STATE_SCHEMA_VERSION, now, previousVersion);
+  if (updated.changes !== 1 && updated.changes !== 1n) {
+    throw new Error("Protected shared-state migration requires canonical ownership metadata.");
+  }
+  db.prepare(
+    `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)
+     ON CONFLICT(state_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms`,
+  ).run(CONTENT_VERSION_KEY, String(PROTECTED_SHARED_STATE_SCHEMA_VERSION), now);
+  db.exec(`PRAGMA user_version = ${PROTECTED_SHARED_STATE_SCHEMA_VERSION}`);
 }

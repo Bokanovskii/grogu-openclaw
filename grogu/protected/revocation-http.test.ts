@@ -156,12 +156,14 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       read = app.fetch,
       method = "GET",
       data,
+      usage = false,
     }: {
       profileId?: string;
       negotiated?: boolean;
       read?: typeof app.fetch;
       method?: "GET" | "POST" | "PUT";
       data?: object;
+      usage?: boolean;
     } = {},
   ) =>
     read(
@@ -170,9 +172,11 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
         headers: {
           origin,
           "x-test-subject": subject,
-          "x-alcove-capabilities": negotiated
-            ? `profile-v1, ${PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY}`
-            : "profile-v1",
+          "x-alcove-capabilities": [
+            "profile-v1",
+            ...(negotiated ? [PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY] : []),
+            ...(usage ? ["feedback-v1", "owner-usage-v2"] : []),
+          ].join(", "),
           ...(profileId ? { "x-grogu-profile": profileId } : {}),
           ...(data ? { "content-type": "application/json" } : {}),
         },
@@ -263,6 +267,28 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   ).json();
   const person = directory.people.find(({ subject }) => subject === member);
   assert.ok(person);
+  const usagePath = `/admin/people/${person.id}/usage`;
+  const legacyUsage = await call(owner, usagePath);
+  assert.equal(legacyUsage.status, 200);
+  assert.equal("automations" in (await legacyUsage.json()), false);
+  const negotiatedUsage = await call(owner, `${usagePath}?days=all`, { usage: true });
+  assert.equal(negotiatedUsage.status, 200, await negotiatedUsage.clone().text());
+  const usage = await negotiatedUsage.json();
+  assert.deepEqual(usage.automations, {
+    active: 0,
+    paused: 0,
+    total: 0,
+    items: [],
+    nextCursor: null,
+  });
+  assert.deepEqual(usage.usageHistory, { bucket: "month", series: [] });
+  assert.equal((await call(member, usagePath, { usage: true })).status, 403);
+  const allTelemetry = await call(owner, "/admin/telemetry?days=all", { usage: true });
+  assert.equal(allTelemetry.status, 200, await allTelemetry.clone().text());
+  const telemetry = await allTelemetry.json();
+  assert.equal(telemetry.days, "all");
+  assert.equal(telemetry.retentionDays, null);
+  assert.equal(telemetry.automation.coverage, "since_cutover");
   reader = "held";
   const pending = call(member, statusPath, { profileId: memberProfile });
   await Promise.race([

@@ -269,7 +269,6 @@ export function createProtectedModelAccounts(
             : { expiresAt: account.credential.expires }),
         },
         assertCurrent,
-        revalidate,
         async invalidate() {
           await revalidate();
           await expireSelectedUserModelAccountAsync(

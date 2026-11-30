@@ -3,6 +3,7 @@
 import base64
 import binascii
 from collections import deque
+from contextlib import nullcontext
 import re
 import threading
 import time
@@ -417,14 +418,19 @@ class FixedNetworkFixture:
 
     def snapshot(self):
         channel = self.channel
-        return {
-            "attempts": channel.attempts if channel else 0,
-            "uploadBytes": channel.upload_bytes if channel else 0,
-            "downloadBytes": channel.download_bytes if channel else 0,
-            "openSockets": len(self.peers) + (len(channel.routes) if channel else 0),
-            "closed": self.closed,
-            "origin": [dict(item) for item in self.origin],
-        }
+        with channel.ledger.lock if channel else nullcontext():
+            return {
+                "attempts": channel.attempts if channel else 0,
+                "uploadBytes": channel.upload_bytes if channel else 0,
+                "downloadBytes": channel.download_bytes if channel else 0,
+                "openSockets": len(self.peers) + (len(channel.routes) if channel else 0),
+                "closed": self.closed,
+                "origin": [dict(item) for item in self.origin],
+                "outcomes": [dict(item) for item in channel.outcomes] if channel else [],
+                "outcomesTruncated": channel.outcomes_truncated if channel else False,
+                "unfinishedRoutes": channel.unfinished_routes if channel else False,
+                "revocations": sorted(channel.revocations) if channel else [],
+            }
 
     def close(self):
         if not self.closed:
@@ -451,6 +457,9 @@ class FixtureChannel:
         self.pending = None
         self.granted = False
         self.attempts = self.upload_bytes = self.download_bytes = self.admitted_bytes = 0
+        self.outcomes = []
+        self.outcomes_truncated = self.unfinished_routes = False
+        self.revocations = set()
 
     def _current(self):
         if self.ledger.closed or not self.is_current() or time.monotonic() >= self.deadline:
@@ -465,11 +474,21 @@ class FixtureChannel:
         validate_host_packets([packet], self.handle, self.integer, self.refused)
         self.ledger.packet(packet, True, self.refused)
 
-    def _finish(self, identity, status, reason):
+    def _finish(self, identity, status, reason, destination="fixture"):
         route = self.routes.pop(identity, None)
         if route is not None:
             route["socket"].close()
         self._emit({"type": "outcome", "streamId": identity, "status": status, "reason": reason})
+        # Classification comes from the fixed route authority, never the member result.
+        if len(self.outcomes) < 32:
+            self.outcomes.append({
+                "streamId": identity, "destination": destination,
+                "status": status, "reason": reason,
+                "uploadBytes": route["uploadBytes"] if route else 0,
+                "downloadBytes": route["downloadBytes"] if route else 0,
+            })
+        else:
+            self.outcomes_truncated = True
 
     def _receive(self, packet):
         identity, kind = packet["streamId"], packet["type"]
@@ -478,7 +497,7 @@ class FixtureChannel:
         if kind != "data":
             self.ledger.to_host.remove(packet)
         if kind == "open.fetch":
-            self._finish(identity, "policy_denied", "recipe_unknown")
+            self._finish(identity, "policy_denied", "recipe_unknown", "unsupported")
         elif kind == "open.browser":
             reason = ("grant_inactive" if not self.granted else
                       "budget_exceeded" if self.attempts >= 32 else
@@ -487,7 +506,10 @@ class FixtureChannel:
             if self.granted and self.attempts < 32:
                 self.attempts += 1
             if reason is not None:
-                self._finish(identity, "limit" if reason == "budget_exceeded" else "policy_denied", reason)
+                destination = ("fixture" if packet["hostname"] == self.fixture.hostname
+                               and packet["port"] == 80 else "off-fixture")
+                self._finish(identity, "limit" if reason == "budget_exceeded" else "policy_denied",
+                             reason, destination)
                 return
             self._current()
             try:
@@ -497,7 +519,8 @@ class FixtureChannel:
                 self._finish(identity, "network_error", "upstream_failed")
                 return
             self.routes[identity] = {"socket": connection, "writes": deque(),
-                                     "end": False, "halfClosed": False}
+                                     "end": False, "halfClosed": False,
+                                     "uploadBytes": 0, "downloadBytes": 0}
             self._current()
             connection.setblocking(False)
             self._emit({"type": "opened", "streamId": identity, "kind": "browser"})
@@ -526,6 +549,7 @@ class FixtureChannel:
                     if sent == 0:
                         raise ConnectionError("route write closed")
                     self.upload_bytes += sent
+                    route["uploadBytes"] += sent
                     route["writes"][0][1] = data[sent:]
                     if not route["writes"][0][1]:
                         route["writes"].popleft()
@@ -562,6 +586,7 @@ class FixtureChannel:
                 self._finish(identity, "complete", "complete")
                 continue
             self.download_bytes += len(data)
+            route["downloadBytes"] += len(data)
             self.admitted_bytes += len(data)
             self._emit({"type": "data", "streamId": identity,
                         "base64": base64.b64encode(data).decode("ascii")})
@@ -614,6 +639,8 @@ class FixtureChannel:
         if reason not in REVOCATIONS:
             raise self.refused("invalid-request")
         with self.ledger.lock:
+            self.revocations.add(reason)
+            self.unfinished_routes |= bool(self.routes)
             for route in self.routes.values():
                 route["socket"].close()
             self.routes.clear()

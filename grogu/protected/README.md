@@ -2639,7 +2639,7 @@ Production does not install a status reader yet.
 
 To export fixture responses from the isolated HTTP harness, set
 `OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE` to a new absolute file path and run
-`bash grogu/protected/test-http-isolated.sh --test-name-pattern='personal connection status'`
+`bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts --test-name-pattern='personal connection status'`
 with the prerequisites in [isolated verification](#isolated-verification).
 
 ## Protected chat agents
@@ -3108,6 +3108,26 @@ including work that outlives a test. Direct and unsupported invocations fail
 before the fixture runs. It also checks the built protocol's required runtime
 exports before creating state. If that check reports stale artifacts, regenerate
 them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
+
+Check those prerequisites before you queue a run. `--preflight` runs the same
+sandbox, build-artifact, and protocol-export checks, prints the selected files,
+and exits without creating state or starting tests. It needs no `heavy` slot:
+
+```sh
+PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
+  bash grogu/protected/test-http-isolated.sh --preflight --file http.test.ts
+```
+
+By default the launcher runs all five fixture files. To run a focused case, add
+`--file` with the file that owns it, as a path or a file name. Repeat `--file`
+to select more than one. An unknown name fails before any check runs. Other
+arguments, such as `--test-name-pattern`, reach the Node test runner unchanged:
+
+```sh
+PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
+  caffeinate -ims "$HOME/.local/bin/heavy" -- bash grogu/protected/test-http-isolated.sh \
+  --file http.test.ts --test-name-pattern='<case name>'
+```
 
 Run the administration boundaries with separate isolated state:
 

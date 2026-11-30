@@ -48,13 +48,16 @@ vi.mock("../agents/provider-model-normalization.runtime.js", () => ({
           ? "different"
           : undefined,
 }));
-vi.mock("../agents/grogu-private-profile.js", () => ({
+vi.mock("../agents/grogu-private-profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/grogu-private-profile.js")>()),
   loadGroguPrivateProfile: () => ({ schemaVersion: 1, bindings: {} }),
 }));
-vi.mock("../agents/model-request-telemetry-store.js", () => ({
+vi.mock("../agents/model-request-telemetry-store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/model-request-telemetry-store.js")>()),
   resolveModelTelemetryDirectory: () => "/synthetic/telemetry",
   createRequestTelemetryClient: () => ({
     write: () => {},
+    read: async () => [],
     droppedWrites: 0,
     close: async () => {},
   }),
@@ -133,7 +136,7 @@ describe("plugin subagent initial override policy", () => {
       provider: "sparky",
       baseUrl: "https://queue.example.invalid/v1",
     });
-    const pool = createSparkyAdmission();
+    const pool = createSparkyAdmission({ maxActive: 1 });
     const releaseBackground = await pool.acquire(undefined, "scheduled");
     const classes: Array<string | undefined> = [];
     const fetcher = vi.fn<typeof fetch>(async () => {
@@ -173,11 +176,11 @@ describe("plugin subagent initial override policy", () => {
       trigger: "user",
       inputProvenance: { kind: "external_user" },
     });
-    await human.run(() => transport("https://queue.example.invalid"));
-    human.finish({ outcome: "success" });
-    expect(classes).toEqual(["interactive"]);
-    expect(pool.waiting).toBe(1);
+    const interactive = human.run(() => transport("https://queue.example.invalid"));
+    expect(pool.waiting).toBe(2);
     releaseBackground();
+    await interactive;
+    human.finish({ outcome: "success" });
     await automatic;
     expect(classes).toEqual(["interactive", "scheduled"]);
     expect(pool.activeCount).toBe(0);

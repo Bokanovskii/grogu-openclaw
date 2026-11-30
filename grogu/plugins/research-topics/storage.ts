@@ -43,6 +43,8 @@ CREATE TABLE completion_destinations (
   sessionId TEXT NOT NULL, receiptJson TEXT,
   PRIMARY KEY(topicId, destinationId)
 ) STRICT;
+`;
+const SEARCH = `
 CREATE VIRTUAL TABLE topic_search USING fts5(
   topicId UNINDEXED, title, aliases, summary, tokenize='unicode61 remove_diacritics 2'
 );
@@ -60,13 +62,13 @@ CREATE TABLE sources (
 `;
 
 // Called once, inside the connection's admission transaction. DDL and migration roll back together.
-export function initializeLedgerDatabase(db: Database, now: number) {
+export function initializeLedgerDatabase(db: Database, now: number, search = true) {
   const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
   if (version > 2) {
     throw new Error("Research ledger schema is newer than this plugin. Use the matching plugin.");
   }
   if (version === 0) {
-    db.exec(SOURCES + TOPICS);
+    db.exec(SOURCES + TOPICS + (search ? SEARCH : ""));
   } else if (version === 1) {
     if (db.prepare("SELECT 1 FROM topics WHERE leaseUntilMs > ? LIMIT 1").get(now)) {
       throw new Error(
@@ -80,7 +82,7 @@ export function initializeLedgerDatabase(db: Database, now: number) {
       DROP INDEX topics_due;
       DROP INDEX topic_sources_source;
     `);
-    db.exec(SOURCES + TOPICS);
+    db.exec(SOURCES + TOPICS + SEARCH);
     db.exec(`
       INSERT INTO sources
         (id, minimumIntervalMinutes, lastAttemptedAtMs, lastFetchedAtMs,

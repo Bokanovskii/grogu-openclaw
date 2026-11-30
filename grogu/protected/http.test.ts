@@ -38,6 +38,7 @@ import { Value } from "typebox/value";
 import {
   ProtectedDraftRecoveryCatalogSchema,
   ProtectedDraftRecoveryChatSchema,
+  ProtectedIntradayAutomationCatalogSchema,
   type ProtectedAuthoringTurnEvent,
 } from "../../packages/gateway-protocol/src/protected-authoring.js";
 import {
@@ -6557,11 +6558,16 @@ async function exerciseCanonicalTurns(
   const rejectedKeyPrompt = "Use a revoked service key";
   const fallbackPrompt = "Fallback before work";
   const heldDelegatedPrompt = "Hold delegated request until access changes";
+  const delegatedPublicationPrompt = "Stage a delegated update while Main is busy.";
+  const delegatedPublicationMessage = "Deliver this already queued delegated update.";
   const failedDelegatedSpecialistPrompt = "Fail a delegated specialist request.";
   let delegatedSpecialistFails = true;
   const delegatedDispatched = Promise.withResolvers<void>();
   const delegatedRelease = Promise.withResolvers<void>();
+  const publicationPrepared = Promise.withResolvers<void>();
+  const publicationRelease = Promise.withResolvers<void>();
   t.after(() => delegatedRelease.resolve());
+  t.after(() => publicationRelease.resolve());
   const reverseFallbackPrompt = "Fallback from Sparky before work";
   const authFailurePrompt = "Do not fallback after denied authorization";
   const noFallbackPrompt = "No configured fallback for an invalid provider request";
@@ -6723,6 +6729,50 @@ async function exerciseCanonicalTurns(
             const body = await new Request(input, init).json();
             copilotBodies.push(body);
             if (
+              JSON.stringify(body.input).includes(delegatedPublicationPrompt) &&
+              !JSON.stringify(body.input).includes('"type":"function_call_output"')
+            ) {
+              assert.ok(
+                body.tools.some((tool: { name?: string }) => tool.name === "sessions_send"),
+                "The real delegated turn must admit host-owned result posting.",
+              );
+              const item = {
+                type: "function_call",
+                id: "fc_delegated_publication",
+                call_id: "call_delegated_publication",
+                name: "sessions_send",
+                arguments: JSON.stringify({
+                  sessionKey: "main",
+                  mode: "post",
+                  operationId: "delegated-publication-before-revocation",
+                  message: delegatedPublicationMessage,
+                }),
+              };
+              return providerSse([
+                {
+                  type: "response.output_item.added",
+                  output_index: 0,
+                  item: { ...item, arguments: "" },
+                },
+                {
+                  type: "response.function_call_arguments.delta",
+                  output_index: 0,
+                  item_id: item.id,
+                  delta: item.arguments,
+                },
+                { type: "response.output_item.done", output_index: 0, item },
+                {
+                  type: "response.completed",
+                  response: {
+                    id: "resp_delegated_publication",
+                    status: "completed",
+                    output: [item],
+                    usage: copilotUsage,
+                  },
+                },
+              ]);
+            }
+            if (
               delegatedSpecialistFails &&
               JSON.stringify(body.input).includes(failedDelegatedSpecialistPrompt)
             ) {
@@ -6734,6 +6784,10 @@ async function exerciseCanonicalTurns(
             if (JSON.stringify(body.input).includes(heldDelegatedPrompt)) {
               delegatedDispatched.resolve();
               await delegatedRelease.promise;
+            }
+            if (JSON.stringify(body.input).includes(delegatedPublicationPrompt)) {
+              publicationPrepared.resolve();
+              await publicationRelease.promise;
             }
             if (JSON.stringify(body.input).includes(fallbackPrompt)) {
               return Response.json(
@@ -7749,12 +7803,39 @@ async function exerciseCanonicalTurns(
         (await recipientCall(`/model-accounts/grants/${grant.id}`, { method: "DELETE" })).status,
         404,
       );
-      const heldReply = await recipientCall(`/chats/${recipientChat.id}/turns`, {
+      const sourceChatResponse = await recipientCall("/chats", { method: "POST", body: "{}" });
+      const sourceChat = (await sourceChatResponse.json()).chat;
+      const publicationResponse = await recipientCall(`/chats/${sourceChat.id}/turns`, {
+        method: "POST",
+        body: JSON.stringify({ ...request, text: delegatedPublicationPrompt }),
+      });
+      const publicationDone = publicationResponse.text();
+      await publicationPrepared.promise;
+      const mainResponse = await recipientCall("/conversations/main", {
+        headers: { "x-alcove-capabilities": `${capabilities}, automation-conversations-v1` },
+      });
+      assert.equal(mainResponse.status, 200, await mainResponse.clone().text());
+      const main = await mainResponse.json();
+      const heldReply = await recipientCall(`/chats/${main.chatId}/turns`, {
         method: "POST",
         body: JSON.stringify({ ...request, text: heldDelegatedPrompt }),
       });
       const heldTrace = heldReply.text();
+      publicationRelease.resolve();
+      const publicationTrace = await publicationDone;
+      assert.match(publicationTrace, /Canonical Copilot reply/u);
+      assert.ok(
+        copilotBodies.some((body) => JSON.stringify(body.input).includes("pending-source-commit")),
+        "The native sessions_send tool must stage the deferred publication.",
+      );
       await delegatedDispatched.promise;
+      assert.equal(
+        JSON.stringify(await (await recipientCall(`/chats/${main.chatId}`)).json()).includes(
+          delegatedPublicationMessage,
+        ),
+        false,
+        "Busy Main must defer the staged update.",
+      );
       const dispatches = copilotBodies.length;
       assert.equal(
         (await memberCall(`/model-accounts/grants/${grant.id}`, { method: "DELETE" })).status,
@@ -7768,6 +7849,15 @@ async function exerciseCanonicalTurns(
         copilotBodies.length,
         dispatches,
         "revocation never replays a dispatched request",
+      );
+      const recoveredInbox = await recipientCall("/automations/inbox");
+      assert.equal(recoveredInbox.status, 200, await recoveredInbox.clone().text());
+      assert.equal(
+        JSON.stringify(await (await recipientCall(`/chats/${main.chatId}`)).json()).includes(
+          delegatedPublicationMessage,
+        ),
+        true,
+        "A reply durably queued before revocation can still be delivered.",
       );
       const revoked = await recipientCall(`/chats/${recipientChat.id}/turns`, {
         method: "POST",
@@ -8014,6 +8104,27 @@ async function exerciseCanonicalTurns(
           "tools and visible output forbid another model attempt",
         );
       }
+      const widgetFallbackResponse = await memberCall("/automations", {
+        method: "POST",
+        body: JSON.stringify({
+          ...draft,
+          instructions: `${fallbackPrompt}\nFinish this answer with only a widget.`,
+        }),
+      });
+      assert.equal(widgetFallbackResponse.status, 201, await widgetFallbackResponse.clone().text());
+      const widgetFallback = (await widgetFallbackResponse.json()).automation;
+      const widgetFinished = waitForRun(widgetFallback.id, "succeeded");
+      assert.equal(
+        (await memberCall(`/automations/${widgetFallback.id}/run`, { method: "POST" })).status,
+        202,
+      );
+      const widgetRun = await widgetFinished;
+      const widgetChat = await (await memberCall(`/chats/${widgetRun.runChatId}`)).json();
+      const widgetAnswer = widgetChat.chat.messages.at(-1);
+      assert.equal(widgetAnswer.status, "complete");
+      assert.equal(widgetAnswer.widgets.length, 1);
+      assert.equal(widgetAnswer.fallbackReason, "rate_limit");
+      assert.deepEqual(widgetAnswer.answeringModel, { provider: "sparky", id: "synthetic" });
       const beforeNoFallback = seen.length;
       const unavailable = await memberCall(`/chats/${chat.id}/turns`, {
         method: "POST",
@@ -10856,7 +10967,7 @@ void test("automation authoring chats hold a server binding and save only the se
     agentExtensions: [protectedResearchAgent],
     maxChatsPerUser: 10,
     maxFileBytes: 64_000,
-    storageLimits: { globalBytes: 800_000, userBytes: 400_000, freeFloorBytes: 1 },
+    storageLimits: { globalBytes: 4_000_000, userBytes: 2_000_000, freeFloorBytes: 1 },
     turns: {
       models: [
         {
@@ -11427,4 +11538,149 @@ void test("automation authoring chats hold a server binding and save only the se
   const afterConflict = await read();
   assert.deepEqual(afterConflict.chat.authoring, { kind: "automation" });
   assert.deepEqual(afterConflict.authoringDraft, latest);
+
+  const intraday = `${recovery}, automations-intraday-v1, automation-runs-v1`;
+  const legacyIntraday = `${recovery}, automation-runs-v1`;
+  const legacyIntradayCatalog = await (
+    await call("alice", "/automations/catalog", {}, legacyIntraday)
+  ).json();
+  assert.ok(Value.Check(ProtectedDraftRecoveryCatalogSchema, legacyIntradayCatalog));
+  const intradayCatalog = await (await call("alice", "/automations/catalog", {}, intraday)).json();
+  assert.ok(Value.Check(ProtectedIntradayAutomationCatalogSchema, intradayCatalog));
+  assert.deepEqual(intradayCatalog.schedule.intraday, {
+    minuteList: { minimum: 0, maximum: 59 },
+    step: { minimum: 2, maximum: 59 },
+    hourRange: { minimum: 0, maximum: 23 },
+  });
+  const schedule: Extract<ProtectedAutomationDraft["schedule"], { kind: "cron" }> = {
+    kind: "cron",
+    expr: "30,05 * * * *",
+    tz: "America/Los_Angeles",
+  };
+  const intradayDraft = { ...draft, schedule };
+  const submit = (endpoint: string, capabilities: string, candidate = intradayDraft) =>
+    call("alice", endpoint, { method: "POST", body: JSON.stringify(candidate) }, capabilities);
+  const validate = async (capabilities: string, expr: string) =>
+    (
+      await submit("/automations/drafts/validate", capabilities, {
+        ...intradayDraft,
+        schedule: { ...schedule, expr },
+      })
+    ).json();
+  assert.equal((await validate(legacyIntraday, schedule.expr)).valid, false);
+  assert.equal((await validate(intraday, "*/1 * * * *")).errors[0].code, "unsupported_schedule");
+  assert.equal((await validate(intraday, "*/59 0-23 * * *")).valid, true);
+  assert.equal((await submit("/automations", legacyIntraday)).status, 422);
+  const direct = await submit("/automations", intraday);
+  assert.equal(direct.status, 201, await direct.clone().text());
+  const directAutomation = (await direct.json()).automation;
+  assert.deepEqual(directAutomation.schedule, { ...schedule, expr: "5,30 * * * *" });
+  const patch = (
+    subject: string,
+    id: string,
+    version: string | undefined,
+    fields: Record<string, unknown>,
+    capabilities = legacyIntraday,
+  ) =>
+    call(
+      subject,
+      `/automations/${id}`,
+      {
+        method: "PATCH",
+        headers: version === undefined ? {} : { "if-match": version },
+        body: JSON.stringify(fields),
+      },
+      capabilities,
+    );
+  const replacement = { ...schedule, expr: "*/15 8-17 * * *" };
+  assert.equal(
+    (await patch("alice", directAutomation.id, directAutomation.version, { schedule: replacement }))
+      .status,
+    422,
+  );
+  const replaced = await patch(
+    "alice",
+    directAutomation.id,
+    directAutomation.version,
+    { schedule: replacement },
+    intraday,
+  );
+  assert.equal(replaced.status, 200, await replaced.clone().text());
+  assert.deepEqual((await replaced.json()).automation.schedule, replacement);
+
+  // Seed the historic bytes so the pause assertion catches accidental normalization.
+  const historic = await createProtectedAutomationWithAdmission(
+    captureOpenClawStateWorkerContext({ env: { OPENCLAW_STATE_DIR: stateDir } }),
+    { profileId: profiles.alice!, definition: intradayDraft, now: Date.now() },
+    { profileId: profiles.alice!, assertCurrent() {} },
+  );
+  assert.ok(historic.status === "created");
+  const { id: historicId, definitionRevision } = historic.automation;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const enabled = await patch(
+    "alice",
+    historicId,
+    String(definitionRevision),
+    { enabled: true },
+    intraday,
+  );
+  assert.equal(enabled.status, 200, await enabled.clone().text());
+  const active = (await enabled.json()).automation;
+  assert.equal(active.state, "active");
+  assert.ok(active.nextCheckAt);
+  const activeLegacy = await (
+    await call("alice", `/automations/${historicId}`, {}, legacyIntraday)
+  ).json();
+  assert.deepEqual(activeLegacy.automation.schedule, schedule);
+  const pause = { enabled: false };
+  assert.equal((await patch("alice", historicId, undefined, pause)).status, 428);
+  assert.equal((await patch("bob", historicId, active.version, pause)).status, 404);
+  const stalePause = await patch("alice", historicId, String(definitionRevision), pause);
+  assert.equal(stalePause.status, 412);
+  assert.equal((await stalePause.json()).error.code, "version_mismatch");
+  assert.equal(
+    (await patch("alice", historicId, active.version, { ...pause, name: "Do not rename" })).status,
+    422,
+  );
+  const paused = await patch("alice", historicId, active.version, pause);
+  assert.equal(paused.status, 200, await paused.clone().text());
+  const pausedRecord = (await paused.json()).automation;
+  assert.equal(pausedRecord.state, "paused");
+  assert.equal(pausedRecord.nextCheckAt, null);
+  assert.deepEqual(pausedRecord.schedule, schedule);
+  assert.equal(
+    (await patch("alice", historicId, pausedRecord.version, { enabled: true })).status,
+    422,
+  );
+  t.mock.timers.reset();
+
+  const intradayAuthoring = { draft: intradayDraft, draftRevision: "1" };
+  const intradayChatCreate = await call(
+    "alice",
+    "/automations/authoring",
+    {
+      method: "POST",
+      headers: { "x-grogu-profile": profiles.alice! },
+      body: JSON.stringify({ draft: intradayDraft }),
+    },
+    intraday,
+  );
+  assert.equal(intradayChatCreate.status, 201, await intradayChatCreate.clone().text());
+  const { chat: intradayChat } = await intradayChatCreate.json();
+  assert.equal(
+    (await turn("alice", intradayChat.id, "Please save 1", intradayAuthoring, legacyIntraday)).code,
+    "intraday_unavailable",
+  );
+  const intradaySave = await turn(
+    "alice",
+    intradayChat.id,
+    "Please save 1",
+    intradayAuthoring,
+    intraday,
+  );
+  const intradaySaved = ofType(intradaySave.events, "automation-saved")[0]?.automation;
+  assert.ok(intradaySaved);
+  assert.equal(intradaySaved.id, intradayChat.id);
+  assert.equal(intradaySaved.enabled, false);
+  assert.deepEqual(intradaySaved.schedule, { ...schedule, expr: "5,30 * * * *" });
 });

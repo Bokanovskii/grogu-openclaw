@@ -92,7 +92,25 @@ enum CalendarMCPTests {
     try refusals()
     try eventBoundaries()
     try eventLimits()
+    try brokerPolicyAgreement()
     print("Calendar MCP synthetic tests passed.")
+  }
+
+  private static func brokerPolicyAgreement() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("CalendarPolicyCases.json")
+    let cases = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [[Any]]
+    let fixture = Fixture()
+    let replies = try exchange(fixture.server(), cases.enumerated().map { index, row in
+      try call(index + 1, row[0] as! String, row[1] as! JSONObject)
+    })
+    precondition(replies.count == cases.count)
+    for (index, pair) in zip(cases, replies).enumerated() {
+      let (row, reply) = pair
+      let result = reply["result"] as? JSONObject
+      precondition((result?["isError"] as? Bool == false) == (row[2] as! Bool),
+                   "Calendar policy fixture \(index + 1) disagrees with native tool.")
+    }
   }
 
   private static func discoveryAndSelection() throws {

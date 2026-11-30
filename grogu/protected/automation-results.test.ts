@@ -22,7 +22,12 @@ import type {
   ProtectedAutomationResultUncertainCommit,
 } from "../../src/state/protected-automation-results.types.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
-import { addProtectedSubject, bindProtectedProfile } from "./admission-store.js";
+import {
+  addProtectedSubject,
+  bindProtectedProfile,
+  listProtectedAdmissions,
+  removeProtectedAdmission,
+} from "./admission-store.js";
 import {
   canReadProtectedIsolatedAutomationRunChat,
   writeProtectedAutomationLifecycle,
@@ -30,12 +35,22 @@ import {
 import { handleProtectedAutomationResultsRoute } from "./automation-results-http.js";
 import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
+import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { storageEntryOverheadBytes } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
 import {
   captureProtectedStateWorkerContext,
   prepareProtectedSharedState,
 } from "./state-worker-context.js";
+import { createStoredDataReservation, type StoredDataLedger } from "./storage-entry-quota.js";
+import {
+  getProtectedTopicClosure,
+  getProtectedTopicOutcome,
+  listProtectedTopicOutcomes,
+  writeProtectedTopicOutcome,
+  type ProtectedTopicOutcomeAuthority,
+  type ProtectedTopicOutcomeInput,
+} from "./topic-outcomes-store.js";
 
 const issuer = "https://synthetic.example";
 const finalText = "Synthetic private final answer with enough text to notice in storage.";
@@ -275,6 +290,406 @@ const readAuthority = (profileId: string) => ({
   profileId,
   assertCurrent: () => {},
   revalidate: async () => {},
+});
+
+function topicAuthority(
+  profileId: string,
+  options: {
+    afterReserve?: () => void;
+    failSettlement?: () => boolean;
+  } = {},
+) {
+  const account: StoredDataLedger = {
+    globalBytes: 0,
+    users: new Map(),
+    storedEntries: new Map(),
+    retiredStoredEntries: new Map(),
+  };
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  let pending = 0;
+  let revoked = false;
+  const assertCurrent = () => {
+    if (revoked) {
+      throw new Error("Synthetic topic authority revoked.");
+    }
+  };
+  const storage = {
+    account,
+    profileId,
+    charge(bytes: number) {
+      account.globalBytes += bytes;
+      account.users.set(profileId, (account.users.get(profileId) ?? 0) + bytes);
+    },
+    refund(bytes: number) {
+      account.globalBytes -= bytes;
+      account.users.set(profileId, (account.users.get(profileId) ?? 0) - bytes);
+    },
+    begin() {
+      pending++;
+    },
+    finish() {
+      pending--;
+    },
+  };
+  const authority: ProtectedTopicOutcomeAuthority = {
+    profileId,
+    revalidate: async () => assertCurrent(),
+    assertCurrent,
+    enrollPublication: recovery.enrollPublication,
+    retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+    reserveStorage: async (bytes) => {
+      const reservation = createStoredDataReservation({ ...storage, bytes });
+      options.afterReserve?.();
+      return {
+        release: reservation.release,
+        settle: (result) => {
+          if (options.failSettlement?.()) {
+            throw new Error("Synthetic topic quota settlement failed.");
+          }
+          reservation.settle(result);
+        },
+      };
+    },
+  };
+  return {
+    authority,
+    account,
+    recovery,
+    pending: () => pending,
+    revoke: () => {
+      revoked = true;
+    },
+  };
+}
+
+function topicInput(profileId: string, index: number): ProtectedTopicOutcomeInput {
+  return {
+    profileId,
+    operationId: `topic-close-${index}`,
+    lane: "member",
+    outcome: {
+      id: `outcome-${String(index).padStart(3, "0")}`,
+      topicId: `topic-${index}`,
+      title: "Synthetic confidential title",
+      summary: "Synthetic confidential summary 🦉",
+      outcome: "closed-by-member",
+      completedAtMs: 2_000,
+    },
+  };
+}
+
+void test("topic outcomes are private, sealed, retry-safe, searchable and cursor-scoped", async (t) => {
+  const f = await createFixture(t);
+  const member = topicAuthority(f.ownerId);
+  for (const index of [1, 2, 3]) {
+    assert.equal(
+      (await writeProtectedTopicOutcome(f.stateDir, topicInput(f.ownerId, index), member.authority))
+        .status,
+      "created",
+    );
+  }
+  const evidence = topicInput(f.ownerId, 4);
+  evidence.outcome.outcome = "evidence-completed";
+  evidence.outcome.completedAtMs = 3_000;
+  assert.equal(
+    (await writeProtectedTopicOutcome(f.stateDir, evidence, member.authority)).status,
+    "created",
+  );
+  const first = topicInput(f.ownerId, 1);
+  const bytes = member.account.globalBytes;
+  assert.equal(
+    (await writeProtectedTopicOutcome(f.stateDir, first, member.authority)).status,
+    "duplicate",
+  );
+  assert.equal(member.account.globalBytes, bytes);
+  assert.equal(
+    (
+      await writeProtectedTopicOutcome(
+        f.stateDir,
+        {
+          ...first,
+          outcome: { ...first.outcome, summary: "Changed operation content" },
+        },
+        member.authority,
+      )
+    ).status,
+    "conflict",
+  );
+  assert.equal(
+    (
+      await writeProtectedTopicOutcome(
+        f.stateDir,
+        {
+          ...first,
+          operationId: "different-close",
+          outcome: { ...first.outcome, id: "another-outcome" },
+        },
+        member.authority,
+      )
+    ).status,
+    "conflict",
+  );
+  assert.deepEqual(
+    await getProtectedTopicClosure(
+      f.stateDir,
+      { topicId: first.outcome.topicId, lane: "member" },
+      member.authority,
+    ),
+    first.outcome,
+  );
+  assert.equal(
+    await getProtectedTopicClosure(
+      f.stateDir,
+      { topicId: first.outcome.topicId, lane: "isolated" },
+      member.authority,
+    ),
+    undefined,
+  );
+  assert.equal(
+    await getProtectedTopicOutcome(f.stateDir, first.outcome.id, readAuthority(f.otherId)),
+    undefined,
+  );
+  const page = await listProtectedTopicOutcomes(
+    f.stateDir,
+    {
+      query: "  CONFIDENTIAL   SUMMARY ",
+      filter: "closed-by-member",
+      limit: 1,
+    },
+    member.authority,
+  );
+  assert.deepEqual(
+    page.outcomes.map((outcome) => outcome.id),
+    ["outcome-003"],
+  );
+  assert.ok(page.nextCursor);
+  const second = await listProtectedTopicOutcomes(
+    f.stateDir,
+    {
+      query: "confidential summary",
+      filter: "closed-by-member",
+      limit: 2,
+      cursor: page.nextCursor,
+    },
+    member.authority,
+  );
+  assert.deepEqual(
+    second.outcomes.map((outcome) => outcome.id),
+    ["outcome-002", "outcome-001"],
+  );
+  assert.equal(second.nextCursor, undefined);
+  for (const [query, filter, cursor, authority] of [
+    ["confidential summary", "closed-by-member", page.nextCursor, readAuthority(f.otherId)],
+    ["confidential title", "closed-by-member", page.nextCursor, member.authority],
+    ["confidential summary", "all", page.nextCursor, member.authority],
+    ["confidential summary", "closed-by-member", `x${page.nextCursor}`, member.authority],
+    ["confidential summary", "closed-by-member", "", member.authority],
+  ] as const) {
+    await assert.rejects(
+      listProtectedTopicOutcomes(f.stateDir, { query, filter, cursor }, authority),
+      /cursor is invalid/u,
+    );
+  }
+  await assert.rejects(
+    listProtectedTopicOutcomes(f.stateDir, { limit: 51 }, member.authority),
+    /list input is invalid/u,
+  );
+  assert.deepEqual(
+    (
+      await listProtectedTopicOutcomes(
+        f.stateDir,
+        { filter: "evidence-completed" },
+        member.authority,
+      )
+    ).outcomes,
+    [evidence.outcome],
+  );
+  assert.deepEqual(
+    (await listProtectedTopicOutcomes(f.stateDir, {}, member.authority)).outcomes.map(
+      (outcome) => outcome.id,
+    ),
+    ["outcome-004", "outcome-003", "outcome-002", "outcome-001"],
+  );
+  await assert.rejects(
+    writeProtectedTopicOutcome(
+      f.stateDir,
+      {
+        ...topicInput(f.ownerId, 5),
+        outcome: { ...topicInput(f.ownerId, 5).outcome, summary: "x".repeat(2001) },
+      },
+      member.authority,
+    ),
+    /input is invalid/u,
+  );
+  await assert.rejects(
+    listProtectedTopicOutcomes(f.stateDir, { query: "x".repeat(201) }, member.authority),
+    /at most 200 characters/u,
+  );
+  const retained = await readProtectedAutomationResultStorageUsage(f.stateDir, () => {});
+  assert.deepEqual(
+    retained
+      .filter((entry) => entry.id.startsWith("protected-topic-outcome:"))
+      .toSorted((a, b) => a.id.localeCompare(b.id)),
+    [...member.account.storedEntries.values()].toSorted((a, b) => a.id.localeCompare(b.id)),
+  );
+  const rows = f.rows<{ payload_json: string; stored: number; charged_bytes: number }>(
+    "SELECT payload_json, length(CAST(payload_json AS BLOB)) AS stored, charged_bytes FROM protected_topic_outcomes",
+  );
+  for (const row of rows) {
+    assert.ok(!row.payload_json.includes("confidential"));
+    assert.ok(!row.payload_json.includes("🦉"));
+    assert.equal(row.charged_bytes, row.stored + storageEntryOverheadBytes);
+  }
+  assert.deepEqual(f.rows("SELECT id FROM protected_automation_runs"), []);
+});
+
+void test("topic outcome pages preserve charged history beyond fifty and replay old closes", async (t) => {
+  const f = await createFixture(t);
+  const member = topicAuthority(f.ownerId);
+  const oldest = topicInput(f.ownerId, 0);
+  oldest.outcome.summary = "Unique older evidence";
+  for (let index = 0; index < 51; index++) {
+    assert.equal(
+      (
+        await writeProtectedTopicOutcome(
+          f.stateDir,
+          index === 0 ? oldest : topicInput(f.ownerId, index),
+          member.authority,
+        )
+      ).status,
+      "created",
+    );
+  }
+  const page = await listProtectedTopicOutcomes(f.stateDir, {}, member.authority);
+  assert.equal(page.outcomes.length, 50);
+  assert.equal(page.outcomes[0]?.id, "outcome-050");
+  assert.equal(page.outcomes.at(-1)?.id, "outcome-001");
+  assert.ok(page.nextCursor);
+  const tail = await listProtectedTopicOutcomes(
+    f.stateDir,
+    { cursor: page.nextCursor },
+    member.authority,
+  );
+  assert.deepEqual(tail.outcomes, [oldest.outcome]);
+  assert.equal(tail.nextCursor, undefined);
+  assert.deepEqual(
+    (
+      await listProtectedTopicOutcomes(
+        f.stateDir,
+        { query: "unique older evidence" },
+        member.authority,
+      )
+    ).outcomes,
+    [oldest.outcome],
+  );
+  assert.equal(member.pending(), 0);
+  assert.equal(member.account.storedEntries.size, 51);
+  assert.equal(
+    member.account.globalBytes,
+    [...member.account.storedEntries.values()].reduce((sum, entry) => sum + entry.bytes, 0),
+  );
+  assert.deepEqual(
+    await getProtectedTopicClosure(
+      f.stateDir,
+      { topicId: "topic-0", lane: "member" },
+      member.authority,
+    ),
+    oldest.outcome,
+  );
+  const bytes = member.account.globalBytes;
+  assert.equal(
+    (await writeProtectedTopicOutcome(f.stateDir, oldest, member.authority)).status,
+    "duplicate",
+  );
+  assert.equal(member.account.globalBytes, bytes);
+  const older = topicInput(f.ownerId, 51);
+  older.outcome.completedAtMs = 1_000;
+  assert.equal(
+    (await writeProtectedTopicOutcome(f.stateDir, older, member.authority)).status,
+    "created",
+  );
+  assert.equal(f.rows("SELECT id FROM protected_topic_outcomes").length, 52);
+});
+
+void test("topic writes release revoked admission but retain committed quota until native recovery", async (t) => {
+  const f = await createFixture(t);
+  let revoke = () => {};
+  const lost = topicAuthority(f.ownerId, { afterReserve: () => revoke() });
+  revoke = lost.revoke;
+  await assert.rejects(
+    writeProtectedTopicOutcome(f.stateDir, topicInput(f.ownerId, 1), lost.authority),
+    /authority revoked/u,
+  );
+  assert.equal(lost.account.globalBytes, 0);
+  assert.equal(lost.pending(), 0);
+  assert.deepEqual(f.rows("SELECT id FROM protected_topic_outcomes"), []);
+  let failSettlement = true;
+  const member = topicAuthority(f.ownerId, { failSettlement: () => failSettlement });
+  const input = topicInput(f.ownerId, 2);
+  await assert.rejects(
+    writeProtectedTopicOutcome(f.stateDir, input, member.authority),
+    (error) => error instanceof SqliteWorkerError && error.code === "outcome-unknown",
+  );
+  assert.equal(member.pending(), 1);
+  assert.equal(member.recovery.status().pending, 1);
+  assert.deepEqual(
+    await getProtectedTopicOutcome(f.stateDir, input.outcome.id, member.authority),
+    input.outcome,
+  );
+  failSettlement = false;
+  assert.deepEqual(await member.recovery.reconcile(), { resolved: 1, pending: 0 });
+  assert.equal(member.pending(), 0);
+  const bytes = member.account.globalBytes;
+  assert.equal(
+    (await writeProtectedTopicOutcome(f.stateDir, input, member.authority)).status,
+    "duplicate",
+  );
+  assert.equal(member.account.globalBytes, bytes);
+});
+
+void test("member removal requires the writer fence and retires all charged topic outcomes", async (t) => {
+  const f = await createFixture(t);
+  const member = topicAuthority(f.otherId);
+  await writeProtectedTopicOutcome(f.stateDir, topicInput(f.otherId, 1), member.authority);
+  const admissionRow = (await listProtectedAdmissions(f.stateDir)).find(
+    (row) => row.profileId === f.otherId,
+  );
+  assert.ok(admissionRow);
+  const input = { id: admissionRow.id, issuer, ownerSubject: "synthetic-service-owner" };
+  await assert.rejects(
+    removeProtectedAdmission(
+      f.stateDir,
+      input,
+      () => {},
+      () => {},
+      () => {},
+    ),
+    /fenced automation storage retirement authority/u,
+  );
+  const retired: ProtectedAutomationResultStorageEntry[] = [];
+  const removed = await removeProtectedAdmission(
+    f.stateDir,
+    input,
+    () => {},
+    () => {},
+    () => {},
+    {
+      profileId: f.otherId,
+      admissionRevision: admissionRow.revision,
+      revalidate: async () => {},
+      assertWritersStopped: () => {},
+      enrollPublication: member.recovery.enrollPublication,
+      retireStorage: (entries) => retired.push(...entries),
+      retainUncertainRemovalCommit: member.recovery.retainUncertainRemovalCommit,
+    },
+  );
+  assert.equal(removed && typeof removed === "object" ? removed.status : removed, "removed");
+  assert.deepEqual(retired, [...member.account.storedEntries.values()]);
+  assert.deepEqual(f.rows("SELECT id FROM protected_topic_outcomes"), []);
+  await assert.rejects(
+    getProtectedTopicOutcome(f.stateDir, "outcome-001", readAuthority(f.otherId)),
+    /current approved member/u,
+  );
 });
 
 void test("a finished run is stored sealed, charged once to its owner, and readable only by the owner", async (t) => {

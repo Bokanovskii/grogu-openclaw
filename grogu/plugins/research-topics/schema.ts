@@ -1,16 +1,12 @@
 import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Type, type Static, type TObject, type TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
+import type { HostResultPost } from "./member-publication.schema.js";
+import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.js";
 
-const object = <T extends Record<string, import("typebox").TSchema>>(properties: T) =>
-  Type.Object(properties, { additionalProperties: false });
-const id = Type.String({ pattern: "^[a-z0-9][a-z0-9._-]{0,95}$" });
 const text = (maxLength: number) => Type.String({ maxLength });
-const nonblank = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: "\\S" });
-const timestamp = Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 });
 const nullableTimestamp = Type.Union([timestamp, Type.Null()]);
 const minutes = Type.Integer({ minimum: 1, maximum: 525_600 });
-const revision = Type.Integer({ minimum: 1 });
 const priority = Type.Union([Type.Literal("high"), Type.Literal("normal"), Type.Literal("low")]);
 const purpose = Type.Union([
   Type.Literal("answer"),
@@ -28,7 +24,6 @@ const origin = Type.Union([
   Type.Literal("noticed"),
   Type.Literal("automation"),
 ]);
-const session = { sessionKey: nonblank(512), sessionId: nonblank(128) };
 const sessionRef = object({ ...session, messageId: Type.Optional(nonblank(256)) });
 const sourceIds = Type.Array(id, { maxItems: 20 });
 const aliases = Type.Array(nonblank(160), { maxItems: 32 });
@@ -170,8 +165,91 @@ export const requestSchema = Type.Union([
 
 // Keep an object root without flattening away each action's allowed fields.
 export const toolSchema = Type.Intersect([Type.Object({}), requestSchema], { type: "object" });
+export const memberToolSchema = Type.Intersect(
+  [
+    Type.Object({}),
+    Type.Union(
+      requestSchema.anyOf.filter(
+        (schema) =>
+          ![
+            "post_update",
+            "notify_main",
+            "prepare_text",
+            "confirm_completion",
+            "finalize",
+            "forget",
+          ].includes(schema.properties.action.const),
+      ),
+    ),
+  ],
+  { type: "object" },
+);
 
 export type Request = Static<typeof requestSchema>;
+export const producerActions: ReadonlySet<Request["action"]> = new Set([
+  "get",
+  "lookup",
+  "add",
+  "update",
+  "source_list",
+  "source_attempt",
+  "source_result",
+]);
+export const producerToolSchema = Type.Intersect(
+  [
+    Type.Object({}),
+    Type.Union(
+      requestSchema.anyOf.filter((schema) => producerActions.has(schema.properties.action.const)),
+    ),
+  ],
+  { type: "object" },
+);
+export const researchReadActions: ReadonlySet<Request["action"]> = new Set([
+  "get",
+  "lookup",
+  "list",
+  "due",
+  "source_list",
+]);
+export function parseLedgerRequest(input: LedgerOperations["request"]["input"]) {
+  const request = parseRequest(input.request);
+  if (!Number.isSafeInteger(input.now) || input.now < 0) {
+    throw new Error("Research ledger requires a valid server time.");
+  }
+  return { request, now: input.now };
+}
+
+export function requireResearchTopic<T>(topic: T | undefined, topicId: string): T {
+  if (!topic) {
+    throw new Error(`Unknown research topic: ${topicId}. Use lookup to find its id.`);
+  }
+  return topic;
+}
+
+export function researchReadResult(
+  request: Request,
+  rows: readonly { id: string }[],
+  match: "id" | "terms" = "terms",
+): unknown {
+  switch (request.action) {
+    case "get":
+      return requireResearchTopic(rows[0], request.id);
+    case "lookup":
+      return { topics: rows, match };
+    case "due":
+      return { topics: rows };
+    case "list":
+    case "source_list": {
+      const limit = request.limit ?? 20;
+      return {
+        [request.action === "list" ? "topics" : "sources"]: rows.slice(0, limit),
+        nextCursor: rows.length > limit ? rows[limit - 1]?.id : null,
+      };
+    }
+    default:
+      throw new Error("Read-only MEMBER scope cannot mutate Research state.");
+  }
+}
 export type SessionRef = Static<typeof sessionRef>;
 export type CompletionReceipt = Pick<SessionRef, "sessionKey" | "sessionId"> & {
   kind: "session_message" | "owner_text" | "owner_inbox";
@@ -232,7 +310,30 @@ export type TopicRecord = Topic & {
   sessionRefs: SessionRef[];
   destinations: (Omit<CompletionDestination, "receiptJson"> & { receipt: unknown })[];
 };
+export type ResearchPublication = {
+  operationId: string;
+  automationId: string | null;
+  runId: string;
+  sourceSessionKey: string | null;
+  sourceSessionId: string | null;
+  sourceLifecycleRevision: string | null;
+  topicId: string | null;
+  topicCreatedAtMs: number | null;
+  topicRevision: number | null;
+  completionId: string | null;
+  kind: "main" | "session";
+  sessionKey: string;
+  sessionId: string;
+  message: string;
+  requestFingerprint: string;
+  createdAtMs: number;
+  resultId: string | null;
+  receiptJson: string | null;
+  blockedCode: string | null;
+  destinationLifecycleRevision: string | null;
+};
 export type LedgerDatabase = {
+  topic_tombstones: { id: string; revision: number; operationId: string | null };
   topics: Topic;
   sources: Source;
   topic_sources: { topicId: string; sourceId: string };
@@ -240,6 +341,7 @@ export type LedgerDatabase = {
   topic_tags: { topicId: string; tag: string };
   topic_sessions: { topicId: string; sessionKey: string; sessionId: string; messageId: string };
   completion_destinations: CompletionDestination;
+  research_publications: ResearchPublication;
   topic_search: {
     topicId: string;
     title: string;
@@ -250,10 +352,104 @@ export type LedgerDatabase = {
   };
 };
 export type LedgerOperations = {
+  hostStagePublication: {
+    input:
+      | {
+          automationId: string;
+          runId: string;
+          request: Extract<Request, { action: "post_update" | "notify_main" }>;
+          mainSession?: Pick<SessionRef, "sessionKey" | "sessionId">;
+          destinationLifecycleRevision: string | null;
+          now: number;
+        }
+      | HostResultPost;
+    output: { status: "staged"; operationId: string; replayed: boolean };
+  };
+  hostBindPublications: {
+    input: { operationId: string; automationId: string | null; runId: string; resultId: string };
+    output: { bound: number };
+  };
+  memberPublications: {
+    input: {
+      automationId?: string;
+      runId?: string;
+      includeConfirmed?: boolean;
+      recoveryOnly?: boolean;
+      limit: number;
+      after?: { createdAtMs: number; operationId: string };
+    };
+    output: { operations: ResearchPublication[]; hasMore: boolean };
+  };
+  hostDiscardPublications: {
+    input: { automationId: string | null; runId: string };
+    output: { discarded: number };
+  };
+  hostConfirmPublication: {
+    input: { operationId: string; resultId: string; receipt: CompletionReceipt };
+    output: { confirmed: true; replayed: boolean };
+  };
+  hostDeferPublication: {
+    input: { operationId: string; resultId: string; code: string };
+    output: { deferred: true };
+  };
+  hostRetireMember: {
+    input: undefined;
+    output: { retired: true };
+  };
+  memberTopic: {
+    input: { id: string };
+    output: {
+      topic: Pick<Topic, "id" | "title" | "revision" | "status" | "updatedAtMs"> | null;
+      closure: { revision: number; operationId: string | null } | null;
+    };
+  };
+  memberTopics: {
+    input: { limit: number; after?: string };
+    output: {
+      topics: Pick<Topic, "id" | "title" | "revision" | "status" | "workState" | "updatedAtMs">[];
+      nextCursor: string | null;
+    };
+  };
+  hostClose: {
+    input: { id: string; expectedRevision: number; operationId: string; confirmed: true };
+    output: { id: string; closed: true; replayed: boolean };
+  };
+  hostPrepareClose: {
+    input: LedgerOperations["hostClose"]["input"];
+    output: { id: string; state: "closing" | "closed" };
+  };
+  memberPrepare: {
+    input:
+      | { type: "request"; input: LedgerOperations["request"]["input"] }
+      | { type: "hostClose"; input: LedgerOperations["hostClose"]["input"] }
+      | { type: "hostPrepareClose"; input: LedgerOperations["hostPrepareClose"]["input"] }
+      | { type: "hostStagePublication"; input: LedgerOperations["hostStagePublication"]["input"] }
+      | { type: "hostBindPublications"; input: LedgerOperations["hostBindPublications"]["input"] }
+      | {
+          type: "hostConfirmPublication";
+          input: LedgerOperations["hostConfirmPublication"]["input"];
+        }
+      | { type: "hostDeferPublication"; input: LedgerOperations["hostDeferPublication"]["input"] }
+      | {
+          type: "hostDiscardPublications";
+          input: LedgerOperations["hostDiscardPublications"]["input"];
+        }
+      | { type: "hostRetireMember"; input: undefined };
+    output: { token: string; projection: MemberMutationProjection; retirements: TopicRecord[] };
+  };
+  memberCommit: {
+    input: { token: string };
+    output: unknown;
+  };
+  memberUsage: {
+    input: undefined;
+    output: { storedBytes: number };
+  };
   publication: {
     input: { id: string; expectedRevision: number };
     output: TopicRecord;
   };
+
   request: {
     input: {
       request: Request;
@@ -268,6 +464,37 @@ export type LedgerOperations = {
     input: { ownerText: string; caller: Pick<SessionRef, "sessionKey" | "sessionId"> };
     output: { id: string; expectedRevision: number; completionId: string } | undefined;
   };
+};
+
+const publicationPageSchema = object({
+  automationId: Type.Optional(nonblank(128)),
+  runId: Type.Optional(nonblank(128)),
+  includeConfirmed: Type.Optional(Type.Boolean()),
+  recoveryOnly: Type.Optional(Type.Boolean()),
+  limit: Type.Integer({ minimum: 1, maximum: 50 }),
+  after: Type.Optional(object({ createdAtMs: timestamp, operationId: nonblank(128) })),
+});
+
+export function validatePublicationPage(input: LedgerOperations["memberPublications"]["input"]) {
+  if (!Check(publicationPageSchema, input)) {
+    throw new Error("Research publication pages require a valid cursor and 1 to 50 operations.");
+  }
+}
+
+export type MemberMutationProjection = {
+  kind: "research-member-storage-v1";
+  beforeBytes: number;
+  afterBytes: number;
+  growthBytes: number;
+  retirementBytes: number;
+};
+
+export type MemberCommittedBytes = {
+  kind: "research-member-storage-v1";
+  memberId: string;
+  laneId: string;
+  beforeBytes: number;
+  afterBytes: number;
 };
 
 const actionSchemas = requestSchema.anyOf;
@@ -402,13 +629,17 @@ export function parseRequest(value: unknown): Request {
   return value;
 }
 
-const sharedToolIntroduction =
-  "Internal shared Research Topics owner; no routine ledger narration to the user. " +
-  "lookup (default 8, max 20) finds bounded candidates by title/aliases/summary; category only filters lookup/due by tag, so label topics with tags. " +
+const toolIntroduction =
+  "Internal shared Research Topics owner; no routine ledger narration to the user. ";
+const sharedEditingDescription =
   "Review semantic equivalence in this turn, get the full brief, then add/update/merge. " +
   "add needs a new stable slug id and title. update patches supplied fields inside changes and requires expectedRevision. " +
   "notes is a short lookup summary (max 2,000 characters); each write replaces it, so never append history; details and history go in brief. On conflict reread " +
   "and reconcile, never blindly replay. merge also requires sourceRevision and reconciled title/brief; ";
+const sharedToolIntroduction =
+  toolIntroduction +
+  "lookup (default 8, max 20) finds bounded candidates by title/aliases/summary; category only filters lookup/due by tag, so label topics with tags. " +
+  sharedEditingDescription;
 
 const personalSessionsDescription =
   "it unions links and returns affectedSessionRefs for you to update those sessions. New sessionRefs " +
@@ -443,17 +674,28 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 export const memberToolDescription =
-  sharedToolIntroduction +
-  "it unions links and returns affectedSessionRefs. New sessionRefs must be your current conversation; " +
+  toolIntroduction +
+  "Encrypted MEMBER lookup supports exact id and text through a transient in-memory index. Use list/get/due; category filters lookup/due by exact tag. " +
+  sharedEditingDescription +
+  "it unions links and returns affectedSessionRefs. New sessionRefs must be the host-bound originating conversation; " +
   "existing refs survive updates/merges. Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
   "No claims: overlapping research is allowed. " +
   sharedSchedulingDescription +
-  "Member delivery requires host-provided authorized operations. Do not assume inbox delivery is available. " +
-  "For an inbox-only host, deliver only to the owner's protected inbox; never send updates to conversations, " +
-  "never send texts or use the message tool for member research. " +
+  "When sessions_send provides mode=post, use it to stage results for main or an exact recorded linked-chat reference. " +
+  "For topic updates, pass the current topic's deliveryContextId as contextId; never invent native destination identities. " +
+  "A staged pending-source-commit result is not a delivery receipt and starts no model turn. " +
   "Do not claim delivery without native evidence. Complete only when the host can support the required destinations; " +
-  "finalize only after every destination has a native receipt. If delivery is unavailable, report the blocker " +
+  "The host finalizes only after every destination has a native receipt. If delivery is unavailable, report the blocker " +
   "and leave the topic active or pending. For an explicit owner correction, reopen with expectedRevision, " +
   "then update the returned revision; this invalidates the old completion. Ordinary producer updates must not reopen automatically. " +
-  "forget takes only id and expectedRevision; it is immediate permanent deletion only for an explicit owner request, " +
-  "never a completion-verification workaround. No archives, source fetches, or per-topic jobs are created.";
+  "forget is unavailable in MEMBER mode; only the host's confirmed Close operation can remove a goal without completion. " +
+  "Finalize and merge require host result-retirement admission before deletion. " +
+  "No archives, source fetches, or per-topic jobs are created.";
+
+export const memberProducerToolDescription =
+  "Bounded intake into this member's encrypted Research lane. Use lookup/get for likely matching goals, then add a distinct goal or update its current revision with new evidence, sources, and uncertainty. " +
+  "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
+  "Use source_list, source_attempt and source_result for admitted provider budgets. Record actual outcomes, never invent evidence. " +
+  "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, record useful-work counters, change source budgets, complete goals, or retire topics. " +
+  "When supplied, sessions_send mode=post requests host-owned Main or linked delivery without granting these Research actions. " +
+  "Make one bounded source-intake pass, not another deep research loop. Native automation settlement owns the run result and any alert.";

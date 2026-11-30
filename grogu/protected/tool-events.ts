@@ -32,10 +32,30 @@ export function createWidgetChain(earlier: Iterable<Pick<Widget, "id" | "title">
 }
 
 const toolLabels: Partial<Record<string, string>> = {
+  file: "Working on a file",
   sessions_list: "Looking through your chats",
+  sessions_search: "Searching your chats",
   sessions_history: "Reading another chat",
   sessions_send: "Sending to another chat",
+  skills_read: "Reading a skill",
   route_to_agent: "Asking another agent",
+  memory_search: "Searching memories",
+  memory_get: "Reading a memory",
+  memory_store: "Saving a memory",
+  attachment_read: "Reading an attachment",
+  browser_open: "Opening a page",
+  browser_snapshot: "Reading a page",
+  browser_follow_link: "Following a link",
+  browser_back: "Going back a page",
+  automations_list: "Looking through your automations",
+  automations_read: "Reading an automation",
+  automations_propose_create: "Suggesting an automation",
+  automations_propose_patch: "Suggesting an automation change",
+  automation_draft_read: "Reading the automation draft",
+  automation_draft_update: "Updating the automation draft",
+  automation_draft_save: "Saving the automation",
+  next_check: "Choosing the next check",
+  notification_decision: "Deciding whether to notify",
   temporary_file_read: "Reading a temporary file",
   temporary_file_write: "Writing a temporary file",
   temporary_file_edit: "Editing a temporary file",
@@ -122,33 +142,73 @@ export function projectActivity(
   return { id, kind, label, status };
 }
 
+export const activityTimingCapability = "activity-timing-v1";
+
 /**
  * Times each tool call of one run, from its start event to its result event. Create one per run:
- * tool call ids are only unique within a run.
+ * tool call ids are only unique within a run. A result returns its whole-millisecond duration;
+ * a result without an observed start returns undefined, so no duration is guessed.
  */
 export function createToolTimer(
   record: (kind: ProtectedActivity["kind"], durationMs: number) => void,
   now: () => number = () => performance.now(),
 ) {
   const running = new Map<string, { kind: ProtectedActivity["kind"]; startedAt: number }>();
-  return (event: Record<string, unknown>) => {
+  return (event: Record<string, unknown>): number | undefined => {
     if (event.phase !== "start" && event.phase !== "result") {
-      return;
+      return undefined;
     }
     const activity = projectActivity(event.name, event.toolCallId, "running");
     if (!activity) {
-      return;
+      return undefined;
     }
     if (event.phase === "start") {
       running.set(activity.id, { kind: activity.kind, startedAt: now() });
-      return;
+      return undefined;
     }
     const call = running.get(activity.id);
-    if (call) {
-      running.delete(activity.id);
-      record(call.kind, now() - call.startedAt);
+    if (!call) {
+      return undefined;
     }
+    running.delete(activity.id);
+    const elapsed = now() - call.startedAt;
+    record(call.kind, elapsed);
+    return Math.max(0, Math.round(elapsed));
   };
+}
+
+/** Saved rows keep durations beside the activity, so older readers still accept every row. */
+export function applyActivityDurations(
+  activity: readonly ProtectedActivity[],
+  durations: unknown,
+): ProtectedActivity[] {
+  if (!isRecord(durations)) {
+    return [...activity];
+  }
+  return activity.map((item) => {
+    const durationMs = Object.hasOwn(durations, item.id) ? durations[item.id] : undefined;
+    return item.status !== "running" &&
+      typeof durationMs === "number" &&
+      Number.isSafeInteger(durationMs) &&
+      durationMs >= 0
+      ? { ...item, durationMs }
+      : item;
+  });
+}
+
+const maxSavedActivityDurations = 256;
+export function activityDurations(
+  activity: Iterable<Pick<ProtectedActivity, "id" | "durationMs">>,
+): Record<string, number> | undefined {
+  const durations: Record<string, number> = {};
+  let count = 0;
+  for (const { id, durationMs } of activity) {
+    if (durationMs !== undefined && count < maxSavedActivityDurations) {
+      durations[id] = durationMs;
+      count++;
+    }
+  }
+  return count ? durations : undefined;
 }
 
 // Web tools frame untrusted titles for the model; show members only the framed text.

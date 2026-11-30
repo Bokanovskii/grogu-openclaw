@@ -1,0 +1,1023 @@
+import "openclaw/plugin-sdk/compiled-subprocess-testing";
+import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { SqliteWorkerStoreContextV1 } from "openclaw/plugin-sdk/sqlite-runtime";
+import {
+  openNodeSqliteDatabase,
+  openSqliteStorageBytes,
+  sealSqliteStorageBytes,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import {
+  ResearchLedger,
+  type MemberMutationAdmission,
+  type MemberNativeSettlement,
+  type MemberRetirementAdmission,
+} from "./ledger.js";
+import type { HostResultPost } from "./member-publication.schema.js";
+import {
+  parseRequest,
+  type MemberMutationProjection,
+  type MemberCommittedBytes,
+} from "./schema.js";
+
+const runtimeSource = fileURLToPath(new URL("./index.ts", import.meta.url));
+const ledgers: ResearchLedger[] = [];
+const directories = useAutoCleanupTempDirTracker((cleanup) =>
+  afterAll(async () => {
+    await Promise.all(ledgers.map((ledger) => ledger.close()));
+    cleanup();
+  }),
+);
+const caller = { sessionKey: "private-session-key", sessionId: "private-session-id" };
+const mainSession = { sessionKey: "private-main-key", sessionId: "private-main-id" };
+const now = 1_800_000_000_000;
+let databasePath: string;
+let ledger: ResearchLedger;
+let workerContext: SqliteWorkerStoreContextV1;
+let active = true;
+const assertCurrent = () => {
+  if (!active) {
+    throw new Error("Member revoked");
+  }
+};
+const projections: MemberMutationProjection[] = [];
+const commits: MemberCommittedBytes[] = [];
+const settlements: MemberNativeSettlement[][] = [];
+const admit: MemberMutationAdmission = {
+  admit(projection) {
+    projections.push(projection);
+  },
+  committed(facts) {
+    commits.push(facts);
+  },
+  settled(commands) {
+    settlements.push([...commands]);
+  },
+};
+const retain = async () => {};
+const open = (
+  filename: string,
+  selectedContext = workerContext,
+  memberId = "synthetic-member",
+  laneId = "research",
+) => {
+  const owner = new ResearchLedger(filename, runtimeSource, {
+    mode: "member",
+    memberId,
+    laneId,
+    workerContext: selectedContext,
+  });
+  ledgers.push(owner);
+  return owner;
+};
+const run = (
+  value: unknown,
+  admission: MemberMutationAdmission = admit,
+  owner = ledger,
+  selectedCaller = caller,
+) => {
+  const request = parseRequest(value);
+  const mutation = !["get", "lookup", "list", "due", "source_list"].includes(request.action);
+  return owner.run(
+    (scope) =>
+      scope.execute({
+        type: "request",
+        input: { request, now, caller: selectedCaller, mainSession },
+      }),
+    assertCurrent,
+    mutation,
+    admission,
+    retain,
+  );
+};
+
+beforeAll(() => {
+  const root = directories.make("research-member-", process.cwd());
+  const stateDir = path.join(root, "state");
+  mkdirSync(stateDir, { mode: 0o700 });
+  const keyPath = path.join(root, "storage-key");
+  writeFileSync(keyPath, Buffer.alloc(32, 71), { mode: 0o600 });
+  workerContext = {
+    version: 1,
+    stateContext: {
+      environment: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_PROTECTED_STORAGE_KEY_FILE: keyPath,
+      },
+    },
+    assertCurrent: () => {},
+  };
+  databasePath = path.join(stateDir, "ledger.sqlite");
+  ledger = open(databasePath);
+});
+
+describe("encrypted MEMBER research owner", () => {
+  it("persists a real chat source without inventing a topic or automation and binds only that run", async () => {
+    const filename = path.join(path.dirname(databasePath), "chat-publication.sqlite");
+    let owner = open(filename);
+    const input: HostResultPost = {
+      source: {
+        kind: "chat",
+        ...caller,
+        lifecycleRevision: "chat-generation",
+        runId: "chat-run",
+      },
+      destination: { kind: "main", ...mainSession, lifecycleRevision: "main-generation" },
+      mainSession,
+      operationId: "chat-post",
+      message: "Synthetic chat finding",
+      now,
+    };
+    const stage = (post = input) =>
+      owner.run(
+        (scope) => scope.execute({ type: "hostStagePublication", input: post }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    const page = () =>
+      owner.run(
+        (scope) => scope.execute({ type: "memberPublications", input: { limit: 10 } }),
+        assertCurrent,
+        false,
+      );
+    const staged = await stage();
+    await owner.close();
+    owner = open(filename);
+    expect(await stage()).toMatchObject({ ...staged, replayed: true });
+    await expect(stage({ ...input, message: "Different finding" })).rejects.toThrow(
+      "different request",
+    );
+    const [publication] = (await page()).operations;
+    expect(publication).toMatchObject({
+      automationId: null,
+      topicId: null,
+      sourceSessionKey: caller.sessionKey,
+      sourceSessionId: caller.sessionId,
+      sourceLifecycleRevision: "chat-generation",
+      resultId: null,
+      receiptJson: null,
+    });
+    if (!publication) {
+      throw new Error("Expected the persisted chat publication");
+    }
+    const bind = (runId: string) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostBindPublications",
+            input: {
+              operationId: publication.operationId,
+              automationId: null,
+              runId,
+              resultId: "native-chat-response",
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    await expect(bind("different-run")).rejects.toThrow();
+    expect((await page()).operations[0]?.resultId).toBeNull();
+    await bind(input.source.runId);
+    expect((await page()).operations[0]?.resultId).toBe("native-chat-response");
+    const encrypted = readFileSync(filename);
+    for (const secret of [caller.sessionKey, caller.sessionId, input.message]) {
+      expect(encrypted.includes(Buffer.from(secret))).toBe(false);
+    }
+  });
+
+  it("keeps private fields and native completion evidence encrypted, and authenticates reopen", async () => {
+    const missingPath = path.join(path.dirname(databasePath), "missing-member.sqlite");
+    const missing = open(missingPath);
+    expect(await missing.storedBytes(assertCurrent, true)).toBe(0);
+    expect(existsSync(missingPath)).toBe(false);
+    const secrets = [
+      "private-title",
+      "private-brief",
+      "private-why",
+      "private-notes",
+      "private-findings",
+      "private-rule",
+      "private-notify",
+      "private-alias",
+      "private-tag",
+      "private-source",
+      caller.sessionKey,
+      caller.sessionId,
+      "private-message-id",
+      mainSession.sessionKey,
+      mainSession.sessionId,
+      "private-completion",
+      "private-owner-text",
+      "private-owner-receipt",
+      "private-session-receipt",
+    ];
+    await run({ action: "source_set", id: "private-source", minimumIntervalMinutes: 1 });
+    await run({
+      action: "add",
+      id: "encrypted",
+      title: secrets[0],
+      brief: secrets[1],
+      why: secrets[2],
+      notes: secrets[3],
+      findingsRef: secrets[4],
+      completionRule: secrets[5],
+      notifyBar: secrets[6],
+      aliases: [secrets[7]],
+      tags: [secrets[8]],
+      sourceIds: [secrets[9]],
+      sessionRefs: [{ ...caller, messageId: "private-message-id" }],
+    });
+    await run({
+      action: "complete",
+      id: "encrypted",
+      expectedRevision: 1,
+      reason: "private-completion",
+    });
+    const publication = await ledger.run(
+      (scope) =>
+        scope.execute({ type: "publication", input: { id: "encrypted", expectedRevision: 2 } }),
+      assertCurrent,
+      false,
+    );
+    const completionId = publication.completionId;
+    if (!completionId) {
+      throw new Error("Expected a native completion identity");
+    }
+    await expect(
+      run({
+        action: "prepare_text",
+        id: "encrypted",
+        expectedRevision: 2,
+        completionId,
+        ownerText: "private-owner-text",
+      }),
+    ).rejects.toThrow("Only the recorded Main");
+    const mainWrite = (
+      request: unknown,
+      receipt?: {
+        kind: "owner_inbox" | "session_message";
+        messageId: string;
+        sessionKey: string;
+        sessionId: string;
+      },
+    ) =>
+      ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: {
+              request: parseRequest(request),
+              now,
+              caller: mainSession,
+              verifiedReceipt: receipt ? { ...receipt, completedAtMs: now } : undefined,
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+      );
+    await mainWrite({
+      action: "prepare_text",
+      id: "encrypted",
+      expectedRevision: 2,
+      completionId,
+      ownerText: "private-owner-text",
+    });
+    await expect(
+      run({ action: "finalize", id: "encrypted", expectedRevision: 3, completionId }),
+    ).rejects.toThrow("unconfirmed");
+    await mainWrite(
+      { action: "confirm_completion", id: "encrypted", expectedRevision: 3, completionId },
+      { ...mainSession, kind: "owner_inbox", messageId: "private-owner-receipt" },
+    );
+    await mainWrite(
+      {
+        action: "post_update",
+        id: "encrypted",
+        expectedRevision: 3,
+        completionId,
+        ...caller,
+        message: "Done",
+        operationId: "post",
+      },
+      { ...caller, kind: "session_message", messageId: "private-session-receipt" },
+    );
+    await expect(
+      ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: {
+              request: { action: "finalize", id: "encrypted", expectedRevision: 3, completionId },
+              now,
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+      ),
+    ).rejects.toThrow("result-retirement admission");
+    for (const filename of readdirSync(path.dirname(databasePath))) {
+      if (!filename.startsWith("ledger.sqlite")) {
+        continue;
+      }
+      const bytes = readFileSync(path.join(path.dirname(databasePath), filename));
+      for (const secret of secrets) {
+        expect(bytes.includes(Buffer.from(secret)), `${filename}: ${secret}`).toBe(false);
+      }
+    }
+    await expect(run({ action: "lookup", query: "private-title" })).resolves.toMatchObject({
+      topics: expect.arrayContaining([expect.objectContaining({ id: "encrypted" })]),
+    });
+    await ledger.close();
+    const wrongKeyPath = path.join(path.dirname(path.dirname(databasePath)), "wrong-key");
+    writeFileSync(wrongKeyPath, Buffer.alloc(32, 72), { mode: 0o600 });
+    const wrong = open(databasePath, {
+      ...workerContext,
+      stateContext: {
+        environment: {
+          ...workerContext.stateContext.environment,
+          OPENCLAW_PROTECTED_STORAGE_KEY_FILE: wrongKeyPath,
+        },
+      },
+    });
+    await expect(run({ action: "get", id: "encrypted" }, admit, wrong)).rejects.toThrow("key");
+    const wrongLane = open(databasePath, workerContext, "synthetic-member", "other-lane");
+    await expect(run({ action: "get", id: "encrypted" }, admit, wrongLane)).rejects.toThrow("key");
+    const wrongMember = open(databasePath, workerContext, "other-member");
+    await expect(run({ action: "get", id: "encrypted" }, admit, wrongMember)).rejects.toThrow(
+      "key",
+    );
+    ledger = open(databasePath);
+    await expect(run({ action: "lookup", query: "private-title" })).resolves.toMatchObject({
+      topics: expect.arrayContaining([expect.objectContaining({ id: "encrypted" })]),
+    });
+    await expect(run({ action: "get", id: "encrypted" })).resolves.toMatchObject({
+      title: "private-title",
+      brief: "private-brief",
+      destinations: expect.arrayContaining([
+        expect.objectContaining({
+          receipt: expect.objectContaining({ messageId: "private-owner-receipt" }),
+        }),
+        expect.objectContaining({
+          receipt: expect.objectContaining({ messageId: "private-session-receipt" }),
+        }),
+      ]),
+    });
+    await run({ action: "finalize", id: "encrypted", expectedRevision: 3, completionId });
+    await expect(run({ action: "add", id: "encrypted", title: "Late producer" })).rejects.toThrow(
+      "closed",
+    );
+  });
+
+  it("persists staged publications and requires bound matching receipts before retirement", async () => {
+    const filename = path.join(path.dirname(databasePath), "publications.sqlite");
+    let owner = open(filename);
+    await run(
+      {
+        action: "add",
+        id: "publication",
+        title: "Publication goal",
+        completionRule: "A supported answer",
+        sessionRefs: [mainSession],
+      },
+      admit,
+      owner,
+      mainSession,
+    );
+    await run({ action: "link_session", id: "publication" }, admit, owner);
+    await run(
+      { action: "complete", id: "publication", expectedRevision: 1, reason: "Supported answer" },
+      admit,
+      owner,
+    );
+    const topic = await owner.run(
+      (scope) =>
+        scope.execute({ type: "publication", input: { id: "publication", expectedRevision: 2 } }),
+      assertCurrent,
+      false,
+    );
+    if (!topic.completionId) {
+      throw new Error("Expected a native completion identity");
+    }
+    const post = {
+      action: "post_update" as const,
+      id: topic.id,
+      expectedRevision: topic.revision,
+      completionId: topic.completionId,
+      ...caller,
+      message: "private queued publication",
+      operationId: "thread-update",
+    };
+    const notice = {
+      action: "notify_main" as const,
+      id: topic.id,
+      expectedRevision: topic.revision,
+      message: "private queued Main notice",
+      operationId: "main-update",
+    };
+    const host = {
+      automationId: "fixture-research",
+      runId: "fixture-native-run",
+      destinationLifecycleRevision: "fixture-native-lifecycle",
+      now,
+      mainSession,
+    };
+    const write = (operation: Parameters<ResearchLedger["run"]>[0]) =>
+      owner.run(operation, assertCurrent, true, admit, retain);
+    const page = () =>
+      owner.run(
+        (scope) => scope.execute({ type: "memberPublications", input: { limit: 10 } }),
+        assertCurrent,
+        false,
+      );
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostStagePublication",
+          input: { ...host, request: { ...post, ...mainSession, operationId: "main-as-session" } },
+        }),
+      ),
+    ).rejects.toThrow("Use the Main reference");
+    await expect(
+      owner.run(
+        (scope) =>
+          scope.execute({ type: "hostStagePublication", input: { ...host, request: post } }),
+        assertCurrent,
+        true,
+        {
+          ...admit,
+          admit() {
+            throw new Error("Publication quota refused");
+          },
+        },
+      ),
+    ).rejects.toThrow("Publication quota refused");
+    expect((await page()).operations).toEqual([]);
+    for (const request of [post, notice]) {
+      await write((scope) =>
+        scope.execute({ type: "hostStagePublication", input: { ...host, request } }),
+      );
+    }
+    const pending = (await page()).operations;
+    expect(pending).toHaveLength(2);
+    expect(pending.every((item) => item.resultId === null && item.receiptJson === null)).toBe(true);
+    const firstPage = await owner.run(
+      (scope) => scope.execute({ type: "memberPublications", input: { limit: 1 } }),
+      assertCurrent,
+      false,
+    );
+    const cursor = firstPage.operations[0];
+    if (!cursor) {
+      throw new Error("Expected the first bounded publication page");
+    }
+    const secondPage = await owner.run(
+      (scope) =>
+        scope.execute({
+          type: "memberPublications",
+          input: {
+            limit: 1,
+            after: { createdAtMs: cursor.createdAtMs, operationId: cursor.operationId },
+          },
+        }),
+      assertCurrent,
+      false,
+    );
+    expect(firstPage.hasMore).toBe(true);
+    expect(secondPage.hasMore).toBe(false);
+    expect([...firstPage.operations, ...secondPage.operations]).toEqual(pending);
+    await owner.close();
+    const database = openNodeSqliteDatabase(filename, undefined, {
+      version: 1,
+      encryption: "required",
+      environment: workerContext.stateContext.environment,
+    });
+    try {
+      const payload = database
+        .prepare("SELECT payload FROM member_ledger WHERE singleton=1")
+        .get()?.payload;
+      if (!(payload instanceof Uint8Array)) {
+        throw new Error("Expected the encrypted publication fixture");
+      }
+      const aad = JSON.stringify(["research-member-storage-v1", "synthetic-member", "research"]);
+      const state: unknown = JSON.parse(openSqliteStorageBytes(database, payload, aad).toString());
+      if (!Array.isArray(state) || !Array.isArray(state[8])) {
+        throw new Error("Expected the publication table in the encrypted fixture");
+      }
+      // Existing automation envelopes used 17 cells before native chat sources were added.
+      state[8] = state[8].map((row: unknown) => {
+        if (!Array.isArray(row)) {
+          throw new Error("Expected a persisted publication row");
+        }
+        return row.slice(0, 17);
+      });
+      database
+        .prepare("UPDATE member_ledger SET payload=? WHERE singleton=1")
+        .run(sealSqliteStorageBytes(database, Buffer.from(JSON.stringify(state)), aad));
+    } finally {
+      database.close();
+    }
+    owner = open(filename);
+    expect((await page()).operations).toEqual(pending);
+    await expect(
+      write((scope) =>
+        scope.execute({ type: "hostStagePublication", input: { ...host, request: post } }),
+      ),
+    ).resolves.toMatchObject({ status: "staged", replayed: true });
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostStagePublication",
+          input: { ...host, request: { ...post, message: "Changed wording" } },
+        }),
+      ),
+    ).rejects.toThrow("different request");
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostStagePublication",
+          input: {
+            ...host,
+            request: post,
+            destinationLifecycleRevision: "replacement-native-lifecycle",
+          },
+        }),
+      ),
+    ).rejects.toThrow("different request");
+    const resultId = "fixture-native-result";
+    const first = pending[0];
+    if (!first) {
+      throw new Error("Expected a staged publication");
+    }
+    const receipt = {
+      sessionKey: first.sessionKey,
+      sessionId: first.sessionId,
+      kind: first.kind === "main" ? ("owner_inbox" as const) : ("session_message" as const),
+      messageId: "fixture-delivery-receipt",
+      completedAtMs: now,
+    };
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostConfirmPublication",
+          input: { operationId: first.operationId, resultId, receipt },
+        }),
+      ),
+    ).rejects.toThrow("matching committed result");
+    for (const publication of pending) {
+      await write((scope) =>
+        scope.execute({
+          type: "hostBindPublications",
+          input: {
+            operationId: publication.operationId,
+            automationId: host.automationId,
+            runId: host.runId,
+            resultId,
+          },
+        }),
+      );
+    }
+    await write((scope) =>
+      scope.execute({
+        type: "hostStagePublication",
+        input: {
+          ...host,
+          runId: "fixture-failed-run",
+          request: { ...notice, operationId: "failed-run-notice" },
+        },
+      }),
+    );
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostDiscardPublications",
+          input: { automationId: host.automationId, runId: host.runId },
+        }),
+      ),
+    ).resolves.toEqual({ discarded: 0 });
+    expect((await page()).operations).toHaveLength(3);
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostDiscardPublications",
+          input: { automationId: host.automationId, runId: "fixture-failed-run" },
+        }),
+      ),
+    ).resolves.toEqual({ discarded: 1 });
+    expect((await page()).operations).toHaveLength(2);
+    await write((scope) =>
+      scope.execute({
+        type: "hostDeferPublication",
+        input: { operationId: first.operationId, resultId, code: "busy" },
+      }),
+    );
+    expect(
+      (await page()).operations.find((item) => item.operationId === first.operationId),
+    ).toMatchObject({ blockedCode: "busy" });
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostConfirmPublication",
+          input: {
+            operationId: first.operationId,
+            resultId,
+            receipt: { ...receipt, sessionId: "another-member-chat" },
+          },
+        }),
+      ),
+    ).rejects.toThrow("does not match");
+    await expect(
+      run(
+        {
+          action: "finalize",
+          id: topic.id,
+          expectedRevision: topic.revision,
+          completionId: topic.completionId,
+        },
+        admit,
+        owner,
+      ),
+    ).rejects.toThrow("unconfirmed");
+    for (const publication of pending) {
+      const confirmation = {
+        operationId: publication.operationId,
+        resultId,
+        receipt: {
+          sessionKey: publication.sessionKey,
+          sessionId: publication.sessionId,
+          kind:
+            publication.kind === "main" ? ("owner_inbox" as const) : ("session_message" as const),
+          messageId: `receipt-${publication.kind}`,
+          completedAtMs: now,
+        },
+      };
+      await write((scope) =>
+        scope.execute({ type: "hostConfirmPublication", input: confirmation }),
+      );
+      await expect(
+        write((scope) => scope.execute({ type: "hostConfirmPublication", input: confirmation })),
+      ).resolves.toMatchObject({ confirmed: true, replayed: true });
+      await expect(
+        write((scope) =>
+          scope.execute({
+            type: "hostDeferPublication",
+            input: { operationId: publication.operationId, resultId, code: "busy" },
+          }),
+        ),
+      ).rejects.toThrow("cannot become deferred");
+    }
+    expect((await page()).operations).toEqual([]);
+    for (const file of readdirSync(path.dirname(filename))) {
+      if (file.startsWith("publications.sqlite")) {
+        const bytes = readFileSync(path.join(path.dirname(filename), file));
+        expect(bytes.includes(Buffer.from(post.message)), file).toBe(false);
+        expect(bytes.includes(Buffer.from(notice.message)), file).toBe(false);
+      }
+    }
+    await run(
+      {
+        action: "finalize",
+        id: topic.id,
+        expectedRevision: topic.revision,
+        completionId: topic.completionId,
+      },
+      admit,
+      owner,
+    );
+    await expect(
+      write((scope) =>
+        scope.execute({ type: "hostStagePublication", input: { ...host, request: post } }),
+      ),
+    ).rejects.toThrow("closing or closed");
+  });
+
+  it("erases the native envelope only after host retirement admission and returns exact zero-byte facts", async () => {
+    const filename = path.join(path.dirname(databasePath), "retirement.sqlite");
+    let owner = open(filename);
+    await run({ action: "add", id: "retiring-goal", title: "Private retired goal" }, admit, owner);
+    const before = await owner.storedBytes(assertCurrent, true);
+    const erase = (retirement?: MemberRetirementAdmission) =>
+      owner.run(
+        (scope) => scope.execute({ type: "hostRetireMember", input: undefined }),
+        assertCurrent,
+        true,
+        admit,
+        retirement,
+      );
+    await expect(erase()).rejects.toThrow("host result-retirement admission");
+    expect(await owner.storedBytes(assertCurrent, true)).toBe(before);
+    expect((await owner.readTopic("retiring-goal", assertCurrent)).topic?.title).toBe(
+      "Private retired goal",
+    );
+    await expect(
+      erase(async () => {
+        throw new Error("Retirement authority expired");
+      }),
+    ).rejects.toThrow("Retirement authority expired");
+    expect(await owner.storedBytes(assertCurrent, true)).toBe(before);
+    await erase(async (topics) => {
+      expect(topics.map((topic) => topic.id)).toEqual(["retiring-goal"]);
+    });
+    expect(commits.at(-1)).toMatchObject({ beforeBytes: before, afterBytes: 0 });
+    expect(await owner.storedBytes(assertCurrent, true)).toBe(0);
+    await owner.close();
+    owner = open(filename);
+    expect(await owner.storedBytes(assertCurrent, true)).toBe(0);
+    expect(await owner.readTopic("retiring-goal", assertCurrent)).toEqual({
+      topic: null,
+      closure: null,
+    });
+    await expect(erase()).rejects.toThrow("host result-retirement admission");
+    await erase(async (topics) => {
+      expect(topics).toEqual([]);
+    });
+    expect(commits.at(-1)).toMatchObject({ beforeBytes: 0, afterBytes: 0 });
+  });
+
+  it("admits projected bytes before commit, rolls back denial/revocation, and retains retry-safe Close tombstones", async () => {
+    await run({ action: "add", id: "quota", title: "Original", brief: "x".repeat(4_000) });
+    const before = projections.at(-1);
+    if (!before) {
+      throw new Error("Expected quota projection");
+    }
+    expect(commits.at(-1)).toMatchObject({
+      beforeBytes: before.beforeBytes,
+      afterBytes: before.afterBytes,
+      memberId: "synthetic-member",
+      laneId: "research",
+    });
+    expect(settlements.at(-1)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ operation: { kind: "completed" }, committed: commits.at(-1) }),
+      ]),
+    );
+    const commitCount = commits.length;
+    await expect(
+      run(
+        {
+          action: "update",
+          id: "quota",
+          expectedRevision: 1,
+          changes: { brief: "y".repeat(8_000) },
+        },
+        {
+          ...admit,
+          admit(projection) {
+            expect(projection.beforeBytes).toBe(before.afterBytes);
+            expect(projection.growthBytes).toBeGreaterThan(0);
+            throw new Error("Quota denied");
+          },
+        },
+      ),
+    ).rejects.toThrow("Quota denied");
+    await expect(
+      run(
+        { action: "update", id: "quota", expectedRevision: 1, changes: { title: "Revoked write" } },
+        {
+          ...admit,
+          admit() {
+            active = false;
+          },
+        },
+      ),
+    ).rejects.toThrow("Member revoked");
+    active = true;
+    expect(commits).toHaveLength(commitCount);
+    await expect(run({ action: "get", id: "quota" })).resolves.toMatchObject({
+      title: "Original",
+      revision: 1,
+    });
+    expect(() =>
+      ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: { request: { action: "add", id: "no-admission", title: "Denied" }, now },
+          }),
+        assertCurrent,
+        true,
+      ),
+    ).toThrow("projected-byte");
+    const publicationRequest = {
+      action: "notify_main" as const,
+      id: "quota",
+      expectedRevision: 1,
+      operationId: "before-close",
+      message: "A staged finding must not escape a partial Close.",
+    };
+    const publicationHost = {
+      automationId: "fixture-research",
+      runId: "fixture-close-run",
+      destinationLifecycleRevision: null,
+      now,
+      mainSession,
+      request: publicationRequest,
+    };
+    await ledger.run(
+      (scope) => scope.execute({ type: "hostStagePublication", input: publicationHost }),
+      assertCurrent,
+      true,
+      admit,
+      retain,
+    );
+    const {
+      operations: [staged],
+    } = await ledger.run(
+      (scope) =>
+        scope.execute({
+          type: "memberPublications",
+          input: { runId: publicationHost.runId, limit: 1 },
+        }),
+      assertCurrent,
+      false,
+    );
+    if (!staged) {
+      throw new Error("Expected the actual staged publication before Close.");
+    }
+    const association = {
+      operationId: staged.operationId,
+      automationId: publicationHost.automationId,
+      runId: publicationHost.runId,
+      resultId: "fixture-close-result",
+    };
+    await ledger.run(
+      (scope) => scope.execute({ type: "hostBindPublications", input: association }),
+      assertCurrent,
+      true,
+      admit,
+      retain,
+    );
+    const close = {
+      id: "quota",
+      expectedRevision: 1,
+      operationId: "confirmed-close",
+      confirmed: true,
+    } as const;
+    await expect(
+      ledger.closeTopic(close, assertCurrent, admit, async () => {
+        throw new Error("Retention temporarily unavailable");
+      }),
+    ).rejects.toThrow("Retention temporarily unavailable");
+    await expect(ledger.readTopic("quota", assertCurrent)).resolves.toMatchObject({
+      topic: { title: "Original", revision: 1, status: "completion_pending" },
+      closure: { operationId: "confirmed-close", revision: 1 },
+    });
+    for (const operation of [
+      { type: "hostStagePublication" as const, input: publicationHost },
+      {
+        type: "hostStagePublication" as const,
+        input: {
+          ...publicationHost,
+          request: { ...publicationRequest, operationId: "after-close" },
+        },
+      },
+      { type: "hostBindPublications" as const, input: association },
+      {
+        type: "hostConfirmPublication" as const,
+        input: {
+          operationId: staged.operationId,
+          resultId: association.resultId,
+          receipt: {
+            ...mainSession,
+            kind: "owner_inbox" as const,
+            messageId: "fixture-late-receipt",
+            completedAtMs: now,
+          },
+        },
+      },
+    ]) {
+      await expect(
+        ledger.run((scope) => scope.execute(operation), assertCurrent, true, admit, retain),
+      ).rejects.toThrow("closing or closed");
+    }
+    await expect(
+      ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "memberPublications",
+            input: { limit: 10, includeConfirmed: true, recoveryOnly: true },
+          }),
+        assertCurrent,
+        false,
+      ),
+    ).resolves.toEqual({ operations: [], hasMore: false });
+    await expect(
+      run({
+        action: "update",
+        id: "quota",
+        expectedRevision: 1,
+        changes: { title: "Edit during partial Close" },
+      }),
+    ).rejects.toThrow("closing or closed");
+    await expect(run({ action: "reopen", id: "quota", expectedRevision: 1 })).rejects.toThrow(
+      "closing or closed",
+    );
+    await expect(
+      ledger.closeTopic(close, assertCurrent, admit, async (topics) => {
+        expect(topics).toMatchObject([{ id: "quota", title: "Original", revision: 1 }]);
+      }),
+    ).resolves.toEqual({
+      id: "quota",
+      closed: true,
+      replayed: false,
+    });
+    const retired = projections.at(-1);
+    expect(retired?.retirementBytes).toBeGreaterThan(0);
+    await expect(ledger.closeTopic(close, assertCurrent, admit, retain)).resolves.toEqual({
+      id: "quota",
+      closed: true,
+      replayed: true,
+    });
+    expect(projections.at(-1)).toMatchObject({ growthBytes: 0, retirementBytes: 0 });
+    await expect(
+      run({ action: "record_check", id: "quota", expectedRevision: 1, operationId: "late" }),
+    ).rejects.toThrow("closing or closed");
+    await expect(run({ action: "add", id: "quota", title: "Recreated" })).rejects.toThrow("closed");
+  });
+
+  it("preserves eligible rounds, exact category filtering, and content-revision-free check replay", async () => {
+    await run({
+      action: "add",
+      id: "round-first",
+      title: "First",
+      priority: "low",
+      tags: ["round"],
+    });
+    await run({
+      action: "add",
+      id: "round-next",
+      title: "Next",
+      priority: "high",
+      tags: ["round"],
+    });
+    await run({
+      action: "add",
+      id: "round-waiting",
+      title: "Waiting",
+      workState: "waiting",
+      tags: ["round"],
+    });
+    await expect(run({ action: "due", category: "round" })).resolves.toMatchObject({
+      topics: [
+        { id: "round-first", revision: 1, serviceCount: 0 },
+        { id: "round-next", serviceCount: 1 },
+      ],
+    });
+    await expect(run({ action: "due", category: "rou" })).resolves.toMatchObject({ topics: [] });
+    const check = {
+      action: "record_check",
+      id: "round-first",
+      expectedRevision: 1,
+      operationId: "useful-unit",
+    };
+    const checked = await Promise.all([run(check), run(check)]);
+    expect(checked).toMatchObject([
+      { revision: 1, serviceCount: 1 },
+      { revision: 1, serviceCount: 1, replayed: true },
+    ]);
+    expect(projections.at(-1)).toMatchObject({ growthBytes: 0, retirementBytes: 0 });
+    await expect(run({ action: "due", category: "round" })).resolves.toMatchObject({
+      topics: [{ id: "round-next" }, { id: "round-first" }],
+    });
+  });
+
+  it("refuses plaintext reuse and missing keys without changing personal storage", async () => {
+    const missing = open(databasePath, {
+      ...workerContext,
+      stateContext: {
+        environment: {
+          OPENCLAW_STATE_DIR: workerContext.stateContext.environment.OPENCLAW_STATE_DIR,
+        },
+      },
+    });
+    await expect(run({ action: "list" }, admit, missing)).rejects.toThrow("captured environment");
+    const filename = path.join(
+      directories.make("research-personal-", process.cwd()),
+      "ledger.sqlite",
+    );
+    const personal = new ResearchLedger(filename, runtimeSource);
+    ledgers.push(personal);
+    await run({ action: "add", id: "personal", title: "Personal unchanged" }, admit, personal);
+    await personal.close();
+    const protectedOwner = open(filename);
+    await expect(protectedOwner.storedBytes(assertCurrent, true)).rejects.toThrow(
+      "Existing MEMBER ledger requires its admitted encrypted schema",
+    );
+    await expect(run({ action: "get", id: "personal" }, admit, protectedOwner)).rejects.toThrow(
+      "plaintext",
+    );
+    const reopened = new ResearchLedger(filename, runtimeSource);
+    ledgers.push(reopened);
+    await expect(run({ action: "get", id: "personal" }, admit, reopened)).resolves.toMatchObject({
+      title: "Personal unchanged",
+      revision: 1,
+    });
+  });
+});

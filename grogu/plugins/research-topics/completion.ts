@@ -77,6 +77,13 @@ export function handleCompletion(
         .sessionRefs.map((ref) => [JSON.stringify([ref.sessionKey, ref.sessionId]), ref]),
     );
     for (const [key, ref] of sessions) {
+      if (
+        r.member &&
+        ref.sessionKey === evidence.mainSession.sessionKey &&
+        ref.sessionId === evidence.mainSession.sessionId
+      ) {
+        continue;
+      }
       destinations.push({
         topicId: topic.id,
         destinationId: `session:${createHash("sha256").update(key).digest("hex")}`,

@@ -146,6 +146,8 @@ export const ProtectedActivitySchema = node({
   label: Type.String({ maxLength: 200 }),
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
   script: Type.Optional(ProtectedScriptActivitySchema),
+  // Only for activity-timing-v1 clients; set only when the runtime timed start and result.
+  durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,

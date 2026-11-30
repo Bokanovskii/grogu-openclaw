@@ -251,6 +251,8 @@ export type ProtectedTurn = {
   delta: (text: string) => Promise<void>;
   reasoning: (text: string) => Promise<void>;
   activity: (item: ProtectedActivity) => Promise<void>;
+  /** Records one measured main-run step so the saved chat can show the same duration. */
+  activityTimed: (id: string, durationMs: number) => void;
   sources: (sources: Source[]) => Promise<void>;
   widget: (widget: Widget) => Promise<void>;
   widgetDraft: (draft: Extract<ProtectedTurnEvent, { type: "widget-draft" }>) => Promise<void>;
@@ -583,7 +585,7 @@ async function runMentionedAgent(
                 if (stream !== "tool") {
                   return;
                 }
-                observeTool(data);
+                const durationMs = observeTool(data);
                 if (
                   (data.phase === "start" || data.phase === "result") &&
                   SCRIPT_TOOL_NAMES.some((name) => name === data.name)
@@ -613,6 +615,7 @@ async function runMentionedAgent(
                       const item = {
                         ...activity,
                         ...(script ? { script } : {}),
+                        ...(durationMs === undefined ? {} : { durationMs }),
                       };
                       await turn.activity(item);
                       turn.assertCurrent();
@@ -1039,12 +1042,16 @@ export function createCanonicalProtectedTurns(options: {
       const unsubscribe = onAgentEventForRun(turn.runId, ({ stream, data }) => {
         progress?.agentEvent(stream, data);
         if (stream === "tool" && (data.phase === "start" || data.phase === "result")) {
-          observeTool(data);
+          const durationMs = observeTool(data);
           const activity = projectActivity(
             data.name,
             data.toolCallId,
             data.phase === "start" ? "running" : data.isError === true ? "failed" : "done",
           );
+          if (activity && durationMs !== undefined) {
+            activity.durationMs = durationMs;
+            turn.activityTimed(activity.id, durationMs);
+          }
           const result = isRecord(data.result) ? data.result : undefined;
           const script =
             data.phase === "result"

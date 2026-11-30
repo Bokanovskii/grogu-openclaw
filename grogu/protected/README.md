@@ -20,6 +20,108 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
+## Server model accounts and automation fallback
+
+GitHub Copilot accounts can use encrypted server storage with explicit member consent.
+The permission belongs to one member and provider, not to an automation.
+Host administrators can access server-held credentials.
+Device-only and visit-only credentials stay separate and are not copied to the server.
+
+Clients negotiate `model-accounts-server-v1` through `X-Alcove-Capabilities`.
+The `/me` response then reports `capabilities.modelAccounts`.
+`GET /model-accounts` returns connection and permission status without credentials.
+Statuses are `not-connected`, `not-permitted`, `ready`, or `reconnect-required`.
+`POST /model-accounts/github-copilot/connect` requires
+`{"storage":"server","consent":true,"allowUse":true}` and starts the existing device flow.
+Poll with `GET /model-accounts/github-copilot/connect/:id` or cancel with `DELETE` on the same route.
+Successful polling stores the credential through the canonical member account owner.
+It returns account status, never the credential.
+`DELETE /model-accounts/github-copilot` revokes the current permission link.
+Protected storage is required before account reads or writes.
+Generic plaintext secret storage cannot serve these routes.
+
+New requests select the server account with `account: "server"` and no credential.
+This selector works for ordinary chat, Copilot catalog discovery, and specialist retry.
+A second signed-in client uses the same member account without provider login.
+Admission freezes the source, and revocation fences later provider requests and tools.
+Replies durably queued before model access is revoked can still be delivered.
+New requests must check model access.
+Queued delivery still checks the member's access to the destination chat.
+Requests use the member's own account or an explicitly selected model grant.
+They never inherit agent credentials or silently choose another member's account.
+Explicit device and visit credentials keep their existing request path.
+
+Clients negotiate `automations-models-v1` for personal primary models and
+one optional `fallbackModel: {provider, id}`.
+The catalog reports `capabilities.automations.models: true` independently of connected accounts.
+Sparky remains the default. Existing definitions have no fallback.
+Both models must be available to the member, and `fallbackModel: null` clears a patch.
+The fallback uses its catalog's default reasoning, not the primary model's effort.
+Shared automations execute once with their central owner's permission.
+Followers do not supply credentials. Copies use the copying member's eligibility.
+
+The canonical logical-turn owner admits fallback only for rate limits,
+server errors, overload, or provider timeouts before tool work or visible output.
+Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
+Completed tools and automation checks are not replayed.
+Chat messages and completion events report the actual `answeringModel` and optional `fallbackReason`.
+Reload derives the same attribution from the canonical transcript.
+Private result and lifecycle schemas remain unchanged.
+Older clients receive neither fallback fields nor personal-primary automation records.
+
+The isolated HTTP fixture's server-account scenario exercises two clients and a scheduled run
+with synthetic external endpoints and the canonical runner.
+`OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR` saves sanitized response shapes for paired frontend proof.
+
+## Give another member access to a server model
+
+Any admitted member can grant a model from their own server GitHub Copilot account.
+Clients negotiate `model-account-delegation-v1`; `/me` reports `capabilities.modelAccounts.delegation`.
+Choose a recipient from the existing `/people` directory.
+This feature does not give members access to the administrator directory.
+
+`POST /model-accounts/grants` accepts `{"recipientPersonId":"<PERSON_ID>","provider":"github-copilot","modelId":"<MODEL_ID>"}`.
+The response contains `{grant}` with an opaque ID, grantor, recipient, provider, model ID, and status.
+Party objects contain `personId` and `displayName`, never credentials.
+Only a model available to the grantor's own account can be granted.
+An incoming grant cannot supply credentials for another grant.
+
+`GET /model-accounts/grants` lists only the caller's incoming and outgoing grants.
+Pages contain at most 100 grants and an optional `nextCursor`.
+Pass that value as `?cursor=<CURSOR>` for the next page.
+Status is `ready` when both parties and the exact unexpired account remain eligible.
+Otherwise status is `unavailable`; provider catalog discovery also determines current model availability.
+Only the grantor can use `DELETE /model-accounts/grants/:id`, which permanently deletes the row.
+
+Catalog choices include `accountGrantId` and `grantor` for delegated models.
+The same provider and model from two sources remain separate choices.
+Send `account: "server"` and the exact `accountGrantId`, without a credential.
+Preserve that ID in chat choices, specialist retries, and automation primary or fallback models.
+A missing, revoked, or wrong-member/model grant returns `model_account_grant_unavailable`; it never selects another source.
+Successful transcript attribution retains the answering model's grant ID.
+
+A grant binds the exact canonical credential record, not only the provider name.
+Renewing that record preserves grants.
+Disconnecting its permission disables use immediately without changing existing encrypted credential retention.
+A new connection creates a new record; old grants remain unavailable until the grantor explicitly creates new grants.
+Removing a member deletes incoming and outgoing grants and retires their storage charges.
+Merging profiles deletes merged-away grants instead of transferring them; existing target grants remain unchanged.
+
+The recipient keeps their own chat, tool, file, and memory authority.
+Supplying an account does not give the grantor access to the recipient's conversations.
+Revocation fences subsequent provider work, tools, and new reply staging.
+Already dispatched work can settle existing receipts but cannot replay after revocation.
+Replies durably queued before revocation can still reach their authorized destination.
+Shared automations still execute once under their owner's explicit source; followers supply no credentials.
+Copies require a source for which the copying member is eligible.
+
+Older clients do not receive grant fields in chat history or delegated automation definitions.
+They keep provider/model attribution and receive an update error when opening an unsupported definition.
+The grant table uses the canonical lazy-additive state schema, protected storage, writer admission, and quota inventory.
+It adds no revoked-row journal, backup, or cleanup scheduler.
+The isolated delegation scenario records a second-client reply and a scheduled fallback in `model-account-delegation-runtime.json`.
+The fixture does not use production accounts or make paid requests.
+
 ## Local connection RPC (source only)
 
 `local-connection-rpc.ts` supplies a client and a listener for a future local

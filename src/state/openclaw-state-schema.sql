@@ -3020,6 +3020,23 @@ CREATE TABLE IF NOT EXISTS protected_artifact_migrations (
 CREATE INDEX IF NOT EXISTS idx_protected_artifact_migrations_profile
   ON protected_artifact_migrations(profile_id);
 
+CREATE TABLE IF NOT EXISTS user_model_account_grants (
+  id TEXT PRIMARY KEY,
+  grantor_profile_id TEXT NOT NULL REFERENCES user_profiles(id),
+  recipient_profile_id TEXT NOT NULL REFERENCES user_profiles(id),
+  provider TEXT NOT NULL CHECK (provider = 'github-copilot'),
+  model_id TEXT NOT NULL CHECK (length(model_id) BETWEEN 1 AND 256),
+  auth_profile_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL CHECK (created_at >= 0),
+  storage_bytes INTEGER NOT NULL CHECK (storage_bytes >= 0),
+  CHECK (grantor_profile_id <> recipient_profile_id),
+  UNIQUE (grantor_profile_id, recipient_profile_id, provider, model_id, auth_profile_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_user_model_account_grants_grantor
+  ON user_model_account_grants(grantor_profile_id, id);
+CREATE INDEX IF NOT EXISTS idx_user_model_account_grants_recipient
+  ON user_model_account_grants(recipient_profile_id, id);
+
 CREATE TABLE IF NOT EXISTS protected_chat_shares (
   owner_profile_id TEXT NOT NULL REFERENCES user_profiles(id),
   chat_id TEXT NOT NULL CHECK (

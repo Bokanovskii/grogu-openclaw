@@ -10,6 +10,7 @@ import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-schedu
 import { createProtectedAutomationScheduler } from "./automation-scheduler.js";
 import {
   createProtectedAutomationCatalog,
+  applyProtectedAutomationPatch,
   validateProtectedAutomationDraft,
 } from "./automations.js";
 
@@ -30,6 +31,61 @@ const baseDraft = {
   agentId: "travel",
   model: { provider: "sparky", id: "synthetic-sparky" },
 };
+
+void test("retains an explicit provider-qualified fallback and validates both account models", () => {
+  const copilot: ProtectedModel = {
+    provider: "github-copilot",
+    id: model.id,
+    label: "Personal Copilot",
+    thinking: { levels: ["low", "high"], default: "low" },
+  };
+  const catalog = createProtectedAutomationCatalog({
+    agents,
+    models: [model, copilot],
+    personalModelsAvailable: true,
+  });
+  assert.ok(catalog);
+  const result = validateProtectedAutomationDraft(
+    {
+      ...baseDraft,
+      fallbackModel: { provider: copilot.provider, id: copilot.id },
+      schedule: { kind: "every", everyMs: 60_000 },
+    },
+    catalog,
+  );
+  assert.ok(result.valid);
+  assert.deepEqual(result.draft.fallbackModel, { provider: "github-copilot", id: model.id });
+  assert.equal(result.draft.thinking, "ultra", "the primary keeps its own reasoning");
+  const record = {
+    ...result.draft,
+    thinking: "ultra" as const,
+    id: "synthetic",
+    version: "1",
+    enabled: true,
+    state: "active" as const,
+  };
+  assert.deepEqual(
+    applyProtectedAutomationPatch(record, { name: "Renamed" }).fallbackModel,
+    result.draft.fallbackModel,
+  );
+  assert.equal(
+    "fallbackModel" in applyProtectedAutomationPatch(record, { fallbackModel: null }),
+    false,
+  );
+  const unavailable = validateProtectedAutomationDraft(result.draft, {
+    ...catalog,
+    models: [model],
+  });
+  assert.ok(!unavailable.valid);
+  assert.ok(
+    unavailable.errors.some(
+      (error) => error.field === "fallbackModel" && error.code === "unsupported_model",
+    ),
+  );
+  const legacy = createProtectedAutomationCatalog({ agents, models: [model, copilot] });
+  assert.ok(legacy);
+  assert.equal(validateProtectedAutomationDraft(result.draft, legacy).valid, false);
+});
 
 void test("validates only the advertised local calendar schedules", () => {
   const catalog = createProtectedAutomationCatalog({

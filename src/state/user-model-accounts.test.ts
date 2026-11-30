@@ -20,6 +20,14 @@ import {
 import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-protected-cleanup.js";
 import { migrateProtectedSharedStateInTransaction } from "./openclaw-state-protected-migration.js";
 import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context.js";
+import { addProtectedSubject, bindProtectedProfile } from "./protected-admission.js";
+import {
+  createUserModelAccountGrant,
+  listUserModelAccountGrants,
+  readSelectedUserModelAccountGrant,
+  readUserModelAccountGrantStorage,
+  revokeUserModelAccountGrant,
+} from "./user-model-account-grants.js";
 import {
   clearUserProfileAuthLink,
   connectUserModelAccount,
@@ -91,7 +99,218 @@ function connectToken(
   );
 }
 
+function protectedGrantFixture(
+  run: (fixture: {
+    options: ReturnType<typeof stateOptions>;
+    database: ReturnType<typeof openOpenClawStateDatabase>;
+    members: Record<"grantor" | "recipient" | "other", ReturnType<typeof ensureProfileForEmail>>;
+  }) => void,
+) {
+  const options = stateOptions();
+  const stateDir = join(options.path, "..");
+  const keyPath = join(tempDirs.make("grant-key-"), "key");
+  writeFileSync(keyPath, Buffer.alloc(32, 9), { mode: 0o600 });
+  const previousKey = process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+  const previousStateDir = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = keyPath;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  try {
+    const database = openOpenClawStateDatabase(options);
+    database.db.exec("PRAGMA secure_delete = ON");
+    runOpenClawStateWriteTransaction(
+      () => migrateProtectedSharedStateInTransaction(database.db),
+      options,
+    );
+    cleanupProtectedSharedStateAfterMigration(database.db, () => {});
+    const memberFor = (subject: string) => {
+      const member = ensureProfileForEmail(`${subject}@example.test`, options);
+      addProtectedSubject(database, { issuer: "https://grant.example.test", subject, now: 1 });
+      expect(
+        bindProtectedProfile(database, {
+          issuer: "https://grant.example.test",
+          subject,
+          profileId: member.id,
+          now: 1,
+        }),
+      ).toBe(true);
+      return member;
+    };
+    const members = {
+      grantor: memberFor("grantor"),
+      recipient: memberFor("recipient"),
+      other: memberFor("other"),
+    };
+    run({ options, database, members });
+  } finally {
+    closeOpenClawStateDatabaseByPath(options.path);
+    if (previousKey === undefined) {
+      delete process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+    } else {
+      process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = previousKey;
+    }
+    if (previousStateDir === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = previousStateDir;
+    }
+  }
+}
+
 describe("personal model accounts", () => {
+  it("binds delegated access to the exact recipient, model and renewable credential record", () => {
+    protectedGrantFixture(({ options, members }) => {
+      const { grantor, recipient, other } = members;
+      const connect = (replacement?: ReturnType<typeof readSelectedUserModelAccount>) =>
+        connectUserModelAccount(
+          {
+            ownerProfileId: grantor.id,
+            credential: {
+              type: "token",
+              provider: "github-copilot",
+              token: "synthetic-grant-token",
+            },
+            replacement,
+            requireProtectedStorage: true,
+            assertCurrent() {},
+          },
+          options,
+        );
+      const account = connect();
+      const created = createUserModelAccountGrant(
+        {
+          profileId: grantor.id,
+          recipientProfileId: recipient.id,
+          modelId: "synthetic-model",
+          authProfileId: account.authProfileId,
+          grantId: "synthetic-grant",
+          now: 1,
+          storageOverheadBytes: 64,
+          assertCurrent() {},
+        },
+        options,
+      );
+      const selection = {
+        profileId: recipient.id,
+        grantId: created.grant.id,
+        modelId: "synthetic-model",
+      };
+      expect(readSelectedUserModelAccountGrant(selection, options)?.account.id).toBe(
+        account.authProfileId,
+      );
+      expect(
+        readSelectedUserModelAccountGrant({ ...selection, profileId: other.id }, options),
+      ).toBeUndefined();
+      expect(
+        readSelectedUserModelAccountGrant({ ...selection, modelId: "another-model" }, options),
+      ).toBeUndefined();
+      expect(
+        JSON.stringify(listUserModelAccountGrants({ profileId: recipient.id }, options)),
+      ).not.toContain("synthetic-grant-token");
+      expect(
+        connect(readSelectedUserModelAccount(grantor.id, "github-copilot", options, true))
+          .authProfileId,
+      ).toBe(account.authProfileId);
+      expect(readSelectedUserModelAccountGrant(selection, options)?.account.id).toBe(
+        account.authProfileId,
+      );
+      clearUserProfileAuthLink(
+        { profileId: grantor.id, provider: "github-copilot", assertCurrent() {} },
+        options,
+      );
+      expect(readSelectedUserModelAccountGrant(selection, options)).toBeUndefined();
+      expect(connect().authProfileId).not.toBe(account.authProfileId);
+      expect(listUserModelAccountGrants({ profileId: recipient.id }, options).grants).toEqual([
+        expect.objectContaining({ id: created.grant.id, status: "unavailable" }),
+      ]);
+      expect(
+        revokeUserModelAccountGrant(
+          { profileId: other.id, grantId: created.grant.id, assertCurrent() {} },
+          options,
+        ),
+      ).toBeUndefined();
+      expect(
+        revokeUserModelAccountGrant(
+          { profileId: grantor.id, grantId: created.grant.id, assertCurrent() {} },
+          options,
+        ),
+      ).toEqual(created.entries);
+      expect(listUserModelAccountGrants({ profileId: recipient.id }, options).grants).toEqual([]);
+      expect(readUserModelAccountGrantStorage(options)).toEqual([]);
+    });
+  });
+
+  it("revokes merged-away grants without transferring the target's access", () => {
+    protectedGrantFixture(({ options, members }) => {
+      const { grantor: source, recipient, other: target } = members;
+      const grant = (member: typeof source, id: string) => {
+        const account = connectUserModelAccount(
+          {
+            ownerProfileId: member.id,
+            credential: {
+              type: "token",
+              provider: "github-copilot",
+              token: `synthetic-${id}-token`,
+            },
+            requireProtectedStorage: true,
+            assertCurrent() {},
+          },
+          options,
+        );
+        return createUserModelAccountGrant(
+          {
+            profileId: member.id,
+            recipientProfileId: recipient.id,
+            modelId: "synthetic-model",
+            authProfileId: account.authProfileId,
+            grantId: id,
+            now: 1,
+            storageOverheadBytes: 64,
+            assertCurrent() {},
+          },
+          options,
+        );
+      };
+      grant(source, "source-grant");
+      const retained = grant(target, "target-grant");
+      linkEmail("grantor@example.test", target.id, options);
+      expect(listUserModelAccountGrants({ profileId: recipient.id }, options).grants).toEqual([
+        expect.objectContaining({ id: retained.grant.id, status: "ready" }),
+      ]);
+      expect(readUserModelAccountGrantStorage(options)).toEqual(retained.entries);
+    });
+  });
+
+  it("refuses server account writes and reads in plaintext storage without changing ordinary accounts", () => {
+    const options = stateOptions();
+    const owner = ensureProfileForEmail("server-account@example.test", options);
+    expect(() =>
+      connectUserModelAccount(
+        {
+          ownerProfileId: owner.id,
+          credential: {
+            type: "token",
+            provider: "github-copilot",
+            token: "synthetic-server-token",
+          },
+          requireProtectedStorage: true,
+          assertCurrent() {},
+        },
+        options,
+      ),
+    ).toThrow("protected encrypted storage");
+    expect(hasPrivateAccountState(owner.id, options)).toBe(false);
+    const account = connectToken(owner.id, options);
+    expect(readSelectedUserModelAccount(owner.id, "anthropic", options)?.id).toBe(
+      account.authProfileId,
+    );
+    expect(() => readSelectedUserModelAccount(owner.id, "anthropic", options, true)).toThrow(
+      "protected encrypted storage",
+    );
+    expect(() =>
+      listUserModelAccounts({ profileId: owner.id, requireProtectedStorage: true }, options),
+    ).toThrow("protected encrypted storage");
+  });
+
   it("lists and transfers encrypted credentials without changing their opaque token or kind", () => {
     const stateDir = tempDirs.make("protected-model-accounts-");
     const options = { path: join(stateDir, "openclaw.sqlite") };
@@ -116,7 +335,57 @@ describe("personal model accounts", () => {
       expect(listUserModelAccounts({ profileId: source.id }, options).accounts).toContainEqual(
         expect.objectContaining({ authProfileId: account.authProfileId }),
       );
+      expect(
+        listUserModelAccounts({ profileId: source.id, requireProtectedStorage: true }, options)
+          .accounts,
+      ).toContainEqual(expect.objectContaining({ authProfileId: account.authProfileId }));
+      expect(readSelectedUserModelAccount(source.id, "anthropic", options, true)?.id).toBe(
+        account.authProfileId,
+      );
+      const selected = readSelectedUserModelAccount(source.id, "anthropic", options, true)!;
+      expect(
+        updateUserModelAuthProfile(
+          selected.id,
+          (profile) => {
+            profile.credential = { type: "token", provider: "anthropic", token: "wrong" };
+            return true;
+          },
+          options,
+          undefined,
+          {
+            profileId: source.id,
+            credential: { type: "token", provider: "anthropic", token: "stale-synthetic-token" },
+          },
+        ),
+      ).toBe(false);
+      expect(
+        readSelectedUserModelAccount(source.id, "anthropic", options, true)?.credential,
+      ).toEqual(selected.credential);
+      expect(
+        updateUserModelAuthProfile(
+          selected.id,
+          (profile) => {
+            if (profile.credential.type !== "token") {
+              throw new Error("Expected the selected token account.");
+            }
+            profile.credential.expires = 1;
+            return true;
+          },
+          options,
+          undefined,
+          { profileId: source.id, credential: selected.credential },
+        ),
+      ).toBe(true);
+      expect(
+        readSelectedUserModelAccount(source.id, "anthropic", options, true)?.credential,
+      ).toMatchObject({ token, expires: expect.any(Number) });
       linkEmail("protected-source@example.test", target.id, options);
+      expect(() =>
+        listUserModelAccounts({ profileId: source.id, requireProtectedStorage: true }, options),
+      ).toThrow("owner changed");
+      expect(() => readSelectedUserModelAccount(source.id, "anthropic", options, true)).toThrow(
+        "owner changed",
+      );
       expect(listUserModelAccounts({ profileId: target.id }, options).accounts).toContainEqual(
         expect.objectContaining({ authProfileId: account.authProfileId }),
       );

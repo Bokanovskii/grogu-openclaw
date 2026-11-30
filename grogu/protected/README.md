@@ -2155,15 +2155,23 @@ stays disconnected and the caller must surface that Google may still have the
 grant. A subsequent disconnect
 with no retained credential does not retry or attest to earlier revocation.
 
-No persisted store, provider identity verifier, OAuth attempt wiring, refresh,
-or revoke transport is installed. The team secret-store API and the MCP OAuth
-store do not expose this member/account-bound encrypted version check, tombstone,
-and live invalidation contract. Before activation, integrate those guarantees
-with a canonical storage owner and member removal. Verify Google's account
-binding and grant-level revocation behavior, including concurrent reconnect and
-recovery from an older state copy. A local tombstone is not forensic erasure or
-proof that Google revoked the grant. Gmail result use in model requests and
-transcripts remains out of scope.
+The source-only binding uses private member/connection records in the existing
+encrypted `secret_store_entries` table. It rejects unencrypted shared state.
+The protected worker compares and replaces inside the writer transaction. The
+listener fences the old version before releasing the commit grant and installs
+the new version from the commit receipt. A missing receipt leaves the affected
+authority closed pending reconciliation. Member removal replaces each grant
+with a new token-free fence in the same transaction. Re-admission does not
+restore the grant; ordinary restarts and deployments retain valid grants.
+
+The binding remains unregistered. There is no provider identity verifier, OAuth
+attempt wiring, refresh, or revoke transport. Before activation, prove exact
+member admission, Google's account binding and grant-level revocation under
+concurrent reconnect, and a fail-closed restore fence independent of an older
+state copy. Restoring one can otherwise undo a disconnect. After older-state
+recovery the member must sign in again; routine restart or deploy must not
+force sign-in. A local tombstone is not forensic erasure or proof that Google
+revoked the grant. Gmail results are not persisted or sent to model requests.
 
 ### Personal connection status
 

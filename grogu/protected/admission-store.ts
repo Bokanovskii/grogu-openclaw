@@ -19,6 +19,7 @@ import {
 } from "./automation-retirement-receipt.js";
 import { protectedAutomationStorageLeases } from "./automation-storage-leases.js";
 import { storageEntryOverheadBytes } from "./capacity.js";
+import { beginProtectedGmailMemberRetirement } from "./gmail-credential-store.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 
@@ -80,16 +81,38 @@ function ownerMutationAdmission(
   onNativeRemovalCommitted?: () => void,
   removalFacts?: ProtectedAdmissionAutomationRetirementFacts,
 ) {
+  let gmailRetirement: { profileId: string; settle?: (committed: boolean) => void } | undefined;
   const admission = createSqliteWorkerOperationAdmission((request, grant) => {
     assertCurrent();
+    const gmailCommit =
+      status === "removed" &&
+      request.stage === "commit" &&
+      isRecord(request.facts) &&
+      typeof request.facts.retiredGmailProfileId === "string"
+        ? { profileId: request.facts.retiredGmailProfileId, facts: request.facts.removalFacts }
+        : undefined;
     if (
       (status === "removed" && request.stage !== "transaction" && request.stage !== "commit") ||
-      !isDeepStrictEqual(request.facts, removalFacts ?? status)
+      !isDeepStrictEqual(gmailCommit ? gmailCommit.facts : request.facts, removalFacts ?? status) ||
+      (gmailCommit && removalFacts && gmailCommit.profileId !== removalFacts.expectedProfileId)
     ) {
       throw new Error("Access request mutation lost its authority.");
     }
-    const granted = grant();
+    const granted = grant(
+      gmailCommit
+        ? () => {
+            gmailRetirement = {
+              profileId: gmailCommit.profileId,
+              settle: beginProtectedGmailMemberRetirement(
+                context.admission.databasePath,
+                gmailCommit.profileId,
+              ),
+            };
+          }
+        : undefined,
+    );
     if (status === "removed" && !granted) {
+      gmailRetirement?.settle?.(false);
       throw new Error("Member removal native admission was not granted.");
     }
   });
@@ -123,6 +146,15 @@ function ownerMutationAdmission(
     );
     if (!retiredStoredDataChanges) {
       throw new Error("Access removal committed with invalid storage retirement facts.");
+    }
+    if (gmailRetirement) {
+      if (
+        facts.retiredGmailProfileId !== gmailRetirement.profileId ||
+        facts.profileId !== gmailRetirement.profileId
+      ) {
+        throw new Error("Access removal committed with invalid Gmail retirement facts.");
+      }
+      gmailRetirement.settle?.(true);
     }
     if (onNativeRemovalCommitted) {
       onNativeRemovalCommitted();

@@ -6,13 +6,17 @@ import {
   AUTOMATIONS_AUTHORING_TOOL_NAMES,
   AUTOMATIONS_CHAT_TOOL_NAMES,
 } from "./automations-chat/contract.js";
-import type { SyntheticModelResponder } from "./canonical-turns.test-support.js";
+import {
+  priorResearchMarker,
+  type SyntheticModelResponder,
+} from "./canonical-turns.test-support.js";
 
 type ScriptCall = { name: string; arguments: Record<string, unknown> };
 const supportedCalls = new Set<string>([
   ...AUTOMATIONS_AUTHORING_TOOL_NAMES,
   ...AUTOMATIONS_CHAT_TOOL_NAMES,
   "research_topics",
+  "sessions_send",
 ]);
 type Script = {
   id: string;
@@ -186,6 +190,12 @@ export function createConversationsFixtureModel() {
       respond({ content: "Synthetic conversation reply." }, true);
       return;
     }
+    if (JSON.stringify(history).includes(priorResearchMarker)) {
+      throw new Error("A fresh Research pass cannot replay a retained report.");
+    }
+    if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === "sessions_send")) {
+      throw new Error("Managed Research requires admitted host-owned result posting.");
+    }
     const researchCalls = previous.filter(
       (call) => isRecord(call.function) && call.function.name === "research_topics",
     );
@@ -228,10 +238,13 @@ export function createConversationsFixtureModel() {
                   operationId: `fixture-check-${last.id}`,
                 },
         },
+        ...(researchMode === "check"
+          ? [{ name: "research_topics", arguments: { action: "get", id: topic.id } }]
+          : []),
       ]);
       return;
     }
-    if (argumentsValue.action === "record_check" || argumentsValue.action === "complete") {
+    if (argumentsValue.action === "get" || argumentsValue.action === "complete") {
       const dueCall = researchCalls.find((call) => {
         if (!isRecord(call.function) || typeof call.function.arguments !== "string") {
           return false;
@@ -250,41 +263,37 @@ export function createConversationsFixtureModel() {
         throw new Error("Synthetic Research lost its admitted topic.");
       }
       const completed = argumentsValue.action === "complete";
-      const revision = completed ? actual.revision : topic.revision;
-      if (typeof revision !== "number") {
-        throw new Error("Synthetic Research requires the actual completion revision.");
+      if (typeof actual.deliveryContextId !== "string" || !Array.isArray(actual.destinations)) {
+        throw new Error("Synthetic Research requires the actual admitted delivery context.");
       }
-      const destinations = completed ? actual.destinations : topic.sessionRefs;
       const publicationCalls: ScriptCall[] = [
         {
-          name: "research_topics",
+          name: "sessions_send",
           arguments: {
-            action: "notify_main",
-            id: topic.id,
-            expectedRevision: revision,
+            mode: "post",
+            sessionKey: "main",
+            contextId: actual.deliveryContextId,
             operationId: `fixture-main-finding-${dueCall.id}`,
             message: `Synthetic ${completed ? "completed" : "checked"} finding for ${topic.title}.`,
           },
         },
       ];
-      for (const destination of Array.isArray(destinations) ? destinations : []) {
+      for (const destination of actual.destinations) {
         if (
           !isRecord(destination) ||
-          (completed && destination.kind !== "session") ||
-          (typeof destination.sessionId === "string" && mainIds.has(destination.sessionId))
+          destination.kind !== "session" ||
+          typeof destination.sessionId !== "string" ||
+          mainIds.has(destination.sessionId)
         ) {
           continue;
         }
         publicationCalls.push({
-          name: "research_topics",
+          name: "sessions_send",
           arguments: {
-            action: "post_update",
-            id: topic.id,
-            expectedRevision: revision,
+            mode: "post",
+            contextId: actual.deliveryContextId,
             operationId: `fixture-linked-${dueCall.id}-${publicationCalls.length}`,
-            sessionKey: destination.sessionKey,
-            sessionId: destination.sessionId,
-            ...(completed ? { completionId: actual.completionId } : {}),
+            sessionKey: destination.sessionId,
             message: `Synthetic linked finding for ${topic.title}.`,
           },
         });
@@ -292,14 +301,19 @@ export function createConversationsFixtureModel() {
       invoke(respond, "fixture-research-stage", publicationCalls);
       return;
     }
-    for (const call of researchCalls.filter(
+    for (const call of previous.filter(
       (item) => typeof item.id === "string" && item.id.startsWith("fixture-research-stage-"),
     )) {
-      if (result(body, call.id).status !== "staged") {
+      const staged = result(body, call.id);
+      if (
+        staged.status !== "staged" ||
+        staged.state !== "pending-source-commit" ||
+        "receipt" in staged
+      ) {
         throw new Error("Research must stage through its actual native owner.");
       }
     }
-    respond({ content: "Synthetic Research work was staged for native delivery." }, true);
+    respond({ content: priorResearchMarker }, true);
   };
   return {
     responder,

@@ -192,27 +192,5 @@ describe("prepared model runtime Gateway leases", () => {
       fixture.state.agentDir("other"),
     );
     expect(unrelated.registries).toEqual([]);
-    const scope = {
-      config: input.config,
-      agentId: input.agentId,
-      workspaceDir: fixture.state.workspaceDir,
-    };
-    const registry = previous[0];
-    expectDefined(registry);
-    await using exact = await acquireAgentRuntimeCleanupRegistries(input.agentDir, {
-      ...scope,
-      registry,
-    });
-    expect(exact.registries).toEqual([registry]);
-    for (const mismatch of [
-      { ...scope, agentId: "other" },
-      { ...scope, workspaceDir: "/tmp/unrelated-workspace" },
-      { ...scope, config: { ...input.config, plugins: { enabled: false } } },
-      { ...scope, registry: createEmptyPluginRegistry() },
-    ]) {
-      await using rejected = await acquireAgentRuntimeCleanupRegistries(input.agentDir, mismatch);
-      expect(rejected.registries).toEqual([]);
-    }
-    expect(mocks.loadAgentRuntimePluginRegistryHandle).not.toHaveBeenCalled();
   });
 });

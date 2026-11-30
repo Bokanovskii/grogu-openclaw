@@ -1,0 +1,1246 @@
+import { rm } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  isProtectedCloseTopicRequest,
+  type ProtectedCloseTopicRequest,
+  type ProtectedResearchTopic,
+  type ProtectedTopicOutcome,
+} from "../../packages/gateway-protocol/src/protected-conversations.js";
+import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
+import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
+import type { ProtectedAutomationRetirementUncertainCommit } from "../../src/state/protected-automation-lifecycle.types.js";
+import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
+import type { StorageValueEncryption } from "../../src/storage/encryption.js";
+import {
+  ResearchLedger,
+  type MemberMutationAdmission,
+  type MemberNativeSettlement,
+  type MemberRetirementAdmission,
+} from "../plugins/research-topics/ledger.js";
+import type {
+  CompletionReceipt,
+  MemberCommittedBytes,
+  MemberMutationProjection,
+  LedgerOperations,
+  ResearchPublication,
+  TopicRecord,
+} from "../plugins/research-topics/schema.js";
+import { parseRequest } from "../plugins/research-topics/schema.js";
+import { listProtectedAdmissions } from "./admission-store.js";
+import { protectedConversationId } from "./automation-conversations.js";
+import { protectedAutomationStorageLeases } from "./automation-storage-leases.js";
+import { storageEntryOverheadBytes, type StorageAdmission } from "./capacity.js";
+import { ProtectedError } from "./errors.js";
+import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
+import type { StoredDataEntry } from "./storage-entry-quota.js";
+import {
+  getProtectedTopicClosure,
+  writeProtectedTopicOutcome,
+  type ProtectedTopicOutcomeAuthority,
+} from "./topic-outcomes-store.js";
+
+type Authority = { profileId: string; assertCurrent(): void; revalidate(): Promise<void> };
+type ReplyTopicReference = {
+  automationId: string;
+  resultId: string;
+  topicId: string;
+  mainMessageId?: string;
+};
+type Slot = { ledger: ResearchLedger; retired: boolean };
+type Projection = {
+  facts: MemberCommittedBytes;
+  settled: boolean;
+  settle(): void;
+  release(): void;
+};
+const pendingPublicationCodes = new Set([
+  "quota_exceeded",
+  "storage_full",
+  "busy",
+  "delivery_pending",
+  "not_found",
+  "forbidden",
+  "member_inactive",
+]);
+
+export function protectedResearchDatabasePath(
+  stateDir: string,
+  profileId: string,
+  lane: ProtectedTopicOutcomeLane,
+) {
+  return path.join(
+    stateDir,
+    "research-topics",
+    "members",
+    authorizedUserFilesDirectory(profileId),
+    `${lane}.sqlite`,
+  );
+}
+
+const entry = (
+  profileId: string,
+  lane: ProtectedTopicOutcomeLane,
+  bytes: number,
+): StoredDataEntry => ({
+  profileId,
+  id: `protected-research-ledger:${lane}`,
+  bytes: bytes + storageEntryOverheadBytes,
+});
+
+function memberLedger(
+  context: ReturnType<typeof captureProtectedStateWorkerContext>,
+  stateDir: string,
+  profileId: string,
+  lane: ProtectedTopicOutcomeLane,
+  assertCurrent: () => void,
+) {
+  return new ResearchLedger(
+    protectedResearchDatabasePath(stateDir, profileId, lane),
+    fileURLToPath(new URL("../plugins/research-topics/index.ts", import.meta.url)),
+    {
+      mode: "member",
+      memberId: profileId,
+      laneId: lane,
+      workerContext: { version: 1, stateContext: context, assertCurrent },
+    },
+  );
+}
+
+export async function readProtectedResearchTopics(
+  stateDir: string,
+  input: { limit?: number; cursor?: string },
+  authority: Authority,
+  encryption: Pick<StorageValueEncryption, "encryptText" | "decryptText">,
+) {
+  const { limit = 50, cursor } = input;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+    throw new ProtectedError(400, "invalid_request", "Topic pages contain 1 to 50 entries.");
+  }
+  await authority.revalidate();
+  authority.assertCurrent();
+  const cursorContext = JSON.stringify(["protected-research-topics-v1", authority.profileId]);
+  let position: { lane: ProtectedTopicOutcomeLane; after?: string } = { lane: "member" };
+  if (cursor !== undefined) {
+    try {
+      if (!/^[A-Za-z0-9_-]{1,2048}$/u.test(cursor)) {
+        throw new Error("Invalid cursor encoding.");
+      }
+      const encoded = Buffer.from(cursor, "base64url");
+      if (encoded.toString("base64url") !== cursor) {
+        throw new Error("Invalid cursor encoding.");
+      }
+      const value: unknown = JSON.parse(encryption.decryptText(encoded, cursorContext));
+      if (
+        !isRecord(value) ||
+        value.version !== 1 ||
+        (value.lane !== "member" && value.lane !== "isolated") ||
+        Object.keys(value).some((key) => !["version", "lane", "after"].includes(key))
+      ) {
+        throw new Error("Invalid cursor position.");
+      }
+      if (value.after !== undefined) {
+        parseRequest({ action: "list", limit: 1, after: value.after });
+        if (typeof value.after !== "string") {
+          throw new Error("Invalid cursor position.");
+        }
+        position = { lane: value.lane, after: value.after };
+      } else {
+        position = { lane: value.lane };
+      }
+    } catch {
+      throw new ProtectedError(
+        400,
+        "invalid_cursor",
+        "This topic cursor is not valid for this member.",
+      );
+    }
+  }
+  const nextCursor = (lane: ProtectedTopicOutcomeLane, after?: string) =>
+    encryption
+      .encryptText(JSON.stringify({ version: 1, lane, ...(after ? { after } : {}) }), cursorContext)
+      .toString("base64url");
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const topics: ProtectedResearchTopic[] = [];
+  const lanes =
+    position.lane === "member" ? (["member", "isolated"] as const) : (["isolated"] as const);
+  for (const lane of lanes) {
+    authority.assertCurrent();
+    const remaining = limit - topics.length;
+    const after = lane === position.lane ? position.after : undefined;
+    const ledger = memberLedger(
+      context,
+      stateDir,
+      authority.profileId,
+      lane,
+      authority.assertCurrent,
+    );
+    let page;
+    try {
+      page = await ledger.listTopics(
+        { limit: Math.max(1, remaining), ...(after ? { after } : {}) },
+        authority.assertCurrent,
+      );
+    } finally {
+      await ledger.close();
+    }
+    await authority.revalidate();
+    authority.assertCurrent();
+    if (remaining === 0) {
+      if (page.topics.length) {
+        return { topics, nextCursor: nextCursor(lane, after) };
+      }
+      continue;
+    }
+    for (const topic of page.topics) {
+      topics.push({ ...topic, lane, revision: String(topic.revision) });
+    }
+    if (page.nextCursor) {
+      return { topics, nextCursor: nextCursor(lane, page.nextCursor) };
+    }
+  }
+  return { topics };
+}
+
+async function closeProtectedResearchTopic(input: {
+  stateDir: string;
+  storage: Pick<ReturnType<typeof createProtectedResearchStorage>, "ledger" | "mutate">;
+  authority: ProtectedTopicOutcomeAuthority;
+  topicId: string;
+  request: ProtectedCloseTopicRequest;
+}): Promise<{ outcome: ProtectedTopicOutcome }> {
+  const { authority, request, topicId } = input;
+  if (
+    !isProtectedCloseTopicRequest(request) ||
+    !Number.isSafeInteger(Number(request.expectedRevision))
+  ) {
+    throw new ProtectedError(
+      400,
+      "invalid_request",
+      "Confirm Close with the current topic revision.",
+    );
+  }
+  parseRequest({ action: "get", id: topicId });
+  const operationId = protectedConversationId(
+    authority.profileId,
+    JSON.stringify([
+      "topic-close",
+      request.lane,
+      topicId,
+      request.requestId,
+      request.expectedRevision,
+    ]),
+  );
+  const ledger = input.storage.ledger(authority, request.lane);
+  const read = async (assertCurrent: () => void) => {
+    await authority.revalidate();
+    assertCurrent();
+    const state = await ledger.readTopic(topicId, assertCurrent);
+    const outcome = await getProtectedTopicClosure(
+      input.stateDir,
+      { topicId, lane: request.lane },
+      { ...authority, assertCurrent },
+    );
+    assertCurrent();
+    if (
+      state.closure &&
+      (state.closure.operationId !== operationId ||
+        state.closure.revision !== Number(request.expectedRevision))
+    ) {
+      throw new ProtectedError(409, "topic_closed", "This topic already has another closure.");
+    }
+    if (outcome && (outcome.id !== operationId || outcome.outcome !== "closed-by-member")) {
+      throw new ProtectedError(409, "request_conflict", "Resume the original topic closure.");
+    }
+    if (!state.topic) {
+      if (!state.closure) {
+        throw new ProtectedError(404, "topic_unavailable", "This topic is unavailable.");
+      }
+      if (!outcome) {
+        throw new ProtectedError(
+          409,
+          "topic_history_unavailable",
+          "This topic is already closed, but its retained outcome is unavailable.",
+        );
+      }
+      return { outcome, closed: true as const };
+    }
+    if (state.topic.revision !== Number(request.expectedRevision)) {
+      throw new ProtectedError(412, "topic_changed", "Reload the topic before confirming Close.");
+    }
+    return { outcome, closed: false as const };
+  };
+  const previous = await read(authority.assertCurrent);
+  if (previous.closed) {
+    return { outcome: previous.outcome };
+  }
+  return input.storage.mutate(authority, request.lane, async (assertCurrent, admission) => {
+    const current = await read(assertCurrent);
+    if (current.closed) {
+      return { outcome: current.outcome };
+    }
+    let outcome = current.outcome;
+    await ledger.closeTopic(
+      {
+        id: topicId,
+        expectedRevision: Number(request.expectedRevision),
+        operationId,
+        confirmed: true,
+      },
+      assertCurrent,
+      admission,
+      async (topics) => {
+        const topic = topics[0];
+        if (
+          topics.length !== 1 ||
+          topic?.id !== topicId ||
+          topic.revision !== Number(request.expectedRevision)
+        ) {
+          throw new Error("Confirmed Close requires its exact native topic snapshot.");
+        }
+        const retained = await writeProtectedTopicOutcome(
+          input.stateDir,
+          {
+            profileId: authority.profileId,
+            operationId,
+            lane: request.lane,
+            outcome: outcome ?? {
+              id: operationId,
+              topicId,
+              title: topic.title,
+              outcome: "closed-by-member",
+              summary: "Closed by member.",
+              completedAtMs: topic.updatedAtMs,
+            },
+          },
+          { ...authority, assertCurrent },
+        );
+        assertCurrent();
+        if (retained.status !== "created" && retained.status !== "duplicate") {
+          throw new ProtectedError(409, "request_conflict", "The topic outcome did not settle.");
+        }
+        outcome = retained.outcome;
+      },
+    );
+    if (!outcome) {
+      throw new Error("Confirmed Close has no retained outcome.");
+    }
+    await authority.revalidate();
+    assertCurrent();
+    return { outcome };
+  });
+}
+
+/** Both the listener and offline maintenance read the same encrypted logical byte owner. */
+export async function readProtectedResearchStorageUsage(
+  stateDir: string,
+  assertCurrent: () => void,
+): Promise<StoredDataEntry[]> {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const entries: StoredDataEntry[] = [];
+  const profiles = new Set(
+    (await listProtectedAdmissions(stateDir)).flatMap((member) =>
+      member.profileId ? [member.profileId] : [],
+    ),
+  );
+  for (const profileId of profiles) {
+    for (const lane of ["member", "isolated"] as const) {
+      assertCurrent();
+      const ledger = memberLedger(context, stateDir, profileId, lane, assertCurrent);
+      try {
+        const bytes = await ledger.storedBytes(assertCurrent, true);
+        if (bytes > 0) {
+          entries.push(entry(profileId, lane, bytes));
+        }
+      } finally {
+        await ledger.close();
+      }
+    }
+  }
+  assertCurrent();
+  return entries;
+}
+
+/** Owns member ledger lifetimes and quota. Topic policy remains in Research Topics. */
+export function createProtectedResearchStorage(input: {
+  stateDir: string;
+  assertCurrent(): void;
+  admit(authority: Authority, operation: "stored-data" | "delete"): Promise<StorageAdmission>;
+  retireStoredData(entries: readonly StoredDataEntry[]): void;
+  enrollPublication(): { finish(outcome: "settled" | "recovery-required"): void };
+  retainUncertainCommit(handle: ProtectedAutomationRetirementUncertainCommit): void;
+}) {
+  const context = captureProtectedStateWorkerContext(input.stateDir);
+  const slots = new Map<string, Slot>();
+  const retiredProfiles = new Set<string>();
+  let closed = false;
+  const assertCurrent = () => {
+    input.assertCurrent();
+    if (closed) {
+      throw new SqliteWorkerError("Protected Research storage stopped", "closed");
+    }
+  };
+  const slot = (profileId: string, lane: ProtectedTopicOutcomeLane) => {
+    assertCurrent();
+    if (retiredProfiles.has(profileId)) {
+      throw new SqliteWorkerError("Protected Research member retired", "closed");
+    }
+    const key = JSON.stringify([profileId, lane]);
+    let selected = slots.get(key);
+    if (!selected) {
+      const created: Slot = {
+        retired: false,
+        ledger: memberLedger(context, input.stateDir, profileId, lane, () => {
+          assertCurrent();
+          if (created.retired) {
+            throw new SqliteWorkerError("Protected Research member retired", "closed");
+          }
+        }),
+      };
+      slots.set(key, created);
+      selected = created;
+    }
+    if (selected.retired) {
+      throw new SqliteWorkerError("Protected Research member retired", "closed");
+    }
+    return selected;
+  };
+  const owner = {
+    ledger(authority: Authority, lane: ProtectedTopicOutcomeLane) {
+      authority.assertCurrent();
+      return slot(authority.profileId, lane).ledger;
+    },
+    async findReplyTopic(authority: Authority, reply: ReplyTopicReference) {
+      for (const lane of ["member", "isolated"] as const) {
+        const ledger = owner.ledger(authority, lane);
+        let after: { createdAtMs: number; operationId: string } | undefined;
+        do {
+          await authority.revalidate();
+          const page = await ledger.run(
+            (scope) =>
+              scope.execute({
+                type: "memberPublications",
+                input: { limit: 50, includeConfirmed: true, ...(after ? { after } : {}) },
+              }),
+            authority.assertCurrent,
+            false,
+          );
+          const publication = page.operations.find((operation) => {
+            if (
+              operation.kind !== "main" ||
+              operation.automationId !== reply.automationId ||
+              operation.resultId !== reply.resultId ||
+              operation.topicId !== reply.topicId ||
+              !operation.receiptJson
+            ) {
+              return false;
+            }
+            const receipt: unknown = JSON.parse(operation.receiptJson);
+            return (
+              isRecord(receipt) &&
+              (reply.mainMessageId === undefined || receipt.messageId === reply.mainMessageId)
+            );
+          });
+          if (publication && publication.topicId !== null) {
+            const topicId = publication.topicId;
+            const topic = await ledger.run(
+              async (scope) => {
+                const selected = await scope.execute({
+                  type: "memberTopic",
+                  input: { id: topicId },
+                });
+                if (!selected.topic || selected.topic.status !== "active") {
+                  return undefined;
+                }
+                const current = await scope.execute({
+                  type: "publication",
+                  input: {
+                    id: selected.topic.id,
+                    expectedRevision: selected.topic.revision,
+                  },
+                });
+                return current.createdAtMs === publication.topicCreatedAtMs ? current : undefined;
+              },
+              authority.assertCurrent,
+              false,
+            );
+            return topic ? { lane, topic } : undefined;
+          }
+          const last = page.operations.at(-1);
+          after =
+            page.hasMore && last
+              ? { createdAtMs: last.createdAtMs, operationId: last.operationId }
+              : undefined;
+        } while (after);
+      }
+      return undefined;
+    },
+    async linkReplyTopic(
+      authority: Authority,
+      reply: ReplyTopicReference & {
+        conversation: { sessionKey: string; sessionId: string };
+      },
+    ) {
+      const selected = await owner.findReplyTopic(authority, reply);
+      if (!selected) {
+        return;
+      }
+      await owner.mutate(authority, selected.lane, (assertAdmission, admission) =>
+        owner.ledger(authority, selected.lane).run(
+          async (scope) => {
+            const current = await scope.execute({
+              type: "memberTopic",
+              input: { id: selected.topic.id },
+            });
+            if (!current.topic || current.topic.status !== "active") {
+              return;
+            }
+            const topic = await scope.execute({
+              type: "publication",
+              input: { id: current.topic.id, expectedRevision: current.topic.revision },
+            });
+            if (topic.createdAtMs !== selected.topic.createdAtMs) {
+              return;
+            }
+            await scope.execute({
+              type: "request",
+              input: {
+                request: { action: "link_session", id: topic.id },
+                caller: reply.conversation,
+                now: Date.now(),
+              },
+            });
+          },
+          assertAdmission,
+          true,
+          admission,
+        ),
+      );
+    },
+    async eligibleLanes(authority: Authority): Promise<ProtectedTopicOutcomeLane[]> {
+      const eligible: ProtectedTopicOutcomeLane[] = [];
+      for (const lane of ["member", "isolated"] as const) {
+        await authority.revalidate();
+        authority.assertCurrent();
+        const due = await owner.ledger(authority, lane).run(
+          (scope) =>
+            scope.execute({
+              type: "request",
+              input: { request: { action: "due", limit: 1 }, now: Date.now() },
+            }),
+          authority.assertCurrent,
+          false,
+        );
+        await authority.revalidate();
+        authority.assertCurrent();
+        if (!isRecord(due) || !Array.isArray(due.topics)) {
+          throw new Error("The native Research due queue returned an invalid result.");
+        }
+        if (due.topics.length > 0) {
+          eligible.push(lane);
+        }
+      }
+      return eligible;
+    },
+    async *publications(
+      authority: Authority,
+      lane: ProtectedTopicOutcomeLane,
+      selection: Pick<
+        LedgerOperations["memberPublications"]["input"],
+        "automationId" | "runId" | "recoveryOnly"
+      > = {},
+    ) {
+      const ledger = owner.ledger(authority, lane);
+      let after: { createdAtMs: number; operationId: string } | undefined;
+      do {
+        await authority.revalidate();
+        authority.assertCurrent();
+        const page = await ledger.run(
+          (scope) =>
+            scope.execute({
+              type: "memberPublications",
+              input: { ...selection, limit: 50, after, includeConfirmed: true },
+            }),
+          authority.assertCurrent,
+          false,
+        );
+        await authority.revalidate();
+        authority.assertCurrent();
+        yield* page.operations;
+        const last = page.operations.at(-1);
+        after =
+          page.hasMore && last
+            ? { createdAtMs: last.createdAtMs, operationId: last.operationId }
+            : undefined;
+      } while (after);
+    },
+    discardUncommittedResult(
+      authority: Authority,
+      lane: ProtectedTopicOutcomeLane,
+      result: { automationId: string | null; runId: string },
+    ) {
+      return owner.mutate(authority, lane, (assertAdmission, admission) =>
+        owner
+          .ledger(authority, lane)
+          .run(
+            (scope) => scope.execute({ type: "hostDiscardPublications", input: result }),
+            assertAdmission,
+            true,
+            admission,
+          ),
+      );
+    },
+    async reconcileResult(
+      authority: ProtectedTopicOutcomeAuthority,
+      lane: ProtectedTopicOutcomeLane,
+      result: { automationId: string | null; runId: string; resultId: string },
+      deliver: (
+        publication: ResearchPublication,
+        assertCurrent: () => void,
+      ) => Promise<CompletionReceipt>,
+      bindUncommitted = true,
+    ) {
+      const ledger = owner.ledger(authority, lane);
+      let after: { createdAtMs: number; operationId: string } | undefined;
+      do {
+        await authority.revalidate();
+        authority.assertCurrent();
+        const page = await ledger.run(
+          (scope) =>
+            scope.execute({
+              type: "memberPublications",
+              input: { runId: result.runId, limit: 50, after, recoveryOnly: true },
+            }),
+          authority.assertCurrent,
+          false,
+        );
+        for (const publication of page.operations) {
+          if (publication.resultId === null && !bindUncommitted) {
+            continue;
+          }
+          if (
+            publication.automationId !== result.automationId ||
+            (publication.resultId !== null && publication.resultId !== result.resultId)
+          ) {
+            throw new Error("Research publication does not match its committed native run.");
+          }
+          try {
+            if (publication.resultId === null) {
+              let bound = false;
+              await owner.mutate(authority, lane, (assertAdmission, admission) =>
+                ledger.run(
+                  async (scope) => {
+                    if (publication.topicId !== null) {
+                      const selected = await scope.execute({
+                        type: "memberTopic",
+                        input: { id: publication.topicId },
+                      });
+                      if (!selected.topic || selected.closure) {
+                        return;
+                      }
+                    }
+                    await scope.execute({
+                      type: "hostBindPublications",
+                      input: { ...result, operationId: publication.operationId },
+                    });
+                    bound = true;
+                  },
+                  assertAdmission,
+                  true,
+                  admission,
+                ),
+              );
+              if (!bound) {
+                continue;
+              }
+            }
+            await owner.mutate(authority, lane, (assertAdmission, admission) =>
+              ledger.run(
+                async (scope) => {
+                  const pending = await scope.execute({
+                    type: "memberPublications",
+                    input: { runId: result.runId, limit: 50, after, recoveryOnly: true },
+                  });
+                  const current = pending.operations.find(
+                    (item) => item.operationId === publication.operationId,
+                  );
+                  if (!current) {
+                    return;
+                  }
+                  if (
+                    current.automationId !== result.automationId ||
+                    current.resultId !== result.resultId
+                  ) {
+                    throw new Error("Research delivery has no matching committed native result.");
+                  }
+                  try {
+                    if (current.topicId !== null) {
+                      const selected = await scope.execute({
+                        type: "memberTopic",
+                        input: { id: current.topicId },
+                      });
+                      if (!selected.topic || selected.closure) {
+                        return;
+                      }
+                      const topic = await scope.execute({
+                        type: "publication",
+                        input: { id: current.topicId, expectedRevision: selected.topic.revision },
+                      });
+                      if (
+                        topic.createdAtMs !== current.topicCreatedAtMs ||
+                        (current.completionId !== null &&
+                          (topic.status !== "completion_pending" ||
+                            topic.completionId !== current.completionId)) ||
+                        (current.kind === "session" &&
+                          !topic.sessionRefs.some(
+                            (ref) =>
+                              ref.sessionKey === current.sessionKey &&
+                              ref.sessionId === current.sessionId,
+                          ))
+                      ) {
+                        throw new ProtectedError(
+                          409,
+                          "delivery_pending",
+                          "Research delivery belongs to a retired topic or destination.",
+                        );
+                      }
+                    }
+                    await authority.revalidate();
+                    assertAdmission();
+                    const receipt = await deliver(current, assertAdmission);
+                    await authority.revalidate();
+                    assertAdmission();
+                    await scope.execute({
+                      type: "hostConfirmPublication",
+                      input: {
+                        operationId: current.operationId,
+                        resultId: result.resultId,
+                        receipt,
+                      },
+                    });
+                  } catch (error) {
+                    if (
+                      error instanceof ProtectedError &&
+                      pendingPublicationCodes.has(error.code)
+                    ) {
+                      await scope.execute({
+                        type: "hostDeferPublication",
+                        input: {
+                          operationId: current.operationId,
+                          resultId: result.resultId,
+                          code: error.code,
+                        },
+                      });
+                    }
+                    throw error;
+                  }
+                },
+                assertAdmission,
+                true,
+                admission,
+              ),
+            );
+          } catch (error) {
+            if (!(error instanceof ProtectedError) || !pendingPublicationCodes.has(error.code)) {
+              throw error;
+            }
+            process.stderr.write(
+              `Protected Research result association or delivery remains pending for one destination (${error.code}).\n`,
+            );
+          }
+        }
+        const last = page.operations.at(-1);
+        after =
+          page.hasMore && last
+            ? { createdAtMs: last.createdAtMs, operationId: last.operationId }
+            : undefined;
+      } while (after);
+      do {
+        await authority.revalidate();
+        authority.assertCurrent();
+        const page = await ledger.run(
+          (scope) =>
+            scope.execute({
+              type: "memberPublications",
+              input: {
+                runId: result.runId,
+                limit: 50,
+                after,
+                includeConfirmed: true,
+                recoveryOnly: true,
+              },
+            }),
+          authority.assertCurrent,
+          false,
+        );
+        for (const publication of page.operations) {
+          const { completionId, receiptJson } = publication;
+          if (
+            publication.kind !== "main" ||
+            publication.topicId === null ||
+            completionId === null ||
+            receiptJson === null
+          ) {
+            continue;
+          }
+          const topicId = publication.topicId;
+          if (
+            publication.automationId !== result.automationId ||
+            publication.resultId !== result.resultId
+          ) {
+            throw new Error("Research completion has no matching committed native result.");
+          }
+          try {
+            let retirement: { topic: TopicRecord; outcome: ProtectedTopicOutcome } | undefined;
+            await owner.mutate(authority, lane, (assertAdmission, admission) =>
+              ledger.run(
+                async (scope) => {
+                  const selected = await scope.execute({
+                    type: "memberTopic",
+                    input: { id: topicId },
+                  });
+                  if (!selected.topic || selected.closure) {
+                    return;
+                  }
+                  const topic = await scope.execute({
+                    type: "publication",
+                    input: { id: topicId, expectedRevision: selected.topic.revision },
+                  });
+                  if (
+                    topic.createdAtMs !== publication.topicCreatedAtMs ||
+                    topic.status !== "completion_pending" ||
+                    topic.completionId !== publication.completionId
+                  ) {
+                    throw new ProtectedError(
+                      409,
+                      "delivery_pending",
+                      "Research completion belongs to a retired topic generation.",
+                    );
+                  }
+                  if (topic.destinations.some((destination) => destination.receipt === null)) {
+                    return;
+                  }
+                  const main = topic.destinations.find(
+                    (destination) => destination.kind === "main",
+                  );
+                  const receipt: unknown = JSON.parse(receiptJson);
+                  if (!main || !isDeepStrictEqual(main.receipt, receipt)) {
+                    return;
+                  }
+                  const operationId = protectedConversationId(
+                    authority.profileId,
+                    JSON.stringify([
+                      "research-completion",
+                      lane,
+                      topic.id,
+                      topic.createdAtMs,
+                      topic.completionId,
+                    ]),
+                  );
+                  let completedAtMs = 0;
+                  for (const destination of topic.destinations) {
+                    const acknowledged = destination.receipt;
+                    if (
+                      !isRecord(acknowledged) ||
+                      acknowledged.sessionKey !== destination.sessionKey ||
+                      acknowledged.sessionId !== destination.sessionId ||
+                      typeof acknowledged.messageId !== "string" ||
+                      !acknowledged.messageId ||
+                      typeof acknowledged.completedAtMs !== "number" ||
+                      !Number.isSafeInteger(acknowledged.completedAtMs) ||
+                      acknowledged.completedAtMs < (topic.completedAtMs ?? 0)
+                    ) {
+                      throw new Error("Research completion has an invalid native receipt.");
+                    }
+                    completedAtMs = Math.max(completedAtMs, acknowledged.completedAtMs);
+                  }
+                  if (!isRecord(receipt) || typeof receipt.messageId !== "string") {
+                    throw new Error("Research completion has no actual Main message.");
+                  }
+                  retirement = {
+                    topic,
+                    outcome: {
+                      id: operationId,
+                      topicId: topic.id,
+                      title: topic.title,
+                      outcome: "evidence-completed",
+                      summary: publication.message.slice(0, 2000),
+                      completedAtMs,
+                      ...(publication.automationId !== null
+                        ? { automationId: publication.automationId, resultId: result.resultId }
+                        : {}),
+                      main: { chatId: main.sessionId, messageId: receipt.messageId },
+                    },
+                  };
+                  await scope.execute({
+                    type: "request",
+                    input: {
+                      request: {
+                        action: "finalize",
+                        id: topic.id,
+                        expectedRevision: topic.revision,
+                        completionId,
+                      },
+                      now: Date.now(),
+                    },
+                  });
+                },
+                assertAdmission,
+                true,
+                admission,
+                async (topics) => {
+                  const topic = topics[0];
+                  if (
+                    topics.length !== 1 ||
+                    !retirement ||
+                    !isDeepStrictEqual(topic, retirement.topic)
+                  ) {
+                    throw new Error("Research retirement requires its exact completed topic.");
+                  }
+                  const retained = await writeProtectedTopicOutcome(
+                    input.stateDir,
+                    {
+                      profileId: authority.profileId,
+                      operationId: retirement.outcome.id,
+                      lane,
+                      outcome: retirement.outcome,
+                    },
+                    { ...authority, assertCurrent: assertAdmission },
+                  );
+                  if (retained.status !== "created" && retained.status !== "duplicate") {
+                    throw new ProtectedError(
+                      409,
+                      "request_conflict",
+                      "Research completion conflicts with its retained outcome.",
+                    );
+                  }
+                },
+              ),
+            );
+          } catch (error) {
+            if (!(error instanceof ProtectedError) || !pendingPublicationCodes.has(error.code)) {
+              throw error;
+            }
+            process.stderr.write(
+              `Protected Research completion remains pending (${error.code}).\n`,
+            );
+          }
+        }
+        const last = page.operations.at(-1);
+        after =
+          page.hasMore && last
+            ? { createdAtMs: last.createdAtMs, operationId: last.operationId }
+            : undefined;
+      } while (after);
+    },
+    closeTopic(
+      authority: ProtectedTopicOutcomeAuthority,
+      topicId: string,
+      request: ProtectedCloseTopicRequest,
+    ): Promise<{ outcome: ProtectedTopicOutcome }> {
+      return closeProtectedResearchTopic({
+        stateDir: input.stateDir,
+        storage: owner,
+        authority,
+        topicId,
+        request,
+      });
+    },
+    async mutate<T>(
+      authority: Authority,
+      lane: ProtectedTopicOutcomeLane,
+      operation: (
+        assertAdmission: () => void,
+        admission: MemberMutationAdmission,
+        retirement?: MemberRetirementAdmission,
+      ) => Promise<T>,
+      retirement?: MemberRetirementAdmission,
+      deletionLedger?: ResearchLedger,
+    ): Promise<T> {
+      authority.assertCurrent();
+      const selected = deletionLedger
+        ? { ledger: deletionLedger, retired: false }
+        : slot(authority.profileId, lane);
+      const enrollment = input.enrollPublication();
+      // A distinct ledger FIFO lets retirement acquire the outcome owner's recipient FIFO.
+      const lease = protectedAutomationStorageLeases.reserve([
+        JSON.stringify([context.admission.databasePath, "research", authority.profileId, lane]),
+      ]);
+      if (!lease) {
+        enrollment.finish("settled");
+        throw new SqliteWorkerError("Protected Research member could not be reserved", "closed");
+      }
+      let storage: StorageAdmission | undefined;
+      const projections: Projection[] = [];
+      let handedOff = false;
+      const assertAdmission = () => {
+        assertCurrent();
+        authority.assertCurrent();
+        if (selected.retired) {
+          throw new SqliteWorkerError("Protected Research member retired", "closed");
+        }
+        if (!deletionLedger) {
+          storage?.charge(0);
+        }
+      };
+      const settle = (facts: MemberCommittedBytes) => {
+        const projected = projections.find(
+          (candidate) => !candidate.settled && isDeepStrictEqual(candidate.facts, facts),
+        );
+        if (!projected) {
+          if (
+            projections.some(
+              (candidate) => candidate.settled && isDeepStrictEqual(candidate.facts, facts),
+            )
+          ) {
+            return;
+          }
+          throw new Error("Protected Research commit does not match its quota projection.");
+        }
+        projected.settle();
+        projected.settled = true;
+      };
+      const admission: MemberMutationAdmission = {
+        admit(projection: MemberMutationProjection) {
+          assertAdmission();
+          if (!storage) {
+            throw new Error("Protected Research has no storage admission.");
+          }
+          if (
+            projection.kind !== "research-member-storage-v1" ||
+            !Number.isSafeInteger(projection.beforeBytes) ||
+            !Number.isSafeInteger(projection.afterBytes) ||
+            projection.beforeBytes < 0 ||
+            projection.afterBytes < 0 ||
+            projection.growthBytes !==
+              Math.max(0, projection.afterBytes - projection.beforeBytes) ||
+            projection.retirementBytes !==
+              Math.max(0, projection.beforeBytes - projection.afterBytes)
+          ) {
+            throw new Error("Protected Research quota projection is invalid.");
+          }
+          const facts: MemberCommittedBytes = {
+            kind: "research-member-storage-v1",
+            memberId: authority.profileId,
+            laneId: lane,
+            beforeBytes: projection.beforeBytes,
+            afterBytes: projection.afterBytes,
+          };
+          if (deletionLedger) {
+            if (projection.afterBytes !== 0) {
+              throw new Error("Protected Research removal cannot retain or grow an envelope.");
+            }
+            projections.push({
+              facts,
+              settled: false,
+              settle: () => {
+                if (projection.beforeBytes > 0) {
+                  input.retireStoredData([
+                    entry(authority.profileId, lane, projection.beforeBytes),
+                  ]);
+                }
+              },
+              // Shrinking erasure reserves no growth. Only the native receipt refunds bytes.
+              release() {},
+            });
+            return;
+          }
+          if (projection.afterBytes === 0) {
+            throw new Error("Native envelope erasure requires member removal admission.");
+          }
+          const current = entry(authority.profileId, lane, projection.afterBytes);
+          const previous = entry(authority.profileId, lane, projection.beforeBytes);
+          let reservation: { settle(): void; release(): void };
+          if (projection.beforeBytes > 0) {
+            const held = storage.reserveStoredDataReplacement({ previous, current });
+            reservation = {
+              settle: () => held.settle(current),
+              release: () => held.release(previous),
+            };
+          } else {
+            const held = storage.reserveStoredData(current.bytes);
+            reservation = {
+              settle: () => held.settle({ created: true, entries: [current] }),
+              release: () => held.release(),
+            };
+          }
+          projections.push({
+            facts,
+            settled: false,
+            settle: reservation.settle,
+            release: reservation.release,
+          });
+        },
+        committed: settle,
+        settled(commands: readonly MemberNativeSettlement[]) {
+          const uncertain = commands.filter(
+            ({ operation: settlement, native, committed, writeRequested }) =>
+              (committed &&
+                !projections.some(
+                  (projected) => projected.settled && isDeepStrictEqual(projected.facts, committed),
+                )) ||
+              !(
+                settlement.kind === "not-entered" ||
+                (settlement.kind === "completed" && !writeRequested) ||
+                (settlement.kind === "completed" && native?.kind === "completed") ||
+                (committed &&
+                  (settlement.kind !== "unknown" ||
+                    settlement.nativeStopped ||
+                    native?.kind === "completed"))
+              ),
+          );
+          if (!uncertain.length) {
+            return;
+          }
+          handedOff = true;
+          let remaining = uncertain.length;
+          for (const command of uncertain) {
+            input.retainUncertainCommit({
+              admission: command.admission,
+              retained: command.retained,
+              verifyReceipt: (facts) =>
+                projections.some((projected) => isDeepStrictEqual(projected.facts, facts)),
+              settleStorage: () => {
+                const facts = command.admission.committed?.facts;
+                const projected = projections.find((candidate) =>
+                  isDeepStrictEqual(candidate.facts, facts),
+                );
+                if (!projected) {
+                  throw new Error("Protected Research recovery has no matching projection.");
+                }
+                settle(projected.facts);
+              },
+              // Refund only after all native commands in this invocation prove settlement.
+              releaseStorage() {},
+              lease: {
+                wait: (signal) => lease.wait(signal),
+                release() {
+                  remaining--;
+                  if (remaining === 0) {
+                    for (const projected of projections) {
+                      if (!projected.settled) {
+                        projected.release();
+                      }
+                    }
+                    storage?.release();
+                    lease.release();
+                  }
+                },
+              },
+            });
+          }
+          throw new SqliteWorkerError(
+            "Protected Research requires native reconciliation",
+            "outcome-unknown",
+          );
+        },
+      };
+      try {
+        await lease.wait();
+        await authority.revalidate();
+        assertAdmission();
+        storage = await input.admit(authority, deletionLedger ? "delete" : "stored-data");
+        await authority.revalidate();
+        assertAdmission();
+        return await operation(assertAdmission, admission, retirement);
+      } finally {
+        if (!handedOff) {
+          for (const projected of projections) {
+            if (!projected.settled) {
+              projected.release();
+            }
+          }
+          storage?.release();
+          lease.release();
+        }
+        enrollment.finish(handedOff ? "recovery-required" : "settled");
+      }
+    },
+    async retire(profileId: string) {
+      assertCurrent();
+      retiredProfiles.add(profileId);
+      const owned = (["member", "isolated"] as const).map((lane) =>
+        slots.get(JSON.stringify([profileId, lane])),
+      );
+      for (const selected of owned) {
+        if (selected) {
+          selected.retired = true;
+        }
+      }
+      await Promise.all(owned.map((selected) => selected?.ledger.close()));
+    },
+    async eraseMember(authority: Authority) {
+      await authority.revalidate();
+      authority.assertCurrent();
+      const lease = protectedAutomationStorageLeases.reserve([
+        JSON.stringify([
+          context.admission.databasePath,
+          "research-retirement",
+          authority.profileId,
+        ]),
+      ]);
+      if (!lease) {
+        throw new SqliteWorkerError("Protected Research removal could not be reserved", "closed");
+      }
+      try {
+        await lease.wait();
+        await authority.revalidate();
+        authority.assertCurrent();
+        await owner.retire(authority.profileId);
+        for (const lane of ["member", "isolated"] as const) {
+          const ledger = memberLedger(
+            context,
+            input.stateDir,
+            authority.profileId,
+            lane,
+            authority.assertCurrent,
+          );
+          try {
+            await owner.mutate(
+              authority,
+              lane,
+              async (assertAdmission, admission, retirement) => {
+                if ((await ledger.storedBytes(assertAdmission, true)) === 0) {
+                  return;
+                }
+                await ledger.run(
+                  (scope) => scope.execute({ type: "hostRetireMember", input: undefined }),
+                  assertAdmission,
+                  true,
+                  admission,
+                  retirement,
+                );
+              },
+              async () => {
+                await authority.revalidate();
+                authority.assertCurrent();
+              },
+              ledger,
+            );
+          } finally {
+            await ledger.close();
+          }
+          await authority.revalidate();
+          assertCurrent();
+          authority.assertCurrent();
+          const filename = protectedResearchDatabasePath(input.stateDir, authority.profileId, lane);
+          for (const suffix of ["-wal", "-shm", ""]) {
+            await authority.revalidate();
+            assertCurrent();
+            authority.assertCurrent();
+            await rm(`${filename}${suffix}`, { force: true });
+          }
+        }
+      } finally {
+        lease.release();
+      }
+    },
+    async close() {
+      closed = true;
+      await Promise.all([...slots.values()].map((selected) => selected.ledger.close()));
+    },
+  };
+  return owner;
+}

@@ -116,6 +116,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
   const automationsChatPluginPath = fileURLToPath(new URL("./automations-chat", import.meta.url));
   const browserPluginPath = fileURLToPath(new URL("./alcove-browser", import.meta.url));
   const filesPluginPath = fileURLToPath(new URL("./files", import.meta.url));
+  const researchPluginPath = fileURLToPath(new URL("../plugins/research-topics", import.meta.url));
   return {
     // Keyless public search only; the plugin is shipped as source because it has no bundled dist.
     // The provider cache is process-wide, so a hit would reveal another member's identical query.
@@ -145,6 +146,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         "github-copilot",
         "memory-core",
         "openai",
+        "research-topics",
       ],
       load: {
         paths: [
@@ -154,6 +156,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
           browserPluginPath,
           filesPluginPath,
           fileURLToPath(new URL("./script-tools", import.meta.url)),
+          researchPluginPath,
           path.join(serviceRoot, "extensions", "memory-core"),
         ],
       },
@@ -168,6 +171,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         "github-copilot": { enabled: true },
         "memory-core": { enabled: true, config: { dreaming: { enabled: false } } },
         openai: { enabled: true },
+        "research-topics": { enabled: true, config: { ledgerMode: "member" } },
       },
       slots: { memory: "memory-core" },
     },

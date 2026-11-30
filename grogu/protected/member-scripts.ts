@@ -136,13 +136,30 @@ export function createProtectedScriptBroker(options: {
     if (ready) {
       return;
     }
+    const boot = new AbortController();
+    const deadline = setTimeout(() => boot.abort(new MemberWorkerFailure("not-ready")), 120_000);
+    const readinessSignal = signal ? AbortSignal.any([signal, boot.signal]) : boot.signal;
     try {
-      await request(
-        { version, requestId: randomUUID(), op: "readiness" },
-        { ready: Type.Literal(true) },
-        assertCurrent,
-        signal,
-      );
+      // Only a bound readiness refusal is replayable. Never replay a Job or uncertain transport.
+      for (;;) {
+        readinessSignal.throwIfAborted();
+        try {
+          await request(
+            { version, requestId: randomUUID(), op: "readiness" },
+            { ready: Type.Literal(true) },
+            assertCurrent,
+            readinessSignal,
+          );
+          readinessSignal.throwIfAborted();
+          break;
+        } catch (error) {
+          if (!(error instanceof MemberWorkerFailure) || error.reason !== "not-ready") {
+            throw error;
+          }
+          await pause(250, undefined, { signal: readinessSignal });
+          assertCurrent();
+        }
+      }
       if (options.loadBrowserModule) {
         const bytes = await options.loadBrowserModule();
         assertCurrent();
@@ -153,6 +170,8 @@ export function createProtectedScriptBroker(options: {
     } catch (error) {
       failure = error;
       throw error;
+    } finally {
+      clearTimeout(deadline);
     }
   }
 

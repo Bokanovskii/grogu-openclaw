@@ -4,6 +4,8 @@ import path from "node:path";
 import { Type } from "typebox";
 import { isPlainObject } from "../../src/infra/plain-object.js";
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
+import { seaglassMessagesOnlyPolicy } from "./personal-mcp-seaglass-policy.js";
+import type { PersonalMcpReadTool } from "./personal-mcp.js";
 
 const maxFileBytes = 64 * 1024;
 const maxLeaseMs = 2 ** 31 - 1;
@@ -40,15 +42,35 @@ function strings(value: unknown): string[] {
   return value.map(text);
 }
 
-function providerPolicy(provider: unknown) {
+function providerPolicy(provider: unknown): {
+  manifest: Record<"command" | "env" | "stateDir", unknown>;
+  args: string[];
+  readTools: readonly PersonalMcpReadTool[];
+  catalog?: readonly string[];
+  unavailableTools?: ReadonlyMap<string, string>;
+  fixedEnv?: Record<string, string>;
+} {
   const common = ["command", "env", "stateDir"] as const;
   if (isPlainObject(provider) && Object.hasOwn(provider, "mode")) {
-    const manifest = record(provider, ...common, "mode", "selectedCalendarIds");
-    if (manifest.mode !== "apple-calendar") {
-      throw new Error("Unsupported provider mode.");
+    if (provider.mode === "apple-calendar") {
+      const manifest = record(provider, ...common, "mode", "selectedCalendarIds");
+      const args = strings(manifest.selectedCalendarIds);
+      return { manifest, args, readTools: createAppleCalendarReadPolicy(args) };
     }
-    const args = strings(manifest.selectedCalendarIds);
-    return { manifest, args, readTools: createAppleCalendarReadPolicy(args) };
+    if (provider.mode === "seaglass-messages-only") {
+      const manifest = record(provider, ...common, "mode", "chatDbSource");
+      const source = text(manifest.chatDbSource);
+      if (!path.isAbsolute(source)) {
+        throw new Error("Seaglass requires an absolute Messages database source.");
+      }
+      return {
+        manifest,
+        args: [],
+        ...seaglassMessagesOnlyPolicy,
+        fixedEnv: { SEAGLASS_MCP_MODE: "messages-only", SEAGLASS_CHAT_DB_SOURCE: source },
+      };
+    }
+    throw new Error("Unsupported provider mode.");
   }
   const manifest = record(provider, ...common, "args", "tools");
   const tools = strings(manifest.tools);
@@ -173,7 +195,8 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
   if (new Set(Object.values(files)).size !== 3) {
     throw new Error("Peer trust, service certificate, and service key need separate files.");
   }
-  const { manifest, args, readTools } = providerPolicy(provider);
+  const { manifest, args, readTools, catalog, unavailableTools, fixedEnv } =
+    providerPolicy(provider);
   if (!isPlainObject(manifest.env)) {
     throw new Error("Provider requires an explicit environment.");
   }
@@ -182,7 +205,8 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
       if (
         !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
         name === "__proto__" ||
-        name === "NODE_V8_COVERAGE"
+        name === "NODE_V8_COVERAGE" ||
+        (fixedEnv && Object.hasOwn(fixedEnv, name))
       ) {
         throw new Error("Invalid provider environment name.");
       }
@@ -223,8 +247,15 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
       binding: approved,
       expiresAtMs: expiry,
       rpc: { port: listenPort, ca, cert, key },
-      provider: { command: command.file, args, env, stateDir: state.file },
+      provider: {
+        command: command.file,
+        args,
+        env: { ...env, ...fixedEnv },
+        stateDir: state.file,
+        ...(catalog && { catalog }),
+      },
       readTools,
+      ...(unavailableTools && { unavailableTools }),
     },
   };
 }

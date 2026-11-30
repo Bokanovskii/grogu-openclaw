@@ -5,7 +5,8 @@ import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { isPlainObject } from "../../src/infra/plain-object.js";
 
-export type PersonalMcpReadTool = { name: string; arguments: TObject };
+type ObjectArguments = Omit<TObject, "required"> & { required: TObject["required"] | undefined };
+export type PersonalMcpReadTool = { name: string; arguments: ObjectArguments };
 
 type Connector = {
   id: string;
@@ -33,7 +34,7 @@ const unavailable = () => new Error("Personal connection or read tool is unavail
 const ended = () => new Error("The personal connection or chat run has ended.");
 
 export function snapshotPersonalMcpReadTools(tools: readonly PersonalMcpReadTool[]) {
-  const contracts = new Map<string, TObject>();
+  const contracts = new Map<string, ObjectArguments>();
   for (const tool of tools) {
     if (
       !tool.name ||
@@ -51,7 +52,7 @@ export function snapshotPersonalMcpReadTools(tools: readonly PersonalMcpReadTool
 
 /** The operator supplies already-connected, account-bound clients and fixed local read contracts. */
 export function createPersonalMcpBroker(connectors: readonly Connector[]) {
-  type BoundConnector = Omit<Connector, "readTools"> & { readTools: Map<string, TObject> };
+  type BoundConnector = Omit<Connector, "readTools"> & { readTools: Map<string, ObjectArguments> };
   const members = new Map<string, Map<string, BoundConnector>>();
   const clientOwners = new Map<Connector["client"], string>();
   for (const connector of connectors) {

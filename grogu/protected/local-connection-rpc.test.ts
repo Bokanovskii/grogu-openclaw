@@ -159,12 +159,18 @@ const serviceFixture = String.raw`
   if (process.env.FIXTURE_CAPTURE) {
     fs.writeFileSync("calendar-argv", JSON.stringify(process.argv.slice(2)));
   }
+  if (process.env.FIXTURE_MESSAGES) {
+    fs.writeFileSync("messages-env", JSON.stringify([
+      process.env.SEAGLASS_MCP_MODE, process.env.SEAGLASS_CHAT_DB_SOURCE,
+      process.argv.slice(2),
+    ]));
+  }
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
     const request = JSON.parse(line);
     if (process.env.FIXTURE_CAPTURE && request.method === "tools/call") {
       fs.appendFileSync("calendar-calls", JSON.stringify(request.params) + "\n");
     }
-    const result = request.method === "initialize" ? {
+    let result = request.method === "initialize" ? {
       protocolVersion: request.params.protocolVersion,
       capabilities: { tools: {} },
       serverInfo: { name: "synthetic-service-provider", version: "1" },
@@ -173,6 +179,15 @@ const serviceFixture = String.raw`
         (name) => ({ name, inputSchema: { type: "object" } }),
       ),
     } : { content: [{ type: "text", text: "synthetic result" }] };
+    if (process.env.FIXTURE_MESSAGES && request.method === "tools/call") {
+      if (request.params.name === "recent_messages" && request.params.arguments.limit === 99) {
+        result = { isError: true, content: [{ type: "text", text:
+          "Messages-only reply is too large. Use a smaller limit, a narrower time range, or include_text=false."
+        }] };
+      } else if (request.params.name === "get_conversation") {
+        result = { content: [{ type: "text", text: "x".repeat(24_400) }] };
+      }
+    }
     if (request.id !== undefined) {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
     }
@@ -202,16 +217,17 @@ test("the personal MCP CLI rejects unsupported flags and untrusted configuration
   }
 });
 
-test("the personal MCP CLI bounds Calendar reads, consumes a generation, and fails closed on uncertain cleanup", async () => {
+test("the personal MCP CLI bounds Calendar and Messages reads and consumes each admitted generation once", async () => {
   await withTestDir({ prefix: "personal-mcp-admission-" }, async (scratch) => {
     const dir = await realpath(scratch);
     const entry = fileURLToPath(new URL("./personal-mcp-service-main.ts", import.meta.url));
     const loader = fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url));
     const uid = 4242;
     const stateDir = join(dir, "provider");
+    const messagesState = join(dir, "messages");
     const admissionDir = join(dir, "admission");
     const tlsDir = join(dir, "tls");
-    for (const path of [stateDir, admissionDir, tlsDir]) {
+    for (const path of [stateDir, messagesState, admissionDir, tlsDir]) {
       await mkdir(path, { mode: 0o700 });
     }
     const link = join(dir, "admission-link");
@@ -247,6 +263,17 @@ test("the personal MCP CLI bounds Calendar reads, consumes a generation, and fai
         FIXTURE_TOOL: "calendar_status,calendar_list_calendars,calendar_list_events",
       },
       selectedCalendarIds,
+    };
+    const messages = {
+      mode: "seaglass-messages-only",
+      command: calendarCommand,
+      stateDir: messagesState,
+      env: {
+        ...calendar.env,
+        FIXTURE_MESSAGES: "1",
+        FIXTURE_TOOL: "recent_messages,get_conversation,search_messages,index_status",
+      },
+      chatDbSource: join(dir, "synthetic-source-not-opened"),
     };
     const base = {
       serviceUid: uid,
@@ -456,6 +483,137 @@ syncBuiltinESMExports();
       await rejects(first, claimed);
       await rejects(await operatorFile("other-run", "first"), claimed);
 
+      for (const provider of [
+        { ...messages, chatDbSource: "relative.db" },
+        { ...messages, args: [] },
+        { ...messages, tools: ["recent_messages"] },
+        { ...messages, env: { ...messages.env, SEAGLASS_MCP_MODE: "" } },
+        { ...messages, env: { ...messages.env, SEAGLASS_CHAT_DB_SOURCE: "/other.db" } },
+      ]) {
+        await rejects(await operatorFile("bad-messages", "messages", { provider }), rejected);
+      }
+      assert.deepEqual(await readdir(messagesState), []);
+
+      const changed = await operatorFile("changed", "changed-messages", {
+        provider: {
+          ...messages,
+          env: { ...messages.env, FIXTURE_TOOL: messages.env.FIXTURE_TOOL + ",sync_index" },
+        },
+      });
+      const failed = await launch(changed).finished;
+      assert.equal(failed.status, 69, failed.err);
+      assert.equal(failed.out, "");
+      assert.match(failed.err, /Provider did not pass startup/);
+      assert.ok(!(await readdir(admissionDir)).includes("active"));
+      await rejects(changed, claimed);
+
+      const messagesFile = await operatorFile("direct", "direct-messages", { provider: messages });
+      const direct = launch(messagesFile, {
+        SEAGLASS_MCP_MODE: "other-mode",
+        SEAGLASS_CHAT_DB_SOURCE: "/inherited-source.db",
+      });
+      await Promise.race([
+        direct.ready,
+        direct.finished.then((result) => assert.fail(JSON.stringify(result))),
+      ]);
+      assert.deepEqual(JSON.parse(await readFile(join(messagesState, "messages-env"), "utf8")), [
+        "messages-only",
+        messages.chatDbSource,
+        [],
+      ]);
+      const readMessages = (tool: string, input: Record<string, unknown> = {}) =>
+        call(
+          {
+            connectionId: "connection",
+            generation: "direct-messages",
+            runId: "direct",
+            tool,
+            arguments: input,
+          },
+          { deadlineMs: deadline() },
+        );
+      const reads = [
+        { name: "recent_messages", arguments: {} },
+        {
+          name: "recent_messages",
+          arguments: {
+            since_ts: 12.5,
+            before_ts: null,
+            limit: 100,
+            offset: 201,
+            chat_id: null,
+            include_text: false,
+          },
+        },
+      ];
+      for (const { name, arguments: input } of reads) {
+        assert.deepEqual(await readMessages(name, input), {
+          content: [{ type: "text", text: "synthetic result" }],
+        });
+      }
+      const oversizedRead = { name: "recent_messages", arguments: { limit: 99 } };
+      assert.deepEqual(await readMessages(oversizedRead.name, oversizedRead.arguments), {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "Messages-only reply is too large. Use a smaller limit, a narrower time range, or include_text=false.",
+          },
+        ],
+      });
+      const followUpRead = {
+        name: "get_conversation",
+        arguments: { chat_id: Number.MAX_SAFE_INTEGER, around_ts: null },
+      };
+      // The authenticated client rejects an outer RPC body above its byte limit.
+      assert.deepEqual(await readMessages(followUpRead.name, followUpRead.arguments), {
+        content: [{ type: "text", text: "x".repeat(24_400) }],
+      });
+      assert.deepEqual(await readMessages("search_messages", { query: "synthetic" }), {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "Search is unavailable in messages-only mode. Use recent_messages or get_conversation.",
+          },
+        ],
+      });
+      for (const [tool, input] of [
+        ["recent_messages", { limit: 101 }],
+        ["recent_messages", { offset: -1 }],
+        ["recent_messages", { since_ts: 10, before_ts: 9 }],
+        ["recent_messages", { chatDbSource: "/caller-chosen.db" }],
+        ["get_conversation", { chat_id: "1" }],
+        ["get_conversation", { chat_id: 1.5 }],
+        ["get_conversation", { chat_id: Number.MAX_SAFE_INTEGER + 1 }],
+        ["get_conversation", { chat_id: 1, around_ts: "1" }],
+        ["index_status", {}],
+        ["sync_index", {}],
+        ["resources/read", {}],
+        ["prompts/get", {}],
+      ] as const) {
+        await assert.rejects(readMessages(tool, input), /HTTP 500/);
+      }
+      assert.equal(
+        await readFile(join(messagesState, "calendar-calls"), "utf8"),
+        [...reads, oversizedRead, followUpRead].map((item) => JSON.stringify(item) + "\n").join(""),
+      );
+      direct.child.kill();
+      assert.equal((await direct.finished).status, 0);
+      await assert.rejects(readMessages("recent_messages"), /ECONNREFUSED/);
+      const messagesPid = Number(await readFile(join(messagesState, "provider-stopped"), "utf8"));
+      assert.ok(messagesPid > 0);
+      assert.throws(() => process.kill(messagesPid, 0), { code: "ESRCH" });
+      assert.ok(!(await readdir(admissionDir)).includes("active"));
+      await rejects(
+        await operatorFile("messages-replay", "direct-messages", { provider: messages }),
+        claimed,
+      );
+      assert.equal(
+        await readFile(join(messagesState, "provider-starts"), "utf8"),
+        "start\nstart\n",
+      );
+
       const uncertain = launch(next, { FIXTURE_UNCONFIRMED: "1" });
       await Promise.race([
         uncertain.ready,
@@ -519,7 +677,14 @@ test("one personal MCP service signals readiness and closes the provider and loo
         /500/,
       );
       const halfOpen = createConnection({ port, host: HOST });
-      handshakeClosed = once(halfOpen, "close");
+      handshakeClosed = new Promise<void>((resolve, reject) => {
+        halfOpen.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ECONNRESET") {
+            reject(error);
+          }
+        });
+        halfOpen.once("close", resolve);
+      });
       await once(halfOpen, "connect");
     } finally {
       shutdown.abort();

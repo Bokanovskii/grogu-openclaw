@@ -2033,6 +2033,8 @@ models, transcripts, or shared views before it enables access.
 generation on macOS and Linux. The installation owner supplies a reviewed
 absolute executable, fixed arguments, an exact environment, a private state
 directory, and the exact allowed tool names. The connector copies these values.
+The expected provider catalog defaults to those names. A fixed mode can
+require a larger catalog without allowing calls to its other tools.
 It never reads process settings from a request. If the manifest omits
 `NODE_V8_COVERAGE`, the connector sets it to empty to block Node's automatic
 inheritance. Startup rejects extra, missing,
@@ -2094,7 +2096,7 @@ The operator file is a UTF-8 JSON object with exactly these fields:
 | `admissionDir`             | The absolute path to the host's private admission directory. Use one fixed path for all pilot generations.             |
 | `port`                     | A fixed operator-selected port on `127.0.0.1`.                                                                         |
 | `tls`                      | Absolute paths `ca`, `cert`, and `key`. They hold the runtime peer trust bundle, service certificate, and service key. |
-| `provider`                 | One of the exact provider shapes below. Both require absolute `command` and `stateDir` paths and explicit `env`.       |
+| `provider`                 | One of the exact provider shapes below. All require absolute `command` and `stateDir` paths and explicit `env`.        |
 
 - **Synthetic:** `{command, stateDir, env, args, tools}`. Supply fixed `args` and
   a unique, nonempty list of read-only `tools`. Each tool accepts only `{}`.
@@ -2108,6 +2110,27 @@ The operator file is a UTF-8 JSON object with exactly these fields:
   and `calendar_list_events` for a selected ID with a positive RFC 3339 window
   of at most 31 days and an optional integer limit from 1 to 100. It rejects
   invalid calls before provider dispatch.
+- **Seaglass:** `{mode: "seaglass-messages-only", command, stateDir, env, chatDbSource}`.
+  Point `command` at the reviewed Seaglass Messages-only artifact from
+  [the pinned source](https://github.com/Bokanovskii/seaglass/tree/b56b92dc3036884e294bb6dcb608503a8557d780).
+  Set `chatDbSource` to one operator-reviewed absolute path. The helper supplies no
+  arguments and sets `SEAGLASS_MCP_MODE=messages-only` and `SEAGLASS_CHAT_DB_SOURCE`
+  from the manifest. Do not set either variable in `env` or send a path in a request.
+  Startup requires exactly `recent_messages`, `get_conversation`, `search_messages`,
+  and `index_status`. Only the first two can reach the provider. The helper reports
+  search as unavailable and denies index status, sync, resources, and prompts.
+  Both reads take an optional integer `limit` from 1 to 100. `recent_messages`
+  accepts optional `since_ts`, `before_ts`, `offset`, `chat_id`, and `include_text`.
+  `get_conversation` requires `chat_id` and accepts optional `around_ts`. Timestamps
+  are finite Unix seconds or `null`. IDs are safe integers, with `null` also
+  accepted for the optional recent filter. An offset is a nonnegative safe
+  integer. `include_text` is boolean. Extra arguments are rejected.
+  The pinned provider limits each direct read reply to 24,576 bytes on stdio.
+  If a reply exceeds that limit, Seaglass returns a tool error. A later read
+  can use the same admission.
+  Before a live pilot, review the artifact and prove access to the chosen source
+  under the installed service identity. This pairing does not grant Messages or
+  Contacts permission or install Seaglass.
 
 The helper checks the provider's advertised tool names at startup but does not
 take its read policy from provider metadata.

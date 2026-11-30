@@ -54,8 +54,14 @@ import {
   authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  onInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+} from "../../src/infra/diagnostic-events.js";
 import { root, walkDirectory } from "../../src/infra/fs-safe.js";
 import { bindGithubCopilotToken } from "../../src/plugin-sdk/github-copilot-domain.js";
+import { getCommandLaneSnapshot } from "../../src/process/command-queue.js";
 import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "../../src/state/openclaw-agent-db-lease.js";
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
 import {
@@ -6432,9 +6438,22 @@ void test("Family specialist streams before completion and saves its result afte
   await exerciseCanonicalTurns(t, "detached-specialist");
 });
 
+void test(
+  "Protected independent chats dispatch while Sparky stalls or backs off",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "turn-concurrency");
+  },
+);
+
 async function exerciseCanonicalTurns(
   t: TestContext,
-  scenario: "conversation" | "final-widgets" | "copilot-specialist" | "detached-specialist",
+  scenario:
+    | "conversation"
+    | "final-widgets"
+    | "copilot-specialist"
+    | "detached-specialist"
+    | "turn-concurrency",
 ) {
   const stateRoot = process.env.OPENCLAW_STATE_DIR;
   assert.ok(
@@ -6473,6 +6492,10 @@ async function exerciseCanonicalTurns(
   }> = [];
   const activeProvider = Promise.withResolvers<void>();
   const providerDisconnected = Promise.withResolvers<void>();
+  const concurrentProviderCount = 16;
+  const allProvidersHeld = Promise.withResolvers<void>();
+  let heldProviderCount = 0;
+  let rejectedProviderAttempts = 0;
   const offlineProvider = Promise.withResolvers<void>();
   const offlineRelease = Promise.withResolvers<void>();
   const routedChildRelease = Promise.withResolvers<void>();
@@ -6480,6 +6503,8 @@ async function exerciseCanonicalTurns(
   const offlineDisconnected = Promise.withResolvers<void>();
   const offlinePrompt = "Finish this reply after the connection closes";
   const failedOfflinePrompt = "Fail this reply after the connection closes";
+  const heldProviderPrompt = "Hold the provider response open";
+  const stoppedRetryPrompt = "This chat can run again after Stop.";
   const failedOfflineProvider = Promise.withResolvers<void>();
   const failedOfflineRelease = Promise.withResolvers<void>();
   const failedOfflineSettled = Promise.withResolvers<void>();
@@ -6723,13 +6748,26 @@ async function exerciseCanonicalTurns(
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       if (JSON.stringify(body.messages).includes(failedOfflinePrompt)) {
+        rejectedProviderAttempts += 1;
         failedOfflineProvider.resolve();
         await failedOfflineRelease.promise;
-        response
-          .writeHead(401, { "content-type": "application/json" })
-          .end(
-            '{"error":{"message":"Invalid API key synthetic-private-error","code":"invalid_api_key"}}',
-          );
+        if (scenario === "turn-concurrency") {
+          response
+            .writeHead(429, {
+              "content-type": "application/json",
+              "retry-after": "120",
+              "x-should-retry": "false",
+            })
+            .end(
+              '{"error":{"message":"Too many concurrent requests","code":"rate_limit_exceeded"}}',
+            );
+        } else {
+          response
+            .writeHead(401, { "content-type": "application/json" })
+            .end(
+              '{"error":{"message":"Invalid API key synthetic-private-error","code":"invalid_api_key"}}',
+            );
+        }
         return;
       }
       if (JSON.stringify(body.messages).includes(rejectedKeyPrompt)) {
@@ -6746,10 +6784,16 @@ async function exerciseCanonicalTurns(
       }
       seen.push({ auth: request.headers.authorization, body });
       response.writeHead(200, { "content-type": "text/event-stream" });
-      if (JSON.stringify(body.messages).includes("Hold the provider response open")) {
+      if (
+        JSON.stringify(body.messages).includes(heldProviderPrompt) &&
+        !JSON.stringify(body.messages).includes(stoppedRetryPrompt)
+      ) {
         response.once("close", () => providerDisconnected.resolve());
         response.flushHeaders();
         activeProvider.resolve();
+        if (++heldProviderCount === concurrentProviderCount) {
+          allProvidersHeld.resolve();
+        }
         return;
       }
       if (JSON.stringify(body.messages).includes(offlinePrompt)) {
@@ -7147,7 +7191,7 @@ async function exerciseCanonicalTurns(
     usersRoot: await root(usersDir),
     encryption,
     agentExtensions: [protectedResearchAgent, protectedCleanupAgent],
-    maxChatsPerUser: 3,
+    maxChatsPerUser: scenario === "turn-concurrency" ? concurrentProviderCount + 3 : 3,
     maxFileBytes: 64_000,
     storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
     directory: { issuer: "https://synthetic.example", allowedSubjects: ["synthetic-sparky"] },
@@ -7240,6 +7284,134 @@ async function exerciseCanonicalTurns(
   assert.equal(me.status, 200, await me.clone().text());
   const meBody = await me.json();
   const { user, models: fixedModels } = meBody;
+  if (scenario === "turn-concurrency") {
+    const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+    setDiagnosticsEnabledForProcess(true);
+    t.after(() => setDiagnosticsEnabledForProcess(diagnosticsEnabled));
+    const nextExecutionAdmission = () => {
+      const observed = Promise.withResolvers<ReturnType<typeof getCommandLaneSnapshot>>();
+      const remove = onInternalDiagnosticEvent(
+        (event) => {
+          if (event.type === "queue.lane.enqueue" && !event.lane.startsWith("session:")) {
+            remove();
+            // The queue pumps synchronously after emitting the enqueue event.
+            queueMicrotask(() => observed.resolve(getCommandLaneSnapshot(event.lane)));
+          }
+        },
+        { include: ["queue.lane.enqueue"] },
+      );
+      t.after(remove);
+      return observed.promise;
+    };
+    const headers = { "x-grogu-profile": user.id };
+    const createChat = async () => {
+      const response = await call("/chats", { method: "POST", headers, body: "{}" });
+      assert.equal(response.status, 200);
+      const { chat } = await response.json();
+      return `/chats/${chat.id}`;
+    };
+    const [first, second] = [await createChat(), await createChat()];
+    const send = (route: string, text: string, modelProvider: "sparky" | "openai" = "sparky") =>
+      call(`${route}/turns`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          text,
+          requestId: randomUUID(),
+          provider: modelProvider,
+          ...(modelProvider === "openai" ? { credential: { accessToken: openaiToken } } : {}),
+        }),
+      });
+    const stop = async (route: string) => {
+      const { activeRun } = await (await call(route, { headers })).json();
+      assert.ok(activeRun);
+      const response = await call(`${route}/runs/${activeRun.id}/stop`, {
+        method: "POST",
+        headers,
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.deepEqual(await response.json(), { stopped: true });
+    };
+
+    try {
+      const sparky = await send(first, failedOfflinePrompt);
+      assert.equal(sparky.status, 200);
+      await failedOfflineProvider.promise;
+      const duplicate = await send(first, "Cannot overtake an active turn.");
+      assert.equal(duplicate.status, 409);
+
+      const lunaAdmission = nextExecutionAdmission();
+      const luna = await send(second, "Reply while Sparky is still stalled.", "openai");
+      assert.equal(luna.status, 200);
+      const overlap = await lunaAdmission;
+      assert.equal(
+        overlap.queuedCount,
+        0,
+        `Luna must not queue behind one stalled Sparky turn: ${JSON.stringify(overlap)}`,
+      );
+      assert.match(await luna.text(), /Canonical OpenAI reply\./u);
+
+      const backingOff = Promise.withResolvers<void>();
+      const scheduleTimeout = globalThis.setTimeout;
+      const timer = t.mock.method(
+        globalThis,
+        "setTimeout",
+        (...args: Parameters<typeof setTimeout>) => {
+          const scheduled = scheduleTimeout(...args);
+          if (args[1] === 120_000) {
+            backingOff.resolve();
+          }
+          return scheduled;
+        },
+      );
+      failedOfflineRelease.resolve();
+      await backingOff.promise.finally(() => timer.mock.restore());
+      const duringBackoff = await send(second, "Reply during Sparky's Retry-After.", "openai");
+      assert.equal(duringBackoff.status, 200);
+      assert.match(await duringBackoff.text(), /Canonical OpenAI reply\./u);
+      assert.equal(rejectedProviderAttempts, 1, "The provider's retry floor stays in force");
+      await stop(first);
+      assert.match(await sparky.text(), /"code":"interrupted"/u);
+
+      const routes: string[] = [];
+      for (let count = 0; count < concurrentProviderCount; count++) {
+        routes.push(await createChat());
+      }
+      const started = performance.now();
+      const held = await Promise.all(routes.map((route) => send(route, heldProviderPrompt)));
+      assert.deepEqual(
+        held.map((response) => response.status),
+        Array(concurrentProviderCount).fill(200),
+      );
+      await allProvidersHeld.promise;
+      const allDispatchedMs = Math.round(performance.now() - started);
+      const healthyStarted = performance.now();
+      const healthy = await send(second, "Reply while many Sparky streams are open.", "openai");
+      assert.equal(healthy.status, 200);
+      assert.match(await healthy.text(), /Canonical OpenAI reply\./u);
+      t.diagnostic(
+        `held=${concurrentProviderCount} allDispatchedMs=${allDispatchedMs} healthyCompletedMs=${Math.round(performance.now() - healthyStarted)} rssMiB=${Math.round(process.memoryUsage.rss() / 1024 ** 2)}`,
+      );
+
+      await stop(routes[0]!);
+      assert.match(await held[0]!.text(), /"code":"interrupted"/u);
+      await providerDisconnected.promise;
+      const retried = await send(routes[0]!, stoppedRetryPrompt);
+      assert.match(await retried.text(), /"type":"done"/u);
+      // Shutdown interrupts every still-held stream. Drain all receipts so the
+      // fixture cannot leave live requests or active chat claims behind.
+      const drained = Promise.all(held.slice(1).map((response) => response.text()));
+      await shutdown();
+      for (const stream of await drained) {
+        assert.match(stream, /"code":"interrupted"/u);
+      }
+    } finally {
+      failedOfflineRelease.resolve();
+      await shutdown();
+      fixtureCompleted = true;
+    }
+    return;
+  }
   const readTravelPreview = async (response: Response) => {
     assert.equal(response.status, 200);
     const reader = response.body!.getReader();

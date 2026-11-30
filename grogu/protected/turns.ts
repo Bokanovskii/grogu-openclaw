@@ -73,6 +73,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../src/plugins/runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "../../src/plugins/runtime/generation-scope.js";
+import { setCommandLaneConcurrency } from "../../src/process/command-queue.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -136,6 +137,8 @@ import { protectedTurnRuntimeInput } from "./turn-runtime.js";
 import type { ProtectedTurnMark } from "./turn-timing.js";
 
 export type { ProtectedModel };
+const protectedTurnExecutionLane = "protected-turns";
+
 // The embedded runner's stages that become timing steps; model_call_started is a timing phase.
 const executionPhaseSteps: Partial<Record<EmbeddedAgentExecutionPhase, ProtectedTurnMark>> = {
   runner_entered: "runnerEntered",
@@ -1082,6 +1085,9 @@ export function createCanonicalProtectedTurns(options: {
   browser?: ProtectedBrowserBroker;
   scripts?: ProtectedScriptBroker;
 }) {
+  // The runner still owns session ordering and cancellation. An open remote
+  // stream must not spend any other chat's local execution capacity.
+  setCommandLaneConcurrency(protectedTurnExecutionLane, Number.MAX_SAFE_INTEGER);
   return {
     ...(options.scripts ? { scriptAvailability: options.scripts.availability } : {}),
     ...(options.scripts ? { stopScripts: options.scripts.closeTurn } : {}),
@@ -1504,6 +1510,7 @@ export function createCanonicalProtectedTurns(options: {
                                   audience: memory.binding.audience,
                                   assertCurrent: turn.assertCurrent,
                                   requestModelCredential: requestCredential.handle,
+                                  executionLane: protectedTurnExecutionLane,
                                   userFileScope,
                                   bindDelegated: memory.bindDelegated,
                                 },
@@ -1588,6 +1595,7 @@ export function createCanonicalProtectedTurns(options: {
                     sessionId: turn.id,
                   }),
                   runId: turn.runId,
+                  lane: protectedTurnExecutionLane,
                   ...(researchSession
                     ? { sessionManager: researchSession, sessionPersistence: "detached" as const }
                     : {}),
@@ -1630,6 +1638,8 @@ export function createCanonicalProtectedTurns(options: {
                   scriptSession
                     ? { assertInvocationCurrent: turn.assertCurrent }
                     : {}),
+                  onExecutionAdmission: (stage) =>
+                    turn.markStep(stage === "enqueued" ? "executionQueued" : "executionAdmitted"),
                   onExecutionPhase: ({ phase }) => {
                     if (phase === "model_call_started") {
                       turn.markTiming("providerRequestStartMs");

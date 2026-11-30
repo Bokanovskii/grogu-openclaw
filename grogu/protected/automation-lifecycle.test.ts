@@ -2140,6 +2140,7 @@ void test("quiet decisions retain results without owner or follower notification
       stateDir: r.f.stateDir,
       issuer,
       ownerSubject: r.f.ownerSubject,
+      main: { chatId: "synthetic-main", messageId: "synthetic-message" },
       automation: {
         profileId: r.f.ownerId,
         automationId: r.f.automationId,
@@ -2194,7 +2195,7 @@ void test("quiet decisions retain results without owner or follower notification
         title: "Alcove",
         body: "An automation alert is ready. Open Alcove to read it.",
         tag: "automation-alert",
-        url: "/#notifications",
+        url: "/#main/synthetic-main/synthetic-message",
       }),
     },
   ]);

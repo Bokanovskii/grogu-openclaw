@@ -8,6 +8,7 @@ import type {
   ProtectedAutomationDatabase,
   ProtectedAutomationStorageUsage,
 } from "./protected-automations.js";
+import type { ProtectedTopicOutcomeDatabase } from "./protected-topic-outcomes.types.js";
 
 export function retireProtectedAutomationMemberDefinitions(
   db: DatabaseSync,
@@ -89,7 +90,22 @@ export function hasProtectedAutomationMemberStorage(db: DatabaseSync, profileId:
   if (!tables) {
     throw new Error("Protected automation member removal requires admitted schema facts.");
   }
-  const k = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db);
+  const k = getNodeSqliteKysely<
+    ProtectedAutomationLifecycleDatabase & ProtectedTopicOutcomeDatabase
+  >(db);
+  if (
+    tables.has("protected_topic_outcomes") &&
+    executeSqliteQuerySync(
+      db,
+      k
+        .selectFrom("protected_topic_outcomes")
+        .select("id")
+        .where("profile_id", "=", profileId)
+        .limit(1),
+    ).rows.length
+  ) {
+    return true;
+  }
   const scopes = [
     { table: "protected_automation_owner_inbox", column: "profile_id" },
     { table: "protected_automation_run_lifecycle", column: "profile_id" },
@@ -118,8 +134,21 @@ export function retireProtectedAutomationMemberStorage(
   if (!tables) {
     throw new Error("Protected automation member retirement requires admitted schema facts.");
   }
-  const k = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db);
+  const k = getNodeSqliteKysely<
+    ProtectedAutomationLifecycleDatabase & ProtectedTopicOutcomeDatabase
+  >(db);
   const retired: ProtectedAutomationResultStorageEntry[] = [];
+  if (tables.has("protected_topic_outcomes")) {
+    retired.push(
+      ...executeSqliteQuerySync(
+        db,
+        k
+          .deleteFrom("protected_topic_outcomes")
+          .where("profile_id", "=", profileId)
+          .returning(["id", "profile_id as profileId", "charged_bytes as bytes"]),
+      ).rows.map((row) => ({ ...row, id: `protected-topic-outcome:${row.id}` })),
+    );
+  }
   if (tables.has("protected_automation_owner_inbox")) {
     retired.push(
       ...executeSqliteQuerySync(

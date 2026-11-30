@@ -1,5 +1,281 @@
 # Research Topics
 
+## Host-admitted MEMBER storage
+
+Personal mode keeps its existing SQLite schema, FTS, paths, and migrations.
+Protected MEMBER hosts construct the existing owner with native captured context,
+not key bytes. From the protected host, import `ResearchLedger` and its binding
+types from `../plugins/research-topics/ledger.js`:
+
+```ts
+const ledger = new ResearchLedger(databasePath, runtimeSource, {
+  mode: "member",
+  memberId,
+  laneId,
+  workerContext: {
+    version: 1,
+    stateContext: captureProtectedStateWorkerContext(stateDir),
+    assertCurrent: assertMemberStoreCurrent,
+  },
+});
+```
+
+`captureProtectedStateWorkerContext` is the existing protected host owner, not a
+Research API. It supplies the native captured environment/key-provider context;
+the worker's existing storage-encryption owner loads and validates the key.
+`assertMemberStoreCurrent` is store-lifetime authority. Per-turn mutation-budget
+authority belongs to the operation binding below, not the constructor.
+There is no inherited-environment or personal-key fallback. The worker refuses an existing
+plaintext ledger, incompatible schema, missing key, or unauthenticatable content.
+Member schema version 100 is separate from personal version 2. A new empty member
+database establishes its key on the first admitted content commit. Later opens
+authenticate even an empty retained envelope. Do not rotate keys by simply
+changing this option; key rotation/migration is not implemented.
+
+One native storage-encryption envelope in `member_ledger` contains all relational rows, including
+source IDs, aliases, tags, session links, completion text, receipt data, and closed
+goal tombstones. Nonces are fresh per changed envelope. SQLite/WAL only receives
+ciphertext; its associated data binds both member and lane identity. No plaintext FTS, brief exports, backups, or persistent auxiliary
+stores are created. The worker uses a transient `:memory:` relational working set
+with FTS and restores it from each durable snapshot. The envelope is bounded
+to 16 MiB. This is not whole-file encryption: SQLite structure, envelope size,
+and write timing remain visible. Text lookup uses only the transient FTS index,
+which the worker rebuilds when it restores the encrypted envelope. Exact-ID lookup,
+list, get, due, and exact tag/session filtering remain available.
+
+### Admission and quota
+
+Bind `ResearchMemberBinding` at
+`toolRuntimeBindings["research-topics"]`. The native tool factory gives each
+plugin only its own binding. Do not use the legacy unscoped `toolBindings`.
+
+The host can set `conversation` to the originating native session key and ID.
+Specialists retain that origin rather than linking their temporary execution
+session. Without an origin, intake adds no conversation links and `link_session`
+is unavailable. Model arguments cannot select another origin.
+
+The binding can omit `delivery`. Reads and admitted intake still work.
+Without a host result scope, completion and delivery actions then fail before changing a topic.
+A supplied delivery binding must implement the complete native contract.
+An empty member read creates no persistent ledger. Existing ledgers open through
+the native read-only scope, which closes after the read. Known-empty reads use
+the same query result owner without opening a database. The next read checks
+native existence again rather than caching an empty ledger.
+
+Managed MEMBER runs can instead provide `resultScope`: server-owned `automationId`,
+the actual lifecycle `runId`, and authority-checked `mainSession` and
+`resolveSession` resolvers. Each operation binds the native destination lifecycle
+revision. A reset or replacement cannot receive an old staged card.
+MEMBER completion counts Main once when Main is also an originating conversation.
+Use `notify_main` for that completion destination, not `post_update`.
+This scope permits pending completion and quota-admitted `post_update` and
+`notify_main` staging inside the current ledger operation. It returns staged
+intent, never a delivery receipt, and refuses model receipt confirmation.
+The host uses `hostBindPublications` only after the native result commits.
+`memberPublications` returns bounded pending cursor pages, including unassociated
+operations. Hosts can include confirmed operations for result and receipt reads.
+`hostConfirmPublication` accepts only a matching native destination
+receipt; `hostDeferPublication` cannot downgrade a confirmed operation.
+These MEMBER records remain in the encrypted envelope. Prior eight-table
+envelopes open with an empty publication set; extended envelopes require this
+plugin implementation. Personal delivery behavior does not change.
+
+Reuse `ResearchMemberBinding.assertCurrent` and `withMutationAdmission`. The
+existing callback now takes a second argument for MEMBER byte admission and a
+third argument for retirement admission:
+
+```ts
+withMutationAdmission: (operation) =>
+  host.withMutationAdmission((budget) =>
+    operation(
+      () => budget.assertCurrent(),
+      {
+        admit(projection) {
+          budget.admitLedgerMutation(projection);
+        },
+        committed(facts) {
+          budget.observeLedgerCommit(facts);
+        },
+        settled(commands) {
+          budget.settleLedgerCommands(commands);
+        },
+      },
+      async (topics) => {
+        await host.resultOwner.retainBeforeDelete(topics);
+      },
+    ),
+  );
+```
+
+The `budget` methods above are illustrative host operations, not new SDK APIs.
+The exact exported types are:
+
+```ts
+type MemberMutationAdmission = {
+  admit(projection: MemberMutationProjection): void;
+  committed(facts: MemberCommittedBytes): void;
+  settled(commands: readonly MemberNativeSettlement[]): void;
+};
+type MemberNativeSettlement = {
+  admission: SqliteWorkerOperationAdmission;
+  retained: RetainedWorkerTransactionAdmission;
+  operation: SqliteWorkerOperationSettlement;
+  native: SqliteWorkerNativeSettlement | undefined;
+  writeRequested: boolean;
+  committed?: MemberCommittedBytes;
+};
+type MemberRetirementAdmission = (topics: readonly TopicRecord[]) => Promise<void>;
+```
+
+The admission/settlement types live in `ledger.js`; projection, committed bytes,
+and topic snapshots live in `schema.js`. Native settlement types are from
+`openclaw/plugin-sdk/sqlite-runtime`. All three admission methods are synchronous
+and must return `undefined` or throw. The host reserves projected growth in
+`admit`, observes only actual committed facts in `committed`, and reconciles
+retained native outcomes in `settled`. Legacy one-argument callbacks can
+still read an encrypted ledger but cannot mutate it. The tool binding rejects
+personal ledgers in MEMBER mode.
+
+For direct host calls use
+`ledger.run(operation, assertCurrent, mutation, admitLedgerMutation, admitLedgerRetirement)`. Keep the
+operation inside the existing host mutation admission scope and include its live
+budget assertion in `assertCurrent`. Each mutation is prepared on the worker,
+admitted on the host, then committed on the worker. The encrypted prior envelope
+must still match at commit; a foreign write refuses the stale projection rather
+than consuming the wrong budget. Live authority is rechecked after preparation,
+after quota admission, and at transaction/commit admission. Internal worker
+prepare/commit commands are not a host capability or quota bypass; protected
+callers must use `ResearchLedger`, not dispatch those commands themselves.
+
+The retirement callback receives full pre-delete topic snapshots, including
+completion identity and native receipt data. It may await the host's existing
+result/retention owner; it must settle retention or throw before this ledger can
+delete. It runs outside SQLite transactions. Missing retirement admission
+refuses member finalize, confirmed Close, or merge of a source topic. Retention
+can succeed while the final ledger commit fails or conflicts; the result owner
+must make retention retry-safe by the native goal/revision/completion identity.
+The ledger creates neither a result store nor a retention receipt.
+The callback must not reenter the same ledger operation; use the supplied
+snapshots and the independent host/result owner.
+
+Projection fields:
+
+- `kind: "research-member-storage-v1"`
+- `beforeBytes`, `afterBytes`: exact prior/projected logical encrypted payload
+  bytes, including the native codec's actual envelope overhead. They are measured
+  from the encrypted bytes prepared for commit, not estimated from plaintext.
+- `growthBytes`, `retirementBytes`: positive growth or positive shrinkage of that
+  logical payload. They are **net deltas**, not physical database/WAL size or
+  cumulative replacement traffic.
+
+The host must reserve positive growth before commit and settle or release its
+reservation through its existing native mutation owner, not post-write file
+measurement. Shrinkage must not release quota until the native operation commits.
+Uncertain replies require reconciliation, never treating a projection as a
+commit receipt. `MemberCommittedBytes` carries the projection's kind plus
+`memberId`, `laneId`, `beforeBytes`, and `afterBytes`. The worker stages these facts
+inside its actual persistent transaction; the native receipt owner publishes
+them only after physical COMMIT, including replay commits with zero delta.
+Rollback publishes no byte facts. Reply/observer failures do not erase retained
+native receipts. `settled` runs after all native commands settle and includes
+preparations and reads as well as commits: a completed preparation is not a
+storage commit. `writeRequested` records whether the native owner requested a
+transaction grant. A completed command with no write request needs no transaction
+receipt; it never settles a quota projection. Use `committed` facts and native uncertainty, never inferred
+Promise success, to settle quota. The host retains `admission` and `retained` with
+its existing recovery owner if the native write remains uncertain. It must keep
+the quota reservation and recipient lease until that owner settles the write.
+Callback failures propagate; they cannot turn
+an uncertain write into a success.
+Unchanged replay retains identical ciphertext and projects zero growth/retirement.
+Schema-only initialization holds no private content and has zero logical payload
+bytes; its first envelope is charged by the first admitted mutation.
+
+`ledger.storedBytes(assertCurrent, true)` measures only an existing MEMBER ledger.
+The native existing-only factory opens SQLite without create-if-missing or schema
+migration and accepts only byte measurement, compact topic pages, and topic/closure
+point reads. These reads close their temporary client. Missing storage returns zero bytes or an empty page
+without creating a ledger. `ledger.listTopics({limit, after?}, assertCurrent)`
+returns at most 50 records ordered by topic ID, without briefs, evidence, source
+configuration, session links, or delivery receipts. The protected host wraps its
+internal ID continuation in an authenticated member-bound cursor.
+`ledger.readTopic(id, assertCurrent)` reads the compact topic and its existing
+revision/operation tombstone without creating missing storage.
+
+### Confirmed Close
+
+The host-only owner operation is:
+
+```ts
+ledger.closeTopic(
+  { id, expectedRevision, operationId, confirmed: true },
+  assertCurrentIncludingMutationBudget,
+  admitLedgerMutation,
+  admitLedgerRetirement,
+);
+```
+
+Only call it after the host obtains the user's confirmation. It checks the current
+content revision and first commits the existing ID/revision/operation tombstone
+with the topic still present in `completion_pending`. This freezes member topic
+mutations while the host's required retirement callback retains the minimal
+outcome. After that callback settles, Close removes private goal data and preserves
+the encrypted tombstone. A matching live topic means closing; its absence means
+closed. Retention or final-deletion failures resume the same operation and frozen
+revision, without refreshing its timestamp or granting another producer write.
+An identical retry returns `{ id, closed: true, replayed: true }`; a different
+operation/revision refuses. Late writes and same-ID producer adds refuse. Close
+does not mark a run successful or produce completion/delivery evidence. Ordinary
+member `forget` refuses; it cannot bypass confirmed Close. Member finalize still
+requires every native completion receipt and also retains a tombstone. Merge
+retains a tombstone for its retired source ID.
+
+Outcome retention **before** finalize or confirmed Close remains the host/result
+owner's duty through the required pre-delete retirement callback. Byte admission
+alone cannot authorize deletion. Member removal/key destruction and quota
+settlement also remain host lifecycle responsibilities.
+The host chooses the canonical per-member/per-lane SQLite path. No removal file
+deletion or key-rotation API is added.
+For member removal, revoke admission, await `ledger.close()` to drain its native
+owners, then have the admitted host cleanup owner remove SQLite/WAL/SHM and settle
+quota. Never delete an active writer's files.
+
+### Optional native SDK extensions
+
+The existing local SQLite SDK entrypoints now expose the underlying native
+owners without a second encryption/commit implementation:
+
+- `sqlite-runtime`: optional `openSqliteWorkerStore(options, context)` where
+  `context: SqliteWorkerStoreContextV1` has `version: 1`, `stateContext`, and
+  `assertCurrent()`. Also exports `createSqliteWorkerWriteAdmission`,
+  `createSqliteWorkerOperationAdmission`, `observeSqliteWorkerCommittedFacts`,
+  and the retained admission/native settlement types.
+- `sqlite-worker-runtime`: optional
+  `openNodeSqliteDatabase(path, options, storage)` where
+  `storage: SqliteStorageEncryptionV1` has `version: 1`,
+  `encryption: "required"`, and the captured `environment`. Also exports
+  `getSqliteWorkerStateContext`, `sealSqliteStorageBytes`,
+  `openSqliteStorageBytes`, and `deferSqliteWorkerCommitReceipt`.
+
+Omitted options preserve existing defaults. Required encryption refuses a
+missing captured key before database creation. Research sends only member/lane
+identity in worker input, never key bytes. Both SDK subpaths already exist; no
+new export-map subpath or generated inventory is introduced.
+
+### Focused verification
+
+The colocated MEMBER suite uses the existing tooling harness through a scoped
+config (the root project matrix otherwise excludes `grogu/**`). Run:
+
+```sh
+node scripts/run-vitest.mjs --config grogu/plugins/research-topics/vitest.config.ts grogu/plugins/research-topics/member-storage.test.ts grogu/plugins/research-topics/sqlite-runtime.test.ts --maxWorkers=1
+node scripts/run-vitest.mjs test/scripts/grogu-research-topics.test.ts test/scripts/grogu-research-delivery.test.ts --maxWorkers=1
+node scripts/run-vitest.mjs src/infra/sqlite-worker-operation-admission.test.ts src/storage/sqlite-encryption.test.ts --maxWorkers=1
+```
+
+Existing MEMBER binding fixtures must now construct encrypted ledgers and supply
+the byte/retirement callbacks. Personal-mode fixtures should stay unchanged.
+
 Research Topics is Grogu's deterministic SQLite owner for shared research briefs,
 semantic reconciliation, fair work selection, and provider budgets. Models decide
 whether topics are equivalent and whether evidence satisfies a completion rule.

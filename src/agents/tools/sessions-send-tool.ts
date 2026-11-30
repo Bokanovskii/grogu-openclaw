@@ -35,10 +35,7 @@ import { resolveNestedAgentLaneForSession } from "../lanes.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
-import {
-  describeSessionsSendTool,
-  SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
-} from "../tool-description-presets.js";
+import { SESSIONS_SEND_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
 import { ToolInputError } from "../tool-input-error.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, readToolStringParam } from "./common.js";
@@ -60,10 +57,6 @@ import {
   resolveSessionToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
-import {
-  PlacedSessionsSendSchema,
-  PLACED_SESSIONS_SEND_DESCRIPTION,
-} from "./sessions-placement-tool-contract.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
 import { sendFailure, sendReplyResult } from "./sessions-send-helpers.js";
 import { startSessionsSendReplyFlow } from "./sessions-send-reply-flow.js";
@@ -73,6 +66,7 @@ import {
   createConfiguredAgentMainSession,
   isConfiguredAgentMainSessionKey,
   notifySessionsSendSession,
+  postSessionsSendResult,
   readSessionsSendSession,
   resolveConfiguredAgentMainSessionKey,
 } from "./sessions-send-tool.delivery.js";
@@ -81,7 +75,10 @@ import {
   readSessionsSendMode,
   readSessionsSendTimeout,
 } from "./sessions-send-tool.input.js";
-import { SessionsSendToolSchema, SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
+import {
+  createSessionsSendToolContract,
+  SessionsSendOutputSchema,
+} from "./sessions-send-tool.schema.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
@@ -89,14 +86,12 @@ const log = createSubsystemLogger("agents/sessions-send");
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const requesterOrigin = normalizeDeliveryContext(opts?.requesterOrigin);
   const withRequesterAuthority = bindRequesterYieldCronAuthority(opts?.requesterTurnRunId);
+  const canPostResult = getHostSessionAccess()?.postResult !== undefined;
   return {
     label: "Session Send",
     name: "sessions_send",
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
-    description: opts?.workerPlacement
-      ? PLACED_SESSIONS_SEND_DESCRIPTION
-      : describeSessionsSendTool(),
-    parameters: opts?.workerPlacement ? PlacedSessionsSendSchema : SessionsSendToolSchema,
+    ...createSessionsSendToolContract(Boolean(opts?.workerPlacement), canPostResult),
     outputSchema: SessionsSendOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) => {
       const params = isRecord(args) ? args : {};
@@ -106,6 +101,9 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
       const message = readSessionsSendMessage(params);
       const mode = readSessionsSendMode(params);
       const hostScope = getHostSessionAccess();
+      if (mode === "post") {
+        return await postSessionsSendResult(params, message, opts?.signal);
+      }
       if (hostScope && (mode !== "steer" || !hostScope.signal)) {
         return sendFailure("forbidden", "Only request-bound steering is available.");
       }

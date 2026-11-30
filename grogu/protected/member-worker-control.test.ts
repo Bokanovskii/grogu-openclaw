@@ -4,12 +4,13 @@ import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import * as timers from "node:timers/promises";
 import { MEMBER_WORKER_VERSION, type MemberWorkerRequest } from "./member-worker-contract.js";
 
 test("fixed native adapter bounds AF_UNIX frames and denies changed custody or revoked writes", async (t) => {
   const root = await fs.mkdtemp(join(tmpdir(), "member-control-"));
   const path = join(root, "control.sock");
-  const endpoint = "/private/var/run/ai.grogu.member-worker.sock";
+  const endpoint = "/private/var/db/ai.grogu.member-worker.sock";
   const sockets = new Set<net.Socket>();
   let response = Buffer.from('{"ready":true}');
   let claimedSize: number | undefined;
@@ -21,11 +22,19 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   let holdReply = false;
   let replyArrived: (() => void) | undefined;
   let inodeOffset = 0;
+  let reply: ((request: MemberWorkerRequest) => object) | undefined;
+  const requests: MemberWorkerRequest[] = [];
+  let databaseMode = 0o40755;
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    socket.once("data", () => {
+    socket.once("data", (frame: Buffer) => {
       writes++;
+      if (reply) {
+        const request: MemberWorkerRequest = JSON.parse(frame.subarray(4).toString("utf8"));
+        requests.push(request);
+        response = Buffer.from(JSON.stringify(reply(request)));
+      }
       const header = Buffer.alloc(4);
       header.writeUInt32BE(claimedSize ?? response.length);
       socket.write(header.subarray(0, 1));
@@ -70,12 +79,22 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   });
   t.mock.module("node:fs/promises", {
     namedExports: {
+      ...fs,
       lstat: async (requested: string) => {
         const stat = await originalLstat(requested === endpoint ? path : root);
         Object.defineProperties(stat, {
           uid: { value: requested === endpoint ? 501 : 0 },
           gid: { value: 20 },
-          mode: { value: requested === endpoint ? 0o140600 : 0o40755 },
+          mode: {
+            value:
+              requested === endpoint
+                ? 0o140600
+                : requested === "/private/var/run"
+                  ? 0o40775
+                  : requested === "/private/var/db"
+                    ? databaseMode
+                    : 0o40755,
+          },
           ino: { value: stat.ino + inodeOffset },
         });
         return stat;
@@ -84,6 +103,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   });
   t.mock.module("node:net", {
     namedExports: {
+      ...net,
       createConnection: (options: { path: string }) => {
         assert.equal(options.path, endpoint);
         if (revokeOnConnect) {
@@ -99,7 +119,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   });
   const { createMemberWorkerControl } = await import("./member-worker-control.js");
   const control = createMemberWorkerControl();
-  const request: MemberWorkerRequest = {
+  const warmRequest: MemberWorkerRequest = {
     version: MEMBER_WORKER_VERSION,
     requestId: "00000000-0000-4000-8000-000000000001",
     op: "readiness",
@@ -109,7 +129,12 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       throw new Error("Revoked invocation.");
     }
   };
-  assert.deepEqual(await control.exchange(request, assertCurrent), { ready: true });
+  assert.deepEqual(await control.exchange(warmRequest, assertCurrent), { ready: true });
+  databaseMode = 0o40775;
+  const beforeWritableParent = writes;
+  await assert.rejects(control.exchange(warmRequest, assertCurrent), /directory custody/u);
+  assert.equal(writes, beforeWritableParent);
+  databaseMode = 0o40755;
   for (const [bytes, length, error] of [
     [Buffer.from('{"ready":true,"\\u0072eady":false}'), undefined, /duplicate keys/u],
     [Buffer.from([0xff]), undefined, /encoded data/u],
@@ -119,14 +144,14 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   ] as const) {
     response = bytes;
     claimedSize = length;
-    await assert.rejects(control.exchange(request, assertCurrent), error);
+    await assert.rejects(control.exchange(warmRequest, assertCurrent), error);
   }
   claimedSize = undefined;
   response = Buffer.from('{"ready":true}');
   abortOnConnect = new AbortController();
   const beforeAbort = writes;
   await assert.rejects(
-    control.exchange(request, assertCurrent, abortOnConnect.signal),
+    control.exchange(warmRequest, assertCurrent, abortOnConnect.signal),
     /Job network grant revoked/u,
   );
   assert.equal(writes, beforeAbort);
@@ -136,7 +161,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     replyArrived = resolve;
   });
   const inFlight = new AbortController();
-  const held = control.exchange(request, assertCurrent, inFlight.signal);
+  const held = control.exchange(warmRequest, assertCurrent, inFlight.signal);
   await replyGate;
   inFlight.abort(new Error("Active job control revoked."));
   await assert.rejects(held, /Active job control revoked/u);
@@ -144,12 +169,146 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   replyArrived = undefined;
   replaceOnConnect = true;
   const beforeReplacement = writes;
-  await assert.rejects(control.exchange(request, assertCurrent), /changed during connection/u);
+  await assert.rejects(control.exchange(warmRequest, assertCurrent), /changed during connection/u);
   assert.equal(writes, beforeReplacement);
   replaceOnConnect = false;
   inodeOffset = 0;
   revokeOnConnect = true;
   const before = writes;
-  await assert.rejects(control.exchange(request, assertCurrent), /Revoked invocation/u);
+  await assert.rejects(control.exchange(warmRequest, assertCurrent), /Revoked invocation/u);
   assert.equal(writes, before);
+  current = true;
+  revokeOnConnect = false;
+  let paused = Promise.withResolvers<void>();
+  const pauseState: { wake?: () => void } = {};
+  const releasePause = () => {
+    assert.ok(pauseState.wake);
+    pauseState.wake();
+  };
+  t.mock.module("node:timers/promises", {
+    namedExports: {
+      ...timers,
+      setTimeout: (delay: number, _value: unknown, options: { signal: AbortSignal }) => {
+        assert.equal(delay, 250);
+        paused.resolve();
+        return new Promise<void>((resolve, reject) => {
+          const abort = () => reject(options.signal.reason);
+          options.signal.addEventListener("abort", abort, { once: true });
+          pauseState.wake = () => {
+            options.signal.removeEventListener("abort", abort);
+            resolve();
+          };
+        });
+      },
+    },
+  });
+  const envelope = (request: MemberWorkerRequest) => ({
+    version: request.version,
+    requestId: request.requestId,
+    op: request.op,
+  });
+  await t.test(
+    "cold private admission waits for a bound native readiness refusal, without Jobs",
+    async (cold) => {
+      cold.mock.timers.enable({ apis: ["setTimeout"] });
+      const { createProtectedScriptBroker } = await import("./member-scripts.js");
+      requests.length = 0;
+      reply = (request) => ({
+        ...envelope(request),
+        ...(requests.length === 1 ? { error: "not-ready" } : { ready: true }),
+      });
+      const broker = createProtectedScriptBroker({ control, enabled: false, onCleanupError() {} });
+      cold.after(() => broker.shutdown());
+      await broker.start();
+      const observed = broker
+        .admitTest({ signal: new AbortController().signal, assertCurrent })
+        .then(
+          (admission) => ({ admission }),
+          (error: unknown) => ({ error }),
+        );
+      const phase = await Promise.race([paused.promise.then(() => ({ paused: true })), observed]);
+      assert.ok(
+        "paused" in phase,
+        "Cold private readiness must wait instead of latching not-ready.",
+      );
+      assert.equal(requests.length, 1);
+      releasePause();
+      const result = await observed;
+      assert.ok(
+        "admission" in result,
+        "Cold private readiness must finish before admitting a scope.",
+      );
+      assert.deepEqual(broker.availability(), { available: false, reason: "disabled" });
+      assert.deepEqual(
+        requests.map((request) => request.op),
+        ["readiness", "readiness"],
+      );
+      assert.notEqual(requests[0]?.requestId, requests[1]?.requestId);
+      await result.admission.retire();
+    },
+  );
+  for (const [name, fields, error] of [
+    ["genuine native failure", { error: "internal-error" }, /internal-error/u],
+    ["wrong receipt identity", { requestId: "unrelated", ready: true }, /match the request/u],
+    ["invalid readiness result", { ready: false }, /invalid operation result/u],
+  ] as const) {
+    await t.test(`private preparation latches ${name} without retrying`, async (failure) => {
+      const { createProtectedScriptBroker } = await import("./member-scripts.js");
+      requests.length = 0;
+      reply = (request) => ({ ...envelope(request), ...fields });
+      const broker = createProtectedScriptBroker({ control, enabled: false, onCleanupError() {} });
+      failure.after(() => broker.shutdown());
+      const owner = { signal: new AbortController().signal, assertCurrent };
+      await assert.rejects(broker.admitTest(owner), error);
+      await assert.rejects(broker.admitTest(owner), /unavailable/u);
+      assert.deepEqual(
+        requests.map((request) => request.op),
+        ["readiness"],
+      );
+    });
+  }
+  for (const reason of ["abort", "authority", "deadline"] as const) {
+    await t.test(
+      `cold private readiness stops on ${reason} before another request`,
+      async (stop) => {
+        stop.mock.timers.enable({ apis: ["setTimeout"] });
+        const { createProtectedScriptBroker } = await import("./member-scripts.js");
+        paused = Promise.withResolvers<void>();
+        delete pauseState.wake;
+        requests.length = 0;
+        reply = (request) => ({ ...envelope(request), error: "not-ready" });
+        const broker = createProtectedScriptBroker({
+          control,
+          enabled: false,
+          onCleanupError() {},
+        });
+        stop.after(() => broker.shutdown());
+        const abort = new AbortController();
+        const observed = broker.admitTest({ signal: abort.signal, assertCurrent });
+        const rejected = assert.rejects(
+          observed,
+          reason === "authority" ? /Revoked invocation/u : /aborted|not-ready/u,
+        );
+        await paused.promise;
+        if (reason === "abort") {
+          abort.abort();
+        } else if (reason === "authority") {
+          current = false;
+          releasePause();
+        } else {
+          stop.mock.timers.tick(120_000);
+        }
+        await rejected;
+        current = true;
+        await assert.rejects(
+          broker.admitTest({ signal: new AbortController().signal, assertCurrent }),
+          /unavailable/u,
+        );
+        assert.deepEqual(
+          requests.map((request) => request.op),
+          ["readiness"],
+        );
+      },
+    );
+  }
 });

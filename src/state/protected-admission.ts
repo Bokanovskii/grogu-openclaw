@@ -24,6 +24,7 @@ import { removeProtectedAutomationMemberUsage } from "./protected-automation-usa
 import type { ProtectedAutomationStorageUsage } from "./protected-automations.js";
 import { removeProtectedMemberFeedbackRows } from "./protected-feedback-reports.js";
 import type { ProtectedStoredDataRetirement } from "./protected-feedback.js";
+import { retireProtectedGmailMember } from "./protected-gmail-credentials.js";
 import { removeProtectedMemberSharingRows } from "./protected-sharing.js";
 
 export type ProtectedAccessRequest = {
@@ -636,9 +637,15 @@ export function removeProtectedAdmission(
         status: "removed",
         revision,
       };
-      requestSqliteWorkerOperationAdmission({ stage: "commit", facts: removalFacts });
+      const retiredGmailProfileId =
+        profileId && retireProtectedGmailMember(db, profileId, input.now) ? profileId : undefined;
+      requestSqliteWorkerOperationAdmission({
+        stage: "commit",
+        facts: retiredGmailProfileId ? { removalFacts, retiredGmailProfileId } : removalFacts,
+      });
       deferSqliteWorkerCommitReceipt(db, {
         ...result,
+        ...(retiredGmailProfileId ? { retiredGmailProfileId } : {}),
         retiredAutomations,
         retiredStoredData,
         retiredStoredDataChanges,

@@ -480,7 +480,15 @@ for (const cleanupError of [undefined, "not-found"] as const) {
 }
 
 test("unavailable native readiness returns bounded failed operator evidence without workspace admission", async (t) => {
-  const f = await fixture(t, { restricted: true, readinessError: "not-ready" });
+  const entered = Promise.withResolvers<void>();
+  const f = await fixture(t, {
+    restricted: true,
+    readinessError: "not-ready",
+    readinessEntered: () => entered.resolve(),
+  });
+  await entered.promise;
+  await yieldControl();
+  f.advance(120_000);
   const result = await f.observed;
   assert.ok("value" in result);
   assert.equal(result.value.outcome, "failed");

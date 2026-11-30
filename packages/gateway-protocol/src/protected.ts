@@ -12,6 +12,11 @@ import {
 } from "./protected-automation.js";
 import { protectedMeCapabilities } from "./protected-capabilities.js";
 import {
+  ProtectedAutomationAlertSchema,
+  ProtectedAutomationReplyContextSchema,
+  ProtectedAutomationCreationReceiptSchema,
+} from "./protected-conversations.js";
+import {
   id,
   node,
   protectedAgentId,
@@ -28,6 +33,7 @@ import {
 } from "./protected-turn-events.js";
 
 export * from "./protected-automation.js";
+export * from "./protected-conversations.js";
 export * from "./protected-files.js";
 export * from "./protected-attachments.js";
 export {
@@ -127,6 +133,7 @@ export const ProtectedTurnRequestSchema = node({
   credential: Type.Optional(ProtectedCredentialSchema),
   thinking: Type.Optional(ProtectedThinkLevelSchema),
   contextSize: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  replyContext: Type.Optional(node({ bindingId: id })),
 });
 export const ProtectedSourceSchema = node({ title: Type.String(), url: Type.String() });
 export const ProtectedWidgetSchema = node({
@@ -146,10 +153,16 @@ export const ProtectedActivitySchema = node({
   label: Type.String({ maxLength: 200 }),
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
   script: Type.Optional(ProtectedScriptActivitySchema),
+  // Only for activity-timing-v1 clients; set only when the runtime timed start and result.
+  durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,
   node({ type: Type.Literal("specialist-task"), task: ProtectedSpecialistTaskSchema }),
+  node({
+    type: Type.Literal("automation-created"),
+    receipt: ProtectedAutomationCreationReceiptSchema,
+  }),
   node({
     type: Type.Literal("start"),
     runId: id,
@@ -227,6 +240,8 @@ export const ProtectedMessageSchema = node({
   ),
   // Set on a parent-chat message a member sent back from a side chat; only for side-chats-v1 clients.
   sideNote: Type.Optional(node({ chatId: id, title: Type.String() })),
+  automationAlert: Type.Optional(ProtectedAutomationAlertSchema),
+  automationCreated: Type.Optional(ProtectedAutomationCreationReceiptSchema),
 });
 export const ProtectedChatSummarySchema = node({
   id,
@@ -242,6 +257,8 @@ export const ProtectedChatSummarySchema = node({
       automationId: Type.Optional(ProtectedAutomationIdSchema),
     }),
   ),
+  main: Type.Optional(Type.Literal(true)),
+  automationReply: Type.Optional(ProtectedAutomationReplyContextSchema),
   // Sent only to clients that negotiated side-chats-v1.
   side: Type.Optional(
     node({

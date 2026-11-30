@@ -79,7 +79,7 @@ Cancellation requires both execution settlement and scratch removal.
 The standard Stop response waits for confirmed cleanup before returning `stopped: true`.
 Unknown transport outcomes retain cleanup custody and disable further execution.
 The source transport uses only the fixed launchd socket
-`/private/var/run/ai.grogu.member-worker.sock`, with root-owned nonwritable
+`/private/var/db/ai.grogu.member-worker.sock`, with root-owned nonwritable
 ancestors and mode `0600` for the protected process's actual UID/GID.
 It does not create, replace, or change that endpoint.
 Native `getpeereid` authentication and installed launchd credentials remain separate acceptance gates.
@@ -101,6 +101,15 @@ node grogu/protected/browser/build-guest.mjs
 ```
 
 The module is `.artifacts/member-runtime/member-tools/browser.mjs`.
+The exact backend release archive must explicitly include the reviewed module at
+`.artifacts/member-runtime/member-tools/browser.mjs`, relative to the archive root.
+After installation, its path relative to the protected home is
+`service/.artifacts/member-runtime/member-tools/browser.mjs`.
+Host and guest admission require 32910 bytes and SHA-256
+`5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.
+The worker's six media/control artifacts do not deliver this production host module.
+A successful `pnpm build`, `git archive`, or health check alone does not qualify its delivery.
+Make sure that the extracted backend release archive contains the exact admitted bytes.
 It is staged in the actual job workspace together with a separately staged
 function and fixed Node launcher. The host never imports or executes guest code.
 Only one controlled browser execution can run at a time.
@@ -110,7 +119,7 @@ receive no browser grant. Generic Node code with a browser grant can use the
 opaque proxy, so this is not a browser-only method or body restriction.
 
 These source adapters do not prove production `4051` readiness, the live clock,
-installed native custody, integrated browser capacity under the 64-task limit,
+installed native custody, integrated browser capacity under the 256-task limit,
 actual file-format readability, or the host bridge's measured memory overhead.
 The production entrypoint remains disabled. Building the module is not permission
 to install, start, deploy, or enable the native worker.

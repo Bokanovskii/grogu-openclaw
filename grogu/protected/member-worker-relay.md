@@ -144,9 +144,12 @@ is no retry as Node and no public schema or capability change.
 
 The broker stages the maintained module, job-specific UTF-8 code, and exact
 launcher as its last three acknowledged writes. The file worker consumes those
-current inode/generation/hash facts once. It verifies the 30,451-byte module
-SHA-256 `385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087`,
+current inode/generation/hash facts once. It verifies the 32,910-byte module
+SHA-256 `5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`,
 the canonical Job/code/launcher relationship, and nonempty code at most 48 KiB.
+The 49,152-byte decoded limit applies separately to each staged file.
+It is not a combined module, code, and launcher limit.
+Each JSON request must still fit the unchanged 98,304-byte frame.
 Edits, replacements, incomplete transfers, stale acknowledgments, and
 cross-workspace or reused Jobs cannot supply browser admission.
 
@@ -368,6 +371,15 @@ The proof grants this synthetic browser route after execution admission, before 
 Later exchanges use the existing bounded packets, credits, and stream retirement.
 The fixture refuses other destinations and fetch recipes.
 It does not resolve member-selected names or supply production host authority.
+
+The fixture records at most 32 terminal outcomes with stream identities, fixed-route classification, and actual transfer bytes.
+It does not retain denied hostnames.
+The proof matches every returned network outcome against these fixture-owned records, including repeated outcomes.
+Only off-fixture `policy_denied/destination_blocked` outcomes with no transfer bytes can accompany successful fixture transfers.
+Every admitted fixture route must complete with positive upload and download bytes.
+Missing required transfers, mismatched outcomes, unsupported recipes, truncation, limits, errors, and unfinished routes refuse.
+Normal Job completion and fixture shutdown retire authority.
+Other revocation reasons refuse.
 
 The proof requires successful structured wrapper output, an actual HTTP 200 document, its fixed title and text, and sandbox evidence.
 The independently observed origin User-Agent must match the browser result and maintained identity evidence.

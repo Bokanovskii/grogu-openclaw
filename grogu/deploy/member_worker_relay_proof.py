@@ -5,6 +5,7 @@ This file does not provision, boot, import, or enable a worker.
 """
 
 import base64
+from collections import Counter
 import hashlib
 import json
 import os
@@ -32,8 +33,8 @@ def require(condition, message):
         raise AssertionError(message)
 
 
-MCP_WRAPPER_BYTES = 30451
-MCP_WRAPPER_SHA256 = "385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087"
+MCP_WRAPPER_BYTES = 32910
+MCP_WRAPPER_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
 MCP_CODE = """async (page, browser) => {
   await page.goto('http://member-network-fixture.test/finite');
   return {
@@ -818,6 +819,39 @@ def run(engine, evidence=None):
     return evidence
 
 
+def _require_fixture_network(fixture, records, user_agent):
+    require(type(records) is list and len(records) <= 32
+            and all(type(item) is dict and set(item) == {"status", "reason"}
+                    and type(item["status"]) is str and type(item["reason"]) is str
+                    for item in records),
+            "The maintained browser reported a failed fixture network outcome.")
+    network = fixture.snapshot()
+    outcomes = network["outcomes"]
+    require(not network["outcomesTruncated"] and not network["unfinishedRoutes"]
+            and set(network["revocations"]) <= {"job_complete", "stop"}
+            and Counter((item["status"], item["reason"]) for item in records)
+            == Counter((item["status"], item["reason"]) for item in outcomes),
+            "The maintained browser outcomes do not match the settled fixture authority.")
+    required = [item for item in outcomes if item["destination"] == "fixture"]
+    require(required and all(
+        item["status"] == "complete" and item["reason"] == "complete"
+        and item["uploadBytes"] > 0 and item["downloadBytes"] > 0 for item in required)
+        and all(item["destination"] == "fixture" or
+                (item["destination"] == "off-fixture"
+                 and item["status"] == "policy_denied" and item["reason"] == "destination_blocked"
+                 and item["uploadBytes"] == 0 and item["downloadBytes"] == 0)
+                for item in outcomes),
+        "The fixed fixture route failed or reported an unexpected network outcome.")
+    require(network["closed"] is True and network["openSockets"] == 0
+            and 0 < network["attempts"] <= 32
+            and network["uploadBytes"] > 0 and network["downloadBytes"] > 0,
+            "The actual fixture routes did not transfer and settle.")
+    require(any(item["path"] == "/finite" and item["status"] == 200
+                and item["userAgent"] == user_agent for item in network["origin"]),
+            "The actual HTTP origin did not observe the maintained browser identity.")
+    return network
+
+
 def run_mcp(engine, wrapper, evidence=None):
     """Finite guest-contained fixture proof, not production network acceptance."""
     require(os.geteuid() == 0 and os.uname().machine == "aarch64", "Use the owned arm64 guest.")
@@ -904,10 +938,6 @@ def run_mcp(engine, wrapper, evidence=None):
                     and "HeadlessChrome/" not in observed["userAgent"]
                     and returned.get("userAgent") == observed["userAgent"],
                     "The maintained browser sandbox or identity evidence is unavailable.")
-            require(type(result["network"]) is list and len(result["network"]) <= 32
-                    and all(type(item) is dict and item.get("status") == "complete"
-                            and item.get("reason") == "complete" for item in result["network"]),
-                    "The maintained browser reported a failed fixture network outcome.")
             argv = observed.get("argv")
             require(type(argv) is list and all(type(arg) is str for arg in argv)
                     and argv and argv[0] == "/opt/chromium/chrome-linux-arm64/chrome"
@@ -947,15 +977,8 @@ def run_mcp(engine, wrapper, evidence=None):
             }
             evidence["result"] = result
         client.stage("mcp-network-close")
-        network = fixture.snapshot()
-        require(network["closed"] is True and network["openSockets"] == 0
-                and 0 < network["attempts"] <= 32
-                and network["uploadBytes"] > 0 and network["downloadBytes"] > 0,
-                "The actual fixture routes did not transfer and settle.")
-        require(any(item["path"] == "/finite" and item["status"] == 200
-                    and item["userAgent"] == observed["userAgent"] for item in network["origin"]),
-                "The actual HTTP origin did not observe the maintained browser identity.")
-        evidence["fixture"] = network
+        evidence["fixture"] = _require_fixture_network(
+            fixture, result["network"], observed["userAgent"])
         client.stage("mcp-workspace-close")
         client.close(identity)
         require(not any(path.exists() for path in
@@ -971,6 +994,8 @@ def run_mcp(engine, wrapper, evidence=None):
             subprocess.SubprocessError) as error:
         primary_error = error
         client.failure(error)
+        if fixture is not None:
+            evidence["fixture"] = fixture.snapshot()
         evidence["refusal"]["message"] = str(error)[:1024]
         if "control" in evidence:
             evidence["refusal"]["control"] = dict(evidence["control"])

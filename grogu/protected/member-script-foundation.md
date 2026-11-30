@@ -276,11 +276,14 @@ The guest checks their hashes before relay admission.
 The canonical resource module owns the aggregate, workspace, and container limits.
 Its I/O verifier accepts the kernel's field order and optional unlimited IOPS fields.
 It still requires exactly one fixed-device record and both 10 MiB/sec byte limits.
-The relay production pin remains unset.
+The immutable publication uses three backward-pinned source revisions: D, P, and F.
+Diagnostic `relay-proof` uses P's producer with D's nine-module closure, where the relay production pin is `None`.
+F's producer targets P's closure with the restored production literal for `service`.
+Do not use F's producer for diagnostics or change previously consumed metadata.
 
 For the separately admitted finite MCP browser proof, `relay-proof` also accepts `--browser-proof-artifact /absolute/private/browser.mjs`.
-That artifact must be a private single-link regular file of exactly 30451 bytes.
-Its SHA-256 must be `385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087`.
+That artifact must be a private single-link regular file of exactly 32910 bytes.
+Its SHA-256 must be `5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.
 The producer checks it before downloads and checks the copied bytes before it creates the manifest.
 It refuses a published relay closure without the fixed `run_mcp` entrypoint before it stages engine media.
 The guest independently enforces the same size and hash.
@@ -367,12 +370,12 @@ Its installation needs an administrator platform gate.
 Prepared releases can carry reviewed source and binaries, but do not supply this separate worker ownership.
 Do not broaden operator sudo or reuse the protected service-account helper.
 The separate [fixed worker installation owner](member-worker-installation.md)
-defines source-only custody and lifecycle. Its production pin is unset, so installation and start remain disabled.
+defines the authoritative artifact pins, custody, lifecycle, and separate administrator gates.
 
 ## Prepare the disabled production closure
 
 The `service` preparation route requires literal production admission from the relay owner.
-That admission remains unset, so this route refuses before creating a stage.
+The [relay owner](member-worker-relay.md) defines the current production admission.
 Preparation does not supply installation authority, distribution acceptance, or a ready member worker.
 
 The route requires a new private operator stage, never a renamed prototype.
@@ -382,7 +385,7 @@ The prototype builder does not supply this entrypoint.
 Production closure also requires the native owner's fixed pre-start masks for `dpkg-db-backup.service` and `dpkg-db-backup.timer`.
 The captured Noble timer starts before cloud-final, and its service finishes during final initialization.
 Disposable operator disks do not establish the no-backups policy for a persistent guest.
-The installer, native distribution, and guest production pins remain unset.
+Artifact and signature admission do not establish installed readiness; see the installation owner above.
 Do not stage, boot, or install production artifacts from source tests.
 
 The guest initializer consumes the [reviewed boot contract](member-worker-relay.md) on the same private listener.

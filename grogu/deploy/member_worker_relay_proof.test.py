@@ -988,9 +988,8 @@ class FiniteMcpProofTest(unittest.TestCase):
 
     def test_zero_exit_with_wrapper_failure_is_not_browser_acceptance(self):
         wrapper = b"x" * proof.MCP_WRAPPER_BYTES
-        fixture = MagicMock()
-        fixture.__enter__.return_value = fixture
-        fixture.__exit__.return_value = False
+        fixture = network_module.create_fixed_network_fixture()
+        fixture.open_channel = MagicMock()
         fixture.open_channel.return_value.prepare.return_value = []
         finished = threading.Event()
         baseline_at_release = []
@@ -1075,7 +1074,9 @@ class FiniteMcpProofTest(unittest.TestCase):
         parent = next(row for row in tasks["groups"] if row["role"] == "workspace")
         self.assertEqual(parent["sampledPeak"], 64)
         self.assertEqual(parent["kernelPeak"]["state"], "unsupported")
-        fixture.snapshot.assert_not_called()
+        self.assertTrue(evidence["fixture"]["closed"])
+        self.assertEqual(evidence["fixture"]["outcomes"], [])
+        self.assertEqual(evidence["fixture"]["attempts"], 0)
 
 
 if __name__ == "__main__":

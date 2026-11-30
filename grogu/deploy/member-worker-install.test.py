@@ -43,7 +43,9 @@ class WorkerCustodyTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
-    def test_candidate_source_cannot_supply_payload_pins_to_real_cli(self):
+    def test_pinned_cli_still_requires_native_approval_with_environment_overrides(self):
+        if sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0:
+            self.skipTest("Run CLI refusal coverage without native administrator privileges.")
         overrides = {
             "PRODUCTION_DISTRIBUTION": "member-worker-source-qualified-candidate-v1",
             "PRODUCTION_PINS": json.dumps({name: "0" * 64 for name in worker.LIMITS}),
@@ -56,8 +58,16 @@ class WorkerCustodyTest(unittest.TestCase):
                         capture_output=True, text=True, check=False, env=environment,
                     )
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("Production payload is absent", result.stderr)
+                    self.assertIn("native administrator grant", result.stderr)
                     self.assertEqual(result.stdout, "")
+
+    def test_absent_source_pins_still_refuse_before_native_custody(self):
+        with patch.object(worker, "PRODUCTION_PINS", None), \
+                patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+            for action in ("bootstrap", "start", "verify"):
+                with self.subTest(action=action):
+                    with self.assertRaisesRegex(worker.Refused, "Production payload is absent"):
+                        worker.main([action])
 
     def test_cli_never_accepts_paths_services_programs_or_pin_overrides(self):
         for args in (["start", "/bin/sh"], ["stop", "ai.grogu.protected"],
@@ -163,21 +173,106 @@ class WorkerCustodyTest(unittest.TestCase):
                     with self.assertRaisesRegex(worker.Refused, "already exists"):
                         worker.create_identities("synthetic-user", "synthetic-group")
 
+    def test_signed_system_ids_do_not_block_inventory_or_hide_worker_collisions(self):
+        rows = b"system -2\nlegacy -1\nlower -2147483648\nupper 2147483647\n"
+        collision = None
+
+        def directory_service(args, timeout=15):
+            kind = args[3].strip("/")
+            if len(args) == 4:
+                return b"system\nlegacy\nlower\nupper\n"
+            self.assertEqual(args[:3], ["/usr/bin/dscl", ".", "-list"])
+            return rows + (b"collision 498\n" if kind == collision else b"")
+
+        with patch.object(worker, "checked", side_effect=directory_service), \
+                patch.object(worker, "IDENTITY", 498), patch.object(worker, "GROUP_ID", 498):
+            worker.refuse_existing_identities()
+            self.assertEqual(worker.identity_inventory("Users", "UniqueID"), {
+                "system": 4294967294, "legacy": 4294967295,
+                "lower": 2147483648, "upper": 2147483647,
+            })
+            for collision in ("Users", "Groups"):
+                with self.subTest(kind=collision):
+                    with self.assertRaisesRegex(worker.Refused, "already exists"):
+                        worker.create_identities("synthetic-user", "synthetic-group")
+
+    def test_inventory_refuses_malformed_non_ascii_out_of_range_and_duplicate_rows(self):
+        for rows in (
+            b"missing\n", b"multiple 1 2\n", b"invalid --2\n",
+            "nonascii ١٢\n".encode(), b"upper 2147483648\n", b"lower -2147483649\n",
+            b"alias 498\nalias 900\n",
+        ):
+            with self.subTest(rows=rows), patch.object(worker, "checked", return_value=rows):
+                with self.assertRaises(worker.Refused):
+                    worker.identity_inventory("Users", "UniqueID")
+
     def test_protected_peer_derives_existing_identity_and_refuses_duplicate_uid(self):
-        record = plistlib.dumps({
-            "dsAttrTypeStandard:GeneratedUID": ["synthetic-protected-uuid"],
-            "dsAttrTypeStandard:UniqueID": ["1234"],
-            "dsAttrTypeStandard:PrimaryGroupID": ["5678"],
-        })
-        with patch.object(worker, "checked", return_value=record), \
-                patch.object(worker, "identity_inventory",
-                             return_value={worker.PROTECTED_ACCOUNT: 1234}):
-            self.assertEqual(read_protected_identity(),
-                             {"uid": 1234, "gid": 5678, "uuid": "synthetic-protected-uuid"})
-            with patch.object(worker, "identity_inventory",
-                              return_value={worker.PROTECTED_ACCOUNT: 1234, "alias": 1234}):
+        for uid, gid, native_uid, native_gid in (
+            ("1234", "5678", 1234, 5678),
+            ("-2147483648", "-1", 2147483648, 4294967295),
+        ):
+            record = plistlib.dumps({
+                "dsAttrTypeStandard:GeneratedUID": ["synthetic-protected-uuid"],
+                "dsAttrTypeStandard:UniqueID": [uid],
+                "dsAttrTypeStandard:PrimaryGroupID": [gid],
+            })
+            inventory = (worker.PROTECTED_ACCOUNT + " " + uid + "\nsystem -2\n").encode()
+
+            def directory_service(args, timeout=15):
+                return record if "-plist" in args else inventory
+
+            with self.subTest(uid=uid), \
+                    patch.object(worker, "checked", side_effect=directory_service):
+                self.assertEqual(read_protected_identity(), {
+                    "uid": native_uid, "gid": native_gid, "uuid": "synthetic-protected-uuid",
+                })
+                inventory += ("alias " + uid + "\n").encode()
                 with self.assertRaisesRegex(worker.Refused, "UID must remain exclusive"):
                     read_protected_identity()
+
+    def test_protected_identity_refuses_invalid_fields_and_privileged_or_worker_uid(self):
+        for uid, gid in (
+            (["0"], ["20"]), (["498"], ["20"]), (["900", "901"], ["20"]),
+            (["900"], ["-2147483649"]), (["2147483648"], ["20"]),
+        ):
+            record = plistlib.dumps({
+                "dsAttrTypeStandard:GeneratedUID": ["synthetic-protected-uuid"],
+                "dsAttrTypeStandard:UniqueID": uid,
+                "dsAttrTypeStandard:PrimaryGroupID": gid,
+            })
+
+            def directory_service(args, timeout=15):
+                return (record if "-plist" in args
+                        else (worker.PROTECTED_ACCOUNT + " " + uid[0] + "\n").encode())
+
+            with self.subTest(uid=uid, gid=gid), \
+                    patch.object(worker, "IDENTITY", 498), \
+                    patch.object(worker, "checked", side_effect=directory_service):
+                with self.assertRaises(worker.Refused):
+                    read_protected_identity()
+
+    def test_fixed_lock_stays_in_the_trusted_database_parent(self):
+        run = self.path / "run"
+        run.mkdir(mode=0o775)
+
+        @contextlib.contextmanager
+        def synthetic_directory(path):
+            target = run if path == "/private/var/run" else self.path
+            self.assertIn(path, ("/private/var/db", "/private/var/run"))
+            fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+
+        with patch.object(worker, "directory", synthetic_directory):
+            with worker.locked():
+                lock = self.path / (worker.LABEL + ".lock")
+                self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(list(run.iterdir()), [])
+                with self.assertRaises(BlockingIOError):
+                    with worker.locked():
+                        self.fail("The fixed custody lock must stay exclusive")
 
     def test_stop_refuses_an_unrelated_definition_without_touching_launchd(self):
         self.file(worker.LABEL + ".plist", plistlib.dumps({"Label": "unrelated"})).chmod(0o644)
@@ -291,6 +386,13 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "command", side_effect=native), \
                 patch.object(worker, "PRODUCTION_PINS", pins), \
                 patch.object(worker, "DISK_BYTES", 1024 * 1024):
+            existing_socket = roots["db"] / (worker.LABEL + ".sock")
+            existing_socket.write_bytes(b"unrelated endpoint custody")
+            with self.assertRaisesRegex(worker.Refused, "Existing worker socket"):
+                worker.bootstrap()
+            self.assertEqual(records, {"Users": {}, "Groups": {}})
+            self.assertEqual(existing_socket.read_bytes(), b"unrelated endpoint custody")
+            existing_socket.unlink()
             worker.bootstrap()
             receipt = worker.admission()
             installed = roots["db"] / worker.LABEL
@@ -307,7 +409,7 @@ class WorkerCustodyTest(unittest.TestCase):
                              ["/usr/bin/env", "-i", "HOME=/var/empty",
                               "PATH=/usr/bin:/bin", worker.BASE + "/payload/worker"])
             socket = plistlib.loads((roots["daemons"] / (worker.LABEL + ".plist")).read_bytes())["Sockets"]["Control"]
-            self.assertEqual(socket["SockPathName"], "/private/var/run/ai.grogu.member-worker.sock")
+            self.assertEqual(socket["SockPathName"], "/private/var/db/ai.grogu.member-worker.sock")
             self.assertEqual((socket["SockPathOwner"], socket["SockPathGroup"], socket["SockPathMode"]),
                              (900, 901, 0o600))
             self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))

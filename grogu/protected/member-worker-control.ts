@@ -4,7 +4,7 @@ import process from "node:process";
 import { ProtectedError } from "./errors.js";
 import type { MemberWorkerControl } from "./member-worker-contract.js";
 
-const endpoint = "/private/var/run/ai.grogu.member-worker.sock";
+const endpoint = "/private/var/db/ai.grogu.member-worker.sock";
 const frameLimit = 96 * 1024;
 const phaseMilliseconds = 5000;
 const responseMilliseconds = 3 * phaseMilliseconds;
@@ -18,7 +18,7 @@ async function inspectEndpoint(uid: number, gid: number, assertCurrent: () => vo
   try {
     return await Promise.race([
       (async () => {
-        for (const path of ["/", "/private", "/private/var", "/private/var/run"]) {
+        for (const path of ["/", "/private", "/private/var", "/private/var/db"]) {
           const directory = await lstat(path);
           assertCurrent();
           if (!directory.isDirectory() || directory.uid !== 0 || (directory.mode & 0o022) !== 0) {

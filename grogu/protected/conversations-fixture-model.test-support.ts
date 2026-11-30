@@ -199,6 +199,9 @@ export function createConversationsFixtureModel() {
     const researchCalls = previous.filter(
       (call) => isRecord(call.function) && call.function.name === "research_topics",
     );
+    const stagedCalls = previous.filter(
+      (call) => typeof call.id === "string" && call.id.startsWith("fixture-research-stage-"),
+    );
     const last = researchCalls.at(-1);
     if (!last) {
       invoke(respond, `fixture-research-due-${randomUUID()}`, [
@@ -244,7 +247,10 @@ export function createConversationsFixtureModel() {
       ]);
       return;
     }
-    if (argumentsValue.action === "get" || argumentsValue.action === "complete") {
+    if (
+      stagedCalls.length === 0 &&
+      (argumentsValue.action === "get" || argumentsValue.action === "complete")
+    ) {
       const dueCall = researchCalls.find((call) => {
         if (!isRecord(call.function) || typeof call.function.arguments !== "string") {
           return false;
@@ -301,9 +307,7 @@ export function createConversationsFixtureModel() {
       invoke(respond, "fixture-research-stage", publicationCalls);
       return;
     }
-    for (const call of previous.filter(
-      (item) => typeof item.id === "string" && item.id.startsWith("fixture-research-stage-"),
-    )) {
+    for (const call of stagedCalls) {
       const staged = result(body, call.id);
       if (
         staged.status !== "staged" ||

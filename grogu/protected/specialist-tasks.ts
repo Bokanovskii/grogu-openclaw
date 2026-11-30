@@ -79,6 +79,8 @@ export function presentSpecialistTask(task: StoredSpecialistTask): ProtectedSpec
     agentId: task.agentId,
     provider: task.provider,
     model: task.model,
+    ...(task.account ? { account: task.account } : {}),
+    ...(task.accountGrantId ? { accountGrantId: task.accountGrantId } : {}),
     state: task.state,
     ...(task.runId ? { runId: task.runId } : {}),
     ...(task.requestId ? { requestId: task.requestId } : {}),

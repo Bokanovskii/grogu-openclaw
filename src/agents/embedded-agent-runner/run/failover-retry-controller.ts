@@ -288,6 +288,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         decision: "accepted" | "rejected",
         reason:
           | "non_transient"
+          | "caller_owned_recovery"
           | "connection_retry_disabled"
           | "long_window_rate_limit"
           | "retry_budget_exhausted"
@@ -322,6 +323,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.reason !== "output_limit"
       ) {
         recordDecision("rejected", "non_transient");
+        return false;
+      }
+      if (params.providerFailureRecovery === "caller" && params.requestModelCredential) {
+        recordDecision("rejected", "caller_owned_recovery");
         return false;
       }
       const rateLimit = retry.reason === "rate_limit";

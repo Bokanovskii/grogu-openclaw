@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { setImmediate as yieldControl } from "node:timers/promises";
+import { ProtectedError } from "./errors.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
   MemberWorkerAcceptanceFailure,
@@ -26,8 +27,11 @@ async function fixture(
     revokeOnRetain?: boolean;
     restricted?: boolean;
     readinessError?: string;
+    readinessThrow?: unknown;
     readinessGate?: Promise<void>;
     readinessEntered?: () => void;
+    loadBrowserModule?: () => Promise<Uint8Array>;
+    assertCurrent?: () => void;
     runtimeFailure?: {
       language: "bash" | "node" | "python";
       kind: "execution" | "output" | "file";
@@ -100,6 +104,9 @@ async function fixture(
       if (request.op === "readiness") {
         options.readinessEntered?.();
         await options.readinessGate;
+        if (options.readinessThrow !== undefined) {
+          throw options.readinessThrow;
+        }
         if (options.readinessError) {
           return { ...envelope, error: options.readinessError };
         }
@@ -229,12 +236,16 @@ async function fixture(
   const broker = createProtectedScriptBroker({
     control,
     enabled: !options.restricted,
+    loadBrowserModule: options.loadBrowserModule,
     onCleanupError: (error) => errors.push(error),
   });
   assert.equal((await broker.start()).available, !options.restricted);
   const owner = createProtectedMemberWorkerAcceptance({
     broker,
-    assertCurrent: () => controller.signal.throwIfAborted(),
+    assertCurrent() {
+      controller.signal.throwIfAborted();
+      options.assertCurrent?.();
+    },
   });
   const result = options.restricted
     ? owner.run(controller.signal).then((value) => value.evidence)
@@ -311,6 +322,7 @@ test("service-held test readiness never publishes member bindings and retains a 
     ["bash", "node", "python", "python", "python"],
   );
   assert.equal(receipt?.evidence.retention, "confirmed");
+  assert.equal(receipt?.evidence.admissionFailure, undefined);
   assert.ok(Buffer.byteLength(JSON.stringify(receipt)) < 8192);
   assert.throws(() => f.broker.openSession(f.invocation), /unavailable/u);
   assert.ok([...f.workspaces.values()].every((workspace) => workspace.closed));
@@ -452,6 +464,10 @@ test("service authority revoked during native readiness cannot mint a usable inv
   assert.equal(result.value.outcome, "failed");
   assert.equal(result.value.stage, "admission");
   assert.equal(result.value.cleanup, "not-opened");
+  assert.deepEqual(result.value.admissionFailure, {
+    phase: "native-readiness",
+    code: "aborted",
+  });
   assert.equal(f.workspaces.size, 0);
   assert.equal(f.broker.availability().available, false);
   await f.owner.shutdown();
@@ -480,16 +496,129 @@ for (const cleanupError of [undefined, "not-found"] as const) {
 }
 
 test("unavailable native readiness returns bounded failed operator evidence without workspace admission", async (t) => {
-  const f = await fixture(t, { restricted: true, readinessError: "not-ready" });
+  const entered = Promise.withResolvers<void>();
+  const f = await fixture(t, {
+    restricted: true,
+    readinessError: "not-ready",
+    readinessEntered: () => entered.resolve(),
+  });
+  await entered.promise;
+  await yieldControl();
+  f.advance(120_000);
   const result = await f.observed;
   assert.ok("value" in result);
   assert.equal(result.value.outcome, "failed");
   assert.equal(result.value.failure, "admission-failed");
+  assert.deepEqual(result.value.admissionFailure, {
+    phase: "native-readiness",
+    code: "unknown",
+  });
   assert.equal(f.workspaces.size, 0);
   assert.equal(f.broker.availability().available, false);
   assert.ok(Buffer.byteLength(JSON.stringify(f.owner.currentResult())) < 8192);
   await f.owner.shutdown();
   await f.broker.shutdown();
+});
+
+for (const [name, options, expected] of [
+  [
+    "typed transport refusal",
+    {
+      readinessThrow: new ProtectedError(
+        503,
+        "script_transport_unavailable",
+        "private transport detail",
+      ),
+    },
+    { phase: "native-readiness", code: "script_transport_unavailable" },
+  ],
+  [
+    "matched worker capacity refusal",
+    { readinessError: "capacity" },
+    { phase: "native-readiness", code: "capacity" },
+  ],
+  [
+    "invalid worker error envelope",
+    { readinessError: "unrecognized-private-detail" },
+    { phase: "native-readiness", code: "unknown" },
+  ],
+  [
+    "unknown error with a misleading code",
+    {
+      readinessThrow: Object.assign(new Error("private secret /private/member/path"), {
+        code: "script_browser_unavailable",
+      }),
+    },
+    { phase: "native-readiness", code: "unknown" },
+  ],
+  [
+    "browser module validation",
+    { loadBrowserModule: async () => new Uint8Array([1]) },
+    { phase: "browser-module", code: "script_browser_unavailable" },
+  ],
+] as const) {
+  test(`private admission classifies ${name} without retaining error details`, async (t) => {
+    const f = await fixture(t, { restricted: true, ...options });
+    const result = await f.observed;
+    assert.ok("value" in result);
+    assert.equal(result.value.failure, "admission-failed");
+    assert.equal(result.value.outcome, "failed");
+    assert.equal(result.value.stage, "admission");
+    assert.equal(result.value.cleanup, "not-opened");
+    assert.equal(result.value.retention, "confirmed");
+    assert.deepEqual(result.value.runtimeChecks, []);
+    assert.deepEqual(result.value.admissionFailure, expected);
+    assert.equal(f.workspaces.size, 0);
+    const receipt = JSON.stringify(f.owner.currentResult());
+    assert.doesNotMatch(
+      receipt,
+      /private secret|private transport detail|unrecognized-private-detail|\/private/u,
+    );
+    assert.ok(Buffer.byteLength(receipt) < 8192);
+    await f.owner.shutdown();
+    await f.broker.shutdown();
+  });
+}
+
+test("private admission distinguishes lost current authority from a worker failure", async (t) => {
+  let revoked = false;
+  const f = await fixture(t, {
+    restricted: true,
+    readinessEntered() {
+      revoked = true;
+    },
+    assertCurrent() {
+      if (revoked) {
+        revoked = false;
+        throw new Error("private state owner detail");
+      }
+    },
+  });
+  const result = await f.observed;
+  assert.ok("value" in result);
+  assert.equal(result.value.failure, "admission-failed");
+  assert.deepEqual(result.value.admissionFailure, {
+    phase: "current-authority",
+    code: "authority-lost",
+  });
+  assert.doesNotMatch(JSON.stringify(f.owner.currentResult()), /private state owner detail/u);
+  assert.equal(f.workspaces.size, 0);
+  await f.owner.shutdown();
+  await f.broker.shutdown();
+});
+
+test("missing private worker transport stays a failed broker admission", async () => {
+  const broker = createProtectedScriptBroker({ enabled: false, onCleanupError() {} });
+  const owner = createProtectedMemberWorkerAcceptance({ broker, assertCurrent() {} });
+  const result = await owner.run(new AbortController().signal);
+  assert.equal(result.evidence.failure, "admission-failed");
+  assert.equal(result.evidence.cleanup, "not-opened");
+  assert.deepEqual(result.evidence.admissionFailure, {
+    phase: "broker-admission",
+    code: "script_unavailable",
+  });
+  await owner.shutdown();
+  await broker.shutdown();
 });
 
 test("requires traffic-free elapsed idle, bound expiry, same resident guest, and owned retirement", async (t) => {

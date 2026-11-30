@@ -20,6 +20,108 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
+## Server model accounts and automation fallback
+
+GitHub Copilot accounts can use encrypted server storage with explicit member consent.
+The permission belongs to one member and provider, not to an automation.
+Host administrators can access server-held credentials.
+Device-only and visit-only credentials stay separate and are not copied to the server.
+
+Clients negotiate `model-accounts-server-v1` through `X-Alcove-Capabilities`.
+The `/me` response then reports `capabilities.modelAccounts`.
+`GET /model-accounts` returns connection and permission status without credentials.
+Statuses are `not-connected`, `not-permitted`, `ready`, or `reconnect-required`.
+`POST /model-accounts/github-copilot/connect` requires
+`{"storage":"server","consent":true,"allowUse":true}` and starts the existing device flow.
+Poll with `GET /model-accounts/github-copilot/connect/:id` or cancel with `DELETE` on the same route.
+Successful polling stores the credential through the canonical member account owner.
+It returns account status, never the credential.
+`DELETE /model-accounts/github-copilot` revokes the current permission link.
+Protected storage is required before account reads or writes.
+Generic plaintext secret storage cannot serve these routes.
+
+New requests select the server account with `account: "server"` and no credential.
+This selector works for ordinary chat, Copilot catalog discovery, and specialist retry.
+A second signed-in client uses the same member account without provider login.
+Admission freezes the source, and revocation fences later provider requests and tools.
+Replies durably queued before model access is revoked can still be delivered.
+New requests must check model access.
+Queued delivery still checks the member's access to the destination chat.
+Requests use the member's own account or an explicitly selected model grant.
+They never inherit agent credentials or silently choose another member's account.
+Explicit device and visit credentials keep their existing request path.
+
+Clients negotiate `automations-models-v1` for personal primary models and
+one optional `fallbackModel: {provider, id}`.
+The catalog reports `capabilities.automations.models: true` independently of connected accounts.
+Sparky remains the default. Existing definitions have no fallback.
+Both models must be available to the member, and `fallbackModel: null` clears a patch.
+The fallback uses its catalog's default reasoning, not the primary model's effort.
+Shared automations execute once with their central owner's permission.
+Followers do not supply credentials. Copies use the copying member's eligibility.
+
+The canonical logical-turn owner admits fallback only for rate limits,
+server errors, overload, or provider timeouts before tool work or visible output.
+Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
+Completed tools and automation checks are not replayed.
+Chat messages and completion events report the actual `answeringModel` and optional `fallbackReason`.
+Reload derives the same attribution from the canonical transcript.
+Private result and lifecycle schemas remain unchanged.
+Older clients receive neither fallback fields nor personal-primary automation records.
+
+The isolated HTTP fixture's server-account scenario exercises two clients and a scheduled run
+with synthetic external endpoints and the canonical runner.
+`OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR` saves sanitized response shapes for paired frontend proof.
+
+## Give another member access to a server model
+
+Any admitted member can grant a model from their own server GitHub Copilot account.
+Clients negotiate `model-account-delegation-v1`; `/me` reports `capabilities.modelAccounts.delegation`.
+Choose a recipient from the existing `/people` directory.
+This feature does not give members access to the administrator directory.
+
+`POST /model-accounts/grants` accepts `{"recipientPersonId":"<PERSON_ID>","provider":"github-copilot","modelId":"<MODEL_ID>"}`.
+The response contains `{grant}` with an opaque ID, grantor, recipient, provider, model ID, and status.
+Party objects contain `personId` and `displayName`, never credentials.
+Only a model available to the grantor's own account can be granted.
+An incoming grant cannot supply credentials for another grant.
+
+`GET /model-accounts/grants` lists only the caller's incoming and outgoing grants.
+Pages contain at most 100 grants and an optional `nextCursor`.
+Pass that value as `?cursor=<CURSOR>` for the next page.
+Status is `ready` when both parties and the exact unexpired account remain eligible.
+Otherwise status is `unavailable`; provider catalog discovery also determines current model availability.
+Only the grantor can use `DELETE /model-accounts/grants/:id`, which permanently deletes the row.
+
+Catalog choices include `accountGrantId` and `grantor` for delegated models.
+The same provider and model from two sources remain separate choices.
+Send `account: "server"` and the exact `accountGrantId`, without a credential.
+Preserve that ID in chat choices, specialist retries, and automation primary or fallback models.
+A missing, revoked, or wrong-member/model grant returns `model_account_grant_unavailable`; it never selects another source.
+Successful transcript attribution retains the answering model's grant ID.
+
+A grant binds the exact canonical credential record, not only the provider name.
+Renewing that record preserves grants.
+Disconnecting its permission disables use immediately without changing existing encrypted credential retention.
+A new connection creates a new record; old grants remain unavailable until the grantor explicitly creates new grants.
+Removing a member deletes incoming and outgoing grants and retires their storage charges.
+Merging profiles deletes merged-away grants instead of transferring them; existing target grants remain unchanged.
+
+The recipient keeps their own chat, tool, file, and memory authority.
+Supplying an account does not give the grantor access to the recipient's conversations.
+Revocation fences subsequent provider work, tools, and new reply staging.
+Already dispatched work can settle existing receipts but cannot replay after revocation.
+Replies durably queued before revocation can still reach their authorized destination.
+Shared automations still execute once under their owner's explicit source; followers supply no credentials.
+Copies require a source for which the copying member is eligible.
+
+Older clients do not receive grant fields in chat history or delegated automation definitions.
+They keep provider/model attribution and receive an update error when opening an unsupported definition.
+The grant table uses the canonical lazy-additive state schema, protected storage, writer admission, and quota inventory.
+It adds no revoked-row journal, backup, or cleanup scheduler.
+The isolated delegation scenario records a second-client reply and a scheduled fallback in `model-account-delegation-runtime.json`.
+The fixture does not use production accounts or make paid requests.
+
 ## Local connection RPC (source only)
 
 `local-connection-rpc.ts` supplies a client and a listener for a future local
@@ -111,17 +213,72 @@ admitting a replacement.
 
 ## Temporary member scripts
 
-The temporary script plugin is disabled in the production entrypoint.
+The temporary script plugin is disabled unless this instance's `protected.json`
+contains `"memberScripts": true`. Omission and `false` keep it disabled.
+Other values reject runtime startup. Environment variables and member requests
+cannot enable it. The runtime reads this setting once at startup.
 Source registration does not grant execution authority or prove that a worker is installed.
 There is no host execution fallback or public switch that enables this feature.
 The deployment owner must accept the native worker and its isolation evidence before activation.
 An enabled but unavailable script runtime never falls back to the legacy host browser.
+
+For an explicitly approved instance test, the existing deployment owner controls
+the configuration change. This procedure does not grant live maintenance authority:
+
+The owner runs a separate configuration window after the reviewed backend release
+finishes its restart. Do not interleave these steps with an active release.
+The owner must hold exclusive deployment custody for the complete window.
+The command for step 1 uses the same service-account launcher as the release helper:
+
+```sh
+sudo -n -u groguProtected /usr/bin/env -i \
+  HOME=/Users/groguProtected PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  /Users/groguProtected/runtime/node/bin/node \
+  /Users/groguProtected/entry/release.mjs begin
+```
+
+1. Run the command above. It closes entry admission and drains accepted runtime requests.
+2. Stop the runtime with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control stop runtime`.
+3. Run `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run member-scripts status`. Record its single value: `none`, `false`, or `true`.
+4. Run `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run member-scripts true`.
+5. Start the runtime with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control start runtime`.
+6. Run `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready` to confirm runtime health and reopen admission.
+7. Through real member authentication, request `/me` with `X-Alcove-Capabilities: member-scripts-v1` and require `capabilities.scripts.reason` to equal `ready`.
+8. After testing, repeat steps 1 and 2. Run the same `member-scripts` command with the recorded value instead of `true`.
+9. Repeat steps 5 through 7. Require `disabled` for prior `none` or `false`, and `ready` for prior `true`.
+
+The fixed maintenance helper runs this existing configuration owner under the
+isolated service account. All four operations require a stopped listener.
+`status` prints only the setting, never private configuration or secrets.
+`none` removes the field. Setters validate configuration and write atomically
+with mode `0600`, the existing file lock, and no backup.
+
+Do not continue the test when startup fails or the capability reports `unavailable`.
+If the setter or startup fails, keep the entry in maintenance.
+Confirm that runtime stopped through the existing control helper.
+Run `member-scripts status` to reconcile a write with an unknown outcome.
+Restore the recorded enum through the same setter, then start runtime and run `release ready`.
+Record the explicit failure. Keep maintenance active if restoration or readiness fails.
+Do not add test identities, call the restricted empty acceptance operation,
+or change worker installation, Access policy, grants, isolation, limits, egress,
+cleanup, or Stop to enable this test. The setting applies to the instance's
+existing admitted members, not a new audience or a per-member permission.
+Configuration remains outside the release tree, so code updates do not reset
+the setting. Before rollback, restore it with the candidate's configuration
+owner procedure. Older code that predates this setting keeps scripts disabled.
 
 Clients negotiate `member-scripts-v1` through `X-Alcove-Capabilities`.
 The `/me` response then includes `capabilities.scripts` with `available` and `reason`.
 The reason is `disabled`, `unavailable`, or `ready`.
 Only `ready` permits the host to bind temporary tools to an admitted turn.
 Older clients receive neither this capability nor the optional script activity details.
+
+Cold preparation waits at most 120 seconds for native boot admission. It repeats
+only an authenticated, request-matched `readiness` response with `error: "not-ready"`,
+with 250 ms between requests. Cancellation or lost current authority stops the wait.
+Malformed responses, transport failures, and other native errors remain latched.
+No Job is retried, and each Job keeps its 60-second deadline.
+Disabled member mode still requires the existing private test admission.
 
 The host selects the member, session, run, workspace, and job.
 Tools accept only relative scratch paths, language choices, text, and byte ranges.
@@ -168,7 +325,7 @@ Cancellation requires both execution settlement and scratch removal.
 The standard Stop response waits for confirmed cleanup before returning `stopped: true`.
 Unknown transport outcomes retain cleanup custody and disable further execution.
 The source transport uses only the fixed launchd socket
-`/private/var/run/ai.grogu.member-worker.sock`, with root-owned nonwritable
+`/private/var/db/ai.grogu.member-worker.sock`, with root-owned nonwritable
 ancestors and mode `0600` for the protected process's actual UID/GID.
 It does not create, replace, or change that endpoint.
 Native `getpeereid` authentication and installed launchd credentials remain separate acceptance gates.
@@ -210,7 +367,7 @@ opaque proxy, so this is not a browser-only method or body restriction.
 These source adapters do not prove production `4051` readiness, the live clock,
 installed native custody, integrated browser capacity under the 256-task limit,
 actual file-format readability, or the host bridge's measured memory overhead.
-The production entrypoint remains disabled. Building the module is not permission
+The production entrypoint defaults to disabled. Building the module is not permission
 to install, start, deploy, or enable the native worker.
 
 For consumer fixtures, set `OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR` to an empty private directory before running `test-http-isolated.sh`.
@@ -343,6 +500,15 @@ member artifact, persistent evidence store, or generic log receipt. Failed
 acceptance returns explicit failed evidence and a nonzero maintenance-client
 exit status. Unconfirmed cleanup keeps the admission held; it never enables
 members or claims settlement.
+
+Failed admission also returns `evidence.admissionFailure` with a fixed `phase`
+and allowlisted `code`. Phases are `broker-admission`, `current-authority`,
+`native-readiness`, and `browser-module`. Typed transport, worker, and browser
+errors retain only their known codes. Untyped or unrecognized errors use
+`unknown`, never their message, path, or cause. The phase identifies the failed
+boundary, not a diagnosis of an untyped exception. Previously latched failures
+still refuse admission; this diagnostic does not reset them or retry work.
+Existing receipt fields, failed outcomes, cleanup, and deadlines are unchanged.
 
 ### Prepare exact artifacts
 
@@ -594,18 +760,19 @@ stops the next update until someone inspects it.
 
 The configuration is a non-writable-by-group/others JSON file with these keys:
 
-| Key               | Value                                                                                             |
-| ----------------- | ------------------------------------------------------------------------------------------------- |
-| `stateDir`        | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                     |
-| `origin`          | Exact HTTPS client origin, without a trailing slash.                                              |
-| `port`            | Unprivileged loopback listener port.                                                              |
-| `accessIssuer`    | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                        |
-| `accessAudience`  | Access application audience.                                                                      |
-| `allowedSubjects` | Legacy subjects imported once into admission storage; not a runtime allowlist.                    |
-| `ownerSubject`    | Optional verified Access subject permitted to administer access. Admin is unavailable without it. |
-| `testClientId`    | Optional Access service-token client ID for the hidden test user.                                 |
-| `sparkySecret`    | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                    |
-| `storageLimits`   | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                            |
+| Key               | Value                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `stateDir`        | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                       |
+| `origin`          | Exact HTTPS client origin, without a trailing slash.                                                |
+| `port`            | Unprivileged loopback listener port.                                                                |
+| `accessIssuer`    | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                          |
+| `accessAudience`  | Access application audience.                                                                        |
+| `allowedSubjects` | Legacy subjects imported once into admission storage; not a runtime allowlist.                      |
+| `ownerSubject`    | Optional verified Access subject permitted to administer access. Admin is unavailable without it.   |
+| `testClientId`    | Optional Access service-token client ID for the hidden test user.                                   |
+| `memberScripts`   | Optional boolean. Only `true` enables the native member script broker for this instance at startup. |
+| `sparkySecret`    | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                      |
+| `storageLimits`   | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                              |
 
 Provision the Sparky key from the isolated service secret source. Never put a
 key, token, or refresh credential in this JSON file. Do not copy personal Grogu
@@ -1386,6 +1553,23 @@ observed, and only a scheduled retry carries a duration:
 Each event replaces the previous status, and `done` or `error` ends it. Events hold
 only these fields, never prompt text. Specialist child runs do not report them.
 
+### Step durations
+
+Clients opt in with `x-alcove-capabilities: activity-timing-v1`. Activity items in
+the turn stream and in saved chat reads may then include `durationMs`, the whole
+milliseconds between a tool call's start and its result. The runtime measures each
+call with a monotonic clock within one run. Running, interrupted or unmeasured
+steps, chats saved before this field existed, and failed turns have no
+`durationMs`. Clients show nothing then and never estimate. Without the capability
+the field is removed from both the stream and chat reads.
+
+Main-run durations are saved in the run's existing `protectedRunUsage` transcript
+receipt under `activityDurations`, keyed by activity id. Specialist durations are
+saved as `protectedChildActivityDurations` beside `protectedChildActivity`, never
+inside it. Older runtimes read only the token counters from the receipt and validate
+saved specialist activity strictly, so after a rollback every activity row stays
+readable and only the durations disappear. Each record holds at most 256 durations.
+
 ### Public automations
 
 Automation definitions record `contextAccess` as `isolated` or `member`.
@@ -1473,6 +1657,269 @@ overhead. An edit charges only positive definition growth, so an edit that
 reduces storage can free budget. Enabling also reserves bounded run-metadata
 capacity. A quota refusal returns `413 quota_exceeded` before the state worker
 writes.
+
+### Main alerts and reply destinations
+
+Clients negotiate `automation-conversations-v1` and check the individual
+`/me` `capabilities.conversations` flags. A missing or false flag means unavailable,
+even when the package exports that feature's schema. Research, topic outcomes
+and Close are not enabled by the Main/reply implementation alone.
+
+The `topics` flag enables `GET /research/topics?limit=50&cursor=...`. It reads only
+the signed-in member's encrypted member and isolated ledgers, in that lane order
+and then by topic ID. Each page contains at most 50 compact topic records and an
+optional opaque continuation cursor bound to that member. Duplicate or unknown
+query parameters, noncanonical limits, and invalid cursors are rejected. Reading
+an empty ledger does not create a database, schedule work, or call a model. These
+topic reads do not enable managed Research or Close.
+
+When the protected scheduler and storage admission are available, the separate
+`close` flag enables `POST /research/topics/:id/close` with
+`{requestId,lane,expectedRevision,confirm:true}`. The server binds the operation
+to that member, lane, topic and revision. Close first freezes the native topic,
+retains its minimal `closed-by-member` outcome under quota, then deletes private
+goal data. Failed retention or deletion resumes the same operation; confirmed
+retries return the same outcome without another charge. Close does not send a Main
+message, call a model, or claim successful research. A changed revision or another
+closure refuses explicitly.
+The persisted Close marker also fences publication staging and result association
+while retention or deletion remains pending. A replay cannot deliver a closed goal.
+
+Completed outcome pages retain quota-permitted minimal history, not just the
+newest 50 records. Fifty bounds a response page; there is no automatic count or
+age eviction. Member removal still retires outcomes. History is not promised
+permanent: when the source tombstone proves closure but its retained outcome is
+missing, Close returns `topic_history_unavailable` and states that the topic is
+already closed. See [topic outcome storage](topic-outcomes.md).
+
+Each admitted human member has a stable private Main Grogu chat. Service startup
+and member admission reconcile the same native chat identity. Main cannot be
+deleted or shared. `GET /conversations/main` returns `{chatId}`. Alerts append to
+the recipient's Main only after the result and eligible inbox entry are committed;
+arrival does not run a model. Owners receive private result text and followers
+only the currently permitted published result. Busy or over-quota Main delivery
+remains unavailable and retries from the inbox, independently per recipient.
+
+Negotiated inbox entries include `main: {chatId,messageId}` only after a native
+append receipt. Message `automationAlert` identifies automation, result, native
+run and audience. Push `payload.url` uses
+`/#main/<encoded-chatId>/<encoded-messageId>`, never private result text.
+Older clients receive the existing inbox/chat shape without added fields.
+
+`GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
+`{latestChatId:string|null}` after current member/result access checks. It reads
+only that member's linked chats, including topicless discussions; it creates no
+chat, binding or model turn. `POST /automations/:id/replies` accepts
+`{requestId,resultId,topicId?,destination:"main"|"latest"|"new",mainMessageId?}`
+and returns `{chatId,context,created}`. Main requires the exact alert message.
+Latest fails if access disappeared; it never falls back to creating a chat.
+New uses a server-selected member-bound identity. Reusing an operation with
+different inputs returns `409 request_conflict`.
+
+Opening a destination does not send a model request. The subsequent member turn
+supplies `replyContext:{bindingId}`; the server checks the exact chat and current
+result access again. Result text is reference data, not publisher write authority.
+Automation run chats remain read-only.
+
+### Create and start in one operation
+
+Negotiated `POST /automations/start` accepts `{requestId,draft,start}`.
+An explicit start request sets `start:true`; a draft-only request sets false.
+The existing unnegotiated `POST /automations` still creates a paused draft.
+Supported defaults are resolved by the existing catalog; callers must not
+invent a required location, credential or missing context.
+
+The new operation persists its exact input through native encrypted Main
+transcript storage before saving under one member-bound automation identity.
+The receipt reports `started`, `saved-not-started`, or `draft`, the stored
+definition/version, enabled state and `nextCheckAt`. Scheduler unavailability
+reports saved/not started; retrying the same operation recovers that record.
+Initial operation responses are 201; replays/recovery are 200.
+`GET /automations/start/:requestId` reads the operation outcome without another
+create. An unsettled save returns `409 creation_pending`; reconcile it rather
+than inventing another request ID.
+Completed-operation retries read the current native definition and scheduling
+state. They do not reactivate an automation that the member later pauses.
+The original transcript receipt stays unchanged. If the completed operation's
+automation no longer exists, reconciliation returns `404 automation_unavailable`
+instead of recreating it or reporting the old state as current.
+If a member pauses a saved automation before activation settles, the original
+start retry returns `saved-not-started` with `activation_interrupted`.
+It does not override that pause. The member can start it through its controls.
+If the member deletes a saved partial automation, reconciliation returns
+`404 automation_unavailable` and never recreates it.
+
+Ordinary negotiated Sparky turns expose `automations_start` for explicit member
+requests, including non-isolated specialists. Isolated automation runs do not
+receive this tool. The stream's `automation-created` event and Main's persisted
+`automationCreated` message carry the server receipt, so a later provider failure
+does not turn a completed save into another creation request.
+
+Ordinary and side-chat turns that negotiate `automation-conversations-v1` expose
+the member-private `research_topics` tool. Admitted specialists retain the
+originating chat link and current invocation authority. Isolated automation
+turns and their specialists receive no private Research binding, except for
+the host-selected lane of managed Research.
+Research reads create no persistent ledger. Writes use the existing encrypted
+storage and quota admission. Ordinary conversation bindings cannot deliver or
+complete goals without native delivery operations. Managed passes use the
+result-scoped staging contract below. The ordinary binding does not provision
+or schedule managed Research.
+
+Service startup provisions Research for existing active human members. The first
+admitted `/me` request provisions it for a newly bound member. Development
+identities receive no Research automation. Both paths use the same native
+creation operation as `GET /research`, which returns
+`{automationId,version,enabled,managed}`.
+If one member lacks space for Main or Research storage, admission remains pending
+for that member. The shared scheduler still serves other eligible members.
+Before admitting a scheduled Research run, the host checks the existing fair due
+queue in each lane. Empty queues call no model and create no run or result.
+The scheduler plans the next check and records the skipped check in its log.
+Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
+`If-Match: version`. The client then rereads `/research`. Reconciliation preserves
+a saved pause across service restarts. Research uses admitted Sparky with medium
+reasoning and an isolated context. Its reserved creation identity, objective,
+deletion, publication, and generic authoring are not member-editable.
+Each eligible lane runs through a separate native isolated child. The child
+starts without prior run-chat history and receives only its selected Research
+binding and current run controls. It saves its result in the stable read-only
+run chat before native cleanup deletes the child.
+The negotiated `research` capability requires the Research storage owner and the
+started automation scheduler.
+
+### Accepted Research delivery staging
+
+The approved plan is `alcove-automation-conversations-ced3`, revision 3, with
+approval retained in revision 4. The coordinating Automation conversations
+session accepted this persistent representation as an in-scope implementation
+decision. [Backend tracking](https://github.com/Bokanovskii/grogu-openclaw/issues/299)
+links the existing-owner implementation.
+
+The encrypted member/lane Research ledger owns per-destination delivery
+operations alongside completion destinations. Each operation retains the
+server-bound source, native run, optional topic generation, destination, requested
+text, committed result association, delivery status, and actual native receipt.
+This is delivery state, not another live-topic archive.
+
+The destination includes the native `lifecycleRevision`. Normal turns retain
+this revision. Reset replaces it, even when the chat keeps its session ID
+(`src/auto-reply/reply/session.ts`, `src/gateway/session-reset-service.ts`).
+The native append transaction checks the captured revision before writing.
+An explicit `null` binds a legacy row without a revision, not any replacement.
+New protected chats receive a fresh revision. This implements the accepted
+destination identity contract without another transcript-generation owner.
+
+Staging consumes admitted quota before the tool accepts a request. Only the
+native source owner can bind an authoritative committed result. A staged
+intent is not a sent card, result receipt, or completion acknowledgment.
+Each destination uses its own repeat-safe native operation identity. Delivery
+and restart recovery do not rerun successful Research or start a model turn.
+
+Delivery rechecks member, lane, result, topic, and destination authority before
+effects and on replay. Busy, revoked, deleted, or over-quota destinations cannot
+leak text or block other eligible destinations. Closure and retirement fence
+stale operations. Finalization requires actual mandatory receipts and a retained
+outcome summary, never only staged intent.
+
+The existing encrypted envelope and storage admission own these records. The
+implementation must accept the prior envelope with an empty operation set.
+Older plugins refuse extended envelopes. Operation records remain subject to
+the existing quota, closure, retirement, and unsettled-write recovery owners.
+This design changes no production state under the current approval.
+
+Admitted chats and automation runs use `sessions_send mode=post`. The host resolves
+`main` or an exact linked reference from the selected topic. Topic posts use the
+current `deliveryContextId` from `research_topics`. Each retry uses the same
+`operationId`. The host binds the actual source, lane, and destination. Model
+arguments cannot choose native source identities. The tool returns
+`staged` with `pending-source-commit`, not a saved-message receipt.
+
+Ordinary chat sources retain their native session, lifecycle revision, run, and
+committed response association. They do not invent automation records or topics.
+A post without a topic can reach only Main. Recovery uses the exact saved
+run-to-response association, never the latest reply. Source and destination
+replacement fence pending operations. Delivery starts no model turn.
+
+Managed passes use fresh normal Grogu turns without Research child agents.
+Each pass uses the existing detached, in-memory transcript. Native source owners
+save its input and actual final assistant report in the stable run chat.
+Later passes do not replay retained reports into the model.
+`complete` records pending completion. The legacy `post_update` and `notify_main`
+adapters remain internal automation compatibility paths, not duplicate advertised
+send choices. Model-supplied completion receipt and finalization actions are refused.
+
+Other automation runs receive producer-only Research intake in their admitted
+member or isolated lane. They can read and add/update topics and record source
+attempts/results. They cannot select the Research queue, change source budgets,
+advance useful-work counters, complete goals, or retire topics. Their shared
+`sessions_send` capability can post to host-authorized destinations. Topic posts
+still require an admitted topic context.
+The host binds automation origin without inventing an originating conversation.
+Both the tool schema and runtime enforce the same action ceiling.
+
+After both the native result and successful lifecycle outcome commit, the
+automation owner associates staged operations with that saved result. Association
+uses bounded cursor pages and separate destination admissions. A quota-denied
+destination remains pending without blocking other associations. Recovery
+reconciles saved successful runs before the next due-queue check, including when
+the queue is empty. Bound associations recover from the encrypted ledger even
+after native run and result history expires. Unbound staging still requires a
+retained successful native result. An unresolved association defers new managed
+work instead of guessing a result. Recovery does not repeat model calls.
+Association is not delivery. The host then reads the current topic and recorded destination under
+the existing Research mutation lease. It appends the frozen text through the
+native conversation owner and records the actual receipt in the encrypted ledger.
+Each destination settles independently. Known access, busy, and quota failures
+stay pending with a recorded reason when storage permits that write.
+Unknown writes require native reconciliation. A retry does not rerun Research.
+The host finalizes a pending goal only after every recorded destination has an
+actual receipt. It first retains a minimal evidence-completed outcome through
+the existing encrypted outcome owner and quota admission. The outcome records
+the actual Main anchor and the latest mandatory receipt time. Its summary uses
+the frozen Main card text, bounded to 2,000 characters. The existing retirement
+callback then deletes the exact completed topic snapshot. Failed retention leaves
+the goal pending. Recovery resumes that same operation without another model
+call. Main counts once when it is also the originating conversation.
+A staged Main operation also owns the corresponding generic inbox projection.
+Busy delivery cannot create a second card through generic inbox reconciliation.
+
+Permanent member removal must erase both Research lanes through the existing
+worker, projected-byte admission, and native recovery owner. This implements the
+member-retirement boundary in approved plan `alcove-automation-conversations-ced3`,
+revision 3, with approval retained in revision 4, linked to
+[#299](https://github.com/Bokanovskii/grogu-openclaw/issues/299).
+The host-only erase operation must remove the encrypted envelope without growth.
+Actual commit facts authorize the quota refund. Unknown writes keep their lease
+until recovery settles them. Only then can the host close the ledger and delete
+its exact database, WAL, and shared-memory files. Temporary profile revocation
+only fences and closes the ledger. It does not erase member data. Fresh member
+admission must not revive a captured old binding or delete a new member's writes.
+The host-only `eraseMember` path commits zero-byte envelope receipts and refunds
+their actual previous bytes. It uses the existing deletion admission, so a full
+member quota does not block shrinking erasure. It closes the ledgers before
+deleting their exact files and keeps captured old bindings stopped.
+The permanent-removal route binds erasure to the committed native removed
+admission. After native recovery settles, startup reconciles removed members
+and revokes their canonical profile access.
+Erasure refuses a profile that still has an approved admission.
+Native admission removal remains terminal. A new admitted identity gets its own
+profile and binding. It cannot revive the removed member's ledger or topics.
+
+Topic replies first check current access to the native result. The server then
+matches the topic and result against retained messages in that member's Main.
+The selected card supplies the reply text, not another topic's run summary.
+Multiple cards require an exact message selection. Missing retained context
+returns an explicit error. Opening and replaying a linked reply starts no model.
+For the automation owner, a confirmed publication identifies the live topic's
+exact lane and generation. The server registers only that native reply chat with
+the active topic; a same-ID topic in another lane is unchanged. Replay does not
+duplicate links. Completed or replaced topics are not recreated. Follower
+discussion never links into the publisher's ledger.
+Research replies do not edit its managed definition. Its objective, publication,
+deletion, and manual-run restrictions remain in force.
+
+### Scheduling and lifecycle controls
 
 Clients that negotiate `automations-pacing-v1` can offer model-chosen checks when
 `catalog.schedule.pacing` is present. The owner sets `pacing: { minMs, maxMs }`
@@ -1777,6 +2224,12 @@ closing a quiet response, and clients skip it. A provider failure reaches the
 client as a code and a fixed message, without provider text: `provider_busy`,
 `rate_limit`, `provider_timeout`, `provider_rejected`, `plan_limit`,
 `chat_too_long`, `model_unavailable`, `thinking_unavailable`, or `provider_failed`.
+
+Alcove accepts one active turn per chat. Independent chats can run together.
+Alcove does not limit concurrent model requests or hold an execution slot while
+a provider responds. The host still controls local work such as storage writes,
+and each provider controls which model requests it accepts.
+
 Sparky schedules concurrent requests and can queue them or reject them when busy.
 If Alcove and personal Grogu share a Sparky key, they also share its provider-side
 scheduling and quotas. A busy Grogu does not by itself mean that Alcove requests
@@ -1820,7 +2273,10 @@ receipt or paint. Detached completion therefore may have no client-output time.
 `runnerStarting`, `contextAssembled`) with the milliseconds from request handling
 start at which the request first reached each step, in the order it reached them.
 The gap between two steps is what the later one cost; a step that did not happen
-is absent. `turnOrdinal` counts admitted turns since the listener started,
+is absent. The gap from `executionQueued` to `executionAdmitted` measures time
+waiting for shared execution. The gap from `executionAdmitted` to
+`runnerEntered` measures runner setup, not queue wait.
+`turnOrdinal` counts admitted turns since the listener started,
 `activeTurns` counts the turns running when this one was admitted (including
 itself), and `finishedAtSec` is the Unix time it finished. `storageQueueMs` is the
 time the turn waited behind other storage admissions, which share one queue, and
@@ -1901,25 +2357,25 @@ Saved terminal model failures appear in the chat as a failed assistant message
 with fixed, classified guidance. Provider error text is never returned.
 
 Clients that send `X-Alcove-Capabilities: chat-pages-v1` can read a long chat
-in pages, newest first:
+in pages:
 
 - `?limit=N` returns the newest messages. N is 1 to 1,000.
 - `?limit=N&before=<messageId>` returns the messages before that message.
-- `?limit=N&from=<messageId>` returns that message and all later messages. A
-  client uses it to keep the same first message while the chat grows.
+- `?limit=N&from=<messageId>` returns that message and all later messages.
 
-A page always starts at the user message that begins its turn, so it can hold
-more than N messages. The response adds `page: { start, total }`. `start` is
-the position of the first returned message, and `total` is the number of
-messages in the chat. If the anchor message is gone, the newest page returns
-with `page.reset: true`. OpenClaw core can remove it when it rewrites the end
-of a transcript. The client must then drop the pages that it holds.
+Newest and older pages start at a user message, so they can contain more than N
+messages. An anchored `from` read starts at the exact saved message.
+The response adds `page: { start, total }`. `start` is the position of the first
+returned message. `total` is the number of messages in the chat.
+If an anchor is gone, the newest page returns with `page.reset: true`.
+The client must discard its held pages and must not treat that page as the
+requested Main alert.
 
-Without the capability, or without query keys, the full chat returns with no
-`page`. Side chats and automation drafts always return whole, because their
-clients count message positions. Any other query key, both anchors, or a bad
-limit returns 400 `invalid_request`. The server still reads the whole
-transcript. Pages make only the response and the work of the client smaller.
+Without the capability, or without query keys, the full chat returns without
+`page`. Side chats and automation drafts always return whole because their
+clients count message positions. An unknown query key, both anchors, or an
+invalid limit returns 400 `invalid_request`. The server still reads the whole
+transcript. Paging reduces only the response size and client work.
 
 ## Encrypted storage
 
@@ -2057,16 +2513,14 @@ owner to admit runs to the connection service and manage connector generations,
 plus host validation. No model tools, result persistence, or provider
 installation is enabled. Hosted Gmail needs its own account-bound transport.
 
-For Apple Calendar, the future composition owner must pass the same reviewed
-calendar IDs to the native launcher and `createAppleCalendarReadPolicy(ids)`.
-Use the returned `readTools` on both sides. The policy rejects an empty or
-duplicate selection, extra arguments, and event requests outside the native
-time and result limits. Do not construct it from the provider's tool list.
-The source-only service below does not use this policy.
+For Apple Calendar, the helper below uses the same reviewed calendar IDs
+for the native executable and `createAppleCalendarReadPolicy(ids)`. A future
+protected runtime caller must use the same policy with the same operator
+selection. Do not construct it from the provider's tool list.
 
 ### Source-only Personal MCP service
 
-The helper serves one synthetic admission for a preselected run. The file is not
+The helper serves one admission for a preselected run. The file is not
 a live protected-runtime grant. Both peers present a certificate on `127.0.0.1`.
 The helper starts neither the Gateway nor the protected runtime. It registers
 no provider or tools in those processes.
@@ -2089,11 +2543,23 @@ The operator file is a UTF-8 JSON object with exactly these fields:
 | `admissionDir`             | The absolute path to the host's private admission directory. Use one fixed path for all pilot generations.             |
 | `port`                     | A fixed operator-selected port on `127.0.0.1`.                                                                         |
 | `tls`                      | Absolute paths `ca`, `cert`, and `key`. They hold the runtime peer trust bundle, service certificate, and service key. |
-| `provider`                 | Absolute paths `command` and `stateDir`, fixed `args`, explicit `env`, and a unique, nonempty list of `tools`.         |
+| `provider`                 | One of the exact provider shapes below. Both require absolute `command` and `stateDir` paths and explicit `env`.       |
 
-This source supports only read tools that take an empty argument object. The
-operator must establish that each named tool only reads data. The helper does
-not infer that property from the provider's metadata.
+- **Synthetic:** `{command, stateDir, env, args, tools}`. Supply fixed `args` and
+  a unique, nonempty list of read-only `tools`. Each tool accepts only `{}`.
+  The operator must verify that the named tools are read-only.
+- **Apple Calendar:** `{mode: "apple-calendar", command, stateDir, env, selectedCalendarIds}`.
+  Point `command` at the reviewed [CalendarMCP executable](calendar-mcp/README.md).
+  Supply a nonempty list of unique, exact native calendar identifiers. Do not
+  supply `args` or `tools`. Each identifier goes to the executable as one
+  positional argument, and those same identifiers bound the helper's read policy.
+  The helper permits `calendar_status` and `calendar_list_calendars` with `{}`,
+  and `calendar_list_events` for a selected ID with a positive RFC 3339 window
+  of at most 31 days and an optional integer limit from 1 to 100. It rejects
+  invalid calls before provider dispatch.
+
+The helper checks the provider's advertised tool names at startup but does not
+take its read policy from provider metadata.
 
 Root must own the operator file, provider executable, and their parent paths.
 Do not use symbolic links or allow group or other users to write to these paths.
@@ -2193,15 +2659,23 @@ stays disconnected and the caller must surface that Google may still have the
 grant. A subsequent disconnect
 with no retained credential does not retry or attest to earlier revocation.
 
-No persisted store, provider identity verifier, OAuth attempt wiring, refresh,
-or revoke transport is installed. The team secret-store API and the MCP OAuth
-store do not expose this member/account-bound encrypted version check, tombstone,
-and live invalidation contract. Before activation, integrate those guarantees
-with a canonical storage owner and member removal. Verify Google's account
-binding and grant-level revocation behavior, including concurrent reconnect and
-recovery from an older state copy. A local tombstone is not forensic erasure or
-proof that Google revoked the grant. Gmail result use in model requests and
-transcripts remains out of scope.
+The source-only binding uses private member/connection records in the existing
+encrypted `secret_store_entries` table. It rejects unencrypted shared state.
+The protected worker compares and replaces inside the writer transaction. The
+listener fences the old version before releasing the commit grant and installs
+the new version from the commit receipt. A missing receipt leaves the affected
+authority closed pending reconciliation. Member removal replaces each grant
+with a new token-free fence in the same transaction. Re-admission does not
+restore the grant; ordinary restarts and deployments retain valid grants.
+
+The binding remains unregistered. There is no provider identity verifier, OAuth
+attempt wiring, refresh, or revoke transport. Before activation, prove exact
+member admission, Google's account binding and grant-level revocation under
+concurrent reconnect, and a fail-closed restore fence independent of an older
+state copy. Restoring one can otherwise undo a disconnect. After older-state
+recovery the member must sign in again; routine restart or deploy must not
+force sign-in. A local tombstone is not forensic erasure or proof that Google
+revoked the grant. Gmail results are not persisted or sent to model requests.
 
 ### Personal connection status
 
@@ -2224,7 +2698,7 @@ Production does not install a status reader yet.
 
 To export fixture responses from the isolated HTTP harness, set
 `OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE` to a new absolute file path and run
-`bash grogu/protected/test-http-isolated.sh --test-name-pattern='personal connection status'`
+`bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts --test-name-pattern='personal connection status'`
 with the prerequisites in [isolated verification](#isolated-verification).
 
 ## Protected chat agents
@@ -2694,6 +3168,26 @@ before the fixture runs. It also checks the built protocol's required runtime
 exports before creating state. If that check reports stale artifacts, regenerate
 them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
 
+Check those prerequisites before you queue a run. `--preflight` runs the same
+sandbox, build-artifact, and protocol-export checks, prints the selected files,
+and exits without creating state or starting tests. It needs no `heavy` slot:
+
+```sh
+PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
+  bash grogu/protected/test-http-isolated.sh --preflight --file http.test.ts
+```
+
+By default the launcher runs all five fixture files. To run a focused case, add
+`--file` with the file that owns it, as a path or a file name. Repeat `--file`
+to select more than one. An unknown name fails before any check runs. Other
+arguments, such as `--test-name-pattern`, reach the Node test runner unchanged:
+
+```sh
+PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
+  caffeinate -ims "$HOME/.local/bin/heavy" -- bash grogu/protected/test-http-isolated.sh \
+  --file http.test.ts --test-name-pattern='<case name>'
+```
+
 Run the administration boundaries with separate isolated state:
 
 ```sh
@@ -2715,6 +3209,140 @@ This example uses macOS network isolation; elsewhere, use an equivalent
 network sandbox. Use a task-owned isolated HOME and state.
 This proves neither a real provider nor the Access identity response. The
 authoritative client DTOs are exported from `@openclaw/gateway-protocol/protected`.
+
+The managed Research fixture uses the real runner and a loopback synthetic
+provider. Research executes fresh normal Grogu automation turns, without child
+agents, and uses its admitted lane's topic tools and native saved results.
+Two scheduled checks exercise both lanes with distinct topics and saved results
+at the same scheduled time. Later turns receive no prior report or
+session-history tool.
+It creates a private HOME and configuration and
+closes the native runtime and skill watchers before deleting its state.
+Build Research Topics before this fixture. The native loader uses the package's
+`dist/index.mjs` entry, not the source imported by ledger-only tests.
+Run these commands from the repository root with the supported Node:
+
+```sh
+npm run build --prefix grogu/plugins/research-topics
+env -i PATH="$PATH" HOME="$PWD/.artifacts" \
+  OPENCLAW_CONFIG_PATH="$PWD/.artifacts/empty-proof-config.json" \
+  node --experimental-test-module-mocks --import ./scripts/tsx.mjs \
+  --test --test-concurrency=1 --test-timeout=90000 \
+  --test-name-pattern="protected managed Research admits" \
+  grogu/protected/sharing-http.test.ts
+```
+
+The fixture uses only its synthetic provider key. The deferred-Main case proves
+native linked delivery and restart replay without another Research turn.
+It does not prove live provider behavior or production provisioning.
+
+#### Paired conversation fixture
+
+`conversations-fixture.ts` serves the native protected API with synthetic
+members and a loopback model provider. It is not an operator Gateway. It creates
+private, task-owned state; it never loads personal or installed member data.
+An optional reviewed client build is served by the normal static-client owner.
+Build Research Topics as described above, then launch with the supported Node:
+
+```sh
+node --experimental-test-module-mocks --import ./scripts/tsx.mjs \
+  grogu/protected/conversations-fixture.ts --allow-synthetic-fixture \
+  --port 19991 --client-root /absolute/path/to/reviewed/client/dist \
+  --ready .artifacts/conversations-ready.json
+```
+
+Use a free, unprivileged loopback port and a **new** ready-file path. Omit
+`--client-root` for an API-only host. Add `--verify-only` for native HTTP proof
+followed by cleanup. Use an external hard deadline for startup and cleanup.
+Its resulting ready file is marked `stopped` and is not a usable serving host.
+A task-owned Node test driver can call `startConversationsFixture`, await
+`verifyConversationsFixture`, and stop the fixture in `finally`. Run that driver
+with `--test-force-exit` and a test timeout to bound unfinished cleanup.
+Run bounded checks through the host's heavy
+queue, but do not occupy that queue with a long-lived serving fixture.
+
+The private ready file contains `origin`, `members` (owner, recipient, outsider;
+each with `profileId`, `headers`, and `mainChatId`), `seed`, `controls`, and
+`runtime` (`head`, `dirtyDigest`, `pid`). `synthetic` is true; `client` is
+`served` or `api-only`. Do not commit or publish its capability header.
+The seed identifies the actual public producer, active topic, intake chat, and
+evidence-completed retained outcome with its exact Main anchor. It also creates
+51 confirmed member-closed outcomes and 45 native user/assistant history turns.
+These are quota-admitted outcomes, not a fabricated archive or a retention cap.
+The public producer is paused after its actual owner/follower alerts arrive.
+This fixture admits up to 50 chats per member; other sharing fixtures retain
+their five-chat default. Native byte and file quotas still apply.
+
+Send control requests to `origin + controls.path` with `controls.headers` and
+JSON content type. The request must have a Content-Length of 1-16,384 bytes.
+These controls are private fixture capabilities, not production API routes.
+
+| Action          | Request fields                                                                                                         | Response                                                                             |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `script`        | `text`, `calls: [{name, arguments}]`, optional `hold`                                                                  | `scriptId`                                                                           |
+| `script-status` | `scriptId`                                                                                                             | `started`, `completed`                                                               |
+| `wait-script`   | `scriptId`                                                                                                             | `started`, `completed`, `stopped`                                                    |
+| `release`       | `scriptId`                                                                                                             | `started`                                                                            |
+| `scenario`      | `name: desktop`, `phone`, or `api`                                                                                     | Seed fields plus `scene`, `activeTopicId`, `status`                                  |
+| `research`      | `member: owner`, `recipient`, or `outsider`; `mode: check` or `complete`; optional `scene: desktop`, `phone`, or `api` | `enabled`, `modelRequests`, `completedModelRequests`, native `topics` and `outcomes` |
+| `restart`       | None                                                                                                                   | `restarted`, total `modelRequests`                                                   |
+| `stats`         | None                                                                                                                   | Total `modelRequests`, recorded `errors`                                             |
+
+Scripts match the actual member turn's text. They allow at most eight
+automation/Research calls, 2,048 text characters, and 64 scripts per host.
+The native turn must advertise and authorize every requested tool. An empty
+call list produces a normal synthetic discussion reply. `hold: true` blocks
+the provider until `release`. `wait-script` observes actual provider entry,
+not durable turn completion; also await the native stream's completion.
+Nonempty scripts report actual tool results, not invented receipts.
+
+Scenes admit distinct native topics (`fixture-scene-desktop`,
+`fixture-scene-phone`, `fixture-scene-api`) and return their exact
+`researchCategory` tag. Admitting one scene never closes or updates another
+scene or the shared baseline topic. Replaying a consumed scene returns
+`status: closed`; it never recreates that topic. Pass the corresponding `scene`
+on Research controls to use native `due.category` exact-tag selection; omission
+keeps the unfiltered native selection used by startup and older controls.
+Create a separate completion topic through an authorized member turn after closing the scene:
+`research_topics` with `action: add`, a distinct `id`, `title`, and
+`completionRule`, plus `tags: [researchCategory]` from that scene's response.
+Steering uses `action: update`, the topic `id`, numeric
+`expectedRevision`, and nested `changes`, such as `{brief: "Requested steering"}`.
+Public topic revisions are strings; the model tool requires a number.
+
+`research` needs no script. Synthetic automation definitions and the injected
+managed Research owner use five-second native schedules. Production Research
+keeps its thirty-minute default. The fixture uses real wall time and awaits
+actual scheduled callbacks. It does not shift clocks, replace the scheduler
+factory, or mock SDK modules.
+The synthetic responder executes native checks or completion, stages delivery,
+and reads actual receipts/outcomes. A paused record stays paused and returns
+`enabled: false, modelRequests: 0`. Scenario, Research, and restart controls
+reject concurrent lifecycle actions with `fixture_busy` (409).
+
+Research starts paused after seed preparation. Before a controlled pass, read
+`GET /research`, prepare the responder's `mode` and `scene` through the Research
+control while paused (zero model calls), and resume its `automationId` through
+the native automation PATCH with `If-Match: version` and `{enabled: true}`.
+Call the same Research control to await the pass. After the pass, read the
+current version and pause the same record with `{enabled: false}`. The Research
+control never resumes a paused record.
+
+Measured Research callbacks count completed SQLite writer-broker requests,
+not SQL statements or proven disk writes. Attribution reports at most eight
+top request classes from a histogram capped at 32 keys. Above 500 requests,
+the fixture stops through native cleanup and fails the operation. Startup,
+retained-outcome seed preparation, runtime, and cleanup counts stay separate.
+The initial completion pass requires four started and four completed synthetic
+model requests. Successful cleanup reports its final completed-request count.
+
+`restart` closes and reopens the protected application and native owners in
+the same process, preserving the prepared-model lifetime. It does not restart
+Node or an installed service. Reserve one serving host for one measured browser
+phase; do not run concurrent mutating API smoke against it. Stop the exact
+`runtime.pid` with SIGTERM after all consumers finish. Successful native cleanup
+removes owned state and marks the ready export stopped; cleanup failures retain
+unfinished state and report the error. No HTTP stop action exists.
 
 `grogu/protected/http-streaming.test.ts` is a network-free owning-boundary proof
 with real isolated profile/chat storage and deterministic stub output. Run it

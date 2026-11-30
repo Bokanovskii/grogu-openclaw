@@ -12,6 +12,11 @@ import {
 } from "./protected-automation.js";
 import { protectedMeCapabilities } from "./protected-capabilities.js";
 import {
+  ProtectedAutomationAlertSchema,
+  ProtectedAutomationReplyContextSchema,
+  ProtectedAutomationCreationReceiptSchema,
+} from "./protected-conversations.js";
+import {
   id,
   node,
   protectedAgentId,
@@ -20,6 +25,11 @@ import {
   ProtectedCredentialSchema,
 } from "./protected-fields.js";
 import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
+import {
+  ProtectedAnsweringModelSchema,
+  ProtectedModelFallbackReasonSchema,
+  ProtectedModelAccountGrantPartySchema,
+} from "./protected-model-accounts.js";
 import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 import {
@@ -28,6 +38,7 @@ import {
 } from "./protected-turn-events.js";
 
 export * from "./protected-automation.js";
+export * from "./protected-conversations.js";
 export * from "./protected-files.js";
 export * from "./protected-attachments.js";
 export {
@@ -39,25 +50,25 @@ export {
   ProtectedThinkLevelSchema,
   ProtectedProviderSchema,
   ProtectedCredentialSchema,
+  ProtectedServiceStatusSchema,
+  type ProtectedServiceStatus,
+  isProtectedServiceStatus,
+  ProtectedSteerSchema,
+  isProtectedSteer,
+  ProtectedAgentSelectionSchema,
+  type ProtectedAgentSelection,
+  isProtectedAgentSelection,
+  ProtectedRenewSchema,
+  isProtectedRenew,
 } from "./protected-fields.js";
 export * from "./protected-specialists.js";
+export * from "./protected-model-accounts.js";
 export {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   ProtectedPersonalConnectionsStatusSchema,
   isProtectedPersonalConnectionsStatus,
   type ProtectedPersonalConnectionsStatus,
 } from "./protected-capabilities.js";
-
-export const ProtectedServiceStatusSchema = node({
-  status: Type.Union([
-    Type.Literal("ready"),
-    Type.Literal("maintenance"),
-    Type.Literal("unavailable"),
-  ]),
-});
-export type ProtectedServiceStatus = Static<typeof ProtectedServiceStatusSchema>;
-export const isProtectedServiceStatus = (value: unknown): value is ProtectedServiceStatus =>
-  Value.Check(ProtectedServiceStatusSchema, value);
 
 export {
   ProtectedMemoryNoteSchema,
@@ -109,11 +120,10 @@ export const ProtectedAgentCatalogV1Schema = node({
   defaultAgentId: protectedAgentId,
   agents: Type.Array(ProtectedAgentV1Schema),
 });
-export const ProtectedAgentSelectionSchema = node({
-  selectedAgentId: protectedAgentId,
-});
 export const ProtectedAgentMentionSchema = node({ agentId: protectedAgentId });
 export const ProtectedTurnRequestSchema = node({
+  account: Type.Optional(Type.Literal("server")),
+  accountGrantId: Type.Optional(id),
   text: Type.String({ maxLength: 16000 }),
   requestId: Type.Optional(ProtectedAutomationIdSchema),
   attachments: Type.Optional(
@@ -127,6 +137,7 @@ export const ProtectedTurnRequestSchema = node({
   credential: Type.Optional(ProtectedCredentialSchema),
   thinking: Type.Optional(ProtectedThinkLevelSchema),
   contextSize: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  replyContext: Type.Optional(node({ bindingId: id })),
 });
 export const ProtectedSourceSchema = node({ title: Type.String(), url: Type.String() });
 export const ProtectedWidgetSchema = node({
@@ -146,10 +157,16 @@ export const ProtectedActivitySchema = node({
   label: Type.String({ maxLength: 200 }),
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
   script: Type.Optional(ProtectedScriptActivitySchema),
+  // Only for activity-timing-v1 clients; set only when the runtime timed start and result.
+  durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,
   node({ type: Type.Literal("specialist-task"), task: ProtectedSpecialistTaskSchema }),
+  node({
+    type: Type.Literal("automation-created"),
+    receipt: ProtectedAutomationCreationReceiptSchema,
+  }),
   node({
     type: Type.Literal("start"),
     runId: id,
@@ -203,10 +220,17 @@ export const ProtectedTurnEventSchema = Type.Union([
   }),
   ProtectedWidgetDraftEventSchema,
   ...ProtectedTurnProgressEventSchema.anyOf,
-  node({ type: Type.Literal("done"), chatVersion: Type.String() }),
+  node({
+    type: Type.Literal("done"),
+    chatVersion: Type.String(),
+    answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
+    fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),
+  }),
   node({ type: Type.Literal("error"), code: Type.String(), message: Type.String() }),
 ]);
 export const ProtectedMessageSchema = node({
+  answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
+  fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),
   id,
   role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
   text: Type.String(),
@@ -227,6 +251,8 @@ export const ProtectedMessageSchema = node({
   ),
   // Set on a parent-chat message a member sent back from a side chat; only for side-chats-v1 clients.
   sideNote: Type.Optional(node({ chatId: id, title: Type.String() })),
+  automationAlert: Type.Optional(ProtectedAutomationAlertSchema),
+  automationCreated: Type.Optional(ProtectedAutomationCreationReceiptSchema),
 });
 export const ProtectedChatSummarySchema = node({
   id,
@@ -242,6 +268,8 @@ export const ProtectedChatSummarySchema = node({
       automationId: Type.Optional(ProtectedAutomationIdSchema),
     }),
   ),
+  main: Type.Optional(Type.Literal(true)),
+  automationReply: Type.Optional(ProtectedAutomationReplyContextSchema),
   // Sent only to clients that negotiated side-chats-v1.
   side: Type.Optional(
     node({
@@ -257,6 +285,8 @@ export const ProtectedChatSchema = node({
 });
 export const ProtectedAgentSelectionResponseSchema = node({ chat: ProtectedChatSchema });
 export const ProtectedModelSchema = node({
+  accountGrantId: Type.Optional(id),
+  grantor: Type.Optional(ProtectedModelAccountGrantPartySchema),
   provider: ProtectedProviderSchema,
   id,
   label: Type.String(),
@@ -314,7 +344,7 @@ const protectedAutomationCatalogFields = {
   }),
   defaultAgentId: protectedAgentId,
   agents: Type.Array(ProtectedAgentSchema),
-  models: Type.Array(ProtectedModelSchema, { minItems: 1, maxItems: 1 }),
+  models: Type.Array(ProtectedModelSchema, { minItems: 1 }),
   schedule: ProtectedAutomationScheduleCatalogSchema,
   limits: node({
     definitionBytes: Type.Integer({ minimum: 1 }),
@@ -492,7 +522,6 @@ export const ProtectedDevicePollSchema = Type.Union([
   node({ status: Type.Literal("pending") }),
   node({ status: Type.Literal("authorized"), credential: ProtectedCredentialSchema }),
 ]);
-export const ProtectedRenewSchema = node({ credential: ProtectedCredentialSchema });
 export const ProtectedErrorSchema = node({
   error: node({ code: Type.String(), message: Type.String() }),
 });
@@ -564,10 +593,6 @@ export const ProtectedReturnSideChatResponseSchema = node({
 });
 // Sent instead of 204 only to clients that negotiated side-chats-v1.
 export const ProtectedDeleteChatResponseSchema = node({ deletedSideChats: Type.Array(id) });
-export const ProtectedSteerSchema = node({
-  id,
-  text: Type.String({ minLength: 1, maxLength: 16000 }),
-});
 export const ProtectedSteerResultSchema = node({ queued: Type.Literal(true) });
 export const ProtectedStopResultSchema = node({ stopped: Type.Literal(true) });
 export const ProtectedWidgetResponseSchema = node({
@@ -587,7 +612,6 @@ export type ProtectedAgentPresentation = Static<typeof ProtectedAgentPresentatio
 export type ProtectedAgentV1 = Static<typeof ProtectedAgentV1Schema>;
 export type ProtectedAgentCatalogV1 = Static<typeof ProtectedAgentCatalogV1Schema>;
 export type ProtectedAgentCatalogDto = Static<typeof ProtectedAgentCatalogSchema>;
-export type ProtectedAgentSelection = Static<typeof ProtectedAgentSelectionSchema>;
 export type ProtectedAgentSelectionResponse = Static<typeof ProtectedAgentSelectionResponseSchema>;
 export type ProtectedAgentMention = Static<typeof ProtectedAgentMentionSchema>;
 export type ProtectedTurnEvent = Static<typeof ProtectedTurnEventSchema>;
@@ -655,8 +679,6 @@ export type ProtectedDevicePrompt = Static<typeof ProtectedDevicePromptSchema>;
 export type ProtectedDevicePoll = Static<typeof ProtectedDevicePollSchema>;
 export const isProtectedTurnRequest = (value: unknown): value is ProtectedTurnRequest =>
   Value.Check(ProtectedTurnRequestSchema, value);
-export const isProtectedAgentSelection = (value: unknown): value is ProtectedAgentSelection =>
-  Value.Check(ProtectedAgentSelectionSchema, value);
 export const isProtectedAgentMention = (value: unknown): value is ProtectedAgentMention =>
   Value.Check(ProtectedAgentMentionSchema, value);
 export const isProtectedCreateChat = (
@@ -671,10 +693,6 @@ export const isProtectedReturnSideChat = (
   value: unknown,
 ): value is Static<typeof ProtectedReturnSideChatSchema> =>
   Value.Check(ProtectedReturnSideChatSchema, value);
-export const isProtectedSteer = (value: unknown): value is Static<typeof ProtectedSteerSchema> =>
-  Value.Check(ProtectedSteerSchema, value);
-export const isProtectedRenew = (value: unknown): value is Static<typeof ProtectedRenewSchema> =>
-  Value.Check(ProtectedRenewSchema, value);
 export const isProtectedAccountName = (
   value: unknown,
 ): value is Static<typeof ProtectedAccountNameSchema> =>

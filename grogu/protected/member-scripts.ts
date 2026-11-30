@@ -17,6 +17,7 @@ import {
   MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
   MemberWorkerFailure,
+  MemberWorkerAdmissionFailure,
   decodeMemberWorkerChunk,
   parseMemberWorkerResponse,
   readFields,
@@ -125,6 +126,7 @@ export function createProtectedScriptBroker(options: {
   let ready = false;
   let dispatching = false;
   let failure: unknown;
+  let preparationFailurePhase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
   let browserModule: Buffer | undefined;
   let testAdmission: object | undefined;
 
@@ -136,14 +138,33 @@ export function createProtectedScriptBroker(options: {
     if (ready) {
       return;
     }
+    const boot = new AbortController();
+    const deadline = setTimeout(() => boot.abort(new MemberWorkerFailure("not-ready")), 120_000);
+    const readinessSignal = signal ? AbortSignal.any([signal, boot.signal]) : boot.signal;
+    let phase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
     try {
-      await request(
-        { version, requestId: randomUUID(), op: "readiness" },
-        { ready: Type.Literal(true) },
-        assertCurrent,
-        signal,
-      );
+      // Only a bound readiness refusal is replayable. Never replay a Job or uncertain transport.
+      for (;;) {
+        readinessSignal.throwIfAborted();
+        try {
+          await request(
+            { version, requestId: randomUUID(), op: "readiness" },
+            { ready: Type.Literal(true) },
+            assertCurrent,
+            readinessSignal,
+          );
+          readinessSignal.throwIfAborted();
+          break;
+        } catch (error) {
+          if (!(error instanceof MemberWorkerFailure) || error.reason !== "not-ready") {
+            throw error;
+          }
+          await pause(250, undefined, { signal: readinessSignal });
+          assertCurrent();
+        }
+      }
       if (options.loadBrowserModule) {
+        phase = "browser-module";
         const bytes = await options.loadBrowserModule();
         assertCurrent();
         browserModule = validateGuestBrowserModule(bytes);
@@ -152,7 +173,10 @@ export function createProtectedScriptBroker(options: {
       ready = true;
     } catch (error) {
       failure = error;
+      preparationFailurePhase = phase;
       throw error;
+    } finally {
+      clearTimeout(deadline);
     }
   }
 
@@ -890,6 +914,9 @@ export function createProtectedScriptBroker(options: {
       } catch (error) {
         lifetime.abort();
         testAdmission = undefined;
+        if (error === failure) {
+          throw new MemberWorkerAdmissionFailure(preparationFailurePhase, error);
+        }
         throw error;
       }
       return Object.freeze({

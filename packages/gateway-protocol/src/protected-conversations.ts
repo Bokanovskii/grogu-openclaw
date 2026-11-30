@@ -1,0 +1,153 @@
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+import {
+  ProtectedAutomationDraftSchema,
+  ProtectedAutomationIdSchema,
+} from "./protected-automation.js";
+import { id, node } from "./protected-fields.js";
+
+export const protectedConversationsCapability = "automation-conversations-v1";
+const requestId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9._-]+$" });
+const topicId = Type.String({ minLength: 1, maxLength: 96, pattern: "^[a-z0-9][a-z0-9._-]*$" });
+const revision = Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" });
+
+export const ProtectedConversationCapabilitiesSchema = node({
+  main: Type.Boolean(),
+  replies: Type.Boolean(),
+  research: Type.Boolean(),
+  topics: Type.Boolean(),
+  outcomes: Type.Boolean(),
+  close: Type.Boolean(),
+  createAndStart: Type.Boolean(),
+});
+export const ProtectedMainConversationSchema = node({ chatId: id });
+export const ProtectedAutomationAlertSchema = node({
+  automationId: ProtectedAutomationIdSchema,
+  resultId: id,
+  runId: id,
+  topicId: Type.Optional(topicId),
+  audience: Type.Union([Type.Literal("owner"), Type.Literal("follower")]),
+});
+export const ProtectedAutomationReplyRequestSchema = node({
+  requestId,
+  resultId: id,
+  topicId: Type.Optional(topicId),
+  destination: Type.Union([Type.Literal("main"), Type.Literal("latest"), Type.Literal("new")]),
+  mainMessageId: Type.Optional(id),
+});
+export const ProtectedAutomationReplyContextSchema = node({
+  bindingId: id,
+  automationId: ProtectedAutomationIdSchema,
+  resultId: id,
+  topicId: Type.Optional(topicId),
+});
+export const ProtectedAutomationReplyResponseSchema = node({
+  chatId: id,
+  context: ProtectedAutomationReplyContextSchema,
+  created: Type.Boolean(),
+});
+export const ProtectedAutomationReplyAvailabilitySchema = node({
+  latestChatId: Type.Union([id, Type.Null()]),
+});
+export const ProtectedResearchStateSchema = node({
+  automationId: ProtectedAutomationIdSchema,
+  version: revision,
+  enabled: Type.Boolean(),
+  managed: Type.Literal("research"),
+});
+export const ProtectedResearchTopicSchema = node({
+  id: topicId,
+  title: Type.String({ minLength: 1, maxLength: 240 }),
+  revision,
+  lane: Type.Union([Type.Literal("member"), Type.Literal("isolated")]),
+  status: Type.Union([Type.Literal("active"), Type.Literal("completion_pending")]),
+  workState: Type.Union([
+    Type.Literal("ready"),
+    Type.Literal("monitoring"),
+    Type.Literal("waiting"),
+  ]),
+  updatedAtMs: Type.Integer({ minimum: 0 }),
+});
+export const ProtectedResearchTopicsResponseSchema = node({
+  topics: Type.Array(ProtectedResearchTopicSchema, { maxItems: 50 }),
+  nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+});
+export const ProtectedTopicOutcomeFilterSchema = Type.Union([
+  Type.Literal("all"),
+  Type.Literal("evidence-completed"),
+  Type.Literal("closed-by-member"),
+]);
+export const ProtectedTopicOutcomeSchema = node({
+  id,
+  topicId,
+  title: Type.String({ minLength: 1, maxLength: 240 }),
+  outcome: Type.Union([Type.Literal("evidence-completed"), Type.Literal("closed-by-member")]),
+  summary: Type.String({ maxLength: 2000 }),
+  completedAtMs: Type.Integer({ minimum: 0 }),
+  automationId: Type.Optional(ProtectedAutomationIdSchema),
+  resultId: Type.Optional(id),
+  main: Type.Optional(node({ chatId: id, messageId: id })),
+});
+export const ProtectedTopicOutcomesResponseSchema = node({
+  outcomes: Type.Array(ProtectedTopicOutcomeSchema, { maxItems: 50 }),
+  nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+});
+export const ProtectedCloseTopicRequestSchema = node({
+  requestId,
+  expectedRevision: revision,
+  lane: Type.Union([Type.Literal("member"), Type.Literal("isolated")]),
+  confirm: Type.Literal(true),
+});
+export const ProtectedCloseTopicResponseSchema = node({
+  outcome: ProtectedTopicOutcomeSchema,
+});
+export const ProtectedAutomationStartRequestSchema = node({
+  requestId,
+  draft: ProtectedAutomationDraftSchema,
+  start: Type.Boolean(),
+});
+export const ProtectedAutomationCreationReceiptSchema = node({
+  requestId,
+  automationId: ProtectedAutomationIdSchema,
+  status: Type.Union([
+    Type.Literal("started"),
+    Type.Literal("saved-not-started"),
+    Type.Literal("draft"),
+  ]),
+  version: revision,
+  enabled: Type.Boolean(),
+  definition: ProtectedAutomationDraftSchema,
+  nextCheckAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  error: Type.Optional(node({ code: Type.String(), message: Type.String() })),
+});
+export type ProtectedConversationCapabilities = Static<
+  typeof ProtectedConversationCapabilitiesSchema
+>;
+export type ProtectedAutomationAlert = Static<typeof ProtectedAutomationAlertSchema>;
+export type ProtectedAutomationReplyRequest = Static<typeof ProtectedAutomationReplyRequestSchema>;
+export type ProtectedAutomationReplyContext = Static<typeof ProtectedAutomationReplyContextSchema>;
+export type ProtectedAutomationReplyResponse = Static<
+  typeof ProtectedAutomationReplyResponseSchema
+>;
+export type ProtectedAutomationReplyAvailability = Static<
+  typeof ProtectedAutomationReplyAvailabilitySchema
+>;
+export type ProtectedResearchState = Static<typeof ProtectedResearchStateSchema>;
+export type ProtectedResearchTopic = Static<typeof ProtectedResearchTopicSchema>;
+export type ProtectedTopicOutcome = Static<typeof ProtectedTopicOutcomeSchema>;
+export type ProtectedTopicOutcomeFilter = Static<typeof ProtectedTopicOutcomeFilterSchema>;
+export type ProtectedCloseTopicRequest = Static<typeof ProtectedCloseTopicRequestSchema>;
+export type ProtectedAutomationStartRequest = Static<typeof ProtectedAutomationStartRequestSchema>;
+export type ProtectedAutomationCreationReceipt = Static<
+  typeof ProtectedAutomationCreationReceiptSchema
+>;
+export const isProtectedAutomationReplyRequest = (
+  value: unknown,
+): value is ProtectedAutomationReplyRequest =>
+  Value.Check(ProtectedAutomationReplyRequestSchema, value);
+export const isProtectedCloseTopicRequest = (value: unknown): value is ProtectedCloseTopicRequest =>
+  Value.Check(ProtectedCloseTopicRequestSchema, value);
+export const isProtectedAutomationStartRequest = (
+  value: unknown,
+): value is ProtectedAutomationStartRequest =>
+  Value.Check(ProtectedAutomationStartRequestSchema, value);

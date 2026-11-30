@@ -10,6 +10,7 @@ export type RelayProvider = "github-copilot" | "openai";
 type RelayCredential = ProtectedCredential;
 type Prompt = { verificationUrl: string; userCode: string; expiresInMs: number };
 type Authority = {
+  storage?: "server";
   profileId: string;
   sessionHash: string;
   signal: AbortSignal;
@@ -17,6 +18,7 @@ type Authority = {
   revalidate: () => Promise<void>;
 };
 type Flow = {
+  storage?: "server";
   id: string;
   provider: RelayProvider;
   profileId: string;
@@ -48,7 +50,8 @@ export function createProviderRelay() {
       !flow ||
       flow.provider !== provider ||
       flow.profileId !== authority.profileId ||
-      flow.sessionHash !== authority.sessionHash
+      flow.sessionHash !== authority.sessionHash ||
+      flow.storage !== authority.storage
     ) {
       throw new ProtectedError(404, "not_found", "Connection not found.");
     }
@@ -89,6 +92,7 @@ export function createProviderRelay() {
         provider,
         profileId: authority.profileId,
         sessionHash: authority.sessionHash,
+        storage: authority.storage,
         controller: new AbortController(),
         expiresAt: Date.now() + 15 * 60_000,
       };

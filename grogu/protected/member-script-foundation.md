@@ -370,12 +370,12 @@ Its installation needs an administrator platform gate.
 Prepared releases can carry reviewed source and binaries, but do not supply this separate worker ownership.
 Do not broaden operator sudo or reuse the protected service-account helper.
 The separate [fixed worker installation owner](member-worker-installation.md)
-defines source-only custody and lifecycle. Its production pin is unset, so installation and start remain disabled.
+defines the authoritative artifact pins, custody, lifecycle, and separate administrator gates.
 
 ## Prepare the disabled production closure
 
 The `service` preparation route requires literal production admission from the relay owner.
-That admission remains unset, so this route refuses before creating a stage.
+The [relay owner](member-worker-relay.md) defines the current production admission.
 Preparation does not supply installation authority, distribution acceptance, or a ready member worker.
 
 The route requires a new private operator stage, never a renamed prototype.
@@ -385,7 +385,7 @@ The prototype builder does not supply this entrypoint.
 Production closure also requires the native owner's fixed pre-start masks for `dpkg-db-backup.service` and `dpkg-db-backup.timer`.
 The captured Noble timer starts before cloud-final, and its service finishes during final initialization.
 Disposable operator disks do not establish the no-backups policy for a persistent guest.
-The installer, native distribution, and guest production pins remain unset.
+Artifact and signature admission do not establish installed readiness; see the installation owner above.
 Do not stage, boot, or install production artifacts from source tests.
 
 The guest initializer consumes the [reviewed boot contract](member-worker-relay.md) on the same private listener.

@@ -19,6 +19,7 @@ import { registerUserModelAuthProfileSecrets } from "./user-model-accounts.js";
 import {
   captureUserProfileAuthorityRead,
   fenceUserProfileModelAccountLinks,
+  fenceUserModelAccountGrant,
 } from "./user-profile-events.js";
 
 type AccountOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
@@ -27,6 +28,9 @@ type AccountOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
 type Mutation =
   | "userProfiles.modelAccount.connect"
   | "userProfiles.modelAccount.link"
+  | "userProfiles.modelAccount.expire"
+  | "userProfiles.modelAccount.grant.create"
+  | "userProfiles.modelAccount.grant.revoke"
   | "userProfiles.modelAccount.unlink";
 
 function mutationAdmission(
@@ -34,6 +38,7 @@ function mutationAdmission(
   profileId: string,
   assertCurrent: (roles?: readonly ModelAccountRole[]) => void,
   authorityProfileIds: readonly string[] = [],
+  grantId?: string,
 ) {
   return {
     createAdmission: ((operation) => {
@@ -42,7 +47,8 @@ function mutationAdmission(
         if (
           (request.stage !== "transaction" && request.stage !== "commit") ||
           !isRecord(request.facts) ||
-          request.facts.kind !== "model-account-links" ||
+          request.facts.kind !== (grantId ? "model-account-grant" : "model-account-links") ||
+          request.facts.grantId !== grantId ||
           request.facts.profileId !== profileId ||
           !Array.isArray(request.facts.roles) ||
           !request.facts.roles.every(
@@ -59,7 +65,9 @@ function mutationAdmission(
         context.admission.assertCurrent();
         assertCurrent(request.facts.roles);
         if (request.stage === "commit") {
-          fence ??= fenceUserProfileModelAccountLinks(context.admission, profileId);
+          fence ??= grantId
+            ? fenceUserModelAccountGrant(context.admission, grantId)
+            : fenceUserProfileModelAccountLinks(context.admission, profileId);
         }
         grant();
       });
@@ -83,7 +91,38 @@ function mutate<Key extends Mutation>(
   return runOpenClawStateWorkerOperation(
     context,
     (scope) => scope.execute({ type, input: captured }),
-    mutationAdmission(context, captured.profileId, assertCurrent, captured.authorityProfileIds),
+    mutationAdmission(
+      context,
+      captured.profileId,
+      assertCurrent,
+      captured.authorityProfileIds,
+      "grantId" in captured ? captured.grantId : undefined,
+    ),
+  );
+}
+
+export function expireSelectedUserModelAccountAsync(
+  params: {
+    profileId: string;
+    authProfileId: string;
+    credential: AuthProfileCredential;
+    assertCurrent: (roles?: readonly ModelAccountRole[]) => void;
+    authorityProfileIds?: readonly string[];
+    grantSelection?: { grantId: string; recipientProfileId: string; modelId: string };
+  },
+  options: AccountOptions = {},
+) {
+  return mutate(
+    "userProfiles.modelAccount.expire",
+    {
+      profileId: params.profileId,
+      authProfileId: params.authProfileId,
+      credential: params.credential,
+      authorityProfileIds: [...(params.authorityProfileIds ?? [])],
+      grantSelection: params.grantSelection,
+    },
+    params.assertCurrent,
+    options,
   );
 }
 
@@ -95,6 +134,7 @@ export function connectUserModelAccountAsync(
     matchesCredential?: (credential: AuthProfileCredential) => boolean;
     assertCurrent: (roles?: readonly ModelAccountRole[]) => void;
     authorityProfileIds?: readonly string[];
+    requireProtectedStorage?: boolean;
   },
   options: AccountOptions = {},
 ) {
@@ -108,7 +148,11 @@ export function connectUserModelAccountAsync(
     async (scope) => {
       const candidate = await scope.execute({
         type: "userProfiles.modelAccount.selected",
-        input: { profileId, provider: credential.provider },
+        input: {
+          profileId,
+          provider: credential.provider,
+          requireProtectedStorage: params.requireProtectedStorage,
+        },
       });
       context.admission.assertCurrent();
       assertCurrent();
@@ -121,7 +165,13 @@ export function connectUserModelAccountAsync(
           : undefined;
       return scope.execute({
         type: "userProfiles.modelAccount.connect",
-        input: { profileId, credential, replacement, authorityProfileIds },
+        input: {
+          profileId,
+          credential,
+          replacement,
+          authorityProfileIds,
+          requireProtectedStorage: params.requireProtectedStorage,
+        },
       });
     },
     mutationAdmission(context, profileId, assertCurrent, authorityProfileIds),
@@ -151,7 +201,12 @@ export function clearUserProfileAuthLinkAsync(
 }
 
 async function read<
-  Key extends "userProfiles.modelAccount.list" | "userProfiles.modelAccount.selected",
+  Key extends
+    | "userProfiles.modelAccount.list"
+    | "userProfiles.modelAccount.selected"
+    | "userProfiles.modelAccount.grant.list"
+    | "userProfiles.modelAccount.grant.selected"
+    | "userProfiles.modelAccount.grant.storage",
 >(type: Key, input: OpenClawStateWorkerOperations[Key]["input"], options: AccountOptions) {
   const context = options.context ?? captureOpenClawStateWorkerContext(options);
   const captured = structuredClone(input);
@@ -165,10 +220,52 @@ async function read<
 }
 
 export async function listUserModelAccountsAsync(
-  params: { profileId: string; cursor?: string },
+  params: { profileId: string; cursor?: string; requireProtectedStorage?: boolean },
   options: AccountOptions = {},
 ) {
   return (await read("userProfiles.modelAccount.list", params, options)) ?? { accounts: [] };
+}
+
+export function createUserModelAccountGrantAsync(
+  params: OpenClawStateWorkerOperations["userProfiles.modelAccount.grant.create"]["input"] & {
+    assertCurrent: () => void;
+  },
+  options: AccountOptions = {},
+) {
+  const { assertCurrent, ...input } = params;
+  return mutate("userProfiles.modelAccount.grant.create", input, assertCurrent, options);
+}
+
+export function revokeUserModelAccountGrantAsync(
+  params: OpenClawStateWorkerOperations["userProfiles.modelAccount.grant.revoke"]["input"] & {
+    assertCurrent: () => void;
+  },
+  options: AccountOptions = {},
+) {
+  const { assertCurrent, ...input } = params;
+  return mutate("userProfiles.modelAccount.grant.revoke", input, assertCurrent, options);
+}
+
+export function listUserModelAccountGrantsAsync(
+  params: OpenClawStateWorkerOperations["userProfiles.modelAccount.grant.list"]["input"],
+  options: AccountOptions = {},
+) {
+  return read("userProfiles.modelAccount.grant.list", params, options);
+}
+
+export async function readSelectedUserModelAccountGrantAsync(
+  params: OpenClawStateWorkerOperations["userProfiles.modelAccount.grant.selected"]["input"],
+  options: AccountOptions = {},
+) {
+  const result = await read("userProfiles.modelAccount.grant.selected", params, options);
+  if (result) {
+    registerUserModelAuthProfileSecrets(result.account.credential);
+  }
+  return result;
+}
+
+export async function readUserModelAccountGrantStorageAsync(options: AccountOptions = {}) {
+  return (await read("userProfiles.modelAccount.grant.storage", undefined, options)) ?? [];
 }
 
 export async function readUserModelAccountSummaryAsync(
@@ -243,8 +340,13 @@ export async function readSelectedUserModelAccountAsync(
   profileId: string,
   provider: string,
   options: AccountOptions = {},
+  requireProtectedStorage = false,
 ) {
-  const result = await read("userProfiles.modelAccount.selected", { profileId, provider }, options);
+  const result = await read(
+    "userProfiles.modelAccount.selected",
+    { profileId, provider, requireProtectedStorage },
+    options,
+  );
   if (result) {
     registerUserModelAuthProfileSecrets(result.credential);
   }

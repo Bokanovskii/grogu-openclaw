@@ -1,9 +1,12 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedAttachmentPolicySchema } from "./protected-attachments.js";
+import { ProtectedConversationCapabilitiesSchema } from "./protected-conversations.js";
 import { id, node } from "./protected-fields.js";
+import { ProtectedServerModelAccountCapabilitiesSchema } from "./protected-model-accounts.js";
 
 export const protectedMeCapabilities = node({
+  modelAccounts: Type.Optional(ProtectedServerModelAccountCapabilitiesSchema),
   copilotConnect: Type.Boolean(),
   openaiConnect: Type.Boolean(),
   admin: Type.Boolean(),
@@ -18,6 +21,7 @@ export const protectedMeCapabilities = node({
   artifactRetention: Type.Optional(Type.Boolean()),
   specialistRetry: Type.Optional(Type.Boolean()),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
+  conversations: Type.Optional(ProtectedConversationCapabilitiesSchema),
   attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   scripts: Type.Optional(
     node({

@@ -365,6 +365,7 @@ export async function readLatestAssistantTextFromSessionTranscript(
 
 type SessionTranscriptAssistantAppendOptions = {
   agentId?: string;
+  env?: NodeJS.ProcessEnv;
   sessionKey: string;
   expectedSessionId?: string;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
@@ -467,7 +468,10 @@ async function appendExactAssistantMessageWithSource(
   const storePath =
     incognito?.actor.path ??
     params.storePath ??
-    resolveSessionStorePathCore(params.config?.session?.store, { agentId: storeAgentId });
+    resolveSessionStorePathCore(params.config?.session?.store, {
+      agentId: storeAgentId,
+      env: params.env,
+    });
   const actorKey = incognito
     ? resolveSqliteSessionKey(sessionKey, incognito.actor.agentId)
     : undefined;
@@ -486,7 +490,7 @@ async function appendExactAssistantMessageWithSource(
         }
       : {
           existing: await readSessionEntryReadOnlyInWorker(
-            { agentId: storeAgentId, sessionKey, storePath },
+            { agentId: storeAgentId, sessionKey, storePath, env: params.env },
             () => params.assertCurrent?.(),
           ),
           normalizedKey: resolveSqliteSessionKey(sessionKey, storeAgentId),
@@ -536,6 +540,7 @@ async function appendExactAssistantMessageWithSource(
   }
   const target: SessionTranscriptAppendTarget = {
     ...(transcriptAgentId ? { agentId: transcriptAgentId } : {}),
+    ...(params.env ? { env: params.env } : {}),
     sessionId: entry.sessionId,
     sessionKey: resolved.normalizedKey,
     storePath,

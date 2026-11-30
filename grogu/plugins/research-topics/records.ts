@@ -3,7 +3,9 @@ import {
   getNodeSqliteKysely,
   type openNodeSqliteDatabase,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { topicDeliveryContextId } from "./member-publication.schema.js";
 import type { LedgerDatabase, SessionRef, Topic } from "./schema.js";
+import { requireResearchTopic } from "./schema.js";
 
 type TopicLinks = {
   aliases: string[];
@@ -49,9 +51,22 @@ export const summaryColumns = [
 ] as const;
 
 export class Records {
+  assertOpen(id: string) {
+    if (
+      executeSqliteQuerySync(
+        this.db,
+        this.query.selectFrom("topic_tombstones").select("id").where("id", "=", id),
+      ).rows.length
+    ) {
+      throw new Error("Research goal is closing or closed; its content cannot be changed.");
+    }
+  }
   readonly query;
 
-  constructor(readonly db: ReturnType<typeof openNodeSqliteDatabase>) {
+  constructor(
+    readonly db: ReturnType<typeof openNodeSqliteDatabase>,
+    readonly member = false,
+  ) {
     this.query = getNodeSqliteKysely<LedgerDatabase>(db);
   }
 
@@ -63,11 +78,7 @@ export class Records {
   }
 
   topic(id: string) {
-    const row = this.findTopic(id);
-    if (!row) {
-      throw new Error(`Unknown research topic: ${id}. Use lookup to find its id.`);
-    }
-    return row;
+    return requireResearchTopic(this.findTopic(id), id);
   }
 
   source(id: string) {
@@ -151,6 +162,7 @@ export class Records {
     const topic = this.topic(id);
     return {
       ...topic,
+      deliveryContextId: topicDeliveryContextId(topic),
       ...this.links(id),
       sources: this.sources(id),
       destinations: this.destinations(id).map(({ receiptJson, ...destination }) => {
@@ -271,7 +283,28 @@ export class Records {
     return this.get(topic.id);
   }
 
-  delete(id: string) {
+  delete(id: string, operationId?: string) {
+    if (this.member) {
+      const topic = this.topic(id);
+      const existing = executeSqliteQuerySync(
+        this.db,
+        this.query.selectFrom("topic_tombstones").selectAll().where("id", "=", id),
+      ).rows[0];
+      if (existing) {
+        if (existing.operationId !== operationId || existing.revision !== topic.revision) {
+          throw new Error("Research goal is closing or closed; its tombstone cannot be replaced.");
+        }
+      } else {
+        executeSqliteQuerySync(
+          this.db,
+          this.query.insertInto("topic_tombstones").values({
+            id,
+            revision: topic.revision,
+            operationId: operationId ?? null,
+          }),
+        );
+      }
+    }
     executeSqliteQuerySync(this.db, this.query.deleteFrom("topics").where("id", "=", id));
     return { id, deleted: true };
   }

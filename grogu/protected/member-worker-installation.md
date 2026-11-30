@@ -4,13 +4,26 @@ The [installer source](../deploy/member-worker-install.py) owns only macOS worke
 It does not install or control the protected listener, tunnel, or personal Gateway.
 It does not grant membership, execute member scripts, or provide a broker.
 
-Installation and start are currently disabled.
+Installer `PRODUCTION_PINS` binds the independently admitted replacement service artifacts.
+The historical six pins do not qualify the new native worker's private host endpoint.
 The native `productionDistribution` marker is frozen as
 `member-worker-source-qualified-candidate-v1`, identifying reviewed candidate source only.
 It is not a worker hash, accepted signer, final artifact pin, or installed-acceptance receipt.
-Installer `PRODUCTION_PINS` remains unset.
-`bootstrap`, `verify`, and `start` refuse before locks, account creation, storage reservation, or launchd operations.
-An operator digest, native approval, prototype binary, or installation receipt cannot satisfy the missing source pin.
+`bootstrap`, `verify`, and `start` refuse absent or invalid source pins before locks or host mutations.
+These operations still require a native administrator grant.
+An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
+
+The admitted replacement candidate was composed from production producer
+`41a7cb70b2e5dac672d1f1b64215f57fa99437ff`, targeting the literal guest closure
+`7e5be083fae124fabd0c41922b9fa8a8bd8b1722`, integrated at
+`8a5727219a62deda97cc028ec5cac2498e516b71`.
+The pins bind the final worker bytes after maintained ad-hoc signing, not a
+prototype or earlier compile output. The private installation trust model is
+that signature, exact source-owned hashes, and administrator-owned custody;
+no distribution certificate identity is claimed.
+The backend archive must separately include the admitted host browser module at
+`.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
+Installed acceptance and member enablement remain separate gates.
 
 ## Required production cutover
 
@@ -21,19 +34,19 @@ The production producer borrows the installer-owned disk through an exclusive de
 It checks ownership, exact capacity, complete allocation, and an exclusive advisory lock.
 The VM attachment opens that descriptor through `/dev/fd`, not a guest-selected path.
 Production never calls prototype reservation or deletion.
-The coordinator must approve this cutover before a later reviewed change sets the production pins.
+Production pins bind this borrowed-disk cutover, not the prototype.
 
 The native worker must run without arguments at the fixed installed path.
 Its binary must be a signed arm64 Mach-O with only the public virtualization entitlement.
 The producer owns native admission and the private transport contract.
 The guest relay owns workspace custody, constrained execution, resource enforcement, and guest readiness.
 The later protected broker owns member, session, turn, input, output, and network authority.
-Distribution identity and installed boot acceptance remain future gates.
+Installed boot acceptance remains a separate gate.
 The installer checks the source pin, native file format, signature validity, and entitlement.
 Signature validity alone does not prove a distribution identity or member readiness.
 
-The private browser-language parser and matching relay source require new
-future native binary/signature and six-artifact measurements. Historical
+The private host endpoint cutover uses a newly measured native binary/signature and
+six artifacts. Guest source and accepted finite browser evidence stay unchanged. Historical
 candidate/evidence identities do not change and do not qualify these new bytes.
 Source composition with portable test custody and intercepted Docker is not
 installed UID/root, VM, kernel, browser, or network attestation. It does not
@@ -61,12 +74,19 @@ Installed boot and shutdown acceptance follows stopped installation, before memb
 ## Private host connection
 
 The installer adds one launchd socket named `Control`.
-Its fixed path is `/private/var/run/ai.grogu.member-worker.sock`.
+Its fixed path is `/private/var/db/ai.grogu.member-worker.sock`.
 Launchd creates the socket under a root-owned parent with mode `0600`.
 Only the existing `groguProtected` account owns socket access.
 The installer reads that account's actual UID, GID, and DirectoryService UUID.
 It refuses missing, root, worker, or duplicate-UID identities.
 It creates no identity, group membership, sudo rule, or operator credential for the protected client.
+
+DirectoryService represents native IDs as signed 32-bit decimal strings.
+The installer accepts only ASCII decimal digits with an optional leading minus sign.
+It converts negative IDs to the corresponding unsigned 32-bit UID/GID.
+Malformed fields, out-of-range IDs, and duplicate record names refuse.
+Different records with the same ID remain visible to the existing exclusivity checks.
+This changes neither accounts nor the fixed UID/GID `498`.
 
 The root-owned receipt and `protected-peer.plist` bind that identity at installation.
 The peer metadata is mode `0440` for the exclusive worker group.
@@ -320,12 +340,15 @@ It does not authorize candidate construction, signing, installation, or member e
 An operator-built candidate outside the fixed installed path and UID/GID 498
 still refuses before opening custody, accepting sockets, or booting a VM.
 Arguments also refuse; installed custody and protected-peer guards remain unchanged.
-The installer still refuses `bootstrap`, `verify`, and `start` before host writes.
+Source pins do not bypass the native administrator gate for `bootstrap`, `verify`, or `start`.
 
 Production needs the reviewed guest relay, offline engine and image closure, workspace resource charging, expiry, and complete settlement proof.
 Finite synthetic guest jobs do not prove persistent workspace custody or readiness.
-Chromium capacity, host load/admission, signed distribution, exact six input pins, and installed native boot remain unready.
-No source test supplies these gates.
+The historical final signed six inputs and bounded finite browser fixture proof were admitted.
+Replacement bytes for the new host endpoint received independent artifact admission and now have source-owned pins.
+Unchanged guest/browser proof does not need another campaign for this host-only repair.
+That proof is not installed native boot, production proxy, host load/admission,
+or full-feature member acceptance. No source test supplies those remaining gates.
 Do not treat the source marker as artifact acceptance or populate installer pins
 from an operator digest, candidate image, prototype handshake, or passing parser test.
 Native installation, account creation, socket activation, and service lifecycle still need separate administrator approval.
@@ -335,7 +358,7 @@ Native installation, account creation, socket activation, and service lifecycle 
 Installed proof is not a prerequisite for the first artifact pins. Use this order:
 
 1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.
-2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Pins remain unset until separate byte admission. Candidate/source evidence is not installed acceptance.
+2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Current pins bind the independently admitted replacement bytes. Candidate/source evidence is not installed acceptance.
 3. Obtain separate administrator approval for the exact pinned source and artifacts. Run the fixed `bootstrap` below; it creates custody and the receipt but leaves launchd unloaded. Neither the receipt nor a source test enables member execution.
 4. Under separate lifecycle and acceptance authority, use the fixed helper to verify and start the installed service. A protected-service-owned acceptance driver must exercise the actual installed producer and guest, not substitute the prototype or relax identity, socket, path, allocation, or pin guards.
 5. Require complete bounded installed evidence before separately enabling member use. A loaded label, `verify`, or `status` is not acceptance. Failure retains evidence and disk custody; it does not start, install, reset, retry execution, or enable anything.
@@ -439,7 +462,7 @@ Neither stored observations nor a returned receipt grants member enablement.
 ## Native administrator operation
 
 Do not run this operation now.
-The source pin is absent, and this assignment grants no native administrator authority.
+Pinned artifact admission grants no native administrator authority.
 Do not stage files or change a service during the protected deployment owner's adoption window.
 An approved source revision still needs a separate native administrator gate.
 
@@ -464,7 +487,10 @@ The host must supply arm64 macOS, Apple Virtualization, working system Python, D
 The administrator must make sure that native tooling and filesystem custody are available.
 The installer refuses a conflicting account, group, numeric ID, output path, ACL, or existing custody directory.
 It never adopts an unrelated identity or existing installation.
-This owner serializes its operations with a root-owned `flock` file.
+This owner serializes its operations with the root-owned, mode `0600` file
+`/private/var/db/ai.grogu.member-worker.lock`.
+The socket and lock share the existing trusted database parent, not a worker-owned directory.
+Do not change shared OS directory permissions to admit either path.
 Other native administrators must not modify these identities or paths during installation.
 
 The account and group are both `groguMemberWorker`, with fixed UID and GID `498`.

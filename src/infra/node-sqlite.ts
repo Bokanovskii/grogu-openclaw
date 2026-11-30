@@ -9,6 +9,7 @@ import {
   createSqliteStorageValueEncryptionFromEnvironment,
   disposeSqliteStorageValueEncryption,
   registerSqliteStorageValueEncryption,
+  setSqliteStorageValueEncryptionStrict,
 } from "../storage/sqlite-encryption.js";
 import {
   ensureSqliteLibrarySelected,
@@ -31,9 +32,15 @@ let walCheckpointNoopSupported = false;
 // Unqualified runtimes cannot confirm native disposal until the owning worker exits.
 export let bunSqliteNativeCleanupPending = false;
 
-type NodeSqliteDatabaseOptions = ConstructorParameters<
+export type NodeSqliteDatabaseOptions = ConstructorParameters<
   typeof import("node:sqlite").DatabaseSync
 >[1];
+
+export type SqliteStorageEncryptionV1 = {
+  version: 1;
+  encryption: "required";
+  environment: NodeJS.ProcessEnv;
+};
 
 export function resolveSqliteFilesystemPath(pathname: string): string {
   if (process.platform !== "win32") {
@@ -244,18 +251,41 @@ export function supportsNodeSqliteWalCheckpointNoop(): boolean {
 export function openNodeSqliteDatabase(
   location: string,
   options?: NodeSqliteDatabaseOptions,
+  storage?: SqliteStorageEncryptionV1,
 ): import("node:sqlite").DatabaseSync {
   const sqlite = requireNodeSqlite();
   // Callers may pass file: URIs or already-namespaced paths from specialized
   // resolvers; location normalization must remain idempotent for those forms.
   const resolvedLocation = resolveNodeSqliteLocation(location);
-  const database = new sqlite.DatabaseSync(resolvedLocation, options ?? {});
+  let encryption: ReturnType<typeof createSqliteStorageValueEncryptionFromEnvironment> = undefined;
+  if (storage) {
+    if (storage.version !== 1 || storage.encryption !== "required" || !storage.environment) {
+      throw new Error("Unsupported required SQLite storage encryption admission.");
+    }
+    encryption = createSqliteStorageValueEncryptionFromEnvironment(storage.environment);
+    if (!encryption) {
+      throw new Error(
+        "Required SQLite storage encryption is unavailable in the captured environment.",
+      );
+    }
+  }
+  let database: import("node:sqlite").DatabaseSync;
+  try {
+    database = new sqlite.DatabaseSync(resolvedLocation, options ?? {});
+  } catch (error) {
+    encryption?.dispose();
+    throw error;
+  }
   // Schema tracking must precede the statement-cache authorizer wrapper.
   trackSqliteSchema(database, sqlite);
-  let encryption: ReturnType<typeof createSqliteStorageValueEncryptionFromEnvironment> = undefined;
   try {
-    encryption = createSqliteStorageValueEncryptionFromEnvironment();
+    if (!storage) {
+      encryption = createSqliteStorageValueEncryptionFromEnvironment();
+    }
     registerSqliteStorageValueEncryption(database, encryption);
+    if (storage) {
+      setSqliteStorageValueEncryptionStrict(database, true);
+    }
   } catch (error) {
     encryption?.dispose();
     database.close();

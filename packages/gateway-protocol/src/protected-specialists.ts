@@ -10,6 +10,8 @@ import {
 } from "./protected-fields.js";
 
 export const ProtectedSpecialistTaskSchema = node({
+  account: Type.Optional(Type.Literal("server")),
+  accountGrantId: Type.Optional(id),
   taskId: id,
   attemptId: id,
   parentRunId: id,
@@ -23,6 +25,8 @@ export const ProtectedSpecialistTaskSchema = node({
 });
 export type ProtectedSpecialistTask = Static<typeof ProtectedSpecialistTaskSchema>;
 export const ProtectedSpecialistRetryRequestSchema = node({
+  account: Type.Optional(Type.Literal("server")),
+  accountGrantId: Type.Optional(id),
   requestId: ProtectedAutomationIdSchema,
   attemptId: id,
   credential: Type.Optional(ProtectedCredentialSchema),

@@ -8,9 +8,77 @@ import type { AssistantMessage, AssistantMessageEvent } from "openclaw/plugin-sd
 import { processCompletionsStream } from "../../packages/ai/src/transports/openai-completions-stream.js";
 import { resolveModelAsync } from "../../src/agents/embedded-agent-runner/model.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
-import { protectedOpenClawConfig, sparky } from "./settings.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
+import { parseRuntimeSettings, protectedOpenClawConfig, sparky, sparkyRef } from "./settings.js";
 
 const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
+
+void test("member scripts require an explicit boolean startup setting and native readiness", async () => {
+  const configuration = {
+    origin: "https://chat.bokanovski.com",
+    port: 19789,
+    accessIssuer: "https://example.cloudflareaccess.com",
+    accessAudience: "a".repeat(64),
+    stateDir: "/private/isolated/state",
+    allowedSubjects: [],
+    sparkySecret: sparkyRef,
+    storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
+  };
+  for (const memberScripts of [undefined, false, true]) {
+    const settings = parseRuntimeSettings({
+      ...configuration,
+      ...(memberScripts === undefined ? {} : { memberScripts }),
+    });
+    let prepared = false;
+    const broker = createProtectedScriptBroker({
+      enabled: settings.memberScripts === true,
+      control: {
+        async exchange(request, assertCurrent) {
+          assertCurrent();
+          prepared = true;
+          assert.equal(request.op, "readiness");
+          return {
+            version: request.version,
+            requestId: request.requestId,
+            op: request.op,
+            ready: true,
+          };
+        },
+      },
+      onCleanupError: (error) => {
+        throw error;
+      },
+    });
+    try {
+      assert.deepEqual(await broker.start(), {
+        available: memberScripts === true,
+        reason: memberScripts === true ? "ready" : "disabled",
+      });
+      assert.equal(prepared, memberScripts === true);
+    } finally {
+      await broker.shutdown();
+    }
+  }
+  for (const memberScripts of [null, "true", "false", 1, 0, {}, []]) {
+    assert.throws(
+      () => parseRuntimeSettings({ ...configuration, memberScripts }),
+      /Invalid protected runtime settings/u,
+    );
+  }
+  const settings = parseRuntimeSettings({ ...configuration, memberScripts: true });
+  const unavailable = createProtectedScriptBroker({
+    enabled: settings.memberScripts === true,
+    onCleanupError: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await assert.rejects(unavailable.start(), /isolated script worker is unavailable/u);
+    assert.deepEqual(unavailable.availability(), { available: false, reason: "unavailable" });
+  } finally {
+    await unavailable.shutdown();
+  }
+});
 
 // Sparky sends its reasoning on a separate field and the answer as plain content chunks.
 async function* sparkyFrames() {

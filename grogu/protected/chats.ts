@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   ProtectedActivitySchema,
+  ProtectedAnsweringModelSchema,
+  ProtectedModelFallbackReasonSchema,
   ProtectedFileReferenceSchema,
   type ProtectedChat,
   type ProtectedChatSummary,
@@ -16,6 +18,18 @@ import {
 } from "@openclaw/gateway-protocol/protected-authoring";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
+import {
+  ProtectedAutomationAlertSchema,
+  ProtectedAutomationReplyContextSchema,
+  ProtectedAutomationCreationReceiptSchema,
+  isProtectedAutomationReplyRequest,
+  isProtectedAutomationStartRequest,
+  type ProtectedAutomationAlert,
+  type ProtectedAutomationReplyContext,
+  type ProtectedAutomationReplyRequest,
+  type ProtectedAutomationStartRequest,
+  type ProtectedAutomationCreationReceipt,
+} from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { classifyFailoverReason } from "../../src/agents/failover/classify.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
@@ -89,6 +103,8 @@ import {
   type StoredSpecialistTask,
 } from "./specialist-tasks.js";
 import {
+  activityDurations,
+  applyActivityDurations,
   createWidgetChain,
   projectActivity,
   projectToolCallId,
@@ -191,6 +207,11 @@ function sideOf(entry: SessionEntry) {
 }
 
 const sideReturnModel = "protected-side-return";
+const conversationPluginId = "alcove-conversations";
+
+function conversationOf(entry: SessionEntry) {
+  return entry.pluginExtensions?.[conversationPluginId];
+}
 
 /** A parent-chat message that a member sent back from one of its side chats. */
 function sideReturnOf(message: Record<string, unknown>) {
@@ -209,6 +230,7 @@ function sideReturnOf(message: Record<string, unknown>) {
 
 function summary(entry: SessionEntry): ProtectedChatSummary {
   const side = sideOf(entry);
+  const conversation = conversationOf(entry);
   return {
     id: entry.sessionId,
     title: entry.displayName ?? "New chat",
@@ -231,6 +253,10 @@ function summary(entry: SessionEntry): ProtectedChatSummary {
         }
       : {}),
     ...(side ? { side } : {}),
+    ...(conversation?.kind === "main" ? { main: true as const } : {}),
+    ...(Value.Check(ProtectedAutomationReplyContextSchema, conversation?.context)
+      ? { automationReply: conversation!.context as ProtectedAutomationReplyContext }
+      : {}),
   };
 }
 
@@ -440,6 +466,7 @@ export function createProtectedChats(options: {
     const now = Date.now();
     return {
       sessionId: id,
+      lifecycleRevision: randomUUID(),
       updatedAt: now,
       createdAt: now,
       displayName: title ?? "New chat",
@@ -536,6 +563,7 @@ export function createProtectedChats(options: {
     let reasoning: string[] = [];
     let activity = new Map<string, ProtectedActivity>();
     let turnStartedAt: number | undefined;
+    let turnMessageStart = 0;
     let usage: ProtectedChatResponse["usage"];
     let runUsage = createSessionTranscriptUsageAccumulator();
     const widgetChain = createWidgetChain();
@@ -550,6 +578,27 @@ export function createProtectedChats(options: {
       if (task) {
         continue;
       }
+      if (
+        event.message.role === "assistant" &&
+        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        event.message.model === "protected-model-selection"
+      ) {
+        if (
+          reply &&
+          Value.Check(ProtectedAnsweringModelSchema, event.message.protectedAnsweringModel) &&
+          (event.message.protectedFallbackReason === undefined ||
+            Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason))
+        ) {
+          reply.answeringModel = event.message.protectedAnsweringModel;
+          if (
+            Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason)
+          ) {
+            reply.fallbackReason = event.message.protectedFallbackReason;
+          }
+        }
+        continue;
+      }
       const runReceipt = event.message.protectedRunUsage;
       if (
         event.message.role === "assistant" &&
@@ -558,7 +607,18 @@ export function createProtectedChats(options: {
         event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
         isRecord(runReceipt)
       ) {
-        if (usage && reply?.id === runReceipt.responseId) {
+        if (reply?.id === runReceipt.responseId) {
+          // Specialist rows use run-scoped activity ids, so main-run durations never match them.
+          for (const message of messages.slice(turnMessageStart)) {
+            if (message.activity) {
+              message.activity = applyActivityDurations(
+                message.activity,
+                runReceipt.activityDurations,
+              );
+            }
+          }
+        }
+        if (usage && reply?.id === runReceipt.responseId && runReceipt.sourceOnly !== true) {
           for (const field of ["inputTokens", "outputTokens"] as const) {
             delete usage[field];
             const value = runReceipt[field];
@@ -653,6 +713,62 @@ export function createProtectedChats(options: {
       }
       const content = transcriptText(message.content);
       const provider = typeof message.provider === "string" ? message.provider : undefined;
+      if (
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        message.model === "protected-automation-created" &&
+        Value.Check(ProtectedAutomationCreationReceiptSchema, message.protectedAutomationCreated)
+      ) {
+        const receipt = message.protectedAutomationCreated as ProtectedAutomationCreationReceipt;
+        messages.push({
+          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
+          role: "assistant",
+          text: content,
+          status: "complete",
+          automationCreated: receipt,
+        });
+        continue;
+      }
+      if (
+        message.model === "protected-automation-create-intent" &&
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
+      ) {
+        continue;
+      }
+      if (
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        message.model === "protected-automation-alert" &&
+        Value.Check(ProtectedAutomationAlertSchema, message.protectedAutomationAlert)
+      ) {
+        messages.push({
+          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
+          role: "assistant",
+          text: content,
+          status: "complete",
+          automationAlert: message.protectedAutomationAlert as ProtectedAutomationAlert,
+        });
+        continue;
+      }
+      if (
+        message.model === "protected-reply-binding" &&
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
+      ) {
+        continue;
+      }
+      if (
+        message.model === "protected-research-update" &&
+        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
+      ) {
+        messages.push({
+          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
+          role: "assistant",
+          text: content,
+          status: "complete",
+        });
+        continue;
+      }
       const sideReturn = sideReturnOf(message);
       if (sideReturn) {
         // A returned reply stands alone: it is not the turn's reply and carries no usage or timing.
@@ -772,6 +888,7 @@ export function createProtectedChats(options: {
         const timestamp =
           typeof event.timestamp === "string" ? Date.parse(event.timestamp) : Number.NaN;
         turnStartedAt = Number.isFinite(timestamp) ? timestamp : undefined;
+        turnMessageStart = messages.length;
       } else if (!completedReply && Array.isArray(message.content)) {
         for (const block of message.content) {
           if (!isRecord(block)) {
@@ -812,12 +929,22 @@ export function createProtectedChats(options: {
           childActivity.push(item);
         }
       }
+      const answeringModel = { provider, id: message.model };
+      const timedChildActivity = applyActivityDurations(
+        childActivity,
+        message.protectedChildActivityDurations,
+      );
       const projected: ProtectedMessage = {
         id:
           completedReply?.id ??
           (typeof event.id === "string" ? event.id : `${id}:${messages.length}`),
         role: message.role,
         text,
+        ...(message.role === "assistant" &&
+        status === "complete" &&
+        Value.Check(ProtectedAnsweringModelSchema, answeringModel)
+          ? { answeringModel }
+          : {}),
         ...(message.role === "user" &&
         typeof message.idempotencyKey === "string" &&
         validId(message.idempotencyKey.slice(0, -5)) &&
@@ -874,8 +1001,8 @@ export function createProtectedChats(options: {
         ...(message.role === "assistant" && !childMessage && status !== "failed" && activity.size
           ? { activity: [...activity.values()] }
           : {}),
-        ...(message.role === "assistant" && childActivity.length
-          ? { activity: childActivity }
+        ...(message.role === "assistant" && timedChildActivity.length
+          ? { activity: timedChildActivity }
           : {}),
         ...(message.role === "assistant" &&
         status === "complete" &&
@@ -1052,6 +1179,152 @@ export function createProtectedChats(options: {
         throw new ProtectedError(500, "save_failed", "The specialist attempt could not be saved.");
       }
     },
+    async creationOperations(authority: ProtectedChatAuthority, id: string) {
+      const { events } = await readTranscriptSource(authority, id);
+      return events.flatMap<{
+        request?: ProtectedAutomationStartRequest;
+        receipt?: ProtectedAutomationCreationReceipt;
+      }>((event) => {
+        if (!isRecord(event) || !isRecord(event.message)) {
+          return [];
+        }
+        const message = event.message;
+        if (
+          message.api !== OPENCLAW_TRANSCRIPT_ARTIFACT_API ||
+          message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
+        ) {
+          return [];
+        }
+        if (
+          message.model === "protected-automation-create-intent" &&
+          isProtectedAutomationStartRequest(message.protectedAutomationCreateIntent)
+        ) {
+          return [{ request: message.protectedAutomationCreateIntent }];
+        }
+        if (
+          message.model === "protected-automation-created" &&
+          Value.Check(ProtectedAutomationCreationReceiptSchema, message.protectedAutomationCreated)
+        ) {
+          return [
+            { receipt: message.protectedAutomationCreated as ProtectedAutomationCreationReceipt },
+          ];
+        }
+        return [];
+      });
+    },
+    async conversationBindings(authority: ProtectedChatAuthority, id: string) {
+      const { events } = await readTranscriptSource(authority, id);
+      return events.flatMap((event) => {
+        if (!isRecord(event) || !isRecord(event.message)) {
+          return [];
+        }
+        const message = event.message;
+        const binding = message.protectedReplyBinding;
+        return message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+          message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+          message.model === "protected-reply-binding" &&
+          isRecord(binding) &&
+          typeof binding.requestId === "string" &&
+          isProtectedAutomationReplyRequest(binding.request) &&
+          Value.Check(ProtectedAutomationReplyContextSchema, binding.context)
+          ? [
+              {
+                requestId: binding.requestId,
+                request: binding.request,
+                context: binding.context as ProtectedAutomationReplyContext,
+              },
+            ]
+          : [];
+      });
+    },
+    async appendConversationMessage(
+      authority: ProtectedChatAuthority,
+      id: string,
+      input: {
+        operationId: string;
+        text: string;
+        expectedLifecycleRevision?: string | null;
+        alert?: ProtectedAutomationAlert;
+        creationIntent?: ProtectedAutomationStartRequest;
+        creationReceipt?: ProtectedAutomationCreationReceipt;
+        binding?: {
+          requestId: string;
+          request: ProtectedAutomationReplyRequest;
+          context: ProtectedAutomationReplyContext;
+        };
+      },
+    ) {
+      const entry = await readEntry(authority, id);
+      if (
+        input.expectedLifecycleRevision !== undefined &&
+        input.expectedLifecycleRevision !== (entry.lifecycleRevision ?? null)
+      ) {
+        throw new ProtectedError(409, "delivery_pending", "The Research destination was replaced.");
+      }
+      const message: SessionTranscriptAssistantMessage & {
+        protectedAutomationAlert?: ProtectedAutomationAlert;
+        protectedAutomationCreateIntent?: ProtectedAutomationStartRequest;
+        protectedAutomationCreated?: ProtectedAutomationCreationReceipt;
+        protectedReplyBinding?: typeof input.binding;
+      } = {
+        role: "assistant",
+        content: input.text ? [{ type: "text", text: input.text }] : [],
+        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+        model: input.creationIntent
+          ? "protected-automation-create-intent"
+          : input.creationReceipt
+            ? "protected-automation-created"
+            : input.alert
+              ? "protected-automation-alert"
+              : input.binding
+                ? "protected-reply-binding"
+                : "protected-research-update",
+        usage: makeZeroUsageSnapshot(),
+        stopReason: "stop",
+        timestamp: Date.now(),
+        ...(input.alert ? { protectedAutomationAlert: input.alert } : {}),
+        ...(input.creationIntent ? { protectedAutomationCreateIntent: input.creationIntent } : {}),
+        ...(input.creationReceipt ? { protectedAutomationCreated: input.creationReceipt } : {}),
+        ...(input.binding ? { protectedReplyBinding: input.binding } : {}),
+      };
+      let committed: { messageId: string; completedAtMs: number } | undefined;
+      const saved = await appendExactAssistantMessageToSessionTranscript({
+        ...scope(authority, id),
+        expectedSessionId: id,
+        expectedLifecycleRevision: entry.lifecycleRevision ?? null,
+        idempotencyKey: input.operationId,
+        assertCurrent: authority.assertCurrent,
+        message,
+        onMessageCommitted: (receipt) => {
+          if (
+            !isRecord(receipt.message) ||
+            typeof receipt.message.timestamp !== "number" ||
+            !Number.isSafeInteger(receipt.message.timestamp) ||
+            receipt.message.timestamp < 0
+          ) {
+            throw new ProtectedError(
+              409,
+              "delivery_pending",
+              "The stored chat update has no native timestamp. Reconcile this operation.",
+            );
+          }
+          committed = {
+            messageId: receipt.messageId,
+            completedAtMs: receipt.message.timestamp,
+          };
+        },
+      });
+      authority.assertCurrent();
+      if (!saved.ok || !committed || committed.messageId !== saved.messageId) {
+        throw new ProtectedError(
+          409,
+          "delivery_pending",
+          "The chat update was not confirmed. Retry the same operation.",
+        );
+      }
+      return { ...saved, completedAtMs: committed.completedAtMs };
+    },
     async saveRunUsage(
       authority: ProtectedChatAuthority,
       id: string,
@@ -1060,6 +1333,7 @@ export function createProtectedChats(options: {
         responseId: string;
         parentLifecycleRevision: string | null;
         requests: readonly TerminalModelRequestMetadata[];
+        activityDurations?: Readonly<Record<string, number>>;
       },
     ) {
       const tokens = aggregateSessionTranscriptUsage(
@@ -1096,7 +1370,9 @@ export function createProtectedChats(options: {
         protectedRunUsage: {
           runId: result.runId,
           responseId: result.responseId,
+          ...(result.requests.length === 0 ? { sourceOnly: true } : {}),
           ...counters,
+          ...(result.activityDurations ? { activityDurations: result.activityDurations } : {}),
         },
       } satisfies SessionTranscriptAssistantMessage & {
         protectedRunUsage: {
@@ -1104,6 +1380,9 @@ export function createProtectedChats(options: {
           responseId: string;
           inputTokens?: number;
           outputTokens?: number;
+          sourceOnly?: boolean;
+          // Older runtimes read only the token counters from this receipt.
+          activityDurations?: Readonly<Record<string, number>>;
         };
       };
       const saved = await appendExactAssistantMessageToSessionTranscript({
@@ -1116,8 +1395,81 @@ export function createProtectedChats(options: {
       });
       authority.assertCurrent();
       if (!saved.ok) {
-        throw new ProtectedError(500, "save_failed", "The run's token counts could not be saved.");
+        throw new ProtectedError(
+          500,
+          "save_failed",
+          "The run's saved reply could not be recorded.",
+        );
       }
+    },
+    async readRunSource(
+      authority: ProtectedChatAuthority,
+      source: {
+        sessionKey: string;
+        sessionId: string;
+        lifecycleRevision: string | null;
+        runId: string;
+        responseId?: string;
+      },
+    ) {
+      if (scope(authority, source.sessionId).sessionKey !== source.sessionKey) {
+        throw new ProtectedError(403, "forbidden", "The result source is outside this member.");
+      }
+      const { entry, events } = await readTranscriptSource(authority, source.sessionId);
+      if ((entry.lifecycleRevision ?? null) !== source.lifecycleRevision) {
+        throw new ProtectedError(409, "delivery_pending", "The result source was replaced.");
+      }
+      const ownEvents = events.slice(entry.protectedSideForkedAt?.eventCount ?? 0);
+      const responses = new Set<string>();
+      for (const event of ownEvents) {
+        if (
+          !isRecord(event) ||
+          !isRecord(event.message) ||
+          event.message.role !== "assistant" ||
+          event.message.api !== OPENCLAW_TRANSCRIPT_ARTIFACT_API ||
+          event.message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
+          event.message.model !== OPENCLAW_DELIVERY_MIRROR_MODEL
+        ) {
+          continue;
+        }
+        const receipt = event.message.protectedRunUsage;
+        if (isRecord(receipt) && receipt.runId === source.runId) {
+          if (typeof receipt.responseId !== "string" || !receipt.responseId) {
+            throw new ProtectedError(
+              409,
+              "delivery_pending",
+              "The result source has no saved reply.",
+            );
+          }
+          responses.add(receipt.responseId);
+        }
+      }
+      if (
+        responses.size > 1 ||
+        (source.responseId !== undefined &&
+          responses.size === 1 &&
+          !responses.has(source.responseId))
+      ) {
+        throw new ProtectedError(409, "delivery_pending", "The result source association changed.");
+      }
+      // A bound encrypted intent already records the host's exact committed response.
+      const responseId = source.responseId ?? responses.values().next().value;
+      if (responseId === undefined) {
+        return undefined;
+      }
+      const response = projectTranscriptSource(
+        { ...entry, protectedSideForkedAt: undefined },
+        ownEvents,
+      ).chat.messages.find((message) => message.id === responseId);
+      if (!response || response.role !== "assistant" || response.status !== "complete") {
+        throw new ProtectedError(
+          409,
+          "delivery_pending",
+          "The result source reply is unavailable.",
+        );
+      }
+      authority.assertCurrent();
+      return { responseId: response.id };
     },
     async readReportChatSource(authority: ProtectedChatAuthority, id: string, eventCount?: number) {
       const { entry, events } = await readTranscriptSource(authority, id);
@@ -1211,6 +1563,7 @@ export function createProtectedChats(options: {
       ) {
         throw new ProtectedError(500, "save_failed", "The agent result could not be saved.");
       }
+      const childDurations = activityDurations(result.activity ?? []);
       const message = {
         role: "assistant",
         content: [{ type: "text", text: result.text }],
@@ -1225,7 +1578,17 @@ export function createProtectedChats(options: {
         protectedChildStatus: result.status ?? "complete",
         protectedChildWidgets: result.widgets ?? [],
         protectedChildFiles: result.files ?? [],
-        ...(result.activity?.length ? { protectedChildActivity: result.activity } : {}),
+        // Older runtimes validate each saved activity item strictly, so durations stay beside it.
+        ...(result.activity?.length
+          ? {
+              protectedChildActivity: result.activity.map((item) => {
+                const stored = { ...item };
+                delete stored.durationMs;
+                return stored;
+              }),
+              ...(childDurations ? { protectedChildActivityDurations: childDurations } : {}),
+            }
+          : {}),
         ...(result.usage ? { protectedChildUsage: result.usage } : {}),
       } satisfies SessionTranscriptAssistantMessage & {
         protectedAgentId: string;
@@ -1234,6 +1597,7 @@ export function createProtectedChats(options: {
         protectedChildWidgets: Widget[];
         protectedChildFiles: ProtectedFileReference[];
         protectedChildActivity?: ProtectedActivity[];
+        protectedChildActivityDurations?: Record<string, number>;
         protectedChildUsage?: SessionTranscriptUsageSnapshot;
       };
       const saved = await appendExactAssistantMessageToSessionTranscript({
@@ -1354,12 +1718,19 @@ export function createProtectedChats(options: {
       selectedAgentId = options.agentCatalog.defaultAgentId,
       authoring?: { kind: "automation"; automationId?: string; snapshot?: ProtectedAuthoringDraft },
       automationRun?: { chatId: string; automationId: string },
+      conversation?: {
+        chatId: string;
+        kind: "main" | "reply";
+        context?: ProtectedAutomationReplyContext;
+        requestId?: string;
+        request?: ProtectedAutomationReplyRequest;
+      },
     ): Promise<ProtectedChat> {
       authority.assertCurrent();
       if (automationRun && (authoring || !validId(automationRun.automationId))) {
         throw new ProtectedError(400, "invalid_request", "The automation identity is invalid.");
       }
-      const id = automationRun?.chatId ?? randomUUID();
+      const id = automationRun?.chatId ?? conversation?.chatId ?? randomUUID();
       if (!validId(id)) {
         throw new ProtectedError(400, "invalid_request", "The chat identity is invalid.");
       }
@@ -1377,6 +1748,18 @@ export function createProtectedChats(options: {
             ok: true,
             entry: {
               ...entry,
+              ...(conversation
+                ? {
+                    pluginExtensions: {
+                      [conversationPluginId]: {
+                        kind: conversation.kind,
+                        ...(conversation.context ? { context: conversation.context } : {}),
+                        ...(conversation.requestId ? { requestId: conversation.requestId } : {}),
+                        ...(conversation.request ? { request: conversation.request } : {}),
+                      },
+                    },
+                  }
+                : {}),
               ...(automationRun ? { protectedAutomationRunId: automationRun.automationId } : {}),
               ...(authoring
                 ? {
@@ -1458,6 +1841,7 @@ export function createProtectedChats(options: {
       const now = Date.now();
       const entry: SessionEntry = {
         sessionId: id,
+        lifecycleRevision: randomUUID(),
         updatedAt: now,
         createdAt: now,
         displayName: input.title ?? "Side chat",

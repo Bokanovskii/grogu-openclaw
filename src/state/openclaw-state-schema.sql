@@ -2922,6 +2922,23 @@ CREATE INDEX IF NOT EXISTS idx_protected_automation_runs_owner
   ON protected_automation_runs(central_owner_profile_id, automation_id, completed_at_ms DESC, sequence DESC);
 
 -- Charged references have explicit retirement receipts, never unaccounted FK cascades.
+CREATE TABLE IF NOT EXISTS protected_topic_outcomes (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL REFERENCES user_profiles(id),
+  operation_id TEXT NOT NULL,
+  topic_id TEXT NOT NULL,
+  lane TEXT NOT NULL CHECK (lane IN ('member', 'isolated')),
+  outcome TEXT NOT NULL CHECK (outcome IN ('evidence-completed', 'closed-by-member')),
+  completed_at_ms INTEGER NOT NULL CHECK (completed_at_ms >= 0),
+  payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+  charged_bytes INTEGER NOT NULL CHECK (charged_bytes >= 0),
+  UNIQUE (profile_id, operation_id),
+  UNIQUE (profile_id, topic_id, lane)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_protected_topic_outcomes_member
+  ON protected_topic_outcomes(profile_id, completed_at_ms DESC, id DESC);
+
+-- Charged references have explicit retirement receipts, never unaccounted FK cascades.
 CREATE TABLE IF NOT EXISTS protected_automation_run_chats (
   automation_id TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL,
@@ -3002,6 +3019,23 @@ CREATE TABLE IF NOT EXISTS protected_artifact_migrations (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_protected_artifact_migrations_profile
   ON protected_artifact_migrations(profile_id);
+
+CREATE TABLE IF NOT EXISTS user_model_account_grants (
+  id TEXT PRIMARY KEY,
+  grantor_profile_id TEXT NOT NULL REFERENCES user_profiles(id),
+  recipient_profile_id TEXT NOT NULL REFERENCES user_profiles(id),
+  provider TEXT NOT NULL CHECK (provider = 'github-copilot'),
+  model_id TEXT NOT NULL CHECK (length(model_id) BETWEEN 1 AND 256),
+  auth_profile_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL CHECK (created_at >= 0),
+  storage_bytes INTEGER NOT NULL CHECK (storage_bytes >= 0),
+  CHECK (grantor_profile_id <> recipient_profile_id),
+  UNIQUE (grantor_profile_id, recipient_profile_id, provider, model_id, auth_profile_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_user_model_account_grants_grantor
+  ON user_model_account_grants(grantor_profile_id, id);
+CREATE INDEX IF NOT EXISTS idx_user_model_account_grants_recipient
+  ON user_model_account_grants(recipient_profile_id, id);
 
 CREATE TABLE IF NOT EXISTS protected_chat_shares (
   owner_profile_id TEXT NOT NULL REFERENCES user_profiles(id),

@@ -156,20 +156,29 @@ function postEnvelope(
 
 const serviceFixture = String.raw`
   const fs = require("node:fs");
+  if (process.env.FIXTURE_CAPTURE) {
+    fs.writeFileSync("calendar-argv", JSON.stringify(process.argv.slice(2)));
+  }
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
     const request = JSON.parse(line);
+    if (process.env.FIXTURE_CAPTURE && request.method === "tools/call") {
+      fs.appendFileSync("calendar-calls", JSON.stringify(request.params) + "\n");
+    }
     const result = request.method === "initialize" ? {
       protocolVersion: request.params.protocolVersion,
       capabilities: { tools: {} },
       serverInfo: { name: "synthetic-service-provider", version: "1" },
     } : request.method === "tools/list" ? {
-      tools: [{ name: process.env.FIXTURE_TOOL, inputSchema: { type: "object" } }],
+      tools: process.env.FIXTURE_TOOL.split(",").map(
+        (name) => ({ name, inputSchema: { type: "object" } }),
+      ),
     } : { content: [{ type: "text", text: "synthetic result" }] };
     if (request.id !== undefined) {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
     }
   }).on("close", () => fs.writeFileSync("provider-stopped", String(process.pid)));
 `;
+const recordProviderStart = '\nfs.appendFileSync("provider-starts", "start\\n");';
 
 test("the personal MCP CLI rejects unsupported flags and untrusted configuration", () => {
   const entry = fileURLToPath(new URL("./personal-mcp-service-main.ts", import.meta.url));
@@ -193,7 +202,7 @@ test("the personal MCP CLI rejects unsupported flags and untrusted configuration
   }
 });
 
-test("the personal MCP CLI consumes a generation and does not replace uncertain cleanup", async () => {
+test("the personal MCP CLI bounds Calendar reads, consumes a generation, and fails closed on uncertain cleanup", async () => {
   await withTestDir({ prefix: "personal-mcp-admission-" }, async (scratch) => {
     const dir = await realpath(scratch);
     const entry = fileURLToPath(new URL("./personal-mcp-service-main.ts", import.meta.url));
@@ -207,7 +216,7 @@ test("the personal MCP CLI consumes a generation and does not replace uncertain 
     }
     const link = join(dir, "admission-link");
     await symlink(admissionDir, link);
-    const { server } = certificates(tlsDir);
+    const { server, client } = certificates(tlsDir);
     const tls = {
       ca: join(tlsDir, "trust.pem"),
       cert: join(tlsDir, "cert.pem"),
@@ -220,6 +229,25 @@ test("the personal MCP CLI consumes a generation and does not replace uncertain 
     const port = await bind(reservation);
     await reservation[Symbol.asyncDispose]();
     const command = await realpath(process.execPath);
+    const calendarCommand = join(dir, "calendar-fixture");
+    const calendarScript = join(dir, "calendar-fixture.cjs");
+    await writeFile(calendarCommand, '#!/bin/sh\nexec "$FIXTURE_NODE" "$FIXTURE_SCRIPT" "$@"\n', {
+      mode: 0o700,
+    });
+    await writeFile(calendarScript, serviceFixture + recordProviderStart);
+    const selectedCalendarIds = ["fixture-one", "fixture two"];
+    const calendar = {
+      mode: "apple-calendar",
+      command: calendarCommand,
+      stateDir,
+      env: {
+        FIXTURE_NODE: command,
+        FIXTURE_SCRIPT: calendarScript,
+        FIXTURE_CAPTURE: "1",
+        FIXTURE_TOOL: "calendar_status,calendar_list_calendars,calendar_list_events",
+      },
+      selectedCalendarIds,
+    };
     const base = {
       serviceUid: uid,
       runtimeUid: uid + 1,
@@ -229,7 +257,7 @@ test("the personal MCP CLI consumes a generation and does not replace uncertain 
       port,
       provider: {
         command,
-        args: ["-e", `${serviceFixture}\nfs.appendFileSync("provider-starts", "start\\n");`],
+        args: ["-e", serviceFixture + recordProviderStart],
         env: { FIXTURE_TOOL: "read" },
         stateDir,
         tools: ["read"],
@@ -260,7 +288,7 @@ const uid = ${uid};
 process.getuid = process.geteuid = () => uid;
 function owner(file, stat) {
   const relative = file.startsWith(root + "/") ? file.slice(root.length + 1) : "";
-  stat.uid = relative && !relative.startsWith("operator-") ? uid : 0;
+  stat.uid = relative && !relative.startsWith("operator-") && relative !== "calendar-fixture" ? uid : 0;
   if (!relative) stat.mode &= ~0o022;
   return stat;
 }
@@ -273,6 +301,15 @@ fs.open = async (file, ...args) => {
   handle.stat = async (...options) => owner(file, await stat(...options));
   return handle;
 };
+if (process.env.FIXTURE_EXPIRY) {
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => {
+    if (ms < 30 * 60_000) return timeout(ms);
+    const lease = new AbortController();
+    process.once("SIGUSR2", () => lease.abort());
+    return lease.signal;
+  };
+}
 if (process.env.FIXTURE_UNCONFIRMED) {
   const create = https.createServer;
   https.createServer = (...args) => {
@@ -290,11 +327,11 @@ syncBuiltinESMExports();
     );
 
     const children: { child: ChildProcess; finished: Promise<unknown> }[] = [];
-    function launch(file: string, uncertain = false) {
+    function launch(file: string, env: NodeJS.ProcessEnv = {}) {
       const child = spawn(
         process.execPath,
         ["--import", preload, "--import", loader, entry, "--config", file],
-        { env: uncertain ? { FIXTURE_UNCONFIRMED: "1" } : {}, timeout: 15_000 },
+        { env, timeout: 15_000 },
       );
       let out = "";
       let err = "";
@@ -333,13 +370,27 @@ syncBuiltinESMExports();
           rejected,
         );
       }
-      const first = await operatorFile("good", "first");
+      for (const provider of [
+        { ...calendar, mode: "calendar" },
+        { ...calendar, selectedCalendarIds: [] },
+        { ...calendar, args: selectedCalendarIds },
+        { ...calendar, tools: ["calendar_list_events"] },
+      ]) {
+        await rejects(await operatorFile("bad-calendar", "first", { provider }), rejected);
+      }
+      const first = await operatorFile("good", "first", {
+        provider: calendar,
+        expiresAtMs: Date.now() + 60 * 60_000,
+      });
       await chmod(admissionDir, 0o750);
       await rejects(first, rejected);
       assert.deepEqual(await readdir(admissionDir), []);
       await chmod(admissionDir, 0o700);
 
-      const contenders = [launch(first), launch(first)];
+      const contenders = [
+        launch(first, { FIXTURE_EXPIRY: "1" }),
+        launch(first, { FIXTURE_EXPIRY: "1" }),
+      ];
       const winner = await Promise.race([
         ...contenders.map((attempt) => attempt.ready.then(() => attempt)),
         Promise.all(contenders.map((attempt) => attempt.finished)).then((results) =>
@@ -356,12 +407,56 @@ syncBuiltinESMExports();
       const next = await operatorFile("next", "second");
       await rejects(next, claimed);
       assert.equal(await readFile(join(stateDir, "provider-starts"), "utf8"), "start\n");
-      winner.child.kill();
+      assert.deepEqual(
+        JSON.parse(await readFile(join(stateDir, "calendar-argv"), "utf8")),
+        selectedCalendarIds,
+      );
+      const call = createLocalConnectionRpcClient({ ...client, port });
+      const args = {
+        calendarId: selectedCalendarIds[1],
+        start: "2030-01-01T00:00:00Z",
+        end: "2030-02-01T00:00:00Z",
+        limit: 100,
+      };
+      const calendarRead = {
+        connectionId: "connection",
+        generation: "first",
+        runId: "good",
+        tool: "calendar_list_events",
+        arguments: args,
+      };
+      assert.deepEqual(await call(calendarRead, { deadlineMs: deadline() }), {
+        content: [{ type: "text", text: "synthetic result" }],
+      });
+      for (const override of [
+        { calendarId: "not-selected" },
+        { end: "2030-02-01T00:00:00.001Z" },
+        { limit: 101 },
+      ]) {
+        await assert.rejects(
+          call(
+            { ...calendarRead, arguments: { ...args, ...override } },
+            { deadlineMs: deadline() },
+          ),
+          /HTTP 500/,
+        );
+      }
+      assert.equal(
+        await readFile(join(stateDir, "calendar-calls"), "utf8"),
+        JSON.stringify({ name: calendarRead.tool, arguments: args }) + "\n",
+      );
+
+      // Trigger the lease timer without waiting for wall time.
+      winner.child.kill("SIGUSR2");
       assert.equal((await winner.finished).status, 0);
+      await assert.rejects(call(calendarRead, { deadlineMs: deadline() }), /ECONNREFUSED/);
+      const pid = Number(await readFile(join(stateDir, "provider-stopped"), "utf8"));
+      assert.ok(pid > 0);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
       await rejects(first, claimed);
       await rejects(await operatorFile("other-run", "first"), claimed);
 
-      const uncertain = launch(next, true);
+      const uncertain = launch(next, { FIXTURE_UNCONFIRMED: "1" });
       await Promise.race([
         uncertain.ready,
         uncertain.finished.then((result) => assert.fail(JSON.stringify(result))),
@@ -403,8 +498,8 @@ test("one personal MCP service signals readiness and closes the provider and loo
         args: ["-e", serviceFixture],
         env: { FIXTURE_TOOL: "read" },
         stateDir: dir,
-        tools: ["read"],
       },
+      readTools: [{ name: "read", arguments: Type.Object({}, { additionalProperties: false }) }],
     };
     const service = runPersonalMcpService(config, shutdown.signal, ready.resolve);
     const call = createLocalConnectionRpcClient({ ...tls.client, port });
@@ -472,8 +567,10 @@ test("personal MCP service never reports readiness if provider admission or list
                 args: ["-e", serviceFixture],
                 env: { FIXTURE_TOOL: tool },
                 stateDir: dir,
-                tools: ["read"],
               },
+              readTools: [
+                { name: "read", arguments: Type.Object({}, { additionalProperties: false }) },
+              ],
             },
             abort.signal,
             () => assert.fail("readiness emitted for a failed startup"),

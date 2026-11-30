@@ -353,14 +353,14 @@ export const PLUGIN_COMPAT_RECORDS = [
   },
   {
     code: "plugin-sdk-session-agent-resolution-aliases",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     introduced: "2026-08-29",
     deprecated: "2026-08-29",
     warningStarts: "2026-08-29",
     removeAfter: "2026-11-29",
     replacement:
-      "`resolveSessionAgentIdsStrict` and `resolveSessionAgentIdStrict` with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner",
+      "Use `resolveSessionAgentIdsStrict` and `resolveSessionAgentIdStrict` with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner. Retain the aliases because published `@openclaw/discord`, `@openclaw/feishu`, and `@openclaw/matrix` 2026.8.1-beta.3 artifacts still import `resolveSessionAgentId` from `openclaw/plugin-sdk/agent-scope-runtime`.",
     docsPath: "/plugins/compatibility#session-agent-resolution-aliases",
     surfaces: [
       "openclaw/plugin-sdk/agent-scope-runtime resolveSessionAgentIds and resolveSessionAgentId",

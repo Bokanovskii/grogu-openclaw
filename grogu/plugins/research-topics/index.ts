@@ -2,11 +2,21 @@ import path from "node:path";
 import { definePluginEntry, type AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { isCronSessionKey, isIncognitoSessionKey } from "openclaw/plugin-sdk/routing";
 import { createDelivery } from "./delivery.js";
-import { isResearchMemberBinding, ResearchLedger } from "./ledger.js";
+import {
+  isResearchMemberBinding,
+  ResearchLedger,
+  type MemberMutationAdmission,
+  type MemberRetirementAdmission,
+} from "./ledger.js";
 import {
   type LedgerOperations,
   memberToolDescription,
+  memberProducerToolDescription,
+  memberToolSchema,
   parseRequest,
+  producerActions,
+  producerToolSchema,
+  researchReadActions,
   toolSchema,
   toolDescription,
 } from "./schema.js";
@@ -35,7 +45,6 @@ export default definePluginEntry({
         throw new Error("Research Topics plugin stopped. Retry after the plugin starts.");
       }
     };
-    const readActions = new Set(["get", "lookup", "list", "due", "source_list"]);
     const personal = () => {
       assertActive();
       if (!api.runtimeSource) {
@@ -158,17 +167,29 @@ export default definePluginEntry({
           if (context.sessionKey && isIncognitoSessionKey(context.sessionKey)) {
             return null;
           }
-          const binding = context.toolBindings?.research_topics;
+          const binding = context.toolRuntimeBindings?.["research-topics"];
           if (memberScoped && !isResearchMemberBinding(binding)) {
             return null;
           }
           const member = memberScoped && isResearchMemberBinding(binding) ? binding : undefined;
           const selectedDelivery = member ? member.delivery : delivery;
+          const resultScope = member?.resultScope;
           return {
             name: "research_topics",
             label: "Research topics",
-            description: member ? memberToolDescription : toolDescription,
-            parameters: toolSchema,
+            description: member
+              ? member.producer
+                ? memberProducerToolDescription
+                : memberToolDescription +
+                  (resultScope
+                    ? " This invocation can request goal completion. The host commits its native source before sessions_send result delivery and receipt-bound finalization."
+                    : "")
+              : toolDescription,
+            parameters: member?.producer
+              ? producerToolSchema
+              : member
+                ? memberToolSchema
+                : toolSchema,
             execute: async (_callId, value) => {
               let request = parseRequest(value);
               const assertCurrent = () => {
@@ -178,14 +199,28 @@ export default definePluginEntry({
                 member?.assertCurrent();
               };
               assertCurrent();
-              const caller =
-                context.sessionKey && context.sessionId
+              if (
+                member &&
+                ["prepare_text", "confirm_completion", "finalize", "forget"].includes(
+                  request.action,
+                )
+              ) {
+                throw new Error("Member receipts and topic retirement are owned by the host.");
+              }
+              if (member?.producer && !producerActions.has(request.action)) {
+                throw new Error(
+                  "This producer admits source and topic intake only. Leave Research checks, completion, delivery, and retirement to managed Research.",
+                );
+              }
+              const caller = member
+                ? member.conversation
+                : context.sessionKey && context.sessionId
                   ? { sessionKey: context.sessionKey, sessionId: context.sessionId }
                   : undefined;
               if (
                 request.action === "add" &&
-                context.sessionKey &&
-                isCronSessionKey(context.sessionKey) &&
+                (member?.producer ||
+                  (context.sessionKey && isCronSessionKey(context.sessionKey))) &&
                 request.sessionRefs === undefined
               ) {
                 request = { ...request, origin: "automation", sessionRefs: [] };
@@ -209,13 +244,23 @@ export default definePluginEntry({
               const requireDelivery = () => {
                 if (!selectedDelivery) {
                   throw new Error(
-                    "Configure Research Topics delivery before using thread updates or Main handoffs.",
+                    member
+                      ? "Research delivery is not available in this conversation. Leave the goal active and report the missing capability."
+                      : "Configure Research Topics delivery before using thread updates or Main handoffs.",
                   );
                 }
                 selectedDelivery.authorize(caller);
                 return selectedDelivery;
               };
-              if (needsDelivery) {
+              if (
+                resultScope &&
+                (request.action === "prepare_text" || request.action === "confirm_completion")
+              ) {
+                throw new Error(
+                  "Managed Research completion receipts are recorded by the host after native delivery.",
+                );
+              }
+              if (needsDelivery && !resultScope) {
                 requireDelivery();
               }
               if (
@@ -224,14 +269,59 @@ export default definePluginEntry({
               ) {
                 throw new Error("Only configured Main can prepare or confirm completion texts.");
               }
-              const mainSession =
-                request.action === "complete"
-                  ? await requireDelivery().mainSession(assertCurrent)
+              const managedMain =
+                resultScope && (request.action === "complete" || request.action === "notify_main")
+                  ? await resultScope.mainSession(assertCurrent)
                   : undefined;
-              const mutation = !readActions.has(request.action);
-              const executeWithAdmission = (assertAdmission: () => void) =>
+              const mainSession =
+                request.action === "complete" || (resultScope && request.action === "notify_main")
+                  ? managedMain
+                    ? { sessionKey: managedMain.sessionKey, sessionId: managedMain.sessionId }
+                    : await requireDelivery().mainSession(assertCurrent)
+                  : undefined;
+              const publicationDestination =
+                managedMain ??
+                (resultScope && request.action === "post_update"
+                  ? await resultScope.resolveSession(
+                      { sessionKey: request.sessionKey, sessionId: request.sessionId },
+                      assertCurrent,
+                    )
+                  : undefined);
+              const mutation = !researchReadActions.has(request.action);
+              const executeWithAdmission = (
+                assertAdmission: () => void,
+                admitLedgerMutation?: MemberMutationAdmission,
+                admitLedgerRetirement?: MemberRetirementAdmission,
+              ) =>
                 (member?.ledger ?? personal()).run(
                   async (scope) => {
+                    if (
+                      resultScope &&
+                      (request.action === "post_update" || request.action === "notify_main")
+                    ) {
+                      assertCurrent();
+                      if (!publicationDestination) {
+                        throw new Error(
+                          "Managed Research requires its native destination identity.",
+                        );
+                      }
+                      if (resultScope.source.kind === "automation") {
+                        return scope.execute({
+                          type: "hostStagePublication",
+                          input: {
+                            automationId: resultScope.source.automationId,
+                            runId: resultScope.source.runId,
+                            request,
+                            mainSession,
+                            destinationLifecycleRevision: publicationDestination.lifecycleRevision,
+                            now: Date.now(),
+                          },
+                        });
+                      }
+                      throw new Error(
+                        "Use sessions_send mode=post with the topic's deliveryContextId.",
+                      );
+                    }
                     const execute = (input: Partial<LedgerOperations["request"]["input"]> = {}) =>
                       scope.execute({
                         type: "request",
@@ -284,6 +374,8 @@ export default definePluginEntry({
                     assertAdmission();
                   },
                   mutation,
+                  admitLedgerMutation,
+                  admitLedgerRetirement,
                 );
               const details =
                 mutation && member

@@ -227,7 +227,9 @@ async function runEmbeddedAgentForSession(
       }
     }
     throwIfAborted();
+    params.onExecutionAdmission?.("enqueued");
     return enqueueGlobal(async () => {
+      params.onExecutionAdmission?.("admitted");
       const started = Date.now();
       const refresh = createEmbeddedAgentPluginRuntimeRefresh(params);
       const usage = createUsageAccumulator();

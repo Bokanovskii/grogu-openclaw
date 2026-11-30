@@ -2074,11 +2074,41 @@ request or write. Cancellation cannot undo a write that already took place.
 Do not log callback URLs, authorization codes, verifiers, or tokens in the
 future transport or routes.
 
-This source does not install a client, implement the exchange or credential
-store, register the Gmail read adapter, or expose routes or UI. Before
-activation, review account binding, credential storage, revocation, and
-retention. Also review how model requests and transcripts can use Gmail
-results. The source does not request refresh tokens or define those policies.
+This source does not install a client, implement the exchange, register the
+Gmail read adapter, or expose routes or UI. It does not request refresh tokens.
+
+### Gmail credential custody (source only)
+
+`gmail-credential-custody.ts` defines the boundary between protected admission,
+encrypted storage, and the Gmail adapter. Bind each OAuth attempt to its own
+prepared acceptor before starting sign-in. It checks the original member and
+session and requires an injected verifier to check the token against the
+admitted, immutable Google account ID. The OAuth exchange does not supply that
+identity. The adapter receives a bearer token only for the admitted operation;
+the custody result contains the read result or an explicit disconnected or
+reauthorization-required outcome. Refresh is injected and can return a new
+verified access grant or require sign-in; custody never accepts a refresh token.
+
+The store must encrypt the grant in the existing protected storage owner,
+compare and replace by version in the writer transaction, and invalidate older
+operation authority when the write commits. Disconnect first replaces the grant
+with a durable token-free tombstone, including when a callback has not yet written.
+Older callbacks and refreshes cannot write across that version. Provider revocation
+is tied to the retired grant, so another disconnect can fence sign-in without
+canceling the original revocation. If revocation cannot be confirmed, local access
+stays disconnected and the caller must surface that Google may still have the
+grant. A subsequent disconnect
+with no retained credential does not retry or attest to earlier revocation.
+
+No persisted store, provider identity verifier, OAuth attempt wiring, refresh,
+or revoke transport is installed. The team secret-store API and the MCP OAuth
+store do not expose this member/account-bound encrypted version check, tombstone,
+and live invalidation contract. Before activation, integrate those guarantees
+with a canonical storage owner and member removal. Verify Google's account
+binding and grant-level revocation behavior, including concurrent reconnect and
+recovery from an older state copy. A local tombstone is not forensic erasure or
+proof that Google revoked the grant. Gmail result use in model requests and
+transcripts remains out of scope.
 
 ### Personal connection status
 

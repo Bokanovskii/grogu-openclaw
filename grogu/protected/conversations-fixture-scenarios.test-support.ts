@@ -37,44 +37,22 @@ export async function admitConversationsFixtureScenario(input: {
     );
     return { id: topic.id, revision: topic.revision };
   });
-  const known = new Set([
-    "fixture-active-topic",
-    "fixture-scene-desktop",
-    "fixture-scene-phone",
-    "fixture-scene-api",
-  ]);
-  for (const topic of topics) {
-    if (topic.id === id || !known.has(topic.id)) {
-      continue;
-    }
-    await fixture.ok(
-      await invoke("owner", `/research/topics/${topic.id}/close`, {
-        method: "POST",
-        body: {
-          requestId: `fixture-scene-close-${topic.id}`,
-          expectedRevision: topic.revision,
-          lane: "member",
-          confirm: true,
-        },
-      }),
-    );
-  }
   if (topics.some((topic) => topic.id === id)) {
-    return { ...seed, activeTopicId: id, scene: name, status: "active" };
+    return { ...seed, activeTopicId: id, scene: name, researchCategory: id, status: "active" };
   }
   const title = `Fixture ${name} topic`;
   const retained = await fixture.ok(
     await invoke("owner", `/research/outcomes?query=${encodeURIComponent(title)}`),
   );
   if (retained.outcomes.some((outcome: { topicId: string }) => outcome.topicId === id)) {
-    return { ...seed, activeTopicId: id, scene: name, status: "closed" };
+    return { ...seed, activeTopicId: id, scene: name, researchCategory: id, status: "closed" };
   }
   await send("owner", chatId, `Admit the ${name} browser fixture topic.`, [
-    { name: "research_topics", arguments: { action: "add", id, title } },
+    { name: "research_topics", arguments: { action: "add", id, title, tags: [id] } },
   ]);
   const admitted = await fixture.ok(await invoke("owner", "/research/topics"));
   assert.ok(admitted.topics.some((topic: { id: string }) => topic.id === id));
-  return { ...seed, activeTopicId: id, scene: name, status: "active" };
+  return { ...seed, activeTopicId: id, scene: name, researchCategory: id, status: "active" };
 }
 
 export async function verifyConversationsFixture(
@@ -156,6 +134,15 @@ export async function verifyConversationsFixture(
   const topics = await read("/research/topics");
   const topic = topics.topics.find((item: { id: string }) => item.id === desktop.activeTopicId);
   assert.ok(topic);
+  const phone = await control({ action: "scenario", name: "phone" });
+  assert.equal(phone.status, "active");
+  assert.notEqual(phone.activeTopicId, desktop.activeTopicId);
+  const independentTopics = await read("/research/topics");
+  const preservedDesktop = independentTopics.topics.find(
+    (item: { id: string }) => item.id === desktop.activeTopicId,
+  );
+  assert.ok(preservedDesktop, "Admitting the phone scene must preserve the desktop topic.");
+  assert.equal(preservedDesktop.revision, topic.revision);
   const closed = await fetch(
     `${running.ready.origin}/api/protected/v1/research/topics/${topic.id}/close`,
     {
@@ -171,9 +158,7 @@ export async function verifyConversationsFixture(
   );
   assert.equal(closed.status, 200, await closed.clone().text());
   assert.equal((await control({ action: "scenario", name: "desktop" })).status, "closed");
-  const phone = await control({ action: "scenario", name: "phone" });
-  assert.equal(phone.status, "active");
-  assert.notEqual(phone.activeTopicId, desktop.activeTopicId);
+  assert.equal((await control({ action: "scenario", name: "phone" })).status, "active");
   const text = "Read the current phone fixture topic.";
   const script = await control({
     action: "script",

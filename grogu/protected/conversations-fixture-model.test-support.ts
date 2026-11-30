@@ -32,6 +32,7 @@ export function createConversationsFixtureModel() {
   const scripts = new Map<string, Script>();
   const mainIds = new Set<string>();
   let researchMode: "check" | "complete" = "check";
+  let researchCategory: string | undefined;
   let completedRequests = 0;
   let stopped = false;
   const messages = (body: Record<string, unknown>) => {
@@ -205,7 +206,14 @@ export function createConversationsFixtureModel() {
     const last = researchCalls.at(-1);
     if (!last) {
       invoke(respond, `fixture-research-due-${randomUUID()}`, [
-        { name: "research_topics", arguments: { action: "due", limit: 10 } },
+        {
+          name: "research_topics",
+          arguments: {
+            action: "due",
+            limit: 10,
+            ...(researchCategory ? { category: researchCategory } : {}),
+          },
+        },
         { name: "notification_decision", arguments: { notify: false } },
       ]);
       return;
@@ -373,8 +381,9 @@ export function createConversationsFixtureModel() {
       await script.startedGate.promise;
       return { started: script.started, completed: script.completed, stopped };
     },
-    research(mode: "check" | "complete") {
+    research(mode: "check" | "complete", category?: string) {
       researchMode = mode;
+      researchCategory = category;
     },
     registerMain(id: string) {
       mainIds.add(id);

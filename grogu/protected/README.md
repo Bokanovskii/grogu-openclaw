@@ -3071,16 +3071,16 @@ Send control requests to `origin + controls.path` with `controls.headers` and
 JSON content type. The request must have a Content-Length of 1-16,384 bytes.
 These controls are private fixture capabilities, not production API routes.
 
-| Action          | Request fields                                                           | Response                                                                             |
-| --------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `script`        | `text`, `calls: [{name, arguments}]`, optional `hold`                    | `scriptId`                                                                           |
-| `script-status` | `scriptId`                                                               | `started`, `completed`                                                               |
-| `wait-script`   | `scriptId`                                                               | `started`, `completed`, `stopped`                                                    |
-| `release`       | `scriptId`                                                               | `started`                                                                            |
-| `scenario`      | `name: desktop`, `phone`, or `api`                                       | Seed fields plus `scene`, `activeTopicId`, `status`                                  |
-| `research`      | `member: owner`, `recipient`, or `outsider`; `mode: check` or `complete` | `enabled`, `modelRequests`, `completedModelRequests`, native `topics` and `outcomes` |
-| `restart`       | None                                                                     | `restarted`, total `modelRequests`                                                   |
-| `stats`         | None                                                                     | Total `modelRequests`, recorded `errors`                                             |
+| Action          | Request fields                                                                                                         | Response                                                                             |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `script`        | `text`, `calls: [{name, arguments}]`, optional `hold`                                                                  | `scriptId`                                                                           |
+| `script-status` | `scriptId`                                                                                                             | `started`, `completed`                                                               |
+| `wait-script`   | `scriptId`                                                                                                             | `started`, `completed`, `stopped`                                                    |
+| `release`       | `scriptId`                                                                                                             | `started`                                                                            |
+| `scenario`      | `name: desktop`, `phone`, or `api`                                                                                     | Seed fields plus `scene`, `activeTopicId`, `status`                                  |
+| `research`      | `member: owner`, `recipient`, or `outsider`; `mode: check` or `complete`; optional `scene: desktop`, `phone`, or `api` | `enabled`, `modelRequests`, `completedModelRequests`, native `topics` and `outcomes` |
+| `restart`       | None                                                                                                                   | `restarted`, total `modelRequests`                                                   |
+| `stats`         | None                                                                                                                   | Total `modelRequests`, recorded `errors`                                             |
 
 Scripts match the actual member turn's text. They allow at most eight
 automation/Research calls, 2,048 text characters, and 64 scripts per host.
@@ -3091,12 +3091,16 @@ not durable turn completion; also await the native stream's completion.
 Nonempty scripts report actual tool results, not invented receipts.
 
 Scenes admit distinct native topics (`fixture-scene-desktop`,
-`fixture-scene-phone`, `fixture-scene-api`). Switching scenes closes only known
-previous fixture topics through confirmed native Close. Replaying a consumed
-scene returns `status: closed`; it never recreates that topic. Create a separate
-completion topic through an authorized member turn after closing the scene:
+`fixture-scene-phone`, `fixture-scene-api`) and return their exact
+`researchCategory` tag. Admitting one scene never closes or updates another
+scene or the shared baseline topic. Replaying a consumed scene returns
+`status: closed`; it never recreates that topic. Pass the corresponding `scene`
+on Research controls to use native `due.category` exact-tag selection; omission
+keeps the unfiltered native selection used by startup and older controls.
+Create a separate completion topic through an authorized member turn after closing the scene:
 `research_topics` with `action: add`, a distinct `id`, `title`, and
-`completionRule`. Steering uses `action: update`, the topic `id`, numeric
+`completionRule`, plus `tags: [researchCategory]` from that scene's response.
+Steering uses `action: update`, the topic `id`, numeric
 `expectedRevision`, and nested `changes`, such as `{brief: "Requested steering"}`.
 Public topic revisions are strings; the model tool requires a number.
 
@@ -3111,8 +3115,10 @@ and reads actual receipts/outcomes. A paused record stays paused and returns
 reject concurrent lifecycle actions with `fixture_busy` (409).
 
 Research starts paused after seed preparation. Before a controlled pass, read
-`GET /research` and resume its `automationId` through the native automation
-PATCH with `If-Match: version` and `{enabled: true}`. After the pass, read the
+`GET /research`, prepare the responder's `mode` and `scene` through the Research
+control while paused (zero model calls), and resume its `automationId` through
+the native automation PATCH with `If-Match: version` and `{enabled: true}`.
+Call the same Research control to await the pass. After the pass, read the
 current version and pause the same record with `{enabled: false}`. The Research
 control never resumes a paused record.
 

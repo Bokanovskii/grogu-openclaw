@@ -351,13 +351,17 @@ export async function startConversationsFixture(options: {
         measuredPasses.delete(identity);
       }
     };
-    const research = async (member: Member, mode: "check" | "complete") => {
+    const research = async (
+      member: Member,
+      mode: "check" | "complete",
+      scene?: Parameters<typeof admitConversationsFixtureScenario>[0]["name"],
+    ) => {
       const state = await fixture.ok(await invoke(member, "/research"));
+      await settlePasses();
+      model.research(mode, scene ? `fixture-scene-${scene}` : undefined);
       if (!state.enabled) {
         return { enabled: false, modelRequests: 0, completedModelRequests: 0 };
       }
-      await settlePasses();
-      model.research(mode);
       return {
         enabled: true,
         ...(await waitForPass(state.automationId, true)),
@@ -692,11 +696,15 @@ export async function startConversationsFixture(options: {
           if (
             value.action === "research" &&
             (value.mode === "check" || value.mode === "complete") &&
+            (value.scene === undefined ||
+              value.scene === "desktop" ||
+              value.scene === "phone" ||
+              value.scene === "api") &&
             (value.member === "owner" ||
               value.member === "recipient" ||
               value.member === "outsider")
           ) {
-            return json(await research(value.member, value.mode));
+            return json(await research(value.member, value.mode, value.scene));
           }
           if (value.action === "restart") {
             await restart();

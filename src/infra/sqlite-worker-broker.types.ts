@@ -137,6 +137,12 @@ export type SqliteWorkerStoreOptions = {
   admission?: { identity: string; assertCurrent(): void };
 };
 
+export type SqliteWorkerStoreContextV1 = {
+  version: 1;
+  stateContext: SqliteWorkerStateContext;
+  assertCurrent(): void;
+};
+
 export type PreparedSqliteWorkerOpen = {
   target?: SqliteWorkerEphemeralTarget;
   onNativeLost?: (reason: Error) => void;

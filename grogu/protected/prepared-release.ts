@@ -29,13 +29,13 @@ const execute = promisify(execFile);
 const sourcePattern = /^[a-f0-9]{40}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
 const readOptions = { encoding: "utf8" } as const;
-const resumeOperation = "exact-generation-resume-v1";
+const generationOperation = "backend-generation-v1";
 // Entries a promoted backend generation may leave in releases/ before it settles.
 const promotedEntries = new Set([
   "previous",
   "candidate.tar",
   "rollback-preparation.json",
-  "resume.json",
+  "generation.json",
 ]);
 
 function missing(error: unknown) {
@@ -260,70 +260,110 @@ export function createProtectedPreparedRelease(home: string) {
     process.stdout.write(`${JSON.stringify(record)}\n`);
   };
   const entrySocket = path.join(home, "config/entry-control.sock");
-  const resumeFile = path.join(releases, "resume.json");
-  const resumeRecord = (
-    sourceCommit: string,
-    transportSha256: string,
-    phase: "checked" | "retiring",
-  ) => ({
+  const generationFile = path.join(releases, "generation.json");
+  type Generation = { sourceCommit: string; transportSha256: string; predecessor: string | null };
+  type GenerationPhase = "prepared" | "checked" | "retiring";
+  const generationRecord = (generation: Generation, phase: GenerationPhase) => ({
     schemaVersion: 1,
-    operation: resumeOperation,
+    operation: generationOperation,
     kind: "backend",
-    sourceCommit,
-    transportSha256,
+    sourceCommit: generation.sourceCommit,
+    transportSha256: generation.transportSha256,
+    predecessor: generation.predecessor,
     phase,
   });
-  const resumePins = (sourceCommit: string, transportSha256: string) => {
+  const generationPins = (sourceCommit: string, transportSha256: string) => {
     if (!sourcePattern.test(sourceCommit) || !digestPattern.test(transportSha256)) {
       throw new Error("Select the full reviewed source commit and artifact SHA256.");
     }
   };
-  // Only the exact pinned receipt is accepted; any other content needs its deployment owner.
-  const readResume = async (sourceCommit: string, transportSha256: string) => {
-    let value: unknown;
+  // Null only for a legacy installation without a release manifest.
+  const installedManifest = async (directory: string) => {
+    const file = path.join(directory, "grogu-release.json");
     try {
-      await regular(resumeFile);
-      value = JSON.parse(await readFile(resumeFile, "utf8"));
+      await regular(file);
     } catch (error) {
       if (missing(error)) {
-        return undefined;
+        return null;
+      }
+      throw error;
+    }
+    const manifest: unknown = JSON.parse(await readFile(file, readOptions));
+    if (
+      typeof manifest !== "object" ||
+      manifest === null ||
+      !("sourceCommit" in manifest) ||
+      typeof manifest.sourceCommit !== "string" ||
+      !sourcePattern.test(manifest.sourceCommit)
+    ) {
+      throw new Error("An installed release manifest is invalid. Inspect the release.");
+    }
+    return {
+      kind: "kind" in manifest ? manifest.kind : undefined,
+      sourceCommit: manifest.sourceCommit,
+    };
+  };
+  // Only the record that preparation wrote for this exact generation is accepted. Resume never
+  // creates one, so staging from an unrecorded preparation stays outside its custody.
+  const readGeneration = async (sourceCommit: string, transportSha256: string) => {
+    let value: unknown;
+    try {
+      await regular(generationFile);
+      value = JSON.parse(await readFile(generationFile, "utf8"));
+    } catch (error) {
+      if (missing(error)) {
+        throw new Error(
+          "No prepared generation record matches this release. Inspect the release; do not create one.",
+          { cause: error },
+        );
       }
       value = undefined;
     }
-    for (const phase of ["checked", "retiring"] as const) {
-      if (isDeepStrictEqual(value, resumeRecord(sourceCommit, transportSha256, phase))) {
-        return phase;
+    const predecessor =
+      typeof value === "object" && value !== null && "predecessor" in value
+        ? value.predecessor
+        : undefined;
+    if (
+      predecessor === null ||
+      (typeof predecessor === "string" && sourcePattern.test(predecessor))
+    ) {
+      const generation = { sourceCommit, transportSha256, predecessor };
+      for (const phase of ["prepared", "checked", "retiring"] as const) {
+        if (isDeepStrictEqual(value, generationRecord(generation, phase))) {
+          return { generation, phase };
+        }
       }
     }
     throw new Error(
-      "A different or invalid resume receipt requires its deployment owner. Keep maintenance active.",
+      "A different or invalid generation record requires its deployment owner. Keep maintenance active.",
     );
   };
-  const persistResume = async (record: ReturnType<typeof resumeRecord>, replace: boolean) => {
-    const staged = `${resumeFile}.${randomUUID()}`;
+  const persistGeneration = async (
+    record: ReturnType<typeof generationRecord>,
+    replace: boolean,
+  ) => {
+    const staged = `${generationFile}.${randomUUID()}`;
     await writeFile(staged, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: "wx" });
     try {
       if (replace) {
-        await rename(staged, resumeFile);
+        await rename(staged, generationFile);
       } else {
-        // link() refuses an existing receipt, so only one resume owns this generation.
-        await link(staged, resumeFile);
+        // link() refuses an existing record, so preparation never overwrites another generation.
+        await link(staged, generationFile);
         await rm(staged);
       }
     } catch (error) {
       await rm(staged, { force: true });
       throw error;
     }
-    if (!isDeepStrictEqual(JSON.parse(await readFile(resumeFile, "utf8")), record)) {
-      throw new Error("The resume receipt did not persist. Keep maintenance active.");
+    if (!isDeepStrictEqual(JSON.parse(await readFile(generationFile, "utf8")), record)) {
+      throw new Error("The generation record did not persist. Keep maintenance active.");
     }
   };
-  // Returns true while the exact transport archive remains to be retired.
-  const verifyPromoted = async (
-    sourceCommit: string,
-    transportSha256: string,
-    phase: "checked" | "retiring" | undefined,
-  ) => {
+  // Revalidates the prepared record against the promoted layout. archived is true while the exact
+  // transport archive remains to be retired.
+  const verifyGeneration = async (sourceCommit: string, transportSha256: string) => {
+    const { generation, phase } = await readGeneration(sourceCommit, transportSha256);
     for (const directory of [releases, service, previous]) {
       if (!(await lstat(directory)).isDirectory()) {
         throw new Error("The release layout is not a settled promotion. Keep maintenance active.");
@@ -334,20 +374,15 @@ export function createProtectedPreparedRelease(home: string) {
         "Unrelated or partial release staging requires inspection. Keep maintenance active.",
       );
     }
-    await regular(path.join(service, "grogu-release.json"));
-    const manifest: unknown = JSON.parse(
-      await readFile(path.join(service, "grogu-release.json"), readOptions),
-    );
-    if (
-      typeof manifest !== "object" ||
-      manifest === null ||
-      !("kind" in manifest) ||
-      manifest.kind !== "backend" ||
-      !("sourceCommit" in manifest) ||
-      manifest.sourceCommit !== sourceCommit
-    ) {
+    const installed = await installedManifest(service);
+    if (installed?.kind !== "backend" || installed.sourceCommit !== sourceCommit) {
       throw new Error(
         "The installed release is not the exact promoted generation. Keep maintenance active.",
+      );
+    }
+    if (((await installedManifest(previous))?.sourceCommit ?? null) !== generation.predecessor) {
+      throw new Error(
+        "The retained previous release differs from the prepared generation. Keep maintenance active.",
       );
     }
     const archive = path.join(releases, "candidate.tar");
@@ -358,10 +393,10 @@ export function createProtectedPreparedRelease(home: string) {
         throw error;
       }
       if (phase === "retiring") {
-        return false;
+        return { generation, phase, archived: false };
       }
       throw new Error(
-        "The exact transport archive is missing without a retirement receipt. Keep maintenance active.",
+        "The exact transport archive is missing without a retirement record. Keep maintenance active.",
         { cause: error },
       );
     }
@@ -370,7 +405,7 @@ export function createProtectedPreparedRelease(home: string) {
         "The retained archive differs from the exact promoted generation. Keep maintenance active.",
       );
     }
-    return true;
+    return { generation, phase, archived: true };
   };
   const probe = async () => {
     const result = await callProtectedDeploymentControl(entrySocket, "probe", "entry");
@@ -414,7 +449,10 @@ export function createProtectedPreparedRelease(home: string) {
       await mkdir(releases, { recursive: true, mode: 0o700 });
       for (const [owned, message] of [
         [candidate, "An existing candidate requires its deployment owner. Do not overwrite it."],
-        [resumeFile, "An unsettled resume requires its deployment owner. Do not overwrite it."],
+        [
+          generationFile,
+          "An unsettled backend generation requires its deployment owner. Do not overwrite it.",
+        ],
       ] as const) {
         try {
           await lstat(owned);
@@ -425,6 +463,9 @@ export function createProtectedPreparedRelease(home: string) {
           }
         }
       }
+      // Promotion moves the installed release to previous/; the generation record binds it.
+      const predecessor =
+        kind === "backend" ? ((await installedManifest(service))?.sourceCommit ?? null) : null;
       const { createWriteStream } = await import("node:fs");
       let ownsArchive = false;
       let ownsCandidate = false;
@@ -505,6 +546,11 @@ export function createProtectedPreparedRelease(home: string) {
             timeout: 90_000,
             maxBuffer: 1024 * 1024,
           },
+        );
+        // The admitted generation. Only its exact layout and archive can later resume.
+        await persistGeneration(
+          generationRecord({ sourceCommit, transportSha256: sha256, predecessor }, "prepared"),
+          false,
         );
       } catch (error) {
         if (ownsCandidate) {
@@ -602,51 +648,40 @@ export function createProtectedPreparedRelease(home: string) {
       await clearMaintenance();
       await rm(path.join(releases, "candidate.tar"), { force: true });
       await rm(candidate, { recursive: true, force: true });
+      // Last, so a rerun of ready can finish an interrupted cleanup.
+      await rm(generationFile, { force: true });
     },
-    // Stopped phase: binds the already-promoted exact generation before the native start.
+    // Stopped phase: binds the recorded promoted generation before the native start.
     async resumeCheck(sourceCommit: string, transportSha256: string) {
-      resumePins(sourceCommit, transportSha256);
+      generationPins(sourceCommit, transportSha256);
       const state = await probe();
       if (!state.maintenance || state.runtimeReady) {
         throw new Error(
           "Resume requires active maintenance and a stopped runtime. Inspect the release first.",
         );
       }
-      const phase = await readResume(sourceCommit, transportSha256);
-      await verifyPromoted(sourceCommit, transportSha256, phase);
+      const { generation, phase } = await verifyGeneration(sourceCommit, transportSha256);
       // release-check also refuses while the listener owns state.
       await check(service);
-      if (!phase) {
-        await persistResume(resumeRecord(sourceCommit, transportSha256, "checked"), false);
+      const next = phase === "prepared" ? "checked" : phase;
+      if (next !== phase) {
+        await persistGeneration(generationRecord(generation, next), true);
       }
-      process.stdout.write(
-        `${JSON.stringify(resumeRecord(sourceCommit, transportSha256, phase ?? "checked"))}\n`,
-      );
+      process.stdout.write(`${JSON.stringify(generationRecord(generation, next))}\n`);
     },
     // Started phase: waits for actual readiness, retires only the exact archive, then admits.
     async resume(sourceCommit: string, transportSha256: string) {
-      resumePins(sourceCommit, transportSha256);
-      const phase = await readResume(sourceCommit, transportSha256);
-      if (!phase) {
-        throw new Error(
-          "No resume receipt matches this generation. Run resume-check while the runtime is stopped.",
-        );
+      generationPins(sourceCommit, transportSha256);
+      const { generation, phase } = await verifyGeneration(sourceCommit, transportSha256);
+      if (phase === "prepared") {
+        throw new Error("Run resume-check while the runtime is stopped before resume.");
       }
-      const archived = await verifyPromoted(sourceCommit, transportSha256, phase);
-      const retiring = resumeRecord(sourceCommit, transportSha256, "retiring");
-      const settled = `${JSON.stringify({ ...retiring, phase: "ready" })}\n`;
       const deadline = Date.now() + 10 * 60_000;
       for (;;) {
         const state = await probe().catch(() => undefined);
         if (state && !state.maintenance) {
-          // A rerun after the archive was retired and maintenance cleared only settles the receipt.
-          if (phase === "retiring" && !archived && state.runtimeReady) {
-            await rm(resumeFile);
-            process.stdout.write(settled);
-            return;
-          }
           throw new Error(
-            "Maintenance ended outside this resume. Inspect the release; the receipt remains.",
+            "Maintenance is not active. Use resume-settle only for a retired generation; otherwise inspect the release.",
           );
         }
         if (state?.runtimeReady) {
@@ -659,15 +694,37 @@ export function createProtectedPreparedRelease(home: string) {
         }
         await pause();
       }
+      const retiring = generationRecord(generation, "retiring");
       if (phase === "checked") {
-        await persistResume(retiring, true);
+        await persistGeneration(retiring, true);
       }
-      if (await verifyPromoted(sourceCommit, transportSha256, "retiring")) {
+      if ((await verifyGeneration(sourceCommit, transportSha256)).archived) {
         await rm(path.join(releases, "candidate.tar"));
       }
       await clearMaintenance();
-      await rm(resumeFile);
-      process.stdout.write(settled);
+      await rm(generationFile);
+      process.stdout.write(`${JSON.stringify({ ...retiring, phase: "ready" })}\n`);
+    },
+    // Healthy phase: resume retired the archive and cleared maintenance, then stopped before it
+    // removed the record. Settles without stopping the ready runtime.
+    async resumeSettle(sourceCommit: string, transportSha256: string) {
+      generationPins(sourceCommit, transportSha256);
+      const { generation, phase, archived } = await verifyGeneration(sourceCommit, transportSha256);
+      if (phase !== "retiring" || archived) {
+        throw new Error(
+          "Only a retired generation can settle while the runtime runs. Inspect the release.",
+        );
+      }
+      const state = await probe();
+      if (state.maintenance || !state.runtimeReady) {
+        throw new Error(
+          "Settle requires cleared maintenance and a ready runtime. Inspect the release; the record remains.",
+        );
+      }
+      await rm(generationFile);
+      process.stdout.write(
+        `${JSON.stringify({ ...generationRecord(generation, "retiring"), phase: "ready" })}\n`,
+      );
     },
   };
 }

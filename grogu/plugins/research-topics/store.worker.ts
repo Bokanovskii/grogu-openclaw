@@ -11,9 +11,21 @@ import {
   type SqliteWorkerBackend,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { handleCompletion } from "./completion.js";
+import {
+  bindPublications,
+  confirmPublication,
+  deferPublication,
+  discardPublications,
+  listPublications,
+  stagePublication,
+} from "./member-publication.js";
+import { MemberStorage } from "./member-storage.js";
 import { Records, summaryColumns, unionLinks } from "./records.js";
 import {
   parseRequest,
+  parseLedgerRequest,
+  researchReadActions,
+  researchReadResult,
   type LedgerOperations,
   type Request,
   type SessionRef,
@@ -73,8 +85,18 @@ function authorizedSessions(
 
 class Ledger {
   private readonly records;
+  readonly memberStorage: MemberStorage | undefined;
 
-  constructor(databasePath: string) {
+  constructor(
+    databasePath: string,
+    identity?: { memberId: string; laneId: string },
+    existingOnly = false,
+  ) {
+    if (identity !== undefined) {
+      this.memberStorage = new MemberStorage(databasePath, identity, existingOnly);
+      this.records = this.memberStorage.records;
+      return;
+    }
     const directory = path.dirname(databasePath);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
@@ -93,7 +115,11 @@ class Ledger {
   }
 
   close() {
-    this.records.db.close();
+    if (this.memberStorage) {
+      this.memberStorage.close();
+    } else {
+      this.records.db.close();
+    }
   }
 
   publication(input: LedgerOperations["publication"]["input"]) {
@@ -104,15 +130,78 @@ class Ledger {
     });
   }
 
-  execute(input: LedgerOperations["request"]["input"]) {
-    const request = parseRequest(input.request);
-    const now = input.now;
-    if (!Number.isSafeInteger(now) || now < 0) {
-      throw new Error("Research ledger requires a valid server time.");
+  private listing(input: { status?: Topic["status"]; after?: string }) {
+    let query = this.records.query.selectFrom("topics");
+    if (input.status) {
+      query = query.where("status", "=", input.status);
     }
+    if (input.after) {
+      query = query.where("id", ">", input.after);
+    }
+    return query.orderBy("id");
+  }
+
+  memberTopics(input: LedgerOperations["memberTopics"]["input"]) {
+    parseRequest({ action: "list", ...input });
+    const rows = executeSqliteQuerySync(
+      this.records.db,
+      this.listing(input)
+        .select(["id", "title", "revision", "status", "workState", "updatedAtMs"])
+        .limit(input.limit + 1),
+    ).rows;
+    return {
+      topics: rows.slice(0, input.limit),
+      nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null,
+    };
+  }
+
+  memberTopic(input: LedgerOperations["memberTopic"]["input"]) {
+    parseRequest({ action: "get", id: input.id });
+    const topic = this.records.findTopic(input.id);
+    const closed = executeSqliteQuerySync(
+      this.records.db,
+      this.records.query
+        .selectFrom("topic_tombstones")
+        .select(["revision", "operationId"])
+        .where("id", "=", input.id),
+    ).rows[0];
+    return {
+      topic: topic
+        ? {
+            id: topic.id,
+            title: topic.title,
+            revision: topic.revision,
+            status: topic.status,
+            updatedAtMs: topic.updatedAtMs,
+          }
+        : null,
+      closure: closed ?? null,
+    };
+  }
+
+  execute(input: LedgerOperations["request"]["input"], prepared = false) {
+    const { request, now } = parseLedgerRequest(input);
     const dispatch = () => this.dispatch(request, now, input);
-    if (["list", "get", "lookup", "due", "source_list"].includes(request.action)) {
+    if (researchReadActions.has(request.action)) {
       return runSqliteDeferredTransactionSync(this.records.db, dispatch);
+    }
+    if (this.memberStorage) {
+      if (!prepared) {
+        throw new Error("MEMBER ledger mutation requires projected-byte host admission.");
+      }
+      if (request.action === "forget") {
+        throw new Error("MEMBER deletion requires the host-only confirmed Close operation.");
+      }
+      const topicIds =
+        request.action === "merge"
+          ? [request.sourceId, request.id]
+          : "id" in request && !request.action.startsWith("source_")
+            ? [request.id]
+            : [];
+      for (const id of topicIds) {
+        this.records.assertOpen(id);
+      }
+      return dispatch();
     }
     return runSqliteImmediateTransactionSync(
       this.records.db,
@@ -127,6 +216,79 @@ class Ledger {
         },
       },
     );
+  }
+
+  private closeState(input: LedgerOperations["hostClose"]["input"]) {
+    if (!this.memberStorage || input.confirmed !== true) {
+      throw new Error("Confirmed Close is available only to the MEMBER ledger host.");
+    }
+    parseRequest({ action: "forget", id: input.id, expectedRevision: input.expectedRevision });
+    if (
+      typeof input.operationId !== "string" ||
+      !input.operationId.trim() ||
+      input.operationId.length > 128
+    ) {
+      throw new Error("Confirmed Close requires a stable operationId.");
+    }
+    const r = this.records;
+    const closed = executeSqliteQuerySync(
+      r.db,
+      r.query.selectFrom("topic_tombstones").selectAll().where("id", "=", input.id),
+    ).rows[0];
+    if (closed) {
+      if (closed.operationId !== input.operationId || closed.revision !== input.expectedRevision) {
+        throw new Error("Research goal is closed; its tombstone cannot be replaced.");
+      }
+    }
+    const topic = r.findTopic(input.id);
+    if (topic) {
+      r.expectRevision(topic, input.expectedRevision);
+    } else if (!closed) {
+      throw new Error("Unknown research topic. Reload its current state before closing.");
+    }
+    return { topic, closed };
+  }
+
+  hostPrepareClose(
+    input: LedgerOperations["hostPrepareClose"]["input"],
+  ): LedgerOperations["hostPrepareClose"]["output"] {
+    const { topic, closed } = this.closeState(input);
+    if (closed) {
+      return { id: input.id, state: topic ? "closing" : "closed" };
+    }
+    if (!topic) {
+      throw new Error("Confirmed Close requires a current topic.");
+    }
+    const r = this.records;
+    executeSqliteQuerySync(
+      r.db,
+      r.query.insertInto("topic_tombstones").values({
+        id: topic.id,
+        revision: topic.revision,
+        operationId: input.operationId,
+      }),
+    );
+    // Freeze the producer before cross-owner outcome retention can partially succeed.
+    executeSqliteQuerySync(
+      r.db,
+      r.query
+        .updateTable("topics")
+        .set({ status: "completion_pending", updatedAtMs: Date.now() })
+        .where("id", "=", topic.id),
+    );
+    return { id: topic.id, state: "closing" };
+  }
+
+  hostClose(input: LedgerOperations["hostClose"]["input"]) {
+    const { topic, closed } = this.closeState(input);
+    if (!closed) {
+      throw new Error("Confirmed Close requires its retained closing operation.");
+    }
+    if (!topic) {
+      return { id: input.id, closed: true, replayed: true };
+    }
+    this.records.delete(topic.id, input.operationId);
+    return { id: topic.id, closed: true, replayed: false };
   }
 
   matchMessage(input: LedgerOperations["matchMessage"]["input"]) {
@@ -197,10 +359,10 @@ class Ledger {
           candidates.where("topics.id", "=", request.query),
         ).rows;
         if (exact.length) {
-          return { topics: exact, match: "id" };
+          return researchReadResult(request, exact, "id");
         }
         if (!terms) {
-          return { topics: [], match: "terms" };
+          return researchReadResult(request, []);
         }
         const rows = executeSqliteQuerySync(
           db,
@@ -211,22 +373,17 @@ class Ledger {
             .orderBy("topics.id")
             .limit(request.limit ?? 8),
         ).rows;
-        return { topics: rows, match: "terms" };
+        return researchReadResult(request, rows);
       }
       case "list": {
-        let listing = query.selectFrom("topics").select(summaryColumns);
-        if (request.status) {
-          listing = listing.where("status", "=", request.status);
-        }
-        if (request.after) {
-          listing = listing.where("id", ">", request.after);
-        }
         const limit = request.limit ?? 20;
-        const rows = executeSqliteQuerySync(db, listing.orderBy("id").limit(limit + 1)).rows;
-        return {
-          topics: rows.slice(0, limit),
-          nextCursor: rows.length > limit ? rows[limit - 1]?.id : null,
-        };
+        const rows = executeSqliteQuerySync(
+          db,
+          this.listing(request)
+            .select(summaryColumns)
+            .limit(limit + 1),
+        ).rows;
+        return researchReadResult(request, rows);
       }
       case "due": {
         let due = r.eligible(now);
@@ -260,8 +417,9 @@ class Ledger {
             .orderBy("id")
             .limit(request.limit ?? 10),
         ).rows;
-        return {
-          topics: topics.map((topic) =>
+        return researchReadResult(
+          request,
+          topics.map((topic) =>
             Object.assign(topic, {
               score: {
                 round: topic.serviceCount,
@@ -271,9 +429,18 @@ class Ledger {
               },
             }),
           ),
-        };
+        );
       }
       case "add": {
+        if (
+          r.member &&
+          executeSqliteQuerySync(
+            db,
+            query.selectFrom("topic_tombstones").select("id").where("id", "=", request.id),
+          ).rows.length
+        ) {
+          throw new Error("Research goal is closed. Its stable id cannot be added again.");
+        }
         if (r.findTopic(request.id)) {
           throw new Error("Research topic already exists. Use get/update; add never overwrites.");
         }
@@ -454,10 +621,7 @@ class Ledger {
         }
         const limit = request.limit ?? 20;
         const rows = executeSqliteQuerySync(db, sources.orderBy("id").limit(limit + 1)).rows;
-        return {
-          sources: rows.slice(0, limit),
-          nextCursor: rows.length > limit ? rows[limit - 1]?.id : null,
-        };
+        return researchReadResult(request, rows);
       }
       case "source_set": {
         const source = executeSqliteQuerySync(
@@ -574,18 +738,149 @@ class Ledger {
 }
 
 export function createSqliteWorkerBackend(
-  _input: unknown,
+  input: unknown,
   context: { databasePath: string },
 ): SqliteWorkerBackend<LedgerOperations> {
-  const ledger = new Ledger(context.databasePath);
+  return openBackend(input, context, false);
+}
+
+export function openExistingSqliteWorkerBackend(
+  input: unknown,
+  context: { databasePath: string },
+): SqliteWorkerBackend<LedgerOperations> {
+  return openBackend(input, context, true);
+}
+
+function openBackend(
+  input: unknown,
+  context: { databasePath: string },
+  existingOnly: boolean,
+): SqliteWorkerBackend<LedgerOperations> {
+  let identity: { memberId: string; laneId: string } | undefined;
+  if (input && typeof input === "object" && "mode" in input) {
+    if (
+      input.mode !== "member" ||
+      !("memberId" in input) ||
+      typeof input.memberId !== "string" ||
+      !("laneId" in input) ||
+      typeof input.laneId !== "string" ||
+      "encryptionKey" in input
+    ) {
+      throw new Error("Unsupported MEMBER ledger identity admission; raw keys are not accepted.");
+    }
+    identity = { memberId: input.memberId, laneId: input.laneId };
+  }
+  if (existingOnly && !identity) {
+    throw new Error("Existing ledger measurement requires MEMBER identity admission.");
+  }
+  const ledger = new Ledger(context.databasePath, identity, existingOnly);
+  const member = ledger.memberStorage;
   return {
     execute: (command) => {
-      if (command.type === "publication") {
-        return ledger.publication(command.input);
+      if (
+        existingOnly &&
+        command.type !== "memberUsage" &&
+        command.type !== "memberTopics" &&
+        command.type !== "memberTopic" &&
+        command.type !== "memberPublications" &&
+        command.type !== "publication" &&
+        command.type !== "matchMessage" &&
+        !(
+          command.type === "request" &&
+          researchReadActions.has(parseRequest(command.input.request).action)
+        )
+      ) {
+        throw new Error("Read-only MEMBER scope cannot mutate Research state.");
       }
-      return command.type === "matchMessage"
-        ? ledger.matchMessage(command.input)
-        : ledger.execute(command.input);
+      if (command.type === "memberUsage") {
+        if (!member) {
+          throw new Error("MEMBER usage requires encrypted storage.");
+        }
+        return { storedBytes: member.storedBytes() };
+      }
+      if (command.type === "memberPrepare") {
+        if (!member) {
+          throw new Error("MEMBER preparation requires encrypted storage.");
+        }
+        const action = command.input.type === "request" ? command.input.input.request : undefined;
+        const retiringIds =
+          command.input.type === "hostRetireMember"
+            ? ("all" as const)
+            : command.input.type === "hostClose"
+              ? [command.input.input.id]
+              : action?.action === "finalize"
+                ? [action.id]
+                : action?.action === "merge"
+                  ? [action.sourceId]
+                  : [];
+        return member.prepare(
+          () =>
+            command.input.type === "hostRetireMember"
+              ? member.clear()
+              : command.input.type === "hostClose"
+                ? ledger.hostClose(command.input.input)
+                : command.input.type === "hostPrepareClose"
+                  ? ledger.hostPrepareClose(command.input.input)
+                  : command.input.type === "hostStagePublication"
+                    ? stagePublication(member.records, command.input.input)
+                    : command.input.type === "hostBindPublications"
+                      ? bindPublications(member.records, command.input.input)
+                      : command.input.type === "hostDiscardPublications"
+                        ? discardPublications(member.records, command.input.input)
+                        : command.input.type === "hostConfirmPublication"
+                          ? confirmPublication(member.records, command.input.input)
+                          : command.input.type === "hostDeferPublication"
+                            ? deferPublication(member.records, command.input.input)
+                            : ledger.execute(command.input.input, true),
+          retiringIds,
+          command.input.type === "hostRetireMember",
+        );
+      }
+      if (command.type === "memberCommit") {
+        if (!member) {
+          throw new Error("MEMBER commit requires encrypted storage.");
+        }
+        return member.commit(command.input.token);
+      }
+      if (
+        command.type === "hostClose" ||
+        command.type === "hostPrepareClose" ||
+        command.type === "hostStagePublication" ||
+        command.type === "hostBindPublications" ||
+        command.type === "hostDiscardPublications" ||
+        command.type === "hostConfirmPublication" ||
+        command.type === "hostDeferPublication" ||
+        command.type === "hostRetireMember"
+      ) {
+        throw new Error("Research host writes require projected-byte host admission.");
+      }
+      const read = () => {
+        if (command.type === "memberPublications") {
+          if (!member) {
+            throw new Error("Research publication state requires encrypted MEMBER storage.");
+          }
+          return listPublications(member.records, command.input);
+        }
+        if (command.type === "memberTopic") {
+          if (!member) {
+            throw new Error("MEMBER topic state requires encrypted storage.");
+          }
+          return ledger.memberTopic(command.input);
+        }
+        if (command.type === "memberTopics") {
+          if (!member) {
+            throw new Error("MEMBER topic pages require encrypted storage.");
+          }
+          return ledger.memberTopics(command.input);
+        }
+        if (command.type === "publication") {
+          return ledger.publication(command.input);
+        }
+        return command.type === "matchMessage"
+          ? ledger.matchMessage(command.input)
+          : ledger.execute(command.input);
+      };
+      return member ? member.read(read) : read();
     },
     close: () => ledger.close(),
   };

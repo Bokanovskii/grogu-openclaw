@@ -1,5 +1,5 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -193,34 +193,66 @@ describe("research_topics v2", () => {
     }
     let active = true;
     let quotaAvailable = true;
-    const first = new ResearchLedger(path.join(root, "first", "ledger.sqlite"), runtimeSource);
-    const second = new ResearchLedger(path.join(root, "second", "ledger.sqlite"), runtimeSource);
+    const stateDir = path.join(root, "state");
+    mkdirSync(stateDir, { mode: 0o700 });
+    const keyPath = path.join(root, "storage-key");
+    writeFileSync(keyPath, Buffer.alloc(32, 61), { mode: 0o600 });
+    const memberLedger = (memberId: string) =>
+      new ResearchLedger(path.join(stateDir, memberId, "ledger.sqlite"), runtimeSource, {
+        mode: "member",
+        memberId,
+        laneId: "member",
+        workerContext: {
+          version: 1,
+          stateContext: {
+            environment: {
+              OPENCLAW_STATE_DIR: stateDir,
+              OPENCLAW_PROTECTED_STORAGE_KEY_FILE: keyPath,
+            },
+          },
+          assertCurrent: () => {},
+        },
+      });
+    const first = memberLedger("first");
+    const second = memberLedger("second");
+    const withMutationAdmission: ResearchMemberBinding["withMutationAdmission"] = async (run) => {
+      const assertAdmission = () => {
+        if (!quotaAvailable) {
+          throw new Error("Member storage full");
+        }
+      };
+      return await run(
+        assertAdmission,
+        { admit: assertAdmission, committed() {}, settled() {} },
+        async () => {},
+      );
+    };
     const make = (
       ledger: ResearchLedger,
-      selectedDelivery: ResearchMemberBinding["delivery"] = delivery,
+      options: {
+        delivery?: ResearchMemberBinding["delivery"];
+        conversation?: typeof firstSession;
+        execution?: typeof firstSession;
+      } = { delivery, conversation: firstSession },
     ) =>
       factory.create({
-        ...firstSession,
+        ...(options.execution ?? firstSession),
         assertInvocationCurrent: () => {},
-        toolBindings: {
-          research_topics: {
+        toolRuntimeBindings: {
+          "research-topics": {
             ledger,
-            delivery: selectedDelivery,
+            ...(options.delivery ? { delivery: options.delivery } : {}),
+            ...(options.conversation ? { conversation: options.conversation } : {}),
             assertCurrent: () => {
               if (!active) {
                 throw new Error("Member revoked");
               }
             },
-            withMutationAdmission: async <T>(run: (assertAdmission: () => void) => Promise<T>) =>
-              run(() => {
-                if (!quotaAvailable) {
-                  throw new Error("Member storage full");
-                }
-              }),
+            withMutationAdmission,
           },
         },
       });
-    const one = make(first);
+    const one = make(first, { conversation: firstSession, execution: secondSession });
     const two = make(second);
     if (!one || Array.isArray(one) || !two || Array.isArray(two)) {
       throw new Error("Expected member research tools");
@@ -234,19 +266,72 @@ describe("research_topics v2", () => {
       expect(one.description).not.toContain("then the normal message tool");
       expect(one.description).not.toContain("notify_main sends a text candidate");
       expect(factory.create({ ...firstSession, assertInvocationCurrent: () => {} })).toBeNull();
-      await one.execute("add", { action: "add", id: "private", title: "Private topic" });
-      expect((await two.execute("list", { action: "list" })).details).toMatchObject({ topics: [] });
-      const inboxTool = make(second, {
-        ...delivery,
-        authorize: () => {},
-        isMain: () => true,
-        mainSession: async () => firstSession,
-        recoverReceipt: async () => ({
-          ...firstSession,
-          kind: "owner_inbox",
-          messageId: "synthetic-inbox-entry",
-          completedAtMs: Date.now(),
+      expect(
+        (await one.execute("add", { action: "add", id: "private", title: "Private topic" }))
+          .details,
+      ).toMatchObject({ sessionRefs: [firstSession] });
+      await expect(
+        one.execute("foreign-link", {
+          action: "add",
+          id: "foreign",
+          title: "Foreign conversation",
+          sessionRefs: [secondSession],
         }),
+      ).rejects.toThrow("New session references must match the current caller");
+      await expect(
+        one.execute("unsupported-completion", {
+          action: "complete",
+          id: "private",
+          expectedRevision: 1,
+          reason: "Answered",
+        }),
+      ).rejects.toThrow("Research delivery is not available");
+      expect(
+        (await one.execute("unchanged", { action: "get", id: "private" })).details,
+      ).toMatchObject({ status: "active", revision: 1 });
+      const detached = make(first, { execution: secondSession });
+      if (!detached || Array.isArray(detached)) {
+        throw new Error("Expected a research tool with no conversation destination");
+      }
+      expect(
+        (
+          await detached.execute("detached", {
+            action: "add",
+            id: "detached",
+            title: "No originating conversation",
+          })
+        ).details,
+      ).toMatchObject({ sessionRefs: [] });
+      await expect(
+        detached.execute("no-link", { action: "link_session", id: "private" }),
+      ).rejects.toThrow("link_session needs a conversation session");
+      expect((await two.execute("list", { action: "list" })).details).toMatchObject({ topics: [] });
+      expect(
+        (await two.execute("lookup-empty", { action: "lookup", query: "Nothing" })).details,
+      ).toEqual({ topics: [], match: "terms" });
+      expect((await two.execute("due-empty", { action: "due" })).details).toEqual({ topics: [] });
+      expect((await two.execute("sources-empty", { action: "source_list" })).details).toEqual({
+        sources: [],
+        nextCursor: null,
+      });
+      await expect(two.execute("get-empty", { action: "get", id: "private" })).rejects.toThrow(
+        "Unknown research topic: private",
+      );
+      expect(existsSync(path.join(stateDir, "second", "ledger.sqlite"))).toBe(false);
+      const inboxTool = make(second, {
+        conversation: firstSession,
+        delivery: {
+          ...delivery,
+          authorize: () => {},
+          isMain: () => true,
+          mainSession: async () => firstSession,
+          recoverReceipt: async () => ({
+            ...firstSession,
+            kind: "owner_inbox",
+            messageId: "synthetic-inbox-entry",
+            completedAtMs: Date.now(),
+          }),
+        },
       });
       if (!inboxTool || Array.isArray(inboxTool)) {
         throw new Error("Expected an inbox-bound research tool");
@@ -259,6 +344,9 @@ describe("research_topics v2", () => {
         origin: "automation",
         sessionRefs: [],
       });
+      expect(
+        (await two.execute("read-after-create", { action: "get", id: "inbox-topic" })).details,
+      ).toMatchObject({ id: "inbox-topic", status: "active" });
       const completion = (
         await inboxTool.execute("complete", {
           action: "complete",

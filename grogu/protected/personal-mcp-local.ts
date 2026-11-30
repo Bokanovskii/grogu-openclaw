@@ -157,6 +157,7 @@ export function createLocalPersonalMcpConnector(manifest: OperatorManifest, revo
   }
 
   return {
+    signal: lifetime.signal,
     async start(): Promise<void> {
       if (started || lifetime.signal.aborted || revoked.aborted) {
         throw new LocalMcpUnavailableError("connection generation cannot start");

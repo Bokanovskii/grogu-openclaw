@@ -2045,6 +2045,61 @@ owner to admit runs to the connection service and manage connector generations,
 plus host validation. No model tools, result persistence, or provider
 installation is enabled. Hosted Gmail needs its own account-bound transport.
 
+### Source-only Personal MCP service
+
+The helper serves one synthetic admission for a preselected run. The file is not
+a live protected-runtime grant. Both peers present a certificate on `127.0.0.1`.
+The helper starts neither the Gateway nor the protected runtime. It registers
+no provider or tools in those processes.
+
+Use the reviewed absolute Node executable and the same reviewed source revision
+for both paths. Run with a clean environment under the non-root service account.
+
+```sh
+"$PINNED_NODE" --import "$SOURCE/scripts/tsx.mjs" \
+  "$SOURCE/grogu/protected/personal-mcp-service-main.ts" --config "$OPERATOR_FILE"
+```
+
+The operator file is a UTF-8 JSON object with exactly these fields:
+
+| Field                      | Accepted value                                                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `serviceUid`, `runtimeUid` | Distinct non-root numeric user IDs. The process must run as `serviceUid`.                                              |
+| `binding`                  | The approved `profileId`, `connectionId`, `generation`, and `runId` strings.                                           |
+| `expiresAtMs`              | A future Unix time in milliseconds. One admission lasts at most `2147483647` ms.                                       |
+| `port`                     | A fixed operator-selected port on `127.0.0.1`.                                                                         |
+| `tls`                      | Absolute paths `ca`, `cert`, and `key`. They hold the runtime peer trust bundle, service certificate, and service key. |
+| `provider`                 | Absolute paths `command` and `stateDir`, fixed `args`, explicit `env`, and a unique, nonempty list of `tools`.         |
+
+This source supports only read tools that take an empty argument object. The
+operator must establish that each named tool only reads data. The helper does
+not infer that property from the provider's metadata.
+
+Root must own the operator file, provider executable, and their parent paths.
+Do not use symbolic links or allow group or other users to write to these paths.
+The service account must own its `0700` state and key directories and its
+`0600` key. The helper never loads the protected runtime's key or its paths.
+The provider runs as the service account. Review it as trusted by that account.
+Do not store secrets in the operator JSON.
+
+The helper prints `personal-mcp-service ready` after it matches the provider's
+complete tool list and binds the listener with its TLS credentials. This line
+does not prove that the protected runtime can connect with its installed key.
+`SIGTERM`, `SIGINT`, and admission expiry stop calls and close the provider and
+listener. Exit `0` means cleanup succeeded. Exit `64` means bad arguments.
+Exit `78` means rejected operator configuration. Exit `69` means startup or
+service failure with cleanup complete. Exit `74` means cleanup is uncertain.
+If cleanup is uncertain, make sure that the child and listener are gone before
+you admit another generation.
+
+The helper never retries in the same process. It does not record used grants
+across invocations. Do not restart it automatically or reuse the operator file.
+Before installation, the host lifecycle owner must enforce one-time admission,
+review the immutable Node and source paths, and check actual access controls
+and native permissions for both accounts. The pilot also needs an authenticated
+connection from the protected runtime and stop proof under the installed identities.
+This change does not install or start a LaunchAgent, provider, or pilot.
+
 ### Personal connection status
 
 When an authoritative status reader is installed, an admitted human account

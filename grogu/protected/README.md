@@ -2045,6 +2045,13 @@ owner to admit runs to the connection service and manage connector generations,
 plus host validation. No model tools, result persistence, or provider
 installation is enabled. Hosted Gmail needs its own account-bound transport.
 
+For Apple Calendar, the future composition owner must pass the same reviewed
+calendar IDs to the native launcher and `createAppleCalendarReadPolicy(ids)`.
+Use the returned `readTools` on both sides. The policy rejects an empty or
+duplicate selection, extra arguments, and event requests outside the native
+time and result limits. Do not construct it from the provider's tool list.
+The source-only service below does not use this policy.
+
 ### Source-only Personal MCP service
 
 The helper serves one synthetic admission for a preselected run. The file is not

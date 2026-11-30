@@ -85,14 +85,14 @@ export function loadStorageValueEncryptionFromFile(
   }
 }
 
-export function createSqliteStorageValueEncryptionFromEnvironment():
-  | StorageValueEncryption
-  | undefined {
-  const keyPath = process.env[PROTECTED_STORAGE_KEY_FILE_ENV];
+export function createSqliteStorageValueEncryptionFromEnvironment(
+  environment: NodeJS.ProcessEnv = process.env,
+): StorageValueEncryption | undefined {
+  const keyPath = environment[PROTECTED_STORAGE_KEY_FILE_ENV];
   if (!keyPath) {
     return undefined;
   }
-  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  const stateDir = environment.OPENCLAW_STATE_DIR;
   if (!stateDir) {
     throw new Error("Protected storage encryption requires OPENCLAW_STATE_DIR.");
   }

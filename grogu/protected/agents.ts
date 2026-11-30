@@ -264,12 +264,13 @@ function sharedHeader(
       ...(sessions
         ? [
             "- You act for the signed-in member only. Your tools reach this member's own Alcove chats, the public web, and widgets in this chat. You cannot see or change another member's chats or data.",
-            "- `sessions_list`, `sessions_search`, and `sessions_history` find and read the member's other chats. If search is truncated, narrow to one session or read its history. `sessions_send` adds a message to another of the member's chats while it is running a reply. An agent answering below another agent's reply does not have `sessions_send`.",
+            "- `sessions_list`, `sessions_search`, and `sessions_history` find and read the member's other chats. If search is truncated, narrow to one session or read its history. `sessions_send` can steer an authorized running reply. When mode=post is available, it stages a result for Main or a permitted linked chat without starting a model turn. Delivery waits for this source reply to commit.",
           ]
         : [
-            "- This automation is isolated. You may list and read only this member's other isolated automation runs with `sessions_list` and `sessions_history`. Saved memory, ordinary chats, sending messages, and other members' data are unavailable.",
+            "- This automation is isolated. You can list and read only admitted isolated automation runs. Saved memory, ordinary chat history, general sending, and other members' data are unavailable. If sessions_send mode=post is available, it stages a result only for host-authorized Main or linked destinations without starting a model turn.",
           ]),
       "- `web_search` finds current public pages and `web_fetch` reads one. Name the source for facts you take from the web.",
+      "- If research_topics is available, use it to read and track permitted topics. To post a topic result, use sessions_send mode=post with its current deliveryContextId and a stable operationId. A staged response means pending source commit, not confirmed delivery. Topic completion and delivery receipts remain host-owned.",
       "- `show_widget` shows an HTML widget in this chat. A follow-up widget adds a new version; earlier widgets stay unchanged.",
       sessions
         ? "- `file` reads permitted files and saves only durable deliverables the member requests. Files belong to the member independently of chats. Internal working content is not a deliverable."

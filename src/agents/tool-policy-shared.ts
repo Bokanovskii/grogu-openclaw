@@ -86,9 +86,11 @@ export function isIsolatedContextForbiddenTool(
   const isScopedAutomationRead =
     hostSessionAccess?.isolatedAutomationRunReads === true &&
     (normalized === "sessions_list" || normalized === "sessions_history");
+  const isScopedResultPost =
+    normalized === "sessions_send" && typeof hostSessionAccess?.postResult === "function";
   return (
     normalized === "sessions" ||
-    (normalized.startsWith("sessions_") && !isScopedAutomationRead) ||
+    (normalized.startsWith("sessions_") && !isScopedAutomationRead && !isScopedResultPost) ||
     normalized.startsWith("memory_") ||
     normalized === "session_status" ||
     normalized === "intent"

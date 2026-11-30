@@ -1190,6 +1190,9 @@ export async function runMemoryFlushIfNeeded(params: {
     sessionFile: memorySession.sessionFile,
     abortSignal,
   });
+  const executionLane =
+    params.memberMemory?.executionLane ??
+    (params.forceMemberFlush && params.memberMemory ? CommandLane.Nested : undefined);
   const flushedCompactionCount = entry?.compactionCount ?? 0;
   let visibleErrorPayloads: ReplyPayload[] = [];
   // Only the bounded phase belongs to the parent turn; maintenance content stays private.
@@ -1238,7 +1241,7 @@ export async function runMemoryFlushIfNeeded(params: {
           agentId: params.followupRun.run.agentId,
           sessionId: memorySession.sessionId,
           sessionKey: memorySession.sessionKey,
-          lane: CommandLane.Main,
+          lane: executionLane ?? CommandLane.Main,
         },
         harness: {
           workspaceDir: params.followupRun.run.workspaceDir,
@@ -1303,7 +1306,7 @@ export async function runMemoryFlushIfNeeded(params: {
                   modelSelectionLocked: true,
                   modelFallbacksOverride: [],
                   bootstrapContextMode: "lightweight",
-                  ...(params.forceMemberFlush ? { lane: CommandLane.Nested } : {}),
+                  ...(executionLane === undefined ? {} : { lane: executionLane }),
                   toolRuntimeBindings: { "memory-core": memberMemoryBinding },
                   assertInvocationCurrent: assertMemoryFlushCurrent,
                 }

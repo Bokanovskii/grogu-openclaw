@@ -1,6 +1,11 @@
 import { Type } from "typebox";
 import { SESSION_LABEL_MAX_LENGTH } from "../../sessions/session-label.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
+import { describeSessionsSendTool } from "../tool-description-presets.js";
+import {
+  PlacedSessionsSendSchema,
+  PLACED_SESSIONS_SEND_DESCRIPTION,
+} from "./sessions-placement-tool-contract.js";
 
 export const SessionsSendToolSchema = Type.Object({
   user: requesterProfileSchema(),
@@ -20,6 +25,47 @@ export const SessionsSendToolSchema = Type.Object({
   ),
 });
 
+export const SessionsSendResultPostProperties = {
+  mode: Type.Optional(
+    Type.Union([
+      Type.Literal("notify"),
+      Type.Literal("steer"),
+      Type.Literal("followup"),
+      Type.Literal("resume"),
+      Type.Literal("post"),
+    ]),
+  ),
+  operationId: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 128,
+      description: "Required for post. Reuse this identity when reconciling the same result.",
+    }),
+  ),
+  contextId: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 512,
+      description:
+        "Optional host-provided delivery context, not a destination or native session ID.",
+    }),
+  ),
+};
+
+export function createSessionsSendToolContract(placed: boolean, canPostResult: boolean) {
+  const baseSchema = placed ? PlacedSessionsSendSchema : SessionsSendToolSchema;
+  return {
+    description:
+      (placed ? PLACED_SESSIONS_SEND_DESCRIPTION : describeSessionsSendTool()) +
+      (canPostResult
+        ? " mode=post stages a result for a host-authorized Main or linked-chat reference without starting a model turn or steering a reply. Supply operationId; pending-source-commit is not a saved-message receipt. The host delivers after your actual response commits."
+        : ""),
+    parameters: canPostResult
+      ? Type.Object({ ...baseSchema.properties, ...SessionsSendResultPostProperties })
+      : baseSchema,
+  };
+}
+
 const SessionsSendDeliverySchema = Type.Object(
   {
     status: Type.Union([Type.Literal("pending"), Type.Literal("skipped")]),
@@ -28,6 +74,14 @@ const SessionsSendDeliverySchema = Type.Object(
 );
 
 export const SessionsSendOutputSchema = Type.Union([
+  Type.Object(
+    {
+      status: Type.Literal("staged"),
+      state: Type.Literal("pending-source-commit"),
+      operationId: Type.String(),
+    },
+    { additionalProperties: false },
+  ),
   Type.Object(
     {
       status: Type.Literal("accepted"),

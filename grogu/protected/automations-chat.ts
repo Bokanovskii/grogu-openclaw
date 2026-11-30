@@ -24,6 +24,7 @@ import {
   validateProtectedAutomationDraft,
   type AutomationValidationCatalog,
 } from "./automations.js";
+import { assertMemberAutomationEditable, isManagedResearchAutomation } from "./managed-research.js";
 
 type Authority = Parameters<typeof listProtectedAutomationRecords>[1];
 type AdmitStorage = () => Promise<
@@ -43,6 +44,7 @@ export function createProtectedAutomationsChatBindings(input: {
   authority: Authority;
   revalidate: () => Promise<void>;
   present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord;
+  start?: AutomationsChatBindings["start"];
 }): AutomationsChatBindings {
   const runCurrent = async <T>(run: () => Promise<T>): Promise<T> => {
     input.authority.assertCurrent();
@@ -54,17 +56,24 @@ export function createProtectedAutomationsChatBindings(input: {
     return result;
   };
   const readOwned = async (automationId: string) =>
-    readProtectedAutomationRecord(
-      input.stateDir,
-      { profileId: input.authority.profileId, automationId },
-      input.authority,
-    );
+    isManagedResearchAutomation(input.authority.profileId, automationId)
+      ? undefined
+      : readProtectedAutomationRecord(
+          input.stateDir,
+          { profileId: input.authority.profileId, automationId },
+          input.authority,
+        );
   return {
+    ...(input.start ? { start: input.start } : {}),
     async list(params: AutomationsChatListParameters) {
       const limit = params.limit ?? 20;
       const offset = params.offset ?? 0;
       return runCurrent(async () => {
-        const automations = await listProtectedAutomationRecords(input.stateDir, input.authority);
+        const automations = (
+          await listProtectedAutomationRecords(input.stateDir, input.authority)
+        ).filter(
+          (automation) => !isManagedResearchAutomation(input.authority.profileId, automation.id),
+        );
         return {
           status: "ok",
           writeApplied: false,
@@ -182,6 +191,10 @@ export function createProtectedAutomationAuthoringBindings(input: {
   bind: (automation: StoredAutomationRecord) => Promise<boolean>;
   publish: (event: AuthoringEvent) => Promise<void>;
 }): AutomationsAuthoringBindings {
+  assertMemberAutomationEditable(
+    input.authority.profileId,
+    input.boundAutomationId ?? input.chatId,
+  );
   // The agent runtime may run one message's tool calls in parallel; serialize them so the
   // turn-local revision chain and save decision observe every earlier call.
   let previous: Promise<unknown> = Promise.resolve();

@@ -130,6 +130,33 @@ it does not grant authorization.
 
 ## Contract notes
 
+### Protected automation conversations
+
+The `/protected` entry point exports the additive automation conversation schemas.
+Clients send `X-Alcove-Capabilities: automation-conversations-v1` and read
+`capabilities.conversations` from `/me` before using a feature. A schema export
+does not mean that the installed server supports its route. A false or absent
+capability keeps that feature unavailable.
+
+The server chooses Main and linked chat identities. Reply requests name a saved
+result and one destination choice, never a session or profile identity. The
+returned `bindingId` is reference context, not write authority. Each turn checks
+the member, exact chat, result access, and current publication again.
+Opening a reply destination does not request a model response.
+
+Completed-topic pages contain at most 50 minimal summaries and an optional
+opaque `nextCursor`, with no total count. Filters are `all`,
+`evidence-completed`, and `closed-by-member`. A manual Close requires
+`confirm: true` and the current topic revision. Its summary needs no invented
+run or Main alert. A recorded Main reference always includes both `chatId`
+and `messageId`.
+
+Creation receipts distinguish `started`, `saved-not-started`, and `draft`.
+Clients retain `requestId` across retries and reconcile an uncertain write
+before creating another operation. The receipt reports the stored definition,
+enabled state, and next check, not a model's claim that work started.
+These exports do not bump the package or wire protocol version.
+
 ### Retired worker tool imports
 
 The `WorkerSessionsSpawn*`, `WorkerSessionsSend*`, `WorkerSessionTool*`,

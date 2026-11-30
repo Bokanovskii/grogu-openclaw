@@ -7,6 +7,7 @@ import {
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { runIsolatedCompletion } from "../../agents/isolated-completion.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
+import type { RequestModelCredential } from "../../agents/request-model-credential.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-runtime.js";
 import { sparkyUtilityBounds } from "../../agents/sparky-request-queue.js";
@@ -38,13 +39,15 @@ export type ConversationLabelParams = {
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  normalizeLabel?: (label: string) => string | null;
+  /** An exact request-owned route with no utility or credential fallback. */
+  requestModel?: { provider: string; modelId: string; credential: RequestModelCredential };
 };
 
-type ConversationLabelFallbackParams = ConversationLabelParams & {
+type ConversationLabelFallbackParams = Omit<ConversationLabelParams, "requestModel"> & {
   utilityModelRef?: string;
   regularModelRef: string;
   preferredProfile?: string;
-  normalizeLabel?: (label: string) => string | null;
   /** Speculative callers: one short utility attempt at most, never the regular model. */
   utilityOnly?: boolean;
 };
@@ -59,6 +62,15 @@ function resolveAttemptSelection(
   params: ConversationLabelParams & { agentId: string },
   attempt: ConversationLabelAttempt,
 ) {
+  if (params.requestModel) {
+    return {
+      provider: params.requestModel.provider,
+      modelId: params.requestModel.modelId,
+      agentDir: params.agentDir,
+      runtimeProvider: undefined,
+      profileId: undefined,
+    };
+  }
   return resolveSimpleCompletionSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -98,7 +110,6 @@ async function runLabelAttempts(
     attempts: readonly ConversationLabelAttempt[];
     /** Selections that must not run even when an attempt resolves onto them. */
     skipAttempts?: readonly ConversationLabelAttempt[];
-    normalizeLabel?: (label: string) => string | null;
   },
 ): Promise<string | null> {
   const maxLength = resolvePositiveInteger(params.maxLength, DEFAULT_MAX_LABEL_LENGTH);
@@ -148,6 +159,7 @@ async function runLabelAttempts(
         provider,
         model: selection.modelId,
         authProfileId: selection.profileId ?? attempt.preferredProfile,
+        ...(params.requestModel ? { requestModelCredential: params.requestModel.credential } : {}),
         agentId: params.agentId,
         agentDir: params.agentDir ?? selection.agentDir,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
@@ -195,12 +207,14 @@ export async function generateConversationLabel(
   params: ConversationLabelParams,
 ): Promise<string | null> {
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
-  const attempts: ConversationLabelAttempt[] = params.modelRef
-    ? [{ modelRef: params.modelRef, phase: "primary fallback" }]
-    : [
-        { useUtilityModel: true, phase: "utility" },
-        { useUtilityModel: false, phase: "primary fallback" },
-      ];
+  const attempts: ConversationLabelAttempt[] = params.requestModel
+    ? [{ phase: "primary fallback" }]
+    : params.modelRef
+      ? [{ modelRef: params.modelRef, phase: "primary fallback" }]
+      : [
+          { useUtilityModel: true, phase: "utility" },
+          { useUtilityModel: false, phase: "primary fallback" },
+        ];
   return await runLabelAttempts({ ...params, agentId, attempts });
 }
 

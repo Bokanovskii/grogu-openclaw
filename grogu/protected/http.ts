@@ -42,6 +42,8 @@ import {
   type ProtectedDeleteChatResponse,
   type ProtectedFirstTurnRequest,
   type ProtectedMessage,
+  type ProtectedModel,
+  type ProtectedModelAccountGrant,
   type ProtectedPersonalConnectionsStatus,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
@@ -76,10 +78,24 @@ import {
   isProtectedAutomationReplyRequest,
   isProtectedCloseTopicRequest,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
+import {
+  PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+  PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
+  isProtectedServerModelAccountConnectRequest,
+  isProtectedServerModelCatalogRequest,
+  isProtectedModelAccountGrantRequest,
+  PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+} from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
+import { coerceToFailoverError } from "../../src/agents/failover-error.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import { buildSandboxHostDocument } from "../../src/agents/sandbox-host.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
+import {
+  boundConversationTitleSource,
+  CONVERSATION_TITLE_MAX_CHARS,
+  retryConversationTitleAfterReply,
+} from "../../src/auto-reply/reply/conversation-title.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
 import {
@@ -88,6 +104,7 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
+import { createDeferredCore } from "../../src/shared/deferred.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationRunError } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
@@ -95,6 +112,7 @@ import type { ProtectedAutomationResultAdmission } from "../../src/state/protect
 import { protectedFeedbackRetentionMs } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
+import { userModelAccountGrantStorageBytes } from "../../src/state/user-model-account-grants.js";
 import {
   getCanonicalUserPreferences,
   getUserPreferenceValues,
@@ -219,6 +237,7 @@ import {
   createProtectedChats,
   firstTurnChatId,
   draftMismatch,
+  hasPendingProtectedChatTitle,
   readAuthoringDraft,
   type ProtectedChatAuthority,
 } from "./chats.js";
@@ -272,6 +291,7 @@ import {
 import { createProtectedMemberArtifacts } from "./member-artifacts.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
+import { createProtectedModelAccounts } from "./model-accounts.js";
 import {
   createProtectedCopilotModelLookup,
   withThinking,
@@ -320,6 +340,7 @@ const directoryPreference = "grogu.protected.directory";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
 const automationsChatCapability = "automations-chat-v1";
 const automationsAuthoringCapability = "automations-authoring-v1";
+const automationAuthoringModelsCapability = "automation-authoring-models-v1";
 const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
 const automationContextCapability = "automations-context-v1";
@@ -578,7 +599,8 @@ export function createProtectedHttp(options: {
   answerAccessProof?: (request: Request) => Promise<Response>;
   usersRoot: Parameters<typeof measureProtectedStorage>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
-  turns: ProtectedTurns;
+  turns: Omit<ProtectedTurns, "generateChatTitle"> &
+    Partial<Pick<ProtectedTurns, "generateChatTitle">>;
   agentExtensions?: readonly ProtectedAgentExtension[];
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
@@ -752,6 +774,135 @@ export function createProtectedHttp(options: {
         }
       : catalog;
   };
+  const modelAccounts = createProtectedModelAccounts(options.stateDir, (profileId) => {
+    shutdown.signal.throwIfAborted();
+    if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
+      throw new ProtectedError(
+        403,
+        "model_account_grant_unavailable",
+        "This model account member no longer has access.",
+      );
+    }
+  });
+  const fetchServerCopilotModels = async (
+    request: Request,
+    account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
+    presentation?: Parameters<typeof fetchProtectedCopilotModels>[2],
+  ) => {
+    try {
+      return await fetchProtectedCopilotModels(
+        account.credential,
+        {
+          profileId: account.requestProfileId,
+          signal: request.signal,
+          revalidate: account.revalidate,
+          invalidate: account.invalidate,
+        },
+        presentation,
+      );
+    } catch (error) {
+      if (
+        account.grant &&
+        error instanceof ProtectedError &&
+        (error.code === "provider_auth_failed" || error.code === "provider_credential_expired")
+      ) {
+        throw new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "This delegated provider requires its grantor to reconnect.",
+        );
+      }
+      throw error;
+    }
+  };
+  const memberCopilotCatalog = async (
+    request: Request,
+    authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
+    selection?: { accountGrantId?: string; required?: boolean },
+  ): Promise<ProtectedModel[]> => {
+    const delegated = hasClientCapability(
+      request.headers,
+      PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+    );
+    const grants: ProtectedModelAccountGrant[] = [];
+    if (delegated) {
+      let cursor: string | undefined;
+      do {
+        const page = await modelAccounts.listGrants(authority, cursor);
+        grants.push(
+          ...page.grants.filter((grant) => grant.recipient.personId === authority.profileId),
+        );
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    const pinned = selection?.accountGrantId;
+    if (pinned && (!delegated || !grants.some((grant) => grant.id === pinned))) {
+      throw new ProtectedError(
+        403,
+        "model_account_grant_unavailable",
+        "This delegated model access is unavailable.",
+      );
+    }
+    const result: ProtectedModel[] = [];
+    const prepared: Awaited<ReturnType<typeof modelAccounts.prepare>>[] = [];
+    const catalogs = new Map<string, ProtectedModel[]>();
+    const lookup = async (account: Awaited<ReturnType<typeof modelAccounts.prepare>>) => {
+      prepared.push(account);
+      let models = catalogs.get(account.authProfileId);
+      if (!models) {
+        models = (
+          await fetchServerCopilotModels(request, account, {
+            includeVendor: hasClientCapability(request.headers, "model-vendor-v1"),
+            includeContextSizes: hasClientCapability(request.headers, "model-context-v1"),
+          })
+        ).map(({ model }) => model);
+        catalogs.set(account.authProfileId, models);
+      }
+      return models;
+    };
+    if (!pinned && (await modelAccounts.status(authority)).status === "ready") {
+      result.push(...(await lookup(await modelAccounts.prepare(authority))));
+    }
+    for (const grant of grants) {
+      if ((!pinned && grant.status !== "ready") || (pinned && grant.id !== pinned)) {
+        continue;
+      }
+      const account = await modelAccounts.prepare(authority, {
+        accountGrantId: grant.id,
+        modelId: grant.modelId,
+      });
+      const model = (await lookup(account)).find((candidate) => candidate.id === grant.modelId);
+      if (model) {
+        result.push({ ...model, accountGrantId: grant.id, grantor: grant.grantor });
+      }
+    }
+    if (selection?.required && !pinned && !result.length && !grants.length) {
+      result.push(...(await lookup(await modelAccounts.prepare(authority))));
+    }
+    await authority.revalidate();
+    prepared.forEach((account) => account.assertCurrent());
+    return result;
+  };
+  const memberAutomationCatalog = async (
+    request: Request,
+    authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
+  ) => {
+    const catalog = catalogFor(request);
+    if (!catalog || !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)) {
+      return catalog;
+    }
+    const personalModels = modelAccounts.available()
+      ? await memberCopilotCatalog(request, authority)
+      : [];
+    return {
+      ...catalog,
+      models: [...catalog.models, ...personalModels],
+      capabilities: {
+        ...catalog.capabilities,
+        automations: { ...catalog.capabilities.automations, models: true },
+      },
+    };
+  };
   const assertDraftIntradayAvailable = (
     catalog: AutomationValidationCatalog | undefined,
     draft: Pick<ProtectedAutomationDraft, "schedule"> | undefined,
@@ -781,16 +932,17 @@ export function createProtectedHttp(options: {
     authority: ProtectedChatAuthority,
     chatId: string,
     automation: StoredAutomationRecord,
+    catalog: ProtectedAutomationCatalog | undefined,
   ) =>
     chats.bindAutomation(authority, chatId, automation.id, (draft) => {
       const validated =
-        pacingCatalog &&
-        validateProtectedAutomationDraft(draft, pacingCatalog, undefined, { intraday: true });
+        catalog && validateProtectedAutomationDraft(draft, catalog, undefined, { intraday: true });
       return (
         !automation.enabled && validated?.valid === true && savesDraft(automation, validated.draft)
       );
     });
   const runs = new Map<string, Run>();
+  const namingChats = new Map<string, Pick<Run, "profileId" | "sessionHash" | "controller">>();
   const pending = new Set<Promise<unknown>>();
   const revokedSessions = new Set<string>();
   const deniedProfiles = new Set<string>();
@@ -800,6 +952,15 @@ export function createProtectedHttp(options: {
   const mutations = new Set<string>();
   const shutdown = new AbortController();
   const releaseMaintenance = createProtectedMaintenance();
+  const abortMemberWork = (
+    matches: (work: { profileId: string; sessionHash?: string }) => boolean,
+  ) => {
+    for (const work of [...runs.values(), ...namingChats.values()]) {
+      if (matches(work)) {
+        work.controller.abort();
+      }
+    }
+  };
   const conversations = createProtectedAutomationConversations({
     chats,
     creation: {
@@ -1212,11 +1373,7 @@ export function createProtectedHttp(options: {
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
     options.providerRelay?.invalidate({ profileId });
-    for (const run of runs.values()) {
-      if (run.profileId === profileId) {
-        run.controller.abort();
-      }
-    }
+    abortMemberWork((work) => work.profileId === profileId);
     if (options.memberMemory) {
       void track(options.memberMemory.retire(profileId)).catch(() => {});
     }
@@ -1649,6 +1806,7 @@ export function createProtectedHttp(options: {
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
     specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
+    fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
   }): Promise<{ response: Response; completion: Promise<ProtectedTurnCompletion> }> => {
     const {
       request,
@@ -1680,7 +1838,7 @@ export function createProtectedHttp(options: {
     let researchLane =
       context.researchLane ??
       (context.automationContextAccess === "isolated" ? "isolated" : "member");
-    const automationCatalog = catalogFor(request);
+    let automationCatalog = catalogFor(request);
     const attachmentClient = hasClientCapability(request.headers, attachmentsCapability);
     const requestBody =
       context.first || context.specialistRetry
@@ -1711,6 +1869,17 @@ export function createProtectedHttp(options: {
       if (originalTask.state === "complete") {
         throw new ProtectedError(409, "task_not_retryable", "This task already completed.");
       }
+      if (
+        context.specialistRetry.data.account !== originalTask.account ||
+        context.specialistRetry.data.accountGrantId !== originalTask.accountGrantId ||
+        (originalTask.account === "server" && context.specialistRetry.data.credential)
+      ) {
+        throw new ProtectedError(
+          409,
+          "model_account_source_changed",
+          "Retry with the original model account source.",
+        );
+      }
       data = {
         text: originalTask.text,
         provider: originalTask.provider,
@@ -1719,6 +1888,8 @@ export function createProtectedHttp(options: {
         contextSize: originalTask.contextSize,
         requestId: context.specialistRetry.data.requestId,
         credential: context.specialistRetry.data.credential,
+        account: context.specialistRetry.data.account,
+        accountGrantId: context.specialistRetry.data.accountGrantId,
       };
     } else if (isProtectedAuthoringTurnRequest(requestBody)) {
       const { authoring, ...turnRequest } = requestBody;
@@ -1781,7 +1952,34 @@ export function createProtectedHttp(options: {
         candidate.provider === data.provider &&
         (data.model === undefined || candidate.id === data.model),
     );
-    const credential = data.credential;
+    if (
+      data.account &&
+      (!hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY) ||
+        data.provider !== "github-copilot" ||
+        data.credential)
+    ) {
+      return invalid();
+    }
+    if (
+      data.accountGrantId &&
+      (data.account !== "server" ||
+        !data.model ||
+        !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY))
+    ) {
+      return invalid();
+    }
+    const serverAccount =
+      data.account === "server"
+        ? await modelAccounts.prepare(
+            { ...authority, revalidate },
+            {
+              accountGrantId: data.accountGrantId,
+              modelId: data.model,
+            },
+          )
+        : undefined;
+    let fallbackServerAccount: Awaited<ReturnType<typeof modelAccounts.prepare>> | undefined;
+    const credential = serverAccount?.credential ?? data.credential;
     if (credential !== undefined && (!isRecord(credential) || data.provider === "sparky")) {
       return invalid();
     }
@@ -1805,11 +2003,20 @@ export function createProtectedHttp(options: {
           "Connect this provider first.",
         );
       }
-      const models = await fetchProtectedCopilotModels(
-        credential,
-        { profileId: profile.id, signal: request.signal, revalidate },
-        { includeContextSizes: data.contextSize !== undefined, note: timing.note },
-      );
+      const models = serverAccount
+        ? await fetchServerCopilotModels(request, serverAccount, {
+            includeContextSizes: data.contextSize !== undefined,
+            note: timing.note,
+          })
+        : await fetchProtectedCopilotModels(
+            credential,
+            {
+              profileId: profile.id,
+              signal: request.signal,
+              revalidate,
+            },
+            { includeContextSizes: data.contextSize !== undefined, note: timing.note },
+          );
       const requested = data.model ?? fixedModel?.id;
       copilotModel = models.find(({ model }) => model.id === requested);
     }
@@ -1839,6 +2046,8 @@ export function createProtectedHttp(options: {
     const input: TurnInput = {
       provider: model.provider,
       model: model.id,
+      ...(data.account ? { account: data.account } : {}),
+      ...(data.accountGrantId ? { accountGrantId: data.accountGrantId } : {}),
       text: originalTask?.text ?? (data.text.trim() ? text(data.text, textLimit) : ""),
       ...(data.requestId ? { requestId: data.requestId } : {}),
       ...(data.mentions ? { mentions: data.mentions } : {}),
@@ -1854,6 +2063,61 @@ export function createProtectedHttp(options: {
           }
         : {}),
     };
+    if (context.fallbackModel) {
+      const selection = context.fallbackModel;
+      if (
+        selection.accountGrantId &&
+        (selection.provider !== "github-copilot" ||
+          !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY))
+      ) {
+        return invalid();
+      }
+      const fallbackAccount =
+        selection.provider === "github-copilot"
+          ? await modelAccounts.prepare(
+              { ...authority, revalidate },
+              {
+                accountGrantId: selection.accountGrantId,
+                modelId: selection.id,
+              },
+            )
+          : undefined;
+      fallbackServerAccount = fallbackAccount;
+      const fallbackCopilot = fallbackAccount
+        ? (await fetchServerCopilotModels(request, fallbackAccount)).find(
+            ({ model: candidateModel }) => candidateModel.id === selection.id,
+          )
+        : undefined;
+      const fallback =
+        fallbackCopilot?.model ??
+        (selection.provider === "sparky"
+          ? options.turns.models.find(
+              (candidateModel) =>
+                candidateModel.provider === selection.provider &&
+                candidateModel.id === selection.id,
+            )
+          : undefined);
+      if (!fallback) {
+        throw new ProtectedError(
+          422,
+          "model_unavailable",
+          "The configured fallback model is not available.",
+        );
+      }
+      input.fallback = {
+        provider: fallback.provider,
+        model: fallback.id,
+        ...(selection.accountGrantId ? { accountGrantId: selection.accountGrantId } : {}),
+        thinking: withThinking(fallback).thinking?.default,
+        ...(fallbackCopilot ? { copilotModel: fallbackCopilot } : {}),
+        ...(fallbackAccount
+          ? { credential: fallbackAccount.credential, assertCurrent: fallbackAccount.assertCurrent }
+          : {}),
+      };
+    }
+    if (authoringInput) {
+      automationCatalog = await memberAutomationCatalog(request, { ...authority, revalidate });
+    }
     // Only the server-held binding admits authoring tools.
     const admitAuthoringTurn = async (entry: Awaited<ReturnType<typeof chats.readEntry>>) => {
       if (entry.protectedAuthoringKind !== "automation") {
@@ -1865,7 +2129,8 @@ export function createProtectedHttp(options: {
       if (
         !authoringInput ||
         !supportsAutomationsAuthoring(request) ||
-        model.provider !== "sparky" ||
+        (model.provider !== "sparky" &&
+          !hasClientCapability(request.headers, automationAuthoringModelsCapability)) ||
         data.mentions?.length ||
         !automationCatalog?.capabilities.automations.create ||
         !admitStorage
@@ -2219,8 +2484,10 @@ export function createProtectedHttp(options: {
       run.controller.signal,
       AbortSignal.timeout(protectedTurnTimeoutMs + 5000),
     ]);
+    let activeModelAccount = serverAccount;
     const assertRun = () => {
       assertGrant();
+      activeModelAccount?.assertCurrent();
       profileAuthority.assertCurrent();
       signal.throwIfAborted();
       if (runs.get(id) !== run) {
@@ -2246,6 +2513,107 @@ export function createProtectedHttp(options: {
       assertRun();
     };
     const runAuthority = { profileId: profile.id, assertCurrent: assertRun };
+    const generateChatTitle = options.turns.generateChatTitle;
+    const titleSource =
+      generateChatTitle &&
+      !originalTask &&
+      !context.automationId &&
+      !context.researchLane &&
+      hasPendingProtectedChatTitle(sessionEntry)
+        ? boundConversationTitleSource(input.text)
+        : "";
+    const settleTitle = createDeferredCore<boolean>();
+    const titleFailure = new AbortController();
+    let titleStarted = false;
+    const startTitle = (overlap: boolean) => {
+      if (
+        !generateChatTitle ||
+        !titleSource ||
+        titleSource.startsWith("/") ||
+        titleStarted ||
+        namingChats.has(id)
+      ) {
+        return;
+      }
+      titleStarted = true;
+      namingChats.set(id, {
+        profileId: profile.id,
+        ...(sessionHash === undefined ? {} : { sessionHash }),
+        controller: titleFailure,
+      });
+      const titleSignal = AbortSignal.any([signal, titleFailure.signal]);
+      const assertCurrent = () => {
+        assertGrant();
+        serverAccount?.assertCurrent();
+        profileAuthority.assertCurrent();
+        titleSignal.throwIfAborted();
+        const credentialExpiry = input.credential?.expiresAt;
+        if (credentialExpiry !== undefined && Date.now() >= credentialExpiry) {
+          unauthorized();
+        }
+      };
+      const titleAuthority = { profileId: profile.id, assertCurrent };
+      const revalidateTitle = async () => {
+        if (serverAccount) {
+          // Use the grant for the title's selected account, never the reply's mutable fallback.
+          assertCurrent();
+          await serverAccount.revalidate();
+          assertCurrent();
+        } else {
+          await checkGrant(assertCurrent);
+        }
+      };
+      void track(
+        (async () => {
+          let eligible = true;
+          const generate = async () => {
+            await revalidateTitle();
+            const current = await chats.readEntry(titleAuthority, id);
+            if (
+              current.lifecycleRevision !== sessionEntry.lifecycleRevision ||
+              !hasPendingProtectedChatTitle(current)
+            ) {
+              eligible = false;
+              return null;
+            }
+            try {
+              return await generateChatTitle(input, titleSource, {
+                signal: titleSignal,
+                assertCurrent,
+                revalidate: revalidateTitle,
+              });
+            } catch {
+              assertCurrent();
+              return null;
+            }
+          };
+          const title = await retryConversationTitleAfterReply(
+            generate,
+            overlap && input.provider === "sparky"
+              ? settleTitle.promise.then(() => undefined)
+              : undefined,
+          );
+          if (!(await settleTitle.promise) || !eligible) {
+            return;
+          }
+          if (title) {
+            await revalidateTitle();
+            await chats.saveAutomaticTitle(titleAuthority, sessionEntry, title, titleSignal);
+          } else {
+            process.stderr.write("Protected chat title unavailable. A later message can retry.\n");
+          }
+        })()
+          .catch((error: unknown) => {
+            if (!titleSignal.aborted) {
+              const { code, status } = publicError(error);
+              if (status !== 401 && status !== 404) {
+                process.stderr.write(`Protected chat title could not be saved (${code}).\n`);
+              }
+            }
+          })
+          .finally(() => namingChats.delete(id)),
+      );
+    };
     // Assigned when the stream starts; authoring tools run only inside that stream.
     let publishAuthoring: ((event: ProtectedAuthoringTurnEvent) => Promise<void>) | undefined;
     let publishCreation:
@@ -2277,7 +2645,7 @@ export function createProtectedHttp(options: {
           creationSafety: automationCreationSafety(runAuthority),
           defaultIsolated: hasClientCapability(request.headers, automationContextCapability),
           bind: async (automation) => {
-            const chat = await bindSavedAutomation(runAuthority, id, automation);
+            const chat = await bindSavedAutomation(runAuthority, id, automation, automationCatalog);
             const bound = chat.authoring?.automationId === automation.id;
             if (bound) {
               checkpointUpdates = false;
@@ -2724,6 +3092,8 @@ export function createProtectedHttp(options: {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
           let tokens: number | null = null;
           let contextBudget: number | undefined;
+          let answeringModel: ProtectedMessage["answeringModel"];
+          let fallbackReason: ProtectedMessage["fallbackReason"];
           let messageCount: number | null = null;
           let failed = true;
           let errorCode: string | null = null;
@@ -2766,6 +3136,8 @@ export function createProtectedHttp(options: {
                     text: prompt,
                     provider: input.provider,
                     model: input.model,
+                    ...(data.account ? { account: data.account } : {}),
+                    ...(data.accountGrantId ? { accountGrantId: data.accountGrantId } : {}),
                     thinking: input.thinking,
                     contextSize: input.contextSize,
                     attachments: [...availableAttachments],
@@ -3056,6 +3428,33 @@ export function createProtectedHttp(options: {
                     modelRequest: (record) => {
                       modelRequests.push(record);
                     },
+                    answeringModel: (selection, reason) => {
+                      answeringModel = selection;
+                      if (
+                        reason === "rate_limit" ||
+                        reason === "server_error" ||
+                        reason === "overloaded" ||
+                        reason === "timeout"
+                      ) {
+                        fallbackReason = reason;
+                      }
+                    },
+                    modelSelected: (provider, selectedModel) => {
+                      if (provider === input.provider && selectedModel === input.model) {
+                        activeModelAccount = serverAccount;
+                      } else if (
+                        input.fallback &&
+                        provider === input.fallback.provider &&
+                        selectedModel === input.fallback.model
+                      ) {
+                        activeModelAccount = fallbackServerAccount;
+                      } else {
+                        throw new Error(
+                          "Protected execution selected an unconfigured model source.",
+                        );
+                      }
+                      activeModelAccount?.assertCurrent();
+                    },
                     reasoningLength: (length) => {
                       if (reasoningSummaryChars !== null) {
                         const next = reasoningSummaryChars + length;
@@ -3066,6 +3465,9 @@ export function createProtectedHttp(options: {
                     },
                     delta: async (value) => {
                       send({ type: "delta", text: value });
+                      if (value) {
+                        startTitle(true);
+                      }
                     },
                     reasoning: async (value) => {
                       send({ type: "reasoning", text: value });
@@ -3203,11 +3605,49 @@ export function createProtectedHttp(options: {
                   : {}),
               });
             }
-            send({ type: "done", chatVersion: chat.version });
+            send({
+              type: "done",
+              chatVersion: chat.version,
+              ...((hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) ||
+                hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)) &&
+              answeringModel
+                ? { answeringModel, ...(fallbackReason ? { fallbackReason } : {}) }
+                : {}),
+            });
             outcome = "complete";
+            settleTitle.resolve(true);
+            startTitle(false);
           } catch (error) {
             outcome = signal.aborted ? "interrupted" : "failed";
             let failure = error;
+            try {
+              activeModelAccount?.assertCurrent();
+            } catch (sourceError) {
+              failure = sourceError;
+            }
+            const rejectedAccount = coerceToFailoverError(error);
+            if (
+              rejectedAccount?.provider === "github-copilot" &&
+              (rejectedAccount.reason === "auth" || rejectedAccount.reason === "auth_permanent")
+            ) {
+              try {
+                const rejectedSource =
+                  input.fallback && rejectedAccount.model === input.fallback.model
+                    ? fallbackServerAccount
+                    : serverAccount;
+                await rejectedSource?.invalidate();
+                if (rejectedSource?.grant) {
+                  failure = new ProtectedError(
+                    403,
+                    "model_account_grant_unavailable",
+                    "This delegated provider requires its grantor to reconnect.",
+                  );
+                }
+              } catch (invalidationError) {
+                failure = invalidationError;
+                process.stderr.write("Protected model account rejection could not be recorded.\n");
+              }
+            }
             // Execution cancellation ends model work, not the owner's obligation to
             // record an unfinished handoff. Membership and the parent generation still gate writes.
             const assertSettlement = () => {
@@ -3256,6 +3696,10 @@ export function createProtectedHttp(options: {
             errorCode = issue.code;
             send({ type: "error", code: issue.code, message: issue.message });
           } finally {
+            if (outcome !== "complete") {
+              titleFailure.abort();
+              settleTitle.resolve(false);
+            }
             for (const task of taskAttempts.filter((attempt) => attempt.state === "running")) {
               task.state = "failed";
               try {
@@ -3474,12 +3918,20 @@ export function createProtectedHttp(options: {
     ].join("\n\n");
     const request = new Request(`${options.origin}${base}/chats/${chatId}/turns`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        "X-Alcove-Capabilities": `${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},${PROTECTED_AUTOMATION_MODELS_CAPABILITY},${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY}`,
+      },
       body: JSON.stringify({
+        requestId: runId,
         provider: definition.model.provider,
         model: definition.model.id,
         text: prompt,
         ...(definition.thinking ? { thinking: definition.thinking } : {}),
+        ...(definition.model.provider === "github-copilot" ? { account: "server" } : {}),
+        ...(definition.model.accountGrantId
+          ? { accountGrantId: definition.model.accountGrantId }
+          : {}),
       }),
     });
     let proposedDelayMs: number | undefined;
@@ -3493,6 +3945,7 @@ export function createProtectedHttp(options: {
       automationId: automation.id,
       automationRunId: runId,
       automationContextAccess: admission.contextAccess,
+      fallbackModel: definition.fallbackModel,
       ...(researchLane ? { researchLane } : {}),
       decideNotification: (decision) => {
         notify = decision;
@@ -3765,10 +4218,34 @@ export function createProtectedHttp(options: {
       automation.enabled && automationSchedulerStarted
         ? automationScheduler.nextCheck(automation.id, automation.version)
         : null;
-    const { contextAccess, pacing, ...record } = automation;
+    const { contextAccess, pacing, fallbackModel, ...record } = automation;
+    if (
+      (record.model.accountGrantId || fallbackModel?.accountGrantId) &&
+      !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)
+    ) {
+      throw new ProtectedError(
+        409,
+        "model_account_delegation_unavailable",
+        "Update Alcove before opening this delegated automation.",
+      );
+    }
+    if (
+      record.model.provider !== "sparky" &&
+      !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)
+    ) {
+      throw new ProtectedError(
+        409,
+        "automation_models_unavailable",
+        "Update Alcove before opening this automation.",
+      );
+    }
     const includePacing = hasClientCapability(request.headers, automationPacingCapability);
     return {
       ...record,
+      ...(hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
+      fallbackModel
+        ? { fallbackModel }
+        : {}),
       ...(hasClientCapability(request.headers, automationContextCapability)
         ? { contextAccess: contextAccess ?? "member" }
         : {}),
@@ -4427,7 +4904,7 @@ export function createProtectedHttp(options: {
     return { runId, completion };
   }
   const handle = async (request: Request): Promise<Response> => {
-    const automationCatalog = catalogFor(request);
+    let automationCatalog = catalogFor(request);
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
     let finishMutation: ((profileId?: string) => void) | undefined;
@@ -4701,6 +5178,18 @@ export function createProtectedHttp(options: {
         await checkGrant();
         assertCurrent();
       };
+      if (
+        pathname === "/automations/catalog" ||
+        pathname === "/automations/drafts/validate" ||
+        (pathname === "/automations" && method === "POST") ||
+        (method === "PATCH" && /^\/automations\/[^/]+$/u.test(pathname))
+      ) {
+        automationCatalog = await memberAutomationCatalog(request, {
+          profileId: profile.id,
+          assertCurrent,
+          revalidate,
+        });
+      }
       const storageLimit = (assert: () => void) =>
         storageLimitFor({ id: profile.id, owner: isOwner }, assert);
       if (pathname === "/admin/push/key" && method === "GET") {
@@ -5229,11 +5718,7 @@ export function createProtectedHttp(options: {
         retiringAdmissions.add(admission.id);
         if (targetProfileId) {
           retiringProfiles.add(targetProfileId);
-          for (const run of runs.values()) {
-            if (run.profileId === targetProfileId) {
-              run.controller.abort();
-            }
-          }
+          abortMemberWork((work) => work.profileId === targetProfileId);
         }
         let uncertain = false;
         let revokeAccess: Promise<unknown> | undefined;
@@ -5466,6 +5951,28 @@ export function createProtectedHttp(options: {
       };
       const readChat = async (id: string, owner = authority, pageRequest?: ChatPageRequest) => {
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
+        if (!hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)) {
+          for (const message of chat.messages) {
+            if (message.answeringModel) {
+              delete message.answeringModel.accountGrantId;
+            }
+            if (message.specialistTask) {
+              delete message.specialistTask.accountGrantId;
+            }
+          }
+          for (const task of chat.specialistTasks ?? []) {
+            delete task.accountGrantId;
+          }
+        }
+        if (
+          !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
+          !hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)
+        ) {
+          for (const message of chat.messages) {
+            delete message.answeringModel;
+            delete message.fallbackReason;
+          }
+        }
         // Side chats count from their fork and drafts place cards by position, so both stay whole.
         const paged =
           pageRequest && !chat.side && !chat.authoring
@@ -5809,7 +6316,7 @@ export function createProtectedHttp(options: {
           }
         }
         const disclosure =
-          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes, and keeps daily message counts, token totals, model names, and error counts for up to 90 days. The server uses personal provider credentials only for the current request. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.";
+          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes, and keeps daily message counts, token totals, model names, and error counts for up to 90 days. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.";
         return profileJson({
           user: profileCapability
             ? accountUser(profile.displayName, await readAccountIcon())
@@ -5829,6 +6336,21 @@ export function createProtectedHttp(options: {
             return legacy;
           }),
           capabilities: {
+            ...(hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)
+              ? {
+                  modelAccounts: {
+                    server: modelAccounts.available(),
+                    ...(hasClientCapability(
+                      request.headers,
+                      PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+                    )
+                      ? { delegation: modelAccounts.available() && identity.kind !== "development" }
+                      : {}),
+                    providers: ["github-copilot"],
+                    administratorAccess: true,
+                  },
+                }
+              : {}),
             copilotConnect: options.providerRelay !== undefined,
             openaiConnect: options.providerRelay !== undefined,
             admin: isOwner,
@@ -6610,6 +7132,7 @@ export function createProtectedHttp(options: {
       const storeSharingEntry = async <T extends { created: boolean; entries: StoredDataEntry[] }>(
         entryId: string,
         write: () => Promise<T | undefined>,
+        plan?: { bytes: number; inventory: () => Promise<StoredDataEntry[]> },
       ) => {
         const storage = await admitStorage?.(
           profile.id,
@@ -6617,7 +7140,7 @@ export function createProtectedHttp(options: {
           "stored-data",
           await storageLimit(assertCurrent),
         );
-        const reservation = storage?.reserveStoredData(storageEntryOverheadBytes);
+        const reservation = storage?.reserveStoredData(plan?.bytes ?? storageEntryOverheadBytes);
         let settled = false;
         try {
           const result = await write();
@@ -6627,10 +7150,9 @@ export function createProtectedHttp(options: {
         } catch (error) {
           if (reservation && !settled) {
             try {
-              const stored = await sharing(
-                "protectedSharing.storageUsage",
-                storageEntryOverheadBytes,
-              );
+              const stored = plan
+                ? await plan.inventory()
+                : await sharing("protectedSharing.storageUsage", storageEntryOverheadBytes);
               const entry = stored.find(
                 (candidate) => candidate.profileId === profile.id && candidate.id === entryId,
               );
@@ -6669,18 +7191,34 @@ export function createProtectedHttp(options: {
       const withPublication = async (
         automations: StoredAutomationRecord[],
       ): Promise<ProtectedAutomationRecord[]> => {
+        const modelEligible = hasClientCapability(
+          request.headers,
+          PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+        )
+          ? automations
+          : automations.filter((automation) => automation.model.provider === "sparky");
+        const eligibleAutomations = hasClientCapability(
+          request.headers,
+          PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+        )
+          ? modelEligible
+          : modelEligible.filter(
+              (automation) =>
+                !automation.model.accountGrantId && !automation.fallbackModel?.accountGrantId,
+            );
         if (!automationsPublicCapability) {
-          return automations.map((automation) => presentAutomation(automation, request));
+          return eligibleAutomations.map((automation) => presentAutomation(automation, request));
         }
         const published = new Map(
           (await sharing("protectedSharing.automationPublications", { profileId: profile.id })).map(
             ({ automationId, ...publication }) => [automationId, publication],
           ),
         );
-        return automations.map((automation) => ({
-          ...presentAutomation(automation, request),
-          publication: published.get(automation.id) ?? null,
-        }));
+        return eligibleAutomations.map((automation) =>
+          Object.assign(presentAutomation(automation, request), {
+            publication: published.get(automation.id) ?? null,
+          }),
+        );
       };
       const readPublicAutomation = async (automationId: string) => {
         await revalidate();
@@ -6769,6 +7307,12 @@ export function createProtectedHttp(options: {
                             agentCatalog.get(authoringAgentId)
                               ? {
                                   authoring: true,
+                                  ...(hasClientCapability(
+                                    request.headers,
+                                    automationAuthoringModelsCapability,
+                                  )
+                                    ? { authoringModels: true }
+                                    : {}),
                                   ...(supportsDraftRecovery(request)
                                     ? { draftRecovery: true }
                                     : {}),
@@ -6935,7 +7479,12 @@ export function createProtectedHttp(options: {
             unauthorized();
           }
           if (authoringChatId !== undefined) {
-            const chat = await bindSavedAutomation(authority, authoringChatId, automation);
+            const chat = await bindSavedAutomation(
+              authority,
+              authoringChatId,
+              automation,
+              automationCatalog,
+            );
             if (!chat.authoring?.automationId || !savesDraft(automation, definition)) {
               throw new ProtectedError(
                 412,
@@ -6973,6 +7522,16 @@ export function createProtectedHttp(options: {
           if (!isProtectedAuthoringCreate(input)) {
             return invalid();
           }
+          if (
+            !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
+            (input.draft.model.provider !== "sparky" || input.draft.fallbackModel)
+          ) {
+            throw new ProtectedError(
+              409,
+              "automation_models_unavailable",
+              "Update Alcove before editing this automation.",
+            );
+          }
           assertDraftFeaturesAvailable(automationCatalog, input.draft);
           snapshot = { draft: input.draft, draftRevision: "1" };
         }
@@ -7001,6 +7560,16 @@ export function createProtectedHttp(options: {
                 "Pause this automation before editing it in chat.",
               );
             }
+            if (
+              !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
+              (automation.model.provider !== "sparky" || automation.fallbackModel)
+            ) {
+              throw new ProtectedError(
+                409,
+                "automation_models_unavailable",
+                "Update Alcove before editing this automation.",
+              );
+            }
             assertDraftIntradayAvailable(automationCatalog, automation);
             const owned = await chats.list(authority);
             let bound = owned.find((chat) => chat.authoring?.automationId === automationId);
@@ -7009,7 +7578,12 @@ export function createProtectedHttp(options: {
               (chat) => chat.id === automationId && chat.authoring && !chat.authoring.automationId,
             );
             if (!bound && unbound) {
-              bound = await bindSavedAutomation(authority, unbound.id, automation);
+              bound = await bindSavedAutomation(
+                authority,
+                unbound.id,
+                automation,
+                automationCatalog,
+              );
               if (!bound.authoring?.automationId) {
                 throw new ProtectedError(
                   412,
@@ -7399,8 +7973,15 @@ export function createProtectedHttp(options: {
           return notFound();
         }
         const [record] = await withPublication([automation]);
+        if (!record) {
+          throw new ProtectedError(
+            409,
+            "automation_models_unavailable",
+            "Update Alcove before opening this automation.",
+          );
+        }
         assertCurrent();
-        const result: ProtectedAutomationResponse = { automation: record! };
+        const result: ProtectedAutomationResponse = { automation: record };
         return json(result);
       }
       if (automationMatch && method === "PATCH") {
@@ -7527,11 +8108,7 @@ export function createProtectedHttp(options: {
       if (pathname === "/logout" && method === "POST") {
         revokedSessions.add(identity.sessionId);
         options.providerRelay?.invalidate({ sessionHash: identity.sessionId });
-        for (const run of runs.values()) {
-          if (run.sessionHash === identity.sessionId) {
-            run.controller.abort();
-          }
-        }
+        abortMemberWork((work) => work.sessionHash === identity.sessionId);
         if (!(await touch("logout", identity.assertCurrent))) {
           return unauthorized();
         }
@@ -7545,26 +8122,216 @@ export function createProtectedHttp(options: {
         assertCurrent: assertGrant,
         revalidate: checkGrant,
       };
+      const accountConnection =
+        /^\/model-accounts\/github-copilot\/connect(?:\/([a-f0-9-]{36}))?$/u.exec(pathname);
+      const modelGrant = /^\/model-accounts\/grants\/([^/]+)$/u.exec(pathname);
+      if (pathname === "/model-accounts/grants" || modelGrant) {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)) {
+          return notFound();
+        }
+        if (identity.kind === "development") {
+          throw new ProtectedError(
+            403,
+            "model_account_delegation_unavailable",
+            "Model access requires a signed-in member.",
+          );
+        }
+        const accountAuthority = { profileId: profile.id, assertCurrent, revalidate };
+        if (pathname === "/model-accounts/grants" && method === "GET") {
+          const cursor = new URL(request.url).searchParams.get("cursor") ?? undefined;
+          if (cursor !== undefined && (!cursor || cursor.length > 256)) {
+            return invalid();
+          }
+          return profileJson(await modelAccounts.listGrants(accountAuthority, cursor));
+        }
+        if (modelGrant && method === "DELETE") {
+          const removed = await modelAccounts.revokeGrant(accountAuthority, modelGrant[1]!);
+          if (!removed) {
+            return notFound();
+          }
+          retireSharing(removed);
+          return noContent();
+        }
+        if (pathname === "/model-accounts/grants" && method === "POST") {
+          const input = await body(request);
+          if (
+            !isProtectedModelAccountGrantRequest(input) ||
+            input.recipientPersonId === profile.id
+          ) {
+            return invalid();
+          }
+          const directorySubjects = options.directory.allowedSubjects.filter((subject) =>
+            subjectPattern.test(subject),
+          );
+          const visible = await readVerifiedUserProfileDirectory(
+            {
+              issuer: options.directory.issuer,
+              subjects: directorySubjects,
+              preferenceKey: directoryPreference,
+              after: null,
+              limit: 1,
+              profileId: input.recipientPersonId,
+            },
+            { env: chats.env },
+          );
+          const assertRecipient = () => {
+            assertCurrent();
+            const currentSubjects = new Set(options.directory.allowedSubjects);
+            if (
+              !visible.isCurrent() ||
+              visible.people[0]?.id !== input.recipientPersonId ||
+              directorySubjects.some((subject) => !currentSubjects.has(subject)) ||
+              deniedProfiles.has(input.recipientPersonId) ||
+              retiringProfiles.has(input.recipientPersonId)
+            ) {
+              notFound();
+            }
+          };
+          await revalidate();
+          assertRecipient();
+          const account = await modelAccounts.prepare(accountAuthority);
+          const models = await fetchServerCopilotModels(request, account);
+          assertRecipient();
+          if (!models.some(({ model }) => model.id === input.modelId)) {
+            throw new ProtectedError(
+              422,
+              "model_unavailable",
+              "Choose a model available to your own server account.",
+            );
+          }
+          const grantAuthority = {
+            ...accountAuthority,
+            assertCurrent: () => {
+              account.assertCurrent();
+              assertRecipient();
+            },
+            revalidate: async () => {
+              await account.revalidate();
+              assertRecipient();
+            },
+          };
+          const grantInput = {
+            profileId: profile.id,
+            recipientProfileId: input.recipientPersonId,
+            modelId: input.modelId,
+            authProfileId: account.authProfileId,
+            grantId: randomUUID(),
+            now: Date.now(),
+            storageOverheadBytes: storageEntryOverheadBytes,
+          };
+          const created = await storeSharingEntry(
+            `model-account-grant:${grantInput.grantId}`,
+            () => modelAccounts.createGrant(grantAuthority, grantInput),
+            {
+              bytes: userModelAccountGrantStorageBytes(grantInput),
+              inventory: modelAccounts.grantStorage,
+            },
+          );
+          if (!created) {
+            throw new ProtectedError(
+              409,
+              "model_account_grant_unavailable",
+              "Model access changed before it was saved.",
+            );
+          }
+          return profileJson({ grant: created.grant });
+        }
+        return notFound();
+      }
+      if (
+        pathname === "/model-accounts" ||
+        pathname === "/model-accounts/github-copilot" ||
+        accountConnection
+      ) {
+        requireProfile();
+        if (!hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)) {
+          return notFound();
+        }
+        const accountAuthority = { profileId: profile.id, assertCurrent, revalidate };
+        if (pathname === "/model-accounts" && method === "GET") {
+          return profileJson({ accounts: [await modelAccounts.status(accountAuthority)] });
+        }
+        if (pathname === "/model-accounts/github-copilot" && method === "DELETE") {
+          await modelAccounts.revoke(accountAuthority);
+          return noContent();
+        }
+        if (!relay || !modelAccounts.available()) {
+          throw new ProtectedError(
+            503,
+            "model_account_storage_unavailable",
+            "Server model accounts require protected encrypted storage and provider sign-in.",
+          );
+        }
+        if (accountConnection && method === "POST" && !accountConnection[1]) {
+          if (!isProtectedServerModelAccountConnectRequest(await body(request))) {
+            return invalid();
+          }
+          return profileJson(
+            await relay.start("github-copilot", { ...relayAuthority, storage: "server" }),
+          );
+        }
+        if (accountConnection?.[1] && method === "GET") {
+          const result = await relay.poll("github-copilot", accountConnection[1], {
+            ...relayAuthority,
+            storage: "server",
+          });
+          if (result.status === "pending") {
+            return profileJson(result);
+          }
+          const account = await modelAccounts.connect(accountAuthority, result.credential);
+          return profileJson({ status: "authorized", account });
+        }
+        if (accountConnection?.[1] && method === "DELETE") {
+          await relay.cancel("github-copilot", accountConnection[1], {
+            ...relayAuthority,
+            storage: "server",
+          });
+          return noContent();
+        }
+        return notFound();
+      }
       if (pathname === "/providers/github-copilot/models" && method === "POST") {
         requireProfile();
         const data = await body(request);
-        if (!isProtectedRenew(data)) {
+        const server =
+          isProtectedServerModelCatalogRequest(data) &&
+          hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY);
+        if (
+          server &&
+          data.accountGrantId &&
+          !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)
+        ) {
           return invalid();
         }
-        const models = await fetchProtectedCopilotModels(
-          data.credential,
-          {
-            profileId: profile.id,
-            signal: request.signal,
-            revalidate,
-          },
-          {
-            includeVendor: hasClientCapability(request.headers, "model-vendor-v1"),
-            includeContextSizes: hasClientCapability(request.headers, "model-context-v1"),
-          },
-        );
+        if (!server && !isProtectedRenew(data)) {
+          return invalid();
+        }
+        const models = server
+          ? await memberCopilotCatalog(
+              request,
+              { profileId: profile.id, assertCurrent, revalidate },
+              {
+                accountGrantId: data.accountGrantId,
+                required: true,
+              },
+            )
+          : (
+              await fetchProtectedCopilotModels(
+                isProtectedRenew(data) ? data.credential : invalid(),
+                {
+                  profileId: profile.id,
+                  signal: request.signal,
+                  revalidate,
+                },
+                {
+                  includeVendor: hasClientCapability(request.headers, "model-vendor-v1"),
+                  includeContextSizes: hasClientCapability(request.headers, "model-context-v1"),
+                },
+              )
+            ).map(({ model }) => model);
         return profileJson({
-          models: models.map(({ model }) => {
+          models: models.map((model) => {
             if (hasClientCapability(request.headers, attachmentsCapability)) {
               return model;
             }
@@ -7721,13 +8488,18 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
           }
           await revalidate();
-          const title = selection.title === undefined ? "New chat" : text(selection.title, 160);
+          const title = selection.title === undefined ? undefined : text(selection.title, 160);
           if (firstInput) {
             const id = firstTurnChatId(
               authorizedUserFilesDirectory(profile.id),
               firstInput.requestId,
             );
-            const entry = await chats.prepareNewEntry(authority, id, title, selectedAgentId, true);
+            // Alcove sends the first text prefix as a starter, not as a manual rename.
+            const starter = firstInput.text.slice(0, CONVERSATION_TITLE_MAX_CHARS).trim();
+            const entry = await chats.prepareNewEntry(authority, id, title, selectedAgentId, {
+              firstTurn: true,
+              autoTitle: title === undefined || (starter !== "" && title.trim() === starter),
+            });
             return await postTurn(id, { input: firstInput, entry });
           }
           storage = await admitStorage?.(

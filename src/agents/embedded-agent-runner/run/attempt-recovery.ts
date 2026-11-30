@@ -409,6 +409,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     usageAccumulator: input.usageAccumulator,
   };
   if (
+    !(params.providerFailureRecovery === "caller" && params.requestModelCredential) &&
     (currentAttemptReplaySafe || canContinueSettledMidTurnOverflow) &&
     (await recoverEmbeddedRunTimeout({
       ...commonRecoveryInput,

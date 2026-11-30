@@ -3,8 +3,10 @@ import { Value } from "typebox/value";
 import { ProtectedAttachmentPolicySchema } from "./protected-attachments.js";
 import { ProtectedConversationCapabilitiesSchema } from "./protected-conversations.js";
 import { id, node } from "./protected-fields.js";
+import { ProtectedServerModelAccountCapabilitiesSchema } from "./protected-model-accounts.js";
 
 export const protectedMeCapabilities = node({
+  modelAccounts: Type.Optional(ProtectedServerModelAccountCapabilitiesSchema),
   copilotConnect: Type.Boolean(),
   openaiConnect: Type.Boolean(),
   admin: Type.Boolean(),

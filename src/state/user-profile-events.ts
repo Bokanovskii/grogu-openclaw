@@ -34,6 +34,7 @@ type ProfileAuthorityStore = {
   profiles: Map<string, object>;
   profileIdentities: Map<string, object>;
   modelAccountLinks: Map<string, object>;
+  modelAccountGrants: Map<string, object>;
   channelIdentities: Map<string, object>;
   pending: Map<string, Set<Promise<void>>>;
   uncertain: Set<string>;
@@ -60,6 +61,7 @@ function authorityStore(identity: DatabasePathIdentity): ProfileAuthorityStore {
       profiles: new Map(),
       profileIdentities: new Map(),
       modelAccountLinks: new Map(),
+      modelAccountGrants: new Map(),
       channelIdentities: new Map(),
       pending: new Map(),
       uncertain: new Set(),
@@ -150,12 +152,55 @@ export function fenceUserProfileModelAccountLinks(
   admission: OpenClawStateDatabaseReadAdmission,
   profileId: string,
 ): { settle: (known: boolean) => void } {
+  return fenceAccountSelection(admission, "modelAccountLinks", profileId);
+}
+
+export function publishUserModelAccountGrantChange(db: DatabaseSync, ...grantIds: string[]): void {
+  publishAuthorityStoreChange(db, "modelAccountGrants", grantIds);
+}
+
+export function captureUserModelAccountGrantAuthority(
+  admission: OpenClawStateDatabaseReadAdmission,
+  grantId: string,
+): () => boolean {
   observeAuthorityLifecycle();
   admission.assertCurrent();
   const store = authorityStore(admission.identity);
-  const key = mutationKey("modelAccountLinks", profileId);
+  const revision = store.modelAccountGrants.get(grantId);
+  const key = mutationKey("modelAccountGrants", grantId);
+  return () => {
+    try {
+      admission.assertCurrent();
+      return (
+        changes.authorityStores.get(admission.identity.key) === store &&
+        store.modelAccountGrants.get(grantId) === revision &&
+        !store.pending.get(key)?.size &&
+        !store.uncertain.has(key)
+      );
+    } catch {
+      return false;
+    }
+  };
+}
+
+export function fenceUserModelAccountGrant(
+  admission: OpenClawStateDatabaseReadAdmission,
+  grantId: string,
+): { settle: (known: boolean) => void } {
+  return fenceAccountSelection(admission, "modelAccountGrants", grantId);
+}
+
+function fenceAccountSelection(
+  admission: OpenClawStateDatabaseReadAdmission,
+  kind: "modelAccountLinks" | "modelAccountGrants",
+  id: string,
+): { settle: (known: boolean) => void } {
+  observeAuthorityLifecycle();
+  admission.assertCurrent();
+  const store = authorityStore(admission.identity);
+  const key = mutationKey(kind, id);
   const pending = createDeferredCore();
-  store.modelAccountLinks.set(profileId, {});
+  store[kind].set(id, {});
   const entries = store.pending.get(key) ?? new Set<Promise<void>>();
   store.pending.set(key, entries);
   entries.add(pending.promise);
@@ -168,7 +213,7 @@ export function fenceUserProfileModelAccountLinks(
         store.uncertain.add(key);
       }
       // Retire reads prepared while COMMIT or its acknowledgement was pending.
-      store.modelAccountLinks.set(profileId, {});
+      store[kind].set(id, {});
       if (entries.size === 0) {
         store.pending.delete(key);
       }
@@ -183,7 +228,12 @@ export function publishUserChannelIdentityAuthorityChange(db: DatabaseSync, subj
 
 function publishAuthorityStoreChange(
   db: DatabaseSync,
-  kind: "profiles" | "profileIdentities" | "channelIdentities" | "modelAccountLinks",
+  kind:
+    | "profiles"
+    | "profileIdentities"
+    | "channelIdentities"
+    | "modelAccountLinks"
+    | "modelAccountGrants",
   ids: string[],
 ): void {
   observeAuthorityLifecycle();
@@ -194,7 +244,7 @@ function publishAuthorityStoreChange(
   const commit = () => {
     if (kind === "profileIdentities") {
       store.identityRevision = {};
-    } else if (kind !== "modelAccountLinks") {
+    } else if (kind !== "modelAccountLinks" && kind !== "modelAccountGrants") {
       store.revision = {};
     }
     for (const id of ids) {
@@ -206,8 +256,10 @@ function publishAuthorityStoreChange(
   }
 }
 
-const mutationKey = (kind: "profile" | "identity" | "channel" | "modelAccountLinks", id: string) =>
-  JSON.stringify([kind, id]);
+const mutationKey = (
+  kind: "profile" | "identity" | "channel" | "modelAccountLinks" | "modelAccountGrants",
+  id: string,
+) => JSON.stringify([kind, id]);
 
 /** Close affected preparation before granting COMMIT; settlement, not delivery, reopens it. */
 export function fenceUserProfileMutationAuthority(

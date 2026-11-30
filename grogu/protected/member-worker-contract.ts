@@ -74,6 +74,52 @@ export class MemberWorkerFailure extends ProtectedError {
   }
 }
 
+export class MemberWorkerAdmissionFailure extends Error {
+  constructor(
+    readonly phase: "native-readiness" | "browser-module",
+    cause: unknown,
+  ) {
+    super("Private worker admission failed.", { cause });
+  }
+}
+
+export type MemberWorkerAdmissionCode =
+  | "unknown"
+  | "script_unavailable"
+  | "script_transport_unavailable"
+  | "script_browser_unavailable"
+  | "invalid-request"
+  | "capacity"
+  | "not-found"
+  | "conflict"
+  | "not-ready"
+  | "execution-failed"
+  | "internal-error";
+
+export function memberWorkerAdmissionCode(error: unknown): MemberWorkerAdmissionCode {
+  if (error instanceof MemberWorkerFailure) {
+    switch (error.reason) {
+      case "invalid-request":
+      case "capacity":
+      case "not-found":
+      case "conflict":
+      case "not-ready":
+      case "execution-failed":
+      case "internal-error":
+        return error.reason;
+    }
+  }
+  if (error instanceof ProtectedError) {
+    switch (error.code) {
+      case "script_unavailable":
+      case "script_transport_unavailable":
+      case "script_browser_unavailable":
+        return error.code;
+    }
+  }
+  return "unknown";
+}
+
 export function decodeMemberWorkerChunk(data: string, maximum: number) {
   const bytes = Buffer.from(data, "base64");
   if (bytes.length > maximum || bytes.toString("base64") !== data) {

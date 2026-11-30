@@ -18,7 +18,8 @@ import {
   createAssistantErrorTranscript,
   type AssistantErrorTranscript,
 } from "../assistant-error-transcript.js";
-import { resolveModelFallbackError } from "../failover-error.js";
+import { coerceToFailoverError, resolveModelFallbackError } from "../failover-error.js";
+import type { FailoverReason } from "../failover/signal.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import {
   createContextEngineLogicalTurnLease,
@@ -122,6 +123,10 @@ type EmbeddedAgentRunEntryResult<T extends EmbeddedAgentRunResult> = {
 
 type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
   preparedRunAdmission?: PreparedAgentRunAdmission;
+  fallbackPolicy?: {
+    allowedReasons: readonly FailoverReason[];
+    requestOwnedCredentials: true;
+  };
   selection: {
     cfg: OpenClawConfig;
     provider: string;
@@ -306,7 +311,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...selection,
         ...params.identity,
         operatorAuthority,
-        skipAuthProfileRuntime: sessionPlacementUsesWorkerInference(params.identity),
+        skipAuthProfileRuntime:
+          params.fallbackPolicy?.requestOwnedCredentials === true ||
+          sessionPlacementUsesWorkerInference(params.identity),
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveRuntimeOverride,
         prepareCandidateChain: async (candidates) => {
@@ -360,7 +367,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               classifyResult: ({ result }: { result: RunEntryCandidate<T> }) =>
                 result.result.meta.modelFallbackStopReason
                   ? { stopReason: result.result.meta.modelFallbackStopReason }
-                  : canFallback?.() === false
+                  : canFallback?.() === false ||
+                      (params.fallbackPolicy &&
+                        (!result.classification ||
+                          !("reason" in result.classification) ||
+                          !result.classification.reason ||
+                          !params.fallbackPolicy.allowedReasons.includes(
+                            result.classification.reason,
+                          )))
                     ? undefined
                     : result.classification,
               mergeExhaustedResult: ({
@@ -377,7 +391,20 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 turnAttempt: latestResult.turnAttempt,
               }),
             }),
-        ...(canFallback ? { canFallbackAfterError: canFallback } : {}),
+        ...(canFallback || params.fallbackPolicy
+          ? {
+              canFallbackAfterError: (attempt) => {
+                if (canFallback?.() === false) {
+                  return false;
+                }
+                const failure = coerceToFailoverError(attempt.error, attempt);
+                return (
+                  !params.fallbackPolicy ||
+                  Boolean(failure && params.fallbackPolicy.allowedReasons.includes(failure.reason))
+                );
+              },
+            }
+          : {}),
         run: async (provider, model, options) => {
           assistantErrorTranscript.clear();
           if (!options) {
@@ -494,6 +521,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         : null;
     const authScope = params.selection.userLockedAuthProfileId?.trim() || undefined;
     if (
+      !params.fallbackPolicy &&
       capturedCyberRefusal &&
       target &&
       (!operatorAuthority?.modelPolicy || operatorAuthority.modelPolicy.allows(target)) &&

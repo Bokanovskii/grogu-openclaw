@@ -43,7 +43,8 @@ class WorkerCustodyTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
-    def test_candidate_source_cannot_supply_payload_pins_to_real_cli(self):
+    @unittest.skipIf(os.geteuid() == 0, "Real CLI refusal requires an unprivileged caller")
+    def test_pinned_cli_requires_native_administrator_before_any_mutation(self):
         overrides = {
             "PRODUCTION_DISTRIBUTION": "member-worker-source-qualified-candidate-v1",
             "PRODUCTION_PINS": json.dumps({name: "0" * 64 for name in worker.LIMITS}),
@@ -56,8 +57,16 @@ class WorkerCustodyTest(unittest.TestCase):
                         capture_output=True, text=True, check=False, env=environment,
                     )
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("Production payload is absent", result.stderr)
+                    self.assertIn("requires a native administrator grant", result.stderr)
                     self.assertEqual(result.stdout, "")
+
+    def test_absent_source_pins_still_refuse_before_native_custody(self):
+        with patch.object(worker, "PRODUCTION_PINS", None), \
+                patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+            for action in ("bootstrap", "start", "verify"):
+                with self.subTest(action=action):
+                    with self.assertRaisesRegex(worker.Refused, "Production payload is absent"):
+                        worker.main([action])
 
     def test_cli_never_accepts_paths_services_programs_or_pin_overrides(self):
         for args in (["start", "/bin/sh"], ["stop", "ai.grogu.protected"],

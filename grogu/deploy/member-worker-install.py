@@ -28,9 +28,16 @@ SOCKET = "/private/var/run/" + LABEL + ".sock"
 PROTECTED_ACCOUNT = "groguProtected"
 DISK_BYTES = 8 * 1024**3
 CONTRACT = "member-worker-service-v1"
-# Only the reviewed production producer can populate these pins in a later change.
+# Final service artifacts require a new reviewed byte admission to change these pins.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
-PRODUCTION_PINS = None
+PRODUCTION_PINS = {
+    "worker": "9581ceaf656a73d361090756da30bb257f54ff9a25d242ee7bef58b0a17eb3c9",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
+    "seed.iso": "5cb895ba740357148b1c03e707d39b8ccb1bb62beda815ba708835515a541470",
+    "control.iso": "531452eeca13087d9b7831804b28bfa79d89a81c5173697b56cec35e2645241b",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
 LIMITS = {
     "worker": 64 * 1024**2,
     "kernel": 128 * 1024**2,

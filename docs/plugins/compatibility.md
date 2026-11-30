@@ -173,10 +173,16 @@ session key, a prepared fallback agent, or a persisted fixed-store owner.
 The older `resolveSessionAgentIds` and `resolveSessionAgentId` Plugin SDK
 exports preserve ambient system-agent fallback only when strict resolution
 fails because no owner was supplied. These aliases treat empty or whitespace-only
-agent IDs as omitted; strict resolvers reject supplied blank IDs. They do not override explicit,
-agent-scoped, persisted, conflicting, or retired owner outcomes. These aliases
-are deprecated as of August 29, 2026, and remain available through November 29, 2026. Removal also requires a published-plugin reader sweep and explicit
-breaking-release approval.
+agent IDs as omitted, but strict resolvers reject supplied blank IDs. The aliases
+do not override explicit, agent-scoped, persisted, conflicting, or retired owner
+outcomes.
+
+The aliases remain deprecated. The `removal-pending` record keeps the
+November 29, 2026 review date. The published `@openclaw/discord`,
+`@openclaw/feishu`, and `@openclaw/matrix` packages at `2026.8.1-beta.3` still
+import `resolveSessionAgentId` from `openclaw/plugin-sdk/agent-scope-runtime`.
+Removal requires a published-plugin reader sweep and explicit breaking-release
+approval. This does not restore the retired whole-session-store bridge.
 
 ### Auth profile cooldown classifications
 

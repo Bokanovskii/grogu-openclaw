@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { sparkyRef } from "./settings.js";
+import { acquireProtectedStateOwner } from "./state-owner.js";
 
 void test("maintenance returns only recent numeric turn timing fields", async (t) => {
   const home = path.resolve(".artifacts", `protected-timing-${randomUUID()}`);
@@ -140,4 +142,91 @@ void test("enable-fresh-browser leaves protected.json unchanged when the downloa
   assert.equal(result.status, 1);
   assert.match(result.stderr, /protected\.json is unchanged/u);
   assert.equal(await readFile(configPath, "utf8"), original);
+});
+
+void test("member script maintenance reports only its setting and restores each prior state", async (t) => {
+  const home = path.resolve(".artifacts", `protected-script-settings-${randomUUID()}`);
+  const stateDir = path.join(home, "state");
+  const configPath = path.join(home, "config", "protected.json");
+  await mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
+  await mkdir(stateDir, { mode: 0o700 });
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const configuration = {
+    origin: "https://chat.bokanovski.com",
+    port: 19789,
+    accessIssuer: "https://example.cloudflareaccess.com",
+    accessAudience: "a".repeat(64),
+    stateDir,
+    allowedSubjects: [],
+    sparkySecret: sparkyRef,
+    browser: "fresh",
+    otherOwnerSetting: { value: "synthetic-preserved" },
+    storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
+  };
+  const run = (setting: string) =>
+    spawnSync(
+      process.execPath,
+      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "member-scripts", setting],
+      {
+        env: {
+          ...process.env,
+          HOME: home,
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_CONFIG_PATH: path.join(home, "config", "openclaw.json"),
+        },
+        encoding: "utf8",
+      },
+    );
+  for (const previous of [undefined, false, true]) {
+    const original = {
+      ...configuration,
+      ...(previous === undefined ? {} : { memberScripts: previous }),
+    };
+    await writeFile(configPath, `${JSON.stringify(original)}\n`, { mode: 0o600 });
+    const status = run("status");
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(status.stdout, `${previous === undefined ? "none" : String(previous)}\n`);
+    const enabled = run("true");
+    assert.equal(enabled.status, 0, enabled.stderr);
+    assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), {
+      ...configuration,
+      memberScripts: true,
+    });
+    const restored = run(status.stdout.trim());
+    assert.equal(restored.status, 0, restored.stderr);
+    assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), original);
+  }
+  const original = await readFile(configPath, "utf8");
+  const invalid = run("yes");
+  assert.notEqual(invalid.status, 0);
+  assert.equal(
+    invalid.stderr,
+    "Alcove maintenance failed. Check the isolated account, config, and command arguments.\n",
+  );
+  assert.equal(invalid.stdout, "");
+  assert.equal(await readFile(configPath, "utf8"), original);
+  const malformed = `${JSON.stringify({ ...configuration, memberScripts: "true" })}\n`;
+  await writeFile(configPath, malformed);
+  const rejected = run("false");
+  assert.notEqual(rejected.status, 0);
+  assert.equal(
+    rejected.stderr,
+    "Alcove maintenance failed. Check the isolated account, config, and command arguments.\n",
+  );
+  assert.equal(rejected.stdout, "");
+  assert.equal(await readFile(configPath, "utf8"), malformed);
+  await writeFile(configPath, original);
+  const listener = await acquireProtectedStateOwner(stateDir);
+  assert.ok(listener);
+  try {
+    const refused = run("false");
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /Stop the listener before changing member script settings/u);
+    assert.equal(refused.stdout, "");
+    assert.equal(await readFile(configPath, "utf8"), original);
+  } finally {
+    listener.release();
+  }
+  assert.equal((await stat(configPath)).mode & 0o777, 0o600);
+  assert.deepEqual(await readdir(path.dirname(configPath)), ["protected.json"]);
 });

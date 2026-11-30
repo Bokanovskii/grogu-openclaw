@@ -213,11 +213,59 @@ admitting a replacement.
 
 ## Temporary member scripts
 
-The temporary script plugin is disabled in the production entrypoint.
+The temporary script plugin is disabled unless this instance's `protected.json`
+contains `"memberScripts": true`. Omission and `false` keep it disabled.
+Other values reject runtime startup. Environment variables and member requests
+cannot enable it. The runtime reads this setting once at startup.
 Source registration does not grant execution authority or prove that a worker is installed.
 There is no host execution fallback or public switch that enables this feature.
 The deployment owner must accept the native worker and its isolation evidence before activation.
 An enabled but unavailable script runtime never falls back to the legacy host browser.
+
+For an explicitly approved instance test, the existing deployment owner controls
+the configuration change. This procedure does not grant live maintenance authority:
+
+The owner runs a separate configuration window after the reviewed backend release
+finishes its restart. Do not interleave these steps with an active release.
+The owner must hold exclusive deployment custody for the complete window.
+The command for step 1 uses the same service-account launcher as the release helper:
+
+```sh
+sudo -n -u groguProtected /usr/bin/env -i \
+  HOME=/Users/groguProtected PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  /Users/groguProtected/runtime/node/bin/node \
+  /Users/groguProtected/entry/release.mjs begin
+```
+
+1. Run the command above. It closes entry admission and drains accepted runtime requests.
+2. Stop the runtime with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control stop runtime`.
+3. Run `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run member-scripts status`. Record its single value: `none`, `false`, or `true`.
+4. Run `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run member-scripts true`.
+5. Start the runtime with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control start runtime`.
+6. Run `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready` to confirm runtime health and reopen admission.
+7. Through real member authentication, request `/me` with `X-Alcove-Capabilities: member-scripts-v1` and require `capabilities.scripts.reason` to equal `ready`.
+8. After testing, repeat steps 1 and 2. Run the same `member-scripts` command with the recorded value instead of `true`.
+9. Repeat steps 5 through 7. Require `disabled` for prior `none` or `false`, and `ready` for prior `true`.
+
+The fixed maintenance helper runs this existing configuration owner under the
+isolated service account. All four operations require a stopped listener.
+`status` prints only the setting, never private configuration or secrets.
+`none` removes the field. Setters validate configuration and write atomically
+with mode `0600`, the existing file lock, and no backup.
+
+Do not continue the test when startup fails or the capability reports `unavailable`.
+If the setter or startup fails, keep the entry in maintenance.
+Confirm that runtime stopped through the existing control helper.
+Run `member-scripts status` to reconcile a write with an unknown outcome.
+Restore the recorded enum through the same setter, then start runtime and run `release ready`.
+Record the explicit failure. Keep maintenance active if restoration or readiness fails.
+Do not add test identities, call the restricted empty acceptance operation,
+or change worker installation, Access policy, grants, isolation, limits, egress,
+cleanup, or Stop to enable this test. The setting applies to the instance's
+existing admitted members, not a new audience or a per-member permission.
+Configuration remains outside the release tree, so code updates do not reset
+the setting. Before rollback, restore it with the candidate's configuration
+owner procedure. Older code that predates this setting keeps scripts disabled.
 
 Clients negotiate `member-scripts-v1` through `X-Alcove-Capabilities`.
 The `/me` response then includes `capabilities.scripts` with `available` and `reason`.
@@ -319,7 +367,7 @@ opaque proxy, so this is not a browser-only method or body restriction.
 These source adapters do not prove production `4051` readiness, the live clock,
 installed native custody, integrated browser capacity under the 256-task limit,
 actual file-format readability, or the host bridge's measured memory overhead.
-The production entrypoint remains disabled. Building the module is not permission
+The production entrypoint defaults to disabled. Building the module is not permission
 to install, start, deploy, or enable the native worker.
 
 For consumer fixtures, set `OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR` to an empty private directory before running `test-http-isolated.sh`.
@@ -712,18 +760,19 @@ stops the next update until someone inspects it.
 
 The configuration is a non-writable-by-group/others JSON file with these keys:
 
-| Key               | Value                                                                                             |
-| ----------------- | ------------------------------------------------------------------------------------------------- |
-| `stateDir`        | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                     |
-| `origin`          | Exact HTTPS client origin, without a trailing slash.                                              |
-| `port`            | Unprivileged loopback listener port.                                                              |
-| `accessIssuer`    | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                        |
-| `accessAudience`  | Access application audience.                                                                      |
-| `allowedSubjects` | Legacy subjects imported once into admission storage; not a runtime allowlist.                    |
-| `ownerSubject`    | Optional verified Access subject permitted to administer access. Admin is unavailable without it. |
-| `testClientId`    | Optional Access service-token client ID for the hidden test user.                                 |
-| `sparkySecret`    | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                    |
-| `storageLimits`   | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                            |
+| Key               | Value                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `stateDir`        | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                       |
+| `origin`          | Exact HTTPS client origin, without a trailing slash.                                                |
+| `port`            | Unprivileged loopback listener port.                                                                |
+| `accessIssuer`    | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                          |
+| `accessAudience`  | Access application audience.                                                                        |
+| `allowedSubjects` | Legacy subjects imported once into admission storage; not a runtime allowlist.                      |
+| `ownerSubject`    | Optional verified Access subject permitted to administer access. Admin is unavailable without it.   |
+| `testClientId`    | Optional Access service-token client ID for the hidden test user.                                   |
+| `memberScripts`   | Optional boolean. Only `true` enables the native member script broker for this instance at startup. |
+| `sparkySecret`    | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                      |
+| `storageLimits`   | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                              |
 
 Provision the Sparky key from the isolated service secret source. Never put a
 key, token, or refresh credential in this JSON file. Do not copy personal Grogu

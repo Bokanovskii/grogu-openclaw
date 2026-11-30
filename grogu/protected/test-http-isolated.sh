@@ -2,6 +2,68 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+
+test_files=(
+  grogu/protected/http.test.ts
+  grogu/protected/capacity.test.ts
+  grogu/protected/automations-store.test.ts
+  grogu/protected/revocation-http.test.ts
+  grogu/protected/sharing-http.test.ts
+)
+
+selects() {
+  [[ "$1" == "$2" || "$1" == "${2##*/}" ]]
+}
+
+# Launcher options are consumed here; every other argument reaches the Node
+# test runner unchanged. Bash 3.2 treats empty arrays as unset under `set -u`,
+# so optional arrays expand through `${name[@]+...}`.
+preflight=0
+selected=()
+node_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --preflight) preflight=1 ;;
+    --file=*) selected+=("${1#--file=}") ;;
+    --file)
+      if [[ $# -lt 2 ]]; then
+        echo "--file needs a protected HTTP test file name." >&2
+        exit 2
+      fi
+      selected+=("$2")
+      shift
+      ;;
+    *) node_args+=("$1") ;;
+  esac
+  shift
+done
+
+run_files=("${test_files[@]}")
+if [[ ${#selected[@]} -gt 0 ]]; then
+  for name in "${selected[@]}"; do
+    known=0
+    for file in "${test_files[@]}"; do
+      if selects "$name" "$file"; then
+        known=1
+      fi
+    done
+    if [[ $known -eq 0 ]]; then
+      echo "Unknown protected HTTP test file: $name" >&2
+      printf 'Choose one of: %s\n' "${test_files[*]}" >&2
+      exit 2
+    fi
+  done
+  run_files=()
+  for file in "${test_files[@]}"; do
+    for name in "${selected[@]}"; do
+      if selects "$name" "$file"; then
+        run_files+=("$file")
+        break
+      fi
+    done
+  done
+fi
+
 if [[ "$(uname -s)" != Darwin || ! -x /usr/bin/sandbox-exec ]]; then
   echo "This fixture requires the macOS sandbox-exec isolation launcher." >&2
   exit 1
@@ -42,6 +104,11 @@ node --input-type=module -e '
   }
 '
 
+if [[ $preflight -eq 1 ]]; then
+  printf 'Protected HTTP test preflight passed for: %s\n' "${run_files[*]}"
+  exit 0
+fi
+
 mkdir -p .artifacts
 proof="$(mktemp -d "$PWD/.artifacts/protected-proof-XXXXXXXX")"
 trap 'rm -rf "$proof"' EXIT
@@ -59,11 +126,7 @@ exec_command=(
   OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR="${OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR:-}"
   OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE="${OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
-  "$@"
-  grogu/protected/http.test.ts
-  grogu/protected/capacity.test.ts
-  grogu/protected/automations-store.test.ts
-  grogu/protected/revocation-http.test.ts
-  grogu/protected/sharing-http.test.ts
+  ${node_args[@]+"${node_args[@]}"}
+  "${run_files[@]}"
 )
 /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))' "${exec_command[@]}"

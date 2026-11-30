@@ -3,6 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import { open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../src/config/sessions/session-canonical-key-error.js";
 import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
 import { withFileLock } from "../../src/infra/file-lock.js";
@@ -480,7 +481,10 @@ async function main() {
     return;
   }
   const updateSettings = (
-    change: (settings: ReturnType<typeof parseRuntimeSettings>) => object | undefined,
+    change: (
+      settings: ReturnType<typeof parseRuntimeSettings>,
+      original: Readonly<Record<string, unknown>>,
+    ) => object | undefined,
   ) =>
     withFileLock(
       runtimePath,
@@ -490,16 +494,51 @@ async function main() {
         staleRecovery: "remove-if-definitely-stale",
       },
       async () => {
-        const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+        const original = await readSettingsJson(runtimePath);
+        if (!isRecord(original)) {
+          throw new Error("Invalid protected runtime settings");
+        }
+        const settings = parseRuntimeSettings(original);
         if (settings.stateDir !== stateDir) {
           throw new Error("Alcove config state directory mismatch.");
         }
-        const next = change(settings);
+        const next = change(settings, original);
         if (next) {
           await writeJsonAtomic(runtimePath, next, { mode: 0o600, durable: true });
         }
       },
     );
+  if (
+    action === "member-scripts" &&
+    (arg === "status" || arg === "true" || arg === "false" || arg === "none") &&
+    rest.length === 0
+  ) {
+    const { acquireProtectedStateOwner } = await import("./state-owner.js");
+    const owner = await acquireProtectedStateOwner(stateDir);
+    if (!owner) {
+      throw new MaintenanceRefused("Stop the listener before changing member script settings.");
+    }
+    let previous: boolean | undefined;
+    try {
+      await updateSettings(({ memberScripts }, original) => {
+        owner.assertCurrent();
+        previous = memberScripts;
+        if (arg === "status") {
+          return undefined;
+        }
+        const { memberScripts: _previous, ...settings } = original;
+        return arg === "none" ? settings : { ...settings, memberScripts: arg === "true" };
+      });
+    } finally {
+      owner.release();
+    }
+    process.stdout.write(
+      arg === "status"
+        ? `${previous === undefined ? "none" : String(previous)}\n`
+        : `Alcove member scripts set to ${arg}. Restart the listener.\n`,
+    );
+    return;
+  }
   if (action === "add-subject" && arg && subjectPattern.test(arg) && rest.length === 0) {
     const subject = arg.toLowerCase();
     const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
@@ -844,7 +883,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

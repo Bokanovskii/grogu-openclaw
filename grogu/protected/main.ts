@@ -202,7 +202,7 @@ async function main() {
   const memberMemory = createProtectedMemberMemory();
   const browser = settings.browser === "fresh" ? createProtectedBrowserBroker() : undefined;
   const scripts = createProtectedScriptBroker({
-    enabled: false,
+    enabled: settings.memberScripts === true,
     control: createMemberWorkerControl(),
     loadBrowserModule: loadGuestBrowserModule,
     onCleanupError: (error) => {

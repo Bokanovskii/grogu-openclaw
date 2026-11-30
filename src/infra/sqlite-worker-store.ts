@@ -7,6 +7,7 @@ import type {
   SqliteWorkerInputRetention,
   SqliteWorkerOpenCustody,
   SqliteWorkerStoreOptions,
+  SqliteWorkerStoreContextV1,
 } from "./sqlite-worker-broker.types.js";
 import {
   SqliteWorkerError,
@@ -90,6 +91,7 @@ export function prepareSharedStateSqliteWorkerRuntime(
 }
 
 export type { SqliteWorkerInputPreparation } from "./sqlite-worker-broker.types.js";
+export type { SqliteWorkerStoreContextV1 } from "./sqlite-worker-broker.types.js";
 
 /** Charge captured input before actor preparation can yield, then hand it to normal dispatch. */
 export function reserveSqliteWorkerInputPreparation(
@@ -177,15 +179,19 @@ export function closeUnclaimedSharedStateSqliteWorkers(databasePath: string): Pr
 
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions & { existingOnly: true; target?: never },
+  context?: SqliteWorkerStoreContextV1,
 ): Promise<SqliteWorkerStore<Operations> | undefined>;
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions & { existingOnly?: false; target?: never },
+  context?: SqliteWorkerStoreContextV1,
 ): Promise<SqliteWorkerStore<Operations>>;
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions & { target?: never },
+  context?: SqliteWorkerStoreContextV1,
 ): Promise<SqliteWorkerStore<Operations> | undefined>;
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions & { target?: never },
+  context?: SqliteWorkerStoreContextV1,
 ): Promise<SqliteWorkerStore<Operations> | undefined> {
   if (options.target) {
     return Promise.reject(
@@ -203,7 +209,19 @@ export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>
       ),
     );
   }
-  return resolveSqliteWorkerBroker().open<Operations>(options);
+  if (
+    context &&
+    (context.version !== 1 || !context.stateContext || typeof context.assertCurrent !== "function")
+  ) {
+    return Promise.reject(
+      new SqliteWorkerError("Unsupported SQLite worker context admission", "closed"),
+    );
+  }
+  return resolveSqliteWorkerBroker().open<Operations>(
+    options,
+    context?.stateContext,
+    context?.assertCurrent,
+  );
 }
 
 /** Admit the canonical per-agent execution group through its retained host owner. */

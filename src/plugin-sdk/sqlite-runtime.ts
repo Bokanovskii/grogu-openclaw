@@ -6,13 +6,28 @@ export {
   openSqliteWorkerStore,
   runSqliteWorkerStoreOperation,
   runSqliteWorkerStoreWrite,
+  createSqliteWorkerWriteAdmission,
   SqliteWorkerError,
   type SqliteWorkerBackend,
   type SqliteWorkerCommand,
   type SqliteWorkerOperations,
   type SqliteWorkerStore,
+  type SqliteWorkerStoreContextV1,
 } from "../infra/sqlite-worker-store.js";
-export { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
+export {
+  requestSqliteWorkerOperationAdmission,
+  createSqliteWorkerOperationAdmission,
+  observeSqliteWorkerCommittedFacts,
+  type SqliteWorkerAdmissionFactory,
+  type SqliteWorkerAdmissionRequest,
+  type SqliteWorkerOperationAdmission,
+} from "../infra/sqlite-worker-operation-admission.js";
+export type {
+  SqliteWorkerOperationSettlement,
+  SqliteWorkerNativeSettlement,
+  RetainedWorkerTransactionAdmission,
+} from "../infra/sqlite-worker-operation-settlement.js";
+export type { SqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 export {
   openOpenClawAgentSqliteWorkerStore,
   type OpenClawAgentSqliteWorkerStore,

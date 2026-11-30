@@ -14,6 +14,8 @@ export {
   openNodeSqliteDatabase,
   resolveExistingSqliteFileUri,
   supportsNodeSqliteExtensionLoading,
+  type NodeSqliteDatabaseOptions,
+  type SqliteStorageEncryptionV1,
 } from "../infra/node-sqlite.js";
 export {
   assertTransactionUsable,
@@ -25,6 +27,11 @@ export type {
   SqliteWorkerCommand,
   SqliteWorkerOperations,
 } from "../infra/sqlite-worker-contract.js";
-export { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
+export {
+  requestSqliteWorkerOperationAdmission,
+  deferSqliteWorkerCommitReceipt,
+} from "../infra/sqlite-worker-operation-admission.js";
+export { getSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
+export { sealSqliteStorageBytes, openSqliteStorageBytes } from "../storage/sqlite-encryption.js";
 export { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
 export { tableExists } from "../state/openclaw-state-db-schema-helpers.js";

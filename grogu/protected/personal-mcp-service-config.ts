@@ -38,29 +38,31 @@ function strings(value: unknown): string[] {
   return value.map(text);
 }
 
-async function safePath(value: unknown, owners: readonly number[]) {
+async function safePath(value: unknown, owners: readonly number[], ancestorOwners = owners) {
   const file = text(value);
   if (!path.isAbsolute(file) || path.normalize(file) !== file || file.endsWith("/")) {
     throw new Error("Use canonical absolute paths.");
   }
-  function admit(info: Stats) {
-    if (info.isSymbolicLink() || !owners.includes(info.uid) || (info.mode & 0o022) !== 0) {
+  function admit(info: Stats, allowed = owners) {
+    if (info.isSymbolicLink() || !allowed.includes(info.uid) || (info.mode & 0o022) !== 0) {
       throw new Error("Unsafe path owner, permissions, or link.");
     }
   }
   const parts = file.split("/").slice(1);
+  const ancestors: Stats[] = [];
   let current = "/";
   for (const part of parts.slice(0, -1)) {
     current = path.join(current, part);
     const info = await lstat(current);
-    admit(info);
+    admit(info, ancestorOwners);
     if (!info.isDirectory()) {
       throw new Error("Path ancestor is not a directory.");
     }
+    ancestors.push(info);
   }
   const info = await lstat(file);
   admit(info);
-  return { file, info, admit };
+  return { file, info, admit, ancestors };
 }
 
 async function readFile(value: unknown, owners: readonly number[], privateOwner?: number) {
@@ -114,16 +116,18 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
   const input: unknown = JSON.parse(
     new TextDecoder("utf-8", { fatal: true }).decode(await readFile(configFile, [0])),
   );
-  const { serviceUid, runtimeUid, binding, expiresAtMs, port, tls, provider } = record(
-    input,
-    "serviceUid",
-    "runtimeUid",
-    "binding",
-    "expiresAtMs",
-    "port",
-    "tls",
-    "provider",
-  );
+  const { serviceUid, runtimeUid, binding, expiresAtMs, admissionDir, port, tls, provider } =
+    record(
+      input,
+      "serviceUid",
+      "runtimeUid",
+      "binding",
+      "expiresAtMs",
+      "admissionDir",
+      "port",
+      "tls",
+      "provider",
+    );
   if (serviceUid !== uid || integer(runtimeUid, 1, 0xffff_ffff) === uid) {
     throw new Error("Service and protected runtime must have distinct non-root accounts.");
   }
@@ -168,7 +172,8 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
   }
 
   const serviceOwners = [0, uid];
-  const [command, state, ca, cert, key] = await Promise.all([
+  const [admission, command, state, ca, cert, key] = await Promise.all([
+    safePath(admissionDir, [uid], [0]),
     safePath(manifest.command, [0]),
     safePath(manifest.stateDir, serviceOwners),
     readFile(files.ca, serviceOwners),
@@ -182,10 +187,22 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
   if (!state.info.isDirectory() || state.info.uid !== uid || (state.info.mode & 0o7777) !== 0o700) {
     throw new Error("Provider state requires a private service directory.");
   }
+  if (
+    !admission.info.isDirectory() ||
+    (admission.info.mode & 0o7777) !== 0o700 ||
+    [state.info, ...state.ancestors].some(
+      (info) => info.dev === admission.info.dev && info.ino === admission.info.ino,
+    )
+  ) {
+    throw new Error("Host admission requires a separate private service directory.");
+  }
   return {
-    binding: approved,
-    expiresAtMs: expiry,
-    rpc: { port: listenPort, ca, cert, key },
-    provider: { command: command.file, args, env, stateDir: state.file, tools },
+    admission: { path: admission.file, info: admission.info },
+    service: {
+      binding: approved,
+      expiresAtMs: expiry,
+      rpc: { port: listenPort, ca, cert, key },
+      provider: { command: command.file, args, env, stateDir: state.file, tools },
+    },
   };
 }

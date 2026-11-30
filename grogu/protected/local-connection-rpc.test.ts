@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { on, once } from "node:events";
-import { readFileSync, watch, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { chmod, mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
 import { createConnection, createServer as createTcpServer, type Server } from "node:net";
@@ -191,6 +191,194 @@ test("the personal MCP CLI rejects unsupported flags and untrusted configuration
     assert.equal(result.stdout, "");
     assert.match(result.stderr.trim(), message);
   }
+});
+
+test("the personal MCP CLI consumes a generation and does not replace uncertain cleanup", async () => {
+  await withTestDir({ prefix: "personal-mcp-admission-" }, async (scratch) => {
+    const dir = await realpath(scratch);
+    const entry = fileURLToPath(new URL("./personal-mcp-service-main.ts", import.meta.url));
+    const loader = fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url));
+    const uid = 4242;
+    const stateDir = join(dir, "provider");
+    const admissionDir = join(dir, "admission");
+    const tlsDir = join(dir, "tls");
+    for (const path of [stateDir, admissionDir, tlsDir]) {
+      await mkdir(path, { mode: 0o700 });
+    }
+    const link = join(dir, "admission-link");
+    await symlink(admissionDir, link);
+    const { server } = certificates(tlsDir);
+    const tls = {
+      ca: join(tlsDir, "trust.pem"),
+      cert: join(tlsDir, "cert.pem"),
+      key: join(tlsDir, "key.pem"),
+    };
+    for (const key of ["ca", "cert", "key"] as const) {
+      await writeFile(tls[key], server[key], { mode: 0o600 });
+    }
+    const reservation = createTcpServer();
+    const port = await bind(reservation);
+    await reservation[Symbol.asyncDispose]();
+    const command = await realpath(process.execPath);
+    const base = {
+      serviceUid: uid,
+      runtimeUid: uid + 1,
+      expiresAtMs: Date.now() + 60_000,
+      admissionDir,
+      tls,
+      port,
+      provider: {
+        command,
+        args: ["-e", `${serviceFixture}\nfs.appendFileSync("provider-starts", "start\\n");`],
+        env: { FIXTURE_TOOL: "read" },
+        stateDir,
+        tools: ["read"],
+      },
+    };
+    const operatorFile = async (name: string, generation: string, overrides = {}) => {
+      const file = join(dir, `operator-${name}.json`);
+      await writeFile(
+        file,
+        JSON.stringify({
+          ...base,
+          binding: { profileId: "profile", connectionId: "connection", generation, runId: name },
+          ...overrides,
+        }),
+      );
+      return file;
+    };
+    // Substitute owner metadata only. The CLI, exclusive creates, TLS, and child processes are real.
+    const preload = join(dir, "synthetic-owners.mjs");
+    await writeFile(
+      preload,
+      `
+import fs from "node:fs/promises";
+import https from "node:https";
+import { syncBuiltinESMExports } from "node:module";
+const root = ${JSON.stringify(dir)};
+const uid = ${uid};
+process.getuid = process.geteuid = () => uid;
+function owner(file, stat) {
+  const relative = file.startsWith(root + "/") ? file.slice(root.length + 1) : "";
+  stat.uid = relative && !relative.startsWith("operator-") ? uid : 0;
+  if (!relative) stat.mode &= ~0o022;
+  return stat;
+}
+const lstat = fs.lstat;
+fs.lstat = async (file, ...args) => owner(file, await lstat(file, ...args));
+const open = fs.open;
+fs.open = async (file, ...args) => {
+  const handle = await open(file, ...args);
+  const stat = handle.stat.bind(handle);
+  handle.stat = async (...options) => owner(file, await stat(...options));
+  return handle;
+};
+if (process.env.FIXTURE_UNCONFIRMED) {
+  const create = https.createServer;
+  https.createServer = (...args) => {
+    const server = create(...args);
+    const dispose = server[Symbol.asyncDispose].bind(server);
+    server[Symbol.asyncDispose] = async () => {
+      await dispose();
+      throw new Error("synthetic missing listener cleanup confirmation");
+    };
+    return server;
+  };
+}
+syncBuiltinESMExports();
+`,
+    );
+
+    const children: { child: ChildProcess; finished: Promise<unknown> }[] = [];
+    function launch(file: string, uncertain = false) {
+      const child = spawn(
+        process.execPath,
+        ["--import", preload, "--import", loader, entry, "--config", file],
+        { env: uncertain ? { FIXTURE_UNCONFIRMED: "1" } : {}, timeout: 15_000 },
+      );
+      let out = "";
+      let err = "";
+      const ready = createDeferredCore();
+      child.stdout.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+        if (out.includes("personal-mcp-service ready\n")) {
+          ready.resolve();
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
+      const finished = once(child, "close").then(([status]) => ({ status, out, err }));
+      const result = { child, ready: ready.promise, finished };
+      children.push(result);
+      return result;
+    }
+    async function rejects(file: string, message: RegExp) {
+      const result = await launch(file).finished;
+      assert.equal(result.status, 78, result.err);
+      assert.equal(result.out, "");
+      assert.match(result.err, message);
+    }
+    const rejected = /operator configuration was rejected/;
+    const claimed = /host admission is active, used, or expired/;
+
+    try {
+      await rejects(await operatorFile("expired", "first", { expiresAtMs: 1 }), rejected);
+      await rejects(await operatorFile("bad-port", "first", { port: 0 }), rejected);
+      await rejects(await operatorFile("symlink", "first", { admissionDir: link }), rejected);
+      const alias = join(dir, "Admission");
+      if (existsSync(alias)) {
+        await rejects(
+          await operatorFile("aliased-state", "first", {
+            provider: { ...base.provider, stateDir: alias },
+          }),
+          rejected,
+        );
+      }
+      const first = await operatorFile("good", "first");
+      await chmod(admissionDir, 0o750);
+      await rejects(first, rejected);
+      assert.deepEqual(await readdir(admissionDir), []);
+      await chmod(admissionDir, 0o700);
+
+      const contenders = [launch(first), launch(first)];
+      const winner = await Promise.race([
+        ...contenders.map((attempt) => attempt.ready.then(() => attempt)),
+        Promise.all(contenders.map((attempt) => attempt.finished)).then((results) =>
+          assert.fail(JSON.stringify(results)),
+        ),
+      ]);
+      const other = contenders.find((attempt) => attempt !== winner);
+      assert.ok(other);
+      const duplicate = await other.finished;
+      assert.equal(duplicate.status, 78);
+      assert.equal(duplicate.out, "");
+      assert.match(duplicate.err, claimed);
+
+      const next = await operatorFile("next", "second");
+      await rejects(next, claimed);
+      assert.equal(await readFile(join(stateDir, "provider-starts"), "utf8"), "start\n");
+      winner.child.kill();
+      assert.equal((await winner.finished).status, 0);
+      await rejects(first, claimed);
+      await rejects(await operatorFile("other-run", "first"), claimed);
+
+      const uncertain = launch(next, true);
+      await Promise.race([
+        uncertain.ready,
+        uncertain.finished.then((result) => assert.fail(JSON.stringify(result))),
+      ]);
+      uncertain.child.kill();
+      const stopped = await uncertain.finished;
+      assert.equal(stopped.status, 74);
+      assert.match(stopped.err, /cleanup was not confirmed/);
+      await rejects(await operatorFile("later", "third"), claimed);
+      assert.equal(await readFile(join(stateDir, "provider-starts"), "utf8"), "start\nstart\n");
+    } finally {
+      for (const { child } of children) {
+        child.kill();
+      }
+      await Promise.all(children.map(({ finished }) => finished));
+    }
+  });
 });
 
 test("one personal MCP service signals readiness and closes the provider and loopback on stop", async () => {

@@ -92,6 +92,8 @@ Exit `0` reports `stage: "host-metadata-only"` and `featureReady: false`.
 Exit `64` means the arguments are invalid. Exit `69` names the first failed
 check without printing the path or file contents. The command reads file
 metadata only. It does not open a network connection or reserve a port.
+It does not inspect the [standalone helper admission directory](#source-only-personal-mcp-service).
+The deployment owner must make sure that the native launcher uses the reviewed directory.
 
 Before activation, the deployment owner must complete these checks:
 
@@ -2067,6 +2069,7 @@ The operator file is a UTF-8 JSON object with exactly these fields:
 | `serviceUid`, `runtimeUid` | Distinct non-root numeric user IDs. The process must run as `serviceUid`.                                              |
 | `binding`                  | The approved `profileId`, `connectionId`, `generation`, and `runId` strings.                                           |
 | `expiresAtMs`              | A future Unix time in milliseconds. One admission lasts at most `2147483647` ms.                                       |
+| `admissionDir`             | The absolute path to the host's private admission directory. Use one fixed path for all pilot generations.             |
 | `port`                     | A fixed operator-selected port on `127.0.0.1`.                                                                         |
 | `tls`                      | Absolute paths `ca`, `cert`, and `key`. They hold the runtime peer trust bundle, service certificate, and service key. |
 | `provider`                 | Absolute paths `command` and `stateDir`, fixed `args`, explicit `env`, and a unique, nonempty list of `tools`.         |
@@ -2082,23 +2085,41 @@ The service account must own its `0700` state and key directories and its
 The provider runs as the service account. Review it as trusted by that account.
 Do not store secrets in the operator JSON.
 
+Use a private `0700` admission directory owned by the service account. Root
+must own all its parent directories. Keep it separate from the provider state.
+The host owner must supply the same directory on a local filesystem for every
+invocation. Do not share write access, switch directories, or restore an older copy.
+
+Before it starts the provider, the helper creates two empty files. The `active`
+file blocks concurrent invocations, including a different generation. The
+`used-<digest>` file marks the profile, connection, and generation as used.
+The file name contains a hash, not the binding values or secrets. Changing the
+run ID does not renew a generation. Keep the used files for this one-shot
+pilot. Do not store them in protected member state.
+
 The helper prints `personal-mcp-service ready` after it matches the provider's
 complete tool list and binds the listener with its TLS credentials. This line
 does not prove that the protected runtime can connect with its installed key.
 `SIGTERM`, `SIGINT`, and admission expiry stop calls and close the provider and
-listener. Exit `0` means cleanup succeeded. Exit `64` means bad arguments.
-Exit `78` means rejected operator configuration. Exit `69` means startup or
-service failure with cleanup complete. Exit `74` means cleanup is uncertain.
-If cleanup is uncertain, make sure that the child and listener are gone before
-you admit another generation.
+listener. The helper removes `active` only if it never started the provider or
+it received confirmation that the provider and listener stopped. Exit `0` means
+normal stop. Exit `64` means bad arguments. Exit `78` means rejected configuration
+or admission. Exit `69` means startup or service failure with cleanup complete.
+Exit `74` means that the admission record or cleanup is uncertain.
 
-The helper never retries in the same process. It does not record used grants
-across invocations. Do not restart it automatically or reuse the operator file.
-Before installation, the host lifecycle owner must enforce one-time admission,
-review the immutable Node and source paths, and check actual access controls
-and native permissions for both accounts. The pilot also needs an authenticated
-connection from the protected runtime and stop proof under the installed identities.
-This change does not install or start a LaunchAgent, provider, or pilot.
+Do not restart the helper automatically or reuse the operator file. If the
+helper exits unexpectedly or reports uncertainty, stop the pilot. Do not clear
+`active` based on a dead helper alone. Before recovery, the host lifecycle owner
+must make sure that the old helper, child, and listener are gone. Retire the
+old operator file and generation. Keep any used marker. Remove a stale `active`
+file only after that proof, with other launches disabled. Use a newly reviewed
+generation for the next attempt.
+
+Before installation, the host lifecycle owner must fix the admission path in
+the native launcher and review the immutable Node and source paths. That owner
+must also prove actual access controls, native permissions for both accounts,
+an authenticated call from the protected runtime, and cleanup under the installed
+identities. This source does not install or start a LaunchAgent, provider, or pilot.
 
 ### Gmail sign-in admission (source only)
 

@@ -25,6 +25,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { listAgentIds } from "../agent-scope.js";
+import { captureAgentToolSourceExecutionGuard } from "../agent-tool-source-execution-guard.js";
 import { resolveActiveEmbeddedRunSessionId } from "../embedded-agent-runner/active-run-projections.js";
 import {
   type EmbeddedAgentQueueMessageOptions,
@@ -33,7 +34,8 @@ import {
   queueGuardedEmbeddedAgentMessageWithOutcomeAsync,
 } from "../embedded-agent-runner/runs.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
-import { jsonResult } from "./common.js";
+import { ToolInputError } from "../tool-input-error.js";
+import { jsonResult, readNonNegativeIntegerParam, readToolStringParam } from "./common.js";
 import {
   captureGatewayToolCallerAssertion,
   resolveGatewayToolOperatorSelection,
@@ -45,6 +47,7 @@ import {
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { getHostSessionAccess } from "./scoped-session-access.js";
+import { sendFailure } from "./sessions-send-helpers.js";
 import { queueSessionsSendSteeringWithCustody } from "./sessions-send-tool.steering.js";
 
 // Bind at dispatch: child followup custody installs its context after tool construction.
@@ -62,6 +65,50 @@ export function readSessionsSendSession(cfg: OpenClawConfig, key: string, agentI
     clone: false,
     projection: "full",
   });
+}
+
+export async function postSessionsSendResult(
+  params: Record<string, unknown>,
+  message: string,
+  signal?: AbortSignal,
+): Promise<ReturnType<typeof jsonResult>> {
+  const hostScope = getHostSessionAccess();
+  const postResult = hostScope?.postResult;
+  if (!hostScope || !postResult) {
+    return sendFailure("forbidden", "Result posting requires an admitted host capability.");
+  }
+  if (
+    params.label !== undefined ||
+    params.agentId !== undefined ||
+    params.watch === true ||
+    (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 0) > 0
+  ) {
+    throw new ToolInputError(
+      "post uses only a host-authorized sessionKey reference; omit label, agentId, watch, and timeoutSeconds.",
+    );
+  }
+  const reference = readToolStringParam(params, "sessionKey", { required: true });
+  const operationId = readToolStringParam(params, "operationId", { required: true });
+  const contextId = readToolStringParam(params, "contextId");
+  if (reference.length > 512) {
+    throw new ToolInputError("Post references must contain at most 512 characters.");
+  }
+  if (operationId.length > 128 || (contextId?.length ?? 0) > 512) {
+    throw new ToolInputError("Post operationId is limited to 128 characters and contextId to 512.");
+  }
+  const selection = resolveGatewayToolOperatorSelection();
+  const assertSourceCurrent = captureAgentToolSourceExecutionGuard(signal);
+  const assertCurrent = () => {
+    hostScope.assertCurrent();
+    selection.assertCurrent();
+    assertSourceCurrent();
+  };
+  await hostScope.revalidate();
+  assertCurrent();
+  const staged = await postResult({ reference, message, operationId, contextId, assertCurrent });
+  await hostScope.revalidate();
+  assertCurrent();
+  return jsonResult(staged);
 }
 
 export async function notifySessionsSendSession(params: {

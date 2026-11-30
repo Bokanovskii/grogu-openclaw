@@ -37,6 +37,7 @@ export type MemberMemoryFlushAuthority = {
   audience: Extract<MemoryAudience, { kind: "member-private" }>;
   assertCurrent: () => void;
   requestModelCredential: RequestModelCredential;
+  executionLane?: string;
   userFileScope: NonNullable<RunEmbeddedAgentParams["userFileScope"]>;
   bindDelegated: (audience: MemoryAudience) => unknown;
 };

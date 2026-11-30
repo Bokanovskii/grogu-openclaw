@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   findExpiredDeprecatedDoctorRecords,
   main,
 } from "../../scripts/check-doctor-deprecation-registry.js";
-import { listDoctorDeprecationCompatRecords } from "../../src/commands/doctor/shared/deprecation-compat.js";
+import * as registry from "../../src/commands/doctor/shared/deprecation-compat.js";
 import { createCapturedIo } from "../helpers/captured-io.js";
 
 const deadlineRecord = {
@@ -31,21 +31,34 @@ describe("doctor deprecation registry guard", () => {
   });
 
   it("prints every offending code and date with actionable guidance", () => {
-    const asOf = "9999-12-31";
-    const offenders = findExpiredDeprecatedDoctorRecords(
-      listDoctorDeprecationCompatRecords(),
-      asOf,
-    );
+    const record = {
+      ...deadlineRecord,
+      owner: "config",
+      introduced: "2026-04-26",
+      source: "legacyKey",
+      migration: "test migration",
+      replacement: "newKey",
+      docsPath: "/cli/doctor",
+      tests: [],
+    } satisfies registry.DoctorDeprecationCompatRecord;
+    const readRegistry = vi.spyOn(registry, "listDoctorDeprecationCompatRecords");
+    readRegistry.mockReturnValueOnce([
+      record,
+      { ...record, code: "doctor-test-second-deadline", removeAfter: "2026-08-08" },
+      { ...record, code: "doctor-test-pending", status: "removal-pending" },
+    ]);
     const { io, readStderr } = createCapturedIo();
-    const exitCode = main(["--as-of", asOf], io);
-    const stderr = readStderr();
+    try {
+      expect(main(["--as-of", "2026-08-08"], io)).toBe(1);
+      const stderr = readStderr();
 
-    expect(offenders.length).toBeGreaterThan(0);
-    expect(exitCode).toBe(1);
-    for (const offender of offenders) {
-      expect(stderr).toContain(`${offender.code}: removeAfter ${offender.removeAfter}`);
+      expect(stderr).toContain("doctor-test-deadline: removeAfter 2026-07-26");
+      expect(stderr).toContain("doctor-test-second-deadline: removeAfter 2026-08-08");
+      expect(stderr).not.toContain("doctor-test-pending");
+      expect(stderr).toContain("Remove each migration after supported-upgrade proof");
+      expect(stderr).toContain("move it to removal-pending with a documented blocker");
+    } finally {
+      readRegistry.mockRestore();
     }
-    expect(stderr).toContain("Remove each migration after supported-upgrade proof");
-    expect(stderr).toContain("move it to removal-pending with a documented blocker");
   });
 });

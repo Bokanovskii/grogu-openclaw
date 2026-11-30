@@ -4,20 +4,20 @@ The [installer source](../deploy/member-worker-install.py) owns only macOS worke
 It does not install or control the protected listener, tunnel, or personal Gateway.
 It does not grant membership, execute member scripts, or provide a broker.
 
-Installer `PRODUCTION_PINS` is `None` until replacement service artifacts receive separate admission.
-The private host endpoint changed, so the historical six pins cannot qualify the new native worker.
+Installer `PRODUCTION_PINS` binds the independently admitted replacement service artifacts.
+The historical six pins do not qualify the new native worker's private host endpoint.
 The native `productionDistribution` marker is frozen as
 `member-worker-source-qualified-candidate-v1`, identifying reviewed candidate source only.
 It is not a worker hash, accepted signer, final artifact pin, or installed-acceptance receipt.
 `bootstrap`, `verify`, and `start` refuse absent or invalid source pins before locks or host mutations.
-After repinning, these operations still require a native administrator grant.
+These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The historical admitted candidate was composed from production producer
+The admitted replacement candidate was composed from production producer
 `41a7cb70b2e5dac672d1f1b64215f57fa99437ff`, targeting the literal guest closure
 `7e5be083fae124fabd0c41922b9fa8a8bd8b1722`, integrated at
-`ea7dc7ed1f7a70c23ab890a3be890876e1dcbdd9`.
-Future pins must bind the final worker bytes after maintained ad-hoc signing, not a
+`8a5727219a62deda97cc028ec5cac2498e516b71`.
+The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
@@ -34,7 +34,7 @@ The production producer borrows the installer-owned disk through an exclusive de
 It checks ownership, exact capacity, complete allocation, and an exclusive advisory lock.
 The VM attachment opens that descriptor through `/dev/fd`, not a guest-selected path.
 Production never calls prototype reservation or deletion.
-Future production pins must bind this borrowed-disk cutover, not the prototype.
+Production pins bind this borrowed-disk cutover, not the prototype.
 
 The native worker must run without arguments at the fixed installed path.
 Its binary must be a signed arm64 Mach-O with only the public virtualization entitlement.
@@ -45,8 +45,8 @@ Installed boot acceptance remains a separate gate.
 The installer checks the source pin, native file format, signature validity, and entitlement.
 Signature validity alone does not prove a distribution identity or member readiness.
 
-The private host endpoint cutover requires new native binary/signature and
-six-artifact measurements. Guest source and accepted finite browser evidence stay unchanged. Historical
+The private host endpoint cutover uses a newly measured native binary/signature and
+six artifacts. Guest source and accepted finite browser evidence stay unchanged. Historical
 candidate/evidence identities do not change and do not qualify these new bytes.
 Source composition with portable test custody and intercepted Docker is not
 installed UID/root, VM, kernel, browser, or network attestation. It does not
@@ -345,7 +345,7 @@ Source pins do not bypass the native administrator gate for `bootstrap`, `verify
 Production needs the reviewed guest relay, offline engine and image closure, workspace resource charging, expiry, and complete settlement proof.
 Finite synthetic guest jobs do not prove persistent workspace custody or readiness.
 The historical final signed six inputs and bounded finite browser fixture proof were admitted.
-The new host endpoint requires replacement worker bytes and separate source pins.
+Replacement bytes for the new host endpoint received independent artifact admission and now have source-owned pins.
 Unchanged guest/browser proof does not need another campaign for this host-only repair.
 That proof is not installed native boot, production proxy, host load/admission,
 or full-feature member acceptance. No source test supplies those remaining gates.
@@ -358,7 +358,7 @@ Native installation, account creation, socket activation, and service lifecycle 
 Installed proof is not a prerequisite for the first artifact pins. Use this order:
 
 1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.
-2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Current pins remain absent until replacement bytes receive admission. Candidate/source evidence is not installed acceptance.
+2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Current pins bind the independently admitted replacement bytes. Candidate/source evidence is not installed acceptance.
 3. Obtain separate administrator approval for the exact pinned source and artifacts. Run the fixed `bootstrap` below; it creates custody and the receipt but leaves launchd unloaded. Neither the receipt nor a source test enables member execution.
 4. Under separate lifecycle and acceptance authority, use the fixed helper to verify and start the installed service. A protected-service-owned acceptance driver must exercise the actual installed producer and guest, not substitute the prototype or relax identity, socket, path, allocation, or pin guards.
 5. Require complete bounded installed evidence before separately enabling member use. A loaded label, `verify`, or `status` is not acceptance. Failure retains evidence and disk custody; it does not start, install, reset, retry execution, or enable anything.
@@ -462,7 +462,7 @@ Neither stored observations nor a returned receipt grants member enablement.
 ## Native administrator operation
 
 Do not run this operation now.
-The source pins are absent, and this source change grants no native administrator authority.
+Pinned artifact admission grants no native administrator authority.
 Do not stage files or change a service during the protected deployment owner's adoption window.
 An approved source revision still needs a separate native administrator gate.
 

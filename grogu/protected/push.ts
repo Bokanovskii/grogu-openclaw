@@ -96,7 +96,7 @@ async function notifyProtectedOwner(params: {
       }
     | undefined;
   try {
-    if (!params.ownerSubject) {
+    if (!params.ownerSubject && !params.automation) {
       outcome = "owner-not-configured";
       return;
     }
@@ -107,7 +107,9 @@ async function notifyProtectedOwner(params: {
     const owner = (await listProtectedAdmissions(params.stateDir)).find(
       (person) =>
         person.issuer === params.issuer &&
-        person.subject === params.ownerSubject &&
+        (params.automation
+          ? person.profileId === params.automation.profileId
+          : person.subject === params.ownerSubject) &&
         person.status === "approved",
     );
     if (!owner?.profileId) {
@@ -233,6 +235,7 @@ export function notifyProtectedAutomationAlert(params: {
   issuer: string;
   ownerSubject?: string;
   automation: NonNullable<Parameters<typeof notifyProtectedOwner>[0]["automation"]>;
+  main: { chatId: string; messageId: string };
 }) {
   return notifyProtectedOwner({
     ...params,
@@ -240,7 +243,7 @@ export function notifyProtectedAutomationAlert(params: {
       title: "Alcove",
       body: "An automation alert is ready. Open Alcove to read it.",
       tag: "automation-alert",
-      url: "/#notifications",
+      url: `/#main/${encodeURIComponent(params.main.chatId)}/${encodeURIComponent(params.main.messageId)}`,
     },
   });
 }

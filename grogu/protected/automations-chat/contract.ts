@@ -6,6 +6,10 @@ import {
   type ProtectedAutomationDraftValidation,
   type ProtectedAutomationRecord,
 } from "@openclaw/gateway-protocol/protected";
+import type {
+  ProtectedAutomationCreationReceipt,
+  ProtectedAutomationStartRequest,
+} from "@openclaw/gateway-protocol/protected";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
@@ -18,6 +22,7 @@ export const AUTOMATIONS_CHAT_TOOL_NAMES = [
   "automations_read",
   "automations_propose_create",
   "automations_propose_patch",
+  "automations_start",
 ] as const;
 /** Authoring turns get only these tools; ordinary automation chats keep the proposal tools. */
 export const AUTOMATIONS_AUTHORING_TOOL_NAMES = [
@@ -99,6 +104,7 @@ export type AutomationsChatProposePatchParameters = Static<
 type ValidationErrors = Extract<ProtectedAutomationDraftValidation, { valid: false }>["errors"];
 
 export type AutomationsChatBindings = {
+  start?: (input: ProtectedAutomationStartRequest) => Promise<ProtectedAutomationCreationReceipt>;
   list: (input: AutomationsChatListParameters) => Promise<{
     status: "ok";
     writeApplied: false;

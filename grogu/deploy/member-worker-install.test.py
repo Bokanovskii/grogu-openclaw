@@ -43,7 +43,9 @@ class WorkerCustodyTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
-    def test_unpinned_cli_refuses_environment_overrides_before_any_mutation(self):
+    def test_pinned_cli_still_requires_native_approval_with_environment_overrides(self):
+        if sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0:
+            self.skipTest("Run CLI refusal coverage without native administrator privileges.")
         overrides = {
             "PRODUCTION_DISTRIBUTION": "member-worker-source-qualified-candidate-v1",
             "PRODUCTION_PINS": json.dumps({name: "0" * 64 for name in worker.LIMITS}),
@@ -56,7 +58,7 @@ class WorkerCustodyTest(unittest.TestCase):
                         capture_output=True, text=True, check=False, env=environment,
                     )
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("Production payload is absent", result.stderr)
+                    self.assertIn("native administrator grant", result.stderr)
                     self.assertEqual(result.stdout, "")
 
     def test_absent_source_pins_still_refuse_before_native_custody(self):

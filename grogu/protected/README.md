@@ -351,6 +351,15 @@ acceptance returns explicit failed evidence and a nonzero maintenance-client
 exit status. Unconfirmed cleanup keeps the admission held; it never enables
 members or claims settlement.
 
+Failed admission also returns `evidence.admissionFailure` with a fixed `phase`
+and allowlisted `code`. Phases are `broker-admission`, `current-authority`,
+`native-readiness`, and `browser-module`. Typed transport, worker, and browser
+errors retain only their known codes. Untyped or unrecognized errors use
+`unknown`, never their message, path, or cause. The phase identifies the failed
+boundary, not a diagnosis of an untyped exception. Previously latched failures
+still refuse admission; this diagnostic does not reset them or retry work.
+Existing receipt fields, failed outcomes, cleanup, and deadlines are unchanged.
+
 ### Prepare exact artifacts
 
 Build each backend archive from one clean, reviewed source revision.

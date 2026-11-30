@@ -168,7 +168,7 @@ Cancellation requires both execution settlement and scratch removal.
 The standard Stop response waits for confirmed cleanup before returning `stopped: true`.
 Unknown transport outcomes retain cleanup custody and disable further execution.
 The source transport uses only the fixed launchd socket
-`/private/var/run/ai.grogu.member-worker.sock`, with root-owned nonwritable
+`/private/var/db/ai.grogu.member-worker.sock`, with root-owned nonwritable
 ancestors and mode `0600` for the protected process's actual UID/GID.
 It does not create, replace, or change that endpoint.
 Native `getpeereid` authentication and installed launchd credentials remain separate acceptance gates.

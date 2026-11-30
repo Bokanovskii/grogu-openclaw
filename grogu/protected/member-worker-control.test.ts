@@ -9,7 +9,7 @@ import { MEMBER_WORKER_VERSION, type MemberWorkerRequest } from "./member-worker
 test("fixed native adapter bounds AF_UNIX frames and denies changed custody or revoked writes", async (t) => {
   const root = await fs.mkdtemp(join(tmpdir(), "member-control-"));
   const path = join(root, "control.sock");
-  const endpoint = "/private/var/run/ai.grogu.member-worker.sock";
+  const endpoint = "/private/var/db/ai.grogu.member-worker.sock";
   const sockets = new Set<net.Socket>();
   let response = Buffer.from('{"ready":true}');
   let claimedSize: number | undefined;
@@ -21,6 +21,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   let holdReply = false;
   let replyArrived: (() => void) | undefined;
   let inodeOffset = 0;
+  let databaseMode = 0o40755;
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
@@ -75,7 +76,16 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
         Object.defineProperties(stat, {
           uid: { value: requested === endpoint ? 501 : 0 },
           gid: { value: 20 },
-          mode: { value: requested === endpoint ? 0o140600 : 0o40755 },
+          mode: {
+            value:
+              requested === endpoint
+                ? 0o140600
+                : requested === "/private/var/run"
+                  ? 0o40775
+                  : requested === "/private/var/db"
+                    ? databaseMode
+                    : 0o40755,
+          },
           ino: { value: stat.ino + inodeOffset },
         });
         return stat;
@@ -110,6 +120,11 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     }
   };
   assert.deepEqual(await control.exchange(request, assertCurrent), { ready: true });
+  databaseMode = 0o40775;
+  const beforeWritableParent = writes;
+  await assert.rejects(control.exchange(request, assertCurrent), /directory custody/u);
+  assert.equal(writes, beforeWritableParent);
+  databaseMode = 0o40755;
   for (const [bytes, length, error] of [
     [Buffer.from('{"ready":true,"\\u0072eady":false}'), undefined, /duplicate keys/u],
     [Buffer.from([0xff]), undefined, /encoded data/u],

@@ -2156,6 +2156,12 @@ closing a quiet response, and clients skip it. A provider failure reaches the
 client as a code and a fixed message, without provider text: `provider_busy`,
 `rate_limit`, `provider_timeout`, `provider_rejected`, `plan_limit`,
 `chat_too_long`, `model_unavailable`, `thinking_unavailable`, or `provider_failed`.
+
+Alcove accepts one active turn per chat. Independent chats can run together.
+Alcove does not limit concurrent model requests or hold an execution slot while
+a provider responds. The host still controls local work such as storage writes,
+and each provider controls which model requests it accepts.
+
 Sparky schedules concurrent requests and can queue them or reject them when busy.
 If Alcove and personal Grogu share a Sparky key, they also share its provider-side
 scheduling and quotas. A busy Grogu does not by itself mean that Alcove requests
@@ -2199,7 +2205,10 @@ receipt or paint. Detached completion therefore may have no client-output time.
 `runnerStarting`, `contextAssembled`) with the milliseconds from request handling
 start at which the request first reached each step, in the order it reached them.
 The gap between two steps is what the later one cost; a step that did not happen
-is absent. `turnOrdinal` counts admitted turns since the listener started,
+is absent. The gap from `executionQueued` to `executionAdmitted` measures time
+waiting for shared execution. The gap from `executionAdmitted` to
+`runnerEntered` measures runner setup, not queue wait.
+`turnOrdinal` counts admitted turns since the listener started,
 `activeTurns` counts the turns running when this one was admitted (including
 itself), and `finishedAtSec` is the Unix time it finished. `storageQueueMs` is the
 time the turn waited behind other storage admissions, which share one queue, and

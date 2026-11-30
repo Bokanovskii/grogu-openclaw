@@ -219,6 +219,8 @@ export type RunEmbeddedAgentParams = {
   /** Trusted runtime-only authorization for one bounded cross-conversation recall pass. */
   conversationRecall?: ConversationRecallContext;
   onExecutionStarted?: (info?: { lifecycleGeneration?: string; backend?: string }) => unknown;
+  /** Observes initial shared execution admission, independently of runner setup. */
+  onExecutionAdmission?: (stage: "enqueued" | "admitted") => void;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
     provider?: string;

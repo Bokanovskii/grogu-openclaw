@@ -6,10 +6,11 @@ import {
   type PluginBoundaryReportResult,
 } from "../../scripts/plugin-boundary-report.js";
 
-const originalPendingCodes = new Set([
+const pendingCodesOutsideOctoberTranche = new Set([
   "sdk-untrusted-context-identifier-aliases",
   "plugin-sdk-media-understanding-public-demotion",
   "plugin-sdk-memory-host-core-public-demotion",
+  "plugin-sdk-session-agent-resolution-aliases",
   "plugin-sdk-plugin-config-runtime-public-demotion",
 ]);
 
@@ -41,7 +42,7 @@ describe("plugin-boundary-report", () => {
 
     expect(summaryResult.exitCode).toBe(0);
     expect(summaryResult.stderr).toBe("");
-    expect(summary.compat?.removalPendingCount).toBe(15);
+    expect(summary.compat?.removalPendingCount).toBe(16);
     expect(summary.compat?.removalPendingDueCount).toEqual(expect.any(Number));
     expect(summary.compat?.removalPending?.map((record) => record.code)).toEqual([
       "sdk-untrusted-context-identifier-aliases",
@@ -58,6 +59,7 @@ describe("plugin-boundary-report", () => {
       "memory-host-compatibility-aliases",
       "plugin-sdk-broad-runtime-barrels",
       "plugin-sdk-focused-compat-aliases",
+      "plugin-sdk-session-agent-resolution-aliases",
       "plugin-sdk-plugin-config-runtime-public-demotion",
     ]);
     expect(summary.compat?.removalPending?.[0]).toMatchObject({
@@ -70,7 +72,7 @@ describe("plugin-boundary-report", () => {
       expect(record.removeAfter).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
       expect(record.blocker).toEqual(expect.stringMatching(/retain|replacement/iu));
       expect(record.readerCount).toEqual(expect.any(Number));
-      if (originalPendingCodes.has(String(record.code))) {
+      if (pendingCodesOutsideOctoberTranche.has(String(record.code))) {
         expect(record.readerSample).toEqual(expect.arrayContaining([expect.any(String)]));
       } else {
         expect(record.removeAfter).toBe("2026-10-01");
@@ -104,7 +106,9 @@ describe("plugin-boundary-report", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("removalPending=15");
+    expect(result.stdout).toContain(
+      "removal-pending 2026-11-29 plugin-sdk-session-agent-resolution-aliases",
+    );
     expect(result.stdout).not.toContain("agent-harness-sdk-alias");
     expect(result.stdout).toMatch(/blocker=.*retain the public/iu);
     expect(result.stdout).toMatch(/readerRefs=\d+ readers=/u);

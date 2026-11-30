@@ -30,6 +30,8 @@ export const protectedTurnMarks = [
   "keyResolved",
   "memoryOpened",
   "runnerStarting",
+  "executionQueued",
+  "executionAdmitted",
   "runnerEntered",
   "modelResolved",
   "authResolved",

@@ -4,13 +4,26 @@ The [installer source](../deploy/member-worker-install.py) owns only macOS worke
 It does not install or control the protected listener, tunnel, or personal Gateway.
 It does not grant membership, execute member scripts, or provide a broker.
 
-Installation and start are currently disabled.
+Installer `PRODUCTION_PINS` now binds the six independently admitted final service artifacts.
+Setting these source pins does not install, start, or enable the worker.
 The native `productionDistribution` marker is frozen as
 `member-worker-source-qualified-candidate-v1`, identifying reviewed candidate source only.
 It is not a worker hash, accepted signer, final artifact pin, or installed-acceptance receipt.
-Installer `PRODUCTION_PINS` remains unset.
-`bootstrap`, `verify`, and `start` refuse before locks, account creation, storage reservation, or launchd operations.
-An operator digest, native approval, prototype binary, or installation receipt cannot satisfy the missing source pin.
+`bootstrap`, `verify`, and `start` still require a native administrator grant before locks or host mutations.
+Absent or invalid source pins still refuse before that gate.
+An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
+
+The admitted candidate was composed from production producer
+`41a7cb70b2e5dac672d1f1b64215f57fa99437ff`, targeting the literal guest closure
+`7e5be083fae124fabd0c41922b9fa8a8bd8b1722`, integrated at
+`ea7dc7ed1f7a70c23ab890a3be890876e1dcbdd9`.
+The installer pins the final worker bytes after maintained ad-hoc signing, not a
+prototype or earlier compile output. The private installation trust model is
+that signature, exact source-owned hashes, and administrator-owned custody;
+no distribution certificate identity is claimed.
+The backend archive must separately include the admitted host browser module at
+`.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
+Installed acceptance and member enablement remain separate gates.
 
 ## Required production cutover
 
@@ -21,14 +34,14 @@ The production producer borrows the installer-owned disk through an exclusive de
 It checks ownership, exact capacity, complete allocation, and an exclusive advisory lock.
 The VM attachment opens that descriptor through `/dev/fd`, not a guest-selected path.
 Production never calls prototype reservation or deletion.
-The coordinator must approve this cutover before a later reviewed change sets the production pins.
+The admitted production pins bind this borrowed-disk cutover, not the prototype.
 
 The native worker must run without arguments at the fixed installed path.
 Its binary must be a signed arm64 Mach-O with only the public virtualization entitlement.
 The producer owns native admission and the private transport contract.
 The guest relay owns workspace custody, constrained execution, resource enforcement, and guest readiness.
 The later protected broker owns member, session, turn, input, output, and network authority.
-Distribution identity and installed boot acceptance remain future gates.
+Installed boot acceptance remains a separate gate.
 The installer checks the source pin, native file format, signature validity, and entitlement.
 Signature validity alone does not prove a distribution identity or member readiness.
 
@@ -320,12 +333,13 @@ It does not authorize candidate construction, signing, installation, or member e
 An operator-built candidate outside the fixed installed path and UID/GID 498
 still refuses before opening custody, accepting sockets, or booting a VM.
 Arguments also refuse; installed custody and protected-peer guards remain unchanged.
-The installer still refuses `bootstrap`, `verify`, and `start` before host writes.
+Source pins do not bypass the native administrator gate for `bootstrap`, `verify`, or `start`.
 
 Production needs the reviewed guest relay, offline engine and image closure, workspace resource charging, expiry, and complete settlement proof.
 Finite synthetic guest jobs do not prove persistent workspace custody or readiness.
-Chromium capacity, host load/admission, signed distribution, exact six input pins, and installed native boot remain unready.
-No source test supplies these gates.
+The final signed six inputs and bounded finite browser fixture proof have been admitted.
+That proof is not installed native boot, production proxy, host load/admission,
+or full-feature member acceptance. No source test supplies those remaining gates.
 Do not treat the source marker as artifact acceptance or populate installer pins
 from an operator digest, candidate image, prototype handshake, or passing parser test.
 Native installation, account creation, socket activation, and service lifecycle still need separate administrator approval.
@@ -335,7 +349,7 @@ Native installation, account creation, socket activation, and service lifecycle 
 Installed proof is not a prerequisite for the first artifact pins. Use this order:
 
 1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.
-2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Pins remain unset until separate byte admission. Candidate/source evidence is not installed acceptance.
+2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. These pins now bind the admitted final candidate. Candidate/source evidence is not installed acceptance.
 3. Obtain separate administrator approval for the exact pinned source and artifacts. Run the fixed `bootstrap` below; it creates custody and the receipt but leaves launchd unloaded. Neither the receipt nor a source test enables member execution.
 4. Under separate lifecycle and acceptance authority, use the fixed helper to verify and start the installed service. A protected-service-owned acceptance driver must exercise the actual installed producer and guest, not substitute the prototype or relax identity, socket, path, allocation, or pin guards.
 5. Require complete bounded installed evidence before separately enabling member use. A loaded label, `verify`, or `status` is not acceptance. Failure retains evidence and disk custody; it does not start, install, reset, retry execution, or enable anything.
@@ -439,7 +453,7 @@ Neither stored observations nor a returned receipt grants member enablement.
 ## Native administrator operation
 
 Do not run this operation now.
-The source pin is absent, and this assignment grants no native administrator authority.
+The source pins are present, but this source change grants no native administrator authority.
 Do not stage files or change a service during the protected deployment owner's adoption window.
 An approved source revision still needs a separate native administrator gate.
 

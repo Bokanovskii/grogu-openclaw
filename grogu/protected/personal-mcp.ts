@@ -1,5 +1,6 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { TObject } from "typebox";
+import { Memory } from "typebox/system";
 import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { isPlainObject } from "../../src/infra/plain-object.js";
@@ -42,7 +43,8 @@ export function snapshotPersonalMcpReadTools(tools: readonly PersonalMcpReadTool
     ) {
       throw new Error("Invalid personal MCP read tool contract.");
     }
-    contracts.set(tool.name, structuredClone(tool.arguments));
+    // TypeBox refinements contain local validation functions, not wire schema data.
+    contracts.set(tool.name, Memory.Clone(tool.arguments));
   }
   return contracts;
 }

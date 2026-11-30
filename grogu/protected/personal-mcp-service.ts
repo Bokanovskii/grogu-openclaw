@@ -7,7 +7,7 @@ import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
 import type { loadPersonalMcpServiceConfig } from "./personal-mcp-service-config.js";
 
-type Config = Awaited<ReturnType<typeof loadPersonalMcpServiceConfig>>;
+type Config = Awaited<ReturnType<typeof loadPersonalMcpServiceConfig>>["service"];
 const listenerCloseMs = 5_000;
 
 export class PersonalMcpServiceError extends Error {

@@ -333,6 +333,7 @@ const directoryPreference = "grogu.protected.directory";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
 const automationsChatCapability = "automations-chat-v1";
 const automationsAuthoringCapability = "automations-authoring-v1";
+const automationAuthoringModelsCapability = "automation-authoring-models-v1";
 const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
 const automationContextCapability = "automations-context-v1";
@@ -2114,7 +2115,8 @@ export function createProtectedHttp(options: {
       if (
         !authoringInput ||
         !supportsAutomationsAuthoring(request) ||
-        model.provider !== "sparky" ||
+        (model.provider !== "sparky" &&
+          !hasClientCapability(request.headers, automationAuthoringModelsCapability)) ||
         data.mentions?.length ||
         !automationCatalog?.capabilities.automations.create ||
         !admitStorage
@@ -7185,6 +7187,12 @@ export function createProtectedHttp(options: {
                             agentCatalog.get(authoringAgentId)
                               ? {
                                   authoring: true,
+                                  ...(hasClientCapability(
+                                    request.headers,
+                                    automationAuthoringModelsCapability,
+                                  )
+                                    ? { authoringModels: true }
+                                    : {}),
                                   ...(supportsDraftRecovery(request)
                                     ? { draftRecovery: true }
                                     : {}),

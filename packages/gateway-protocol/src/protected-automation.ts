@@ -23,6 +23,7 @@ export const ProtectedAutomationCapabilitiesSchema = node({
       proposeCreate: Type.Boolean(),
       proposePatch: Type.Boolean(),
       authoring: Type.Optional(Type.Boolean()),
+      authoringModels: Type.Optional(Type.Literal(true)),
     }),
   ),
   // Sent only to automations-public-v1 clients, like ProtectedAutomationRecord.publication.

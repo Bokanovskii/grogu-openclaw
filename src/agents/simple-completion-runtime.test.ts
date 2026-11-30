@@ -11,6 +11,7 @@ import {
   fingerprintResolvedProviderAuth,
 } from "./execution-auth-binding.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
+import { createRequestModelCredential } from "./request-model-credential.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import type { SimpleCompletionModelResolver } from "./simple-completion-scope.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -225,6 +226,68 @@ function createOpenAIRouteModelResolver(params: {
 }
 
 describe("prepareSimpleCompletionModel", () => {
+  it("uses only the exact request credential and does not cache it", async () => {
+    const request = createRequestModelCredential({
+      provider: "anthropic",
+      model: "claude-opus-4-6",
+      accessToken: "synthetic-request-key",
+      assertCurrent() {},
+    });
+    const params = {
+      preparedModelRuntime,
+      cfg: {},
+      provider: "anthropic",
+      modelId: "claude-opus-4-6",
+      requestModelCredential: request.handle,
+    };
+    try {
+      const prepared = await prepareSimpleCompletionModel(params);
+      expectPreparedModelResult(prepared);
+      expect(prepared.auth.source).toBe("request-only");
+      expect(resolveSecretSentinel(prepared.auth.apiKey ?? "")).toBe("synthetic-request-key");
+      await expect(
+        prepareSimpleCompletionModel({ ...params, modelId: "other-model" }),
+      ).rejects.toThrow("Request credential is closed, expired, or belongs to another route.");
+    } finally {
+      request.close();
+    }
+    await expect(prepareSimpleCompletionModel(params)).rejects.toThrow(
+      "Request credential is closed, expired, or belongs to another route.",
+    );
+    expect(hoisted.getApiKeyForModelMock).not.toHaveBeenCalled();
+    expect(hoisted.ensureAuthProfileStoreMock).not.toHaveBeenCalled();
+    expect(hoisted.setRuntimeApiKeyMock).not.toHaveBeenCalled();
+  });
+
+  it("does not pass a ChatGPT request credential to the OpenAI API transport", async () => {
+    const request = createRequestModelCredential({
+      provider: "openai",
+      model: "gpt-test",
+      accessToken: "synthetic-request-key",
+      assertCurrent() {},
+    });
+    const modelResolver = createOpenAIRouteModelResolver({
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+    });
+    try {
+      const prepared = await prepareSimpleCompletionModel({
+        preparedModelRuntime,
+        cfg: {},
+        provider: "openai",
+        modelId: "gpt-test",
+        requestModelCredential: request.handle,
+        modelResolver,
+      });
+      expect(prepared).toEqual({
+        error: "ChatGPT request credentials require the ChatGPT transport.",
+      });
+      expect(hoisted.prepareProviderRuntimeAuthMock).not.toHaveBeenCalled();
+    } finally {
+      request.close();
+    }
+  });
+
   it.each([undefined, {}])(
     "blocks helper inference under the admitted required policy with caller config %j",
     async (cfg) => {

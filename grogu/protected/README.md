@@ -1264,6 +1264,16 @@ name and returns `{ chat }` with its new version. Messages and the selected
 agent remain unchanged. A later chat read, list, export, or storage view uses
 the saved title.
 
+New ordinary chats can get a short automatic title. Alcove sends a preview of
+the first message as a starter title. The server keeps it until an automatic
+title is ready. The title request uses only a short excerpt from the current
+message and the same model and credential as the reply. It does not send files
+or chat history. Naming does not delay the reply. If Sparky cannot name the
+chat during the reply, it can try once after the reply finishes. If naming
+stays unavailable, a later message can try again. A chat read or list refresh
+shows the saved title. Manual names, existing chats, side chats, and automation
+chats do not get automatic titles.
+
 The route returns 428 without `If-Match`, 422 with code `invalid_title` for
 an invalid title, 412 with code `version_conflict` for a stale version, and
 409 with code `busy` while the chat runs or another mutation holds it.
@@ -2713,6 +2723,10 @@ fixture. It proves chunk publication and durable completion, immediate local
 invalidation, coalesced validation, five-second remote revocation, and the timing
 record's privacy boundary. Its synthetic identity-latency accounting is a model
 of delivery overhead, not a measured Cloudflare or Copilot response time.
+
+Run `grogu/protected/chat-title-http.test.ts` with the same isolated Node
+environment to check automatic titles. The fixture simulates a busy Sparky
+request and checks that a reply can finish while its title is still pending.
 
 The isolated listener may be installed and checked with an empty admission
 store. Keep admission deny-all until the Cloudflare

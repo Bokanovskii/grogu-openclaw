@@ -44,6 +44,11 @@ import {
 } from "./prepared-model-runtime.js";
 import { applyPreparedRuntimeAuthToModel } from "./provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "./provider-runtime-auth-protection.js";
+import {
+  resolveRequestModelConfig,
+  resolveRequestModelCredential,
+  type RequestModelCredential,
+} from "./request-model-credential.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 import {
@@ -88,6 +93,8 @@ export type PrepareSimpleCompletionModelParams = {
   allowBundledStaticCatalogFallback?: boolean;
   skipAgentDiscovery?: boolean;
   bindAuthOwner?: boolean;
+  /** Host-only request credential. Never fall back to a configured or ambient credential. */
+  requestModelCredential?: RequestModelCredential;
   modelResolver?: SimpleCompletionModelResolver;
   signal?: AbortSignal;
   /** Internal caller-owned generation. Public plugin callers use the agent helper below. */
@@ -160,15 +167,29 @@ async function prepareSimpleCompletionModelCore(
   }
   params.workerInferenceAuthority?.assertCurrent();
   const { modelResolver, workspaceDir } = context;
+  const requestAuth = params.requestModelCredential
+    ? resolveRequestModelCredential(params.requestModelCredential, params.provider, params.modelId)
+    : undefined;
+  const modelConfig = resolveRequestModelConfig(
+    { config: params.cfg, requestModelCredential: params.requestModelCredential },
+    params.provider,
+    params.modelId,
+  );
   const resolved = await modelResolver(
     params.provider,
     params.modelId,
     params.agentDir,
-    params.cfg,
+    modelConfig,
     {
       abortSignal: params.signal,
       assertCurrent,
-      modelIdSource: params.modelIdSource,
+      modelIdSource: requestAuth ? "selected" : params.modelIdSource,
+      ...(requestAuth
+        ? {
+            deferProviderDynamicModelPreparation: true,
+            authProfileMode: requestAuth.mode === "api-key" ? "api_key" : requestAuth.mode,
+          }
+        : {}),
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.allowBundledStaticCatalogFallback !== undefined
         ? { allowBundledStaticCatalogFallback: params.allowBundledStaticCatalogFallback }
@@ -186,10 +207,23 @@ async function prepareSimpleCompletionModelCore(
   assertCurrent?.();
   params.signal?.throwIfAborted();
   const initialModel = resolved.model;
+  if (
+    requestAuth &&
+    (initialModel.provider !== params.provider || initialModel.id !== params.modelId)
+  ) {
+    return { error: "The resolved model does not match the request credential." };
+  }
+  if (
+    requestAuth?.mode === "oauth" &&
+    params.provider === "openai" &&
+    initialModel.api !== "openai-chatgpt-responses"
+  ) {
+    return { error: "ChatGPT request credentials require the ChatGPT transport." };
+  }
   let resolvedModel = initialModel;
   let authStore: AuthProfileStore | undefined;
   let auth: ResolvedProviderAuth;
-  try {
+  const resolveConfiguredAuth = async () => {
     authStore =
       params.bindAuthOwner || initialModel.provider === "openai"
         ? ensureAuthProfileStore(params.agentDir, {
@@ -316,21 +350,23 @@ async function prepareSimpleCompletionModelCore(
           }),
         errorMessage: "Simple completion auth attempts could not be resolved.",
       });
-      auth = resolvedAuth.auth;
       resolvedModel = resolvedAuth.model;
-    } else {
-      auth = await getApiKeyForModelCore({
-        model: initialModel,
-        cfg: params.cfg,
-        agentDir: params.agentDir,
-        workspaceDir,
-        profileId: params.profileId,
-        preferredProfile: params.preferredProfile,
-        ...(authStore ? { store: authStore } : {}),
-        ...(params.bindAuthOwner && params.profileId ? { lockedProfile: true } : {}),
-        secretSentinels: true,
-      });
+      return resolvedAuth.auth;
     }
+    return await getApiKeyForModelCore({
+      model: initialModel,
+      cfg: params.cfg,
+      agentDir: params.agentDir,
+      workspaceDir,
+      profileId: params.profileId,
+      preferredProfile: params.preferredProfile,
+      ...(authStore ? { store: authStore } : {}),
+      ...(params.bindAuthOwner && params.profileId ? { lockedProfile: true } : {}),
+      secretSentinels: true,
+    });
+  };
+  try {
+    auth = requestAuth ?? (await resolveConfiguredAuth());
   } catch (err) {
     return {
       error: `Auth lookup failed for provider "${initialModel.provider}": ${formatErrorMessage(err)}`,
@@ -350,12 +386,12 @@ async function prepareSimpleCompletionModelCore(
   if (rawApiKey) {
     const runtimeAuth = await prepareProviderRuntimeAuth({
       provider: resolvedModel.provider,
-      config: params.cfg,
+      config: modelConfig,
       workspaceDir,
       env: process.env,
       assertCurrent,
       context: {
-        config: params.cfg,
+        config: modelConfig,
         workspaceDir,
         env: process.env,
         provider: resolvedModel.provider,
@@ -373,7 +409,9 @@ async function prepareSimpleCompletionModelCore(
       preparedAuth: runtimeAuth,
     });
     authValue = preparedAuth?.apiKey?.trim() || rawApiKey;
-    resolved.authStorage.setRuntimeApiKey(resolvedModel.provider, authValue);
+    if (!params.requestModelCredential) {
+      resolved.authStorage.setRuntimeApiKey(resolvedModel.provider, authValue);
+    }
     resolvedModel = applyPreparedRuntimeAuthToModel(resolvedModel, preparedAuth);
   }
 
@@ -396,12 +434,12 @@ async function prepareSimpleCompletionModelCore(
   const modelRuntime = getModelRegistryRuntime(resolved.modelRegistry);
   const model = applySecretRefHeaderSentinels(
     applyLocalNoAuthHeaderOverride(resolvedModel, resolvedAuth),
-    params.cfg,
+    modelConfig,
   );
   const providerRuntimeHandle = resolveProviderRuntimePluginHandle({
     provider: model.provider,
     modelId: model.id,
-    config: params.cfg,
+    config: modelConfig,
     workspaceDir,
     env: process.env,
     pluginMetadataSnapshot: context.preparedModelRuntime.metadataSnapshot,
@@ -416,7 +454,7 @@ async function prepareSimpleCompletionModelCore(
           prepareModelForSimpleCompletion({
             apiRegistry: modelRuntime.apiRegistry,
             model: preparedModel,
-            cfg: params.cfg,
+            cfg: modelConfig,
             auth: { mode: resolvedAuth.mode, authFlow: resolvedAuth.authFlow },
             agentId: params.agentId,
           }),

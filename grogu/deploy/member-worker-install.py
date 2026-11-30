@@ -29,9 +29,16 @@ SOCKET = "/private/var/db/" + LABEL + ".sock"
 PROTECTED_ACCOUNT = "groguProtected"
 DISK_BYTES = 8 * 1024**3
 CONTRACT = "member-worker-service-v1"
-# The host endpoint cutover requires newly built service artifacts and byte admission.
+# Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
-PRODUCTION_PINS = None
+PRODUCTION_PINS = {
+    "worker": "a15031a8389a2d3fd9fec6e467a22920c0e7c2259a3a0fc54bc91082321338f4",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
+    "seed.iso": "3c9ef26aedac9b9ccfc93b628adc7bcb11ef7230a427e65eff7390d082225355",
+    "control.iso": "7a4cdf54c5b7cd15ef2c179e7a131a3f379e327144b528c87fa66f94d0cc93a6",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
 LIMITS = {
     "worker": 64 * 1024**2,
     "kernel": 128 * 1024**2,

@@ -200,7 +200,7 @@ export function createConversationsFixtureModel() {
       (call) => isRecord(call.function) && call.function.name === "research_topics",
     );
     const stagedCalls = previous.filter(
-      (call) => typeof call.id === "string" && call.id.startsWith("fixture-research-stage-"),
+      (call) => isRecord(call.function) && call.function.name === "sessions_send",
     );
     const last = researchCalls.at(-1);
     if (!last) {

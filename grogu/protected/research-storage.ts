@@ -443,12 +443,13 @@ export function createProtectedResearchStorage(input: {
               (reply.mainMessageId === undefined || receipt.messageId === reply.mainMessageId)
             );
           });
-          if (publication) {
+          if (publication && publication.topicId !== null) {
+            const topicId = publication.topicId;
             const topic = await ledger.run(
               async (scope) => {
                 const selected = await scope.execute({
                   type: "memberTopic",
-                  input: { id: publication.topicId },
+                  input: { id: topicId },
                 });
                 if (!selected.topic || selected.topic.status !== "active") {
                   return undefined;
@@ -578,7 +579,7 @@ export function createProtectedResearchStorage(input: {
     discardUncommittedResult(
       authority: Authority,
       lane: ProtectedTopicOutcomeLane,
-      result: { automationId: string; runId: string },
+      result: { automationId: string | null; runId: string },
     ) {
       return owner.mutate(authority, lane, (assertAdmission, admission) =>
         owner
@@ -594,7 +595,7 @@ export function createProtectedResearchStorage(input: {
     async reconcileResult(
       authority: ProtectedTopicOutcomeAuthority,
       lane: ProtectedTopicOutcomeLane,
-      result: { automationId: string; runId: string; resultId: string },
+      result: { automationId: string | null; runId: string; resultId: string },
       deliver: (
         publication: ResearchPublication,
         assertCurrent: () => void,
@@ -631,12 +632,14 @@ export function createProtectedResearchStorage(input: {
               await owner.mutate(authority, lane, (assertAdmission, admission) =>
                 ledger.run(
                   async (scope) => {
-                    const selected = await scope.execute({
-                      type: "memberTopic",
-                      input: { id: publication.topicId },
-                    });
-                    if (!selected.topic || selected.closure) {
-                      return;
+                    if (publication.topicId !== null) {
+                      const selected = await scope.execute({
+                        type: "memberTopic",
+                        input: { id: publication.topicId },
+                      });
+                      if (!selected.topic || selected.closure) {
+                        return;
+                      }
                     }
                     await scope.execute({
                       type: "hostBindPublications",
@@ -673,34 +676,36 @@ export function createProtectedResearchStorage(input: {
                     throw new Error("Research delivery has no matching committed native result.");
                   }
                   try {
-                    const selected = await scope.execute({
-                      type: "memberTopic",
-                      input: { id: current.topicId },
-                    });
-                    if (!selected.topic || selected.closure) {
-                      return;
-                    }
-                    const topic = await scope.execute({
-                      type: "publication",
-                      input: { id: current.topicId, expectedRevision: selected.topic.revision },
-                    });
-                    if (
-                      topic.createdAtMs !== current.topicCreatedAtMs ||
-                      (current.completionId !== null &&
-                        (topic.status !== "completion_pending" ||
-                          topic.completionId !== current.completionId)) ||
-                      (current.kind === "session" &&
-                        !topic.sessionRefs.some(
-                          (ref) =>
-                            ref.sessionKey === current.sessionKey &&
-                            ref.sessionId === current.sessionId,
-                        ))
-                    ) {
-                      throw new ProtectedError(
-                        409,
-                        "delivery_pending",
-                        "Research delivery belongs to a retired topic or destination.",
-                      );
+                    if (current.topicId !== null) {
+                      const selected = await scope.execute({
+                        type: "memberTopic",
+                        input: { id: current.topicId },
+                      });
+                      if (!selected.topic || selected.closure) {
+                        return;
+                      }
+                      const topic = await scope.execute({
+                        type: "publication",
+                        input: { id: current.topicId, expectedRevision: selected.topic.revision },
+                      });
+                      if (
+                        topic.createdAtMs !== current.topicCreatedAtMs ||
+                        (current.completionId !== null &&
+                          (topic.status !== "completion_pending" ||
+                            topic.completionId !== current.completionId)) ||
+                        (current.kind === "session" &&
+                          !topic.sessionRefs.some(
+                            (ref) =>
+                              ref.sessionKey === current.sessionKey &&
+                              ref.sessionId === current.sessionId,
+                          ))
+                      ) {
+                        throw new ProtectedError(
+                          409,
+                          "delivery_pending",
+                          "Research delivery belongs to a retired topic or destination.",
+                        );
+                      }
                     }
                     await authority.revalidate();
                     assertAdmission();
@@ -772,9 +777,15 @@ export function createProtectedResearchStorage(input: {
         );
         for (const publication of page.operations) {
           const { completionId, receiptJson } = publication;
-          if (publication.kind !== "main" || completionId === null || receiptJson === null) {
+          if (
+            publication.kind !== "main" ||
+            publication.topicId === null ||
+            completionId === null ||
+            receiptJson === null
+          ) {
             continue;
           }
+          const topicId = publication.topicId;
           if (
             publication.automationId !== result.automationId ||
             publication.resultId !== result.resultId
@@ -788,14 +799,14 @@ export function createProtectedResearchStorage(input: {
                 async (scope) => {
                   const selected = await scope.execute({
                     type: "memberTopic",
-                    input: { id: publication.topicId },
+                    input: { id: topicId },
                   });
                   if (!selected.topic || selected.closure) {
                     return;
                   }
                   const topic = await scope.execute({
                     type: "publication",
-                    input: { id: publication.topicId, expectedRevision: selected.topic.revision },
+                    input: { id: topicId, expectedRevision: selected.topic.revision },
                   });
                   if (
                     topic.createdAtMs !== publication.topicCreatedAtMs ||
@@ -857,8 +868,9 @@ export function createProtectedResearchStorage(input: {
                       outcome: "evidence-completed",
                       summary: publication.message.slice(0, 2000),
                       completedAtMs,
-                      automationId: publication.automationId,
-                      resultId: result.resultId,
+                      ...(publication.automationId !== null
+                        ? { automationId: publication.automationId, resultId: result.resultId }
+                        : {}),
                       main: { chatId: main.sessionId, messageId: receipt.messageId },
                     },
                   };

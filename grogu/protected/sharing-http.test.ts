@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
-import type { Profiler } from "node:inspector";
-import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test, type TestContext } from "node:test";
@@ -716,38 +714,61 @@ function memberResearchFactory() {
   return factory;
 }
 
-void test("protected Research intake binds ordinary and side turns to their native conversation", async (t) => {
+void test("protected topics and result posts bind ordinary and side turns to their native conversation", async (t) => {
   const factory = memberResearchFactory();
   const results = new Map<string, unknown>();
-  const { call, ok, id, chats, stateDir, removeMember, restart, admitMember, stop } =
+  let turns = 0;
+  const { app, call, ok, id, chats, stateDir, removeMember, restart, admitMember, stop } =
     await createSharingFixture(
       t,
       async (turn) => {
+        turns += 1;
         const tool = factory.create({
           sessionKey: turn.target.sessionKey,
           sessionId: turn.id,
           assertInvocationCurrent: turn.assertCurrent,
           toolRuntimeBindings: { "research-topics": turn.researchTopics },
         });
-        if (turn.input.text === "Legacy question") {
-          assert.equal(tool, null);
-          return;
-        }
         assert.ok(tool && !Array.isArray(tool));
-        results.set(
-          turn.input.text,
-          (
-            await tool.execute("intake", {
-              action: "add",
-              id: turn.input.text,
-              title: "Synthetic protected question",
-            })
-          ).details,
-        );
+        const topic = (
+          await tool.execute("intake", {
+            action: "add",
+            id: turn.input.text,
+            title: "Synthetic protected question",
+          })
+        ).details;
+        results.set(turn.input.text, topic);
+        if (turn.input.text === "http-side") {
+          assert.ok(isRecord(topic) && typeof topic.deliveryContextId === "string");
+          const post = turn.sessionAccess.postResult;
+          assert.ok(post);
+          for (const reference of ["main", turn.id]) {
+            const input: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0] =
+              {
+                reference,
+                message: `Synthetic posted finding for ${reference === "main" ? "Main" : "side"}.`,
+                operationId: `native-side-post-${reference}`,
+                contextId: topic.deliveryContextId,
+                assertCurrent: turn.assertCurrent,
+              };
+            const staged: Awaited<
+              ReturnType<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>
+            > = await post(input);
+            assert.deepEqual(staged, {
+              status: "staged",
+              state: "pending-source-commit",
+              operationId: input.operationId,
+            });
+            assert.deepEqual(await post(input), staged);
+            assert.equal("receipt" in staged, false);
+          }
+        }
       },
       "second",
     );
-  const capabilities = "profile-v1, agents-v1, automation-conversations-v1, side-chats-v1";
+  await app.startAutomations(() => {});
+  const capabilities =
+    "profile-v1, agents-v1, automation-conversations-v1, automation-runs-v1, side-chats-v1";
   const invoke = (member: Member, route: string, init: { method?: string; body?: object } = {}) =>
     call(member, route, init, capabilities);
   const { chat } = await ok(await invoke("owner", "/chats", { method: "POST", body: {} }));
@@ -776,6 +797,20 @@ void test("protected Research intake binds ordinary and side turns to their nati
   );
   await send("owner", side.id, "http-side");
   const authority = { profileId: id("owner"), assertCurrent() {} };
+  await ok(await invoke("owner", "/automations/inbox"));
+  const main = await ok(await invoke("owner", "/conversations/main"));
+  const mainMessages = (await chats.read(authority, main.chatId)).messages;
+  const sideMessages = (await chats.read(authority, side.id)).messages;
+  for (const [messages, text] of [
+    [mainMessages, "Synthetic posted finding for Main."],
+    [sideMessages, "Synthetic posted finding for side."],
+  ] as const) {
+    const posted = messages.filter((message) => message.text === text);
+    assert.equal(posted.length, 1, "A staged replay delivers one actual native message.");
+    assert.equal(posted[0]?.status, "complete");
+    assert.equal(posted[0]?.automationAlert, undefined, "Chat output is not an automation result.");
+  }
+  assert.equal(turns, 2, "Result delivery must not start another turn.");
   for (const [topicId, chatId] of [
     ["http-origin", chat.id],
     ["http-side", side.id],
@@ -796,12 +831,12 @@ void test("protected Research intake binds ordinary and side turns to their nati
     }),
   );
   await send("recipient", recipient.id, "recipient-origin");
-  await send("owner", chat.id, "Legacy question", "profile-v1, agents-v1");
+  await send("owner", chat.id, "legacy-question", "profile-v1, agents-v1");
   const ownerTopics = await ok(await invoke("owner", "/research/topics"));
   const recipientTopics = await ok(await invoke("recipient", "/research/topics"));
   assert.deepEqual(
     ownerTopics.topics.map((topic: { id: string }) => topic.id),
-    ["http-origin", "http-side"],
+    ["http-origin", "http-side", "legacy-question"],
   );
   assert.deepEqual(
     recipientTopics.topics.map((topic: { id: string }) => topic.id),
@@ -814,6 +849,14 @@ void test("protected Research intake binds ordinary and side turns to their nati
     await assert.rejects(stat(`${retiredFilename}${suffix}`), { code: "ENOENT" });
   }
   await restart();
+  await ok(await invoke("owner", "/automations/inbox"));
+  assert.equal(
+    (await chats.read(authority, main.chatId)).messages.filter(
+      (message) => message.text === "Synthetic posted finding for Main.",
+    ).length,
+    1,
+  );
+  assert.equal(turns, 4, "Restart reconciliation must not start a turn.");
   assert.equal((await invoke("recipient", "/research/topics")).status, 401);
   assert.deepEqual(await ok(await invoke("owner", "/research/topics")), ownerTopics);
   await admitMember("second");
@@ -1096,45 +1139,6 @@ function measureNativeTurnBroker(
 }
 
 void test("protected managed Research admits one native record and preserves pause across restart", async (t) => {
-  const coverage = new Session();
-  coverage.connect();
-  let measuringSourceCopies = false;
-  t.after(async () => {
-    try {
-      if (measuringSourceCopies) {
-        await coverage.post("Profiler.stopPreciseCoverage");
-      }
-    } finally {
-      coverage.disconnect();
-    }
-  });
-  await coverage.post("Profiler.enable");
-  const countSourceCopies = (result: readonly Profiler.ScriptCoverage[]) =>
-    result
-      .filter((script) => {
-        if (!script.url.startsWith("file:")) {
-          return false;
-        }
-        const source = fileURLToPath(script.url).replaceAll(path.sep, "/");
-        return (
-          /\/src\/plugins\/plugin-source-file\.(?:ts|[cm]?js)$/.test(source) ||
-          (source.includes("/dist/") && /\.[cm]?js$/.test(source))
-        );
-      })
-      .flatMap((script) => script.functions)
-      .filter((fn) => /^copySmallPluginSourceFile(?:[$_]?\d+)?$/.test(fn.functionName))
-      .reduce((count, fn) => count + fn.ranges.reduce((sum, range) => sum + range.count, 0), 0);
-  const startSourceMeasurement = async () => {
-    await coverage.post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
-    measuringSourceCopies = true;
-    await coverage.post("Profiler.takePreciseCoverage");
-  };
-  const finishSourceMeasurement = async () => {
-    const { result } = await coverage.post("Profiler.takePreciseCoverage");
-    await coverage.post("Profiler.stopPreciseCoverage");
-    measuringSourceCopies = false;
-    return countSourceCopies(result);
-  };
   const providerState: { native?: Awaited<ReturnType<typeof canonicalProtectedTurns>> } = {};
   let attribution: ReturnType<typeof measureNativeTurnBroker> | undefined;
   const startedAt = performance.now();
@@ -1513,11 +1517,6 @@ void test("protected managed Research admits one native record and preserves pau
     canonicalProtectedTurns(t, stateDir),
   );
   providerState.native = canonical;
-  const warmCoverage = await coverage.post("Profiler.getBestEffortCoverage");
-  assert.ok(
-    countSourceCopies(warmCoverage.result) > 0,
-    "Warm-up coverage must positively identify the guarded source-copy owner before measurement.",
-  );
   useCanonicalResearchRun(async (turn) => {
     const lane = `${turn.automationContextAccess ?? "member"}:${++nativeTurnSequence}`;
     const state = { lane, turn, sessions: new Set<string>(), runtimeLeasePhase: "unobserved" };
@@ -1550,6 +1549,7 @@ void test("protected managed Research admits one native record and preserves pau
     const registerSession = turn.registerChildSession;
     let gatewayObserved = false;
     t.mock.method(turn, "registerChildSession", (key: string) => {
+      assert.equal(turn.researchPass, undefined, "Research must run directly without children.");
       const release = registerSession(key);
       state.sessions.add(key);
       if (!gatewayObserved) {
@@ -1590,6 +1590,9 @@ void test("protected managed Research admits one native record and preserves pau
     });
     try {
       await awaitPhase(lane, "canonical.run", () => canonical.turns.run(turn));
+    } catch (error) {
+      canonical.errors.push(error instanceof Error ? error.message : String(error));
+      throw error;
     } finally {
       activeTurns.delete(turn.runId);
     }
@@ -1597,14 +1600,8 @@ void test("protected managed Research admits one native record and preserves pau
   const beforeReadyPass = modelTurns;
   measurePass = () => (attribution = measureNativeTurnBroker(t, "research-first", canonical, stop));
   pass = createDeferredCore<void>();
-  await startSourceMeasurement();
   await setEnabled("owner", true);
   await awaitPhase("case", "research.first", () => pass.promise);
-  assert.equal(
-    await finishSourceMeasurement(),
-    0,
-    "Warmed native subagent completion must reuse admitted plugin source.",
-  );
   assert.ok(attribution);
   await attribution.assertWithinBudget();
   await setEnabled("owner", false);
@@ -1621,7 +1618,7 @@ void test("protected managed Research admits one native record and preserves pau
     "succeeded",
     JSON.stringify({ run: readyRuns.runs[0], providerRequests: canonical.requests.length }),
   );
-  assert.equal(canonical.requests.length, 4);
+  assert.equal(canonical.requests.length, 6);
   assert.deepEqual(canonical.topicTitles.toSorted(), [
     "A synthetic isolated question",
     "A synthetic ready question",
@@ -1632,19 +1629,13 @@ void test("protected managed Research admits one native record and preserves pau
   const completedPasses = modelTurns;
   measurePass = () => (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, stop));
   pass = createDeferredCore<void>();
-  await startSourceMeasurement();
   await setEnabled("owner", true);
   await awaitPhase("case", "research.fresh", () => pass.promise);
-  assert.equal(
-    await finishSourceMeasurement(),
-    0,
-    "Fresh warmed passes must not recapture plugin source.",
-  );
   await attribution.assertWithinBudget();
   await setEnabled("owner", false);
   assert.equal(modelTurns, completedPasses + 2);
   assert.deepEqual(canonical.errors, []);
-  assert.equal(canonical.requests.length, 8);
+  assert.equal(canonical.requests.length, 12);
   assert.deepEqual(canonical.topicTitles.toSorted(), [
     "A synthetic isolated question",
     "A synthetic isolated question",
@@ -1658,7 +1649,6 @@ void test("protected managed Research admits one native record and preserves pau
     true,
   );
   assert.equal(canonical.stagedOperations.length, 4);
-  assert.equal(new Set(canonical.stagedOperations).size, 4);
   const pending = createResearchStorage();
   try {
     const main = (await chats.list(topicAuthority)).find((chat) => chat.main);
@@ -1706,7 +1696,7 @@ void test("protected managed Research admits one native record and preserves pau
         assert.equal(cards[0]?.text, publication.message);
         assert.equal(cards[0]?.automationAlert?.topicId, publication.topicId);
         const card = cards[0];
-        assert.ok(card && publication.resultId);
+        assert.ok(card && publication.resultId && publication.topicId);
         replyAnchor ??= {
           resultId: publication.resultId,
           topicId: publication.topicId,
@@ -1724,7 +1714,7 @@ void test("protected managed Research admits one native record and preserves pau
       }
     }
     assert.equal(seenRuns.size, 4);
-    assert.deepEqual([...seenOperations].toSorted(), canonical.stagedOperations.toSorted());
+    assert.equal(seenOperations.size, canonical.stagedOperations.length);
     assert.ok(replyAnchor);
     const replyRequest = { ...replyAnchor, requestId: randomUUID(), destination: "new" };
     const replyRoute = `/automations/${research.automationId}/replies`;
@@ -1815,7 +1805,7 @@ void test("protected managed Research admits one native record and preserves pau
     }
     assert.equal(
       canonical.requests.length,
-      8,
+      12,
       "Opening a topic reply must not start a model turn.",
     );
   } finally {
@@ -2264,7 +2254,10 @@ void test("requested files negotiate independent ownership, exact downloads, and
 });
 
 void test("a deferred staged Main notice owns its inbox projection and replays only one card", async (t) => {
-  const { invoke, ok, restart, canonical, main, research } = await pendingLinkedResearch(t, true);
+  const { invoke, ok, restart, canonical, main, linked, research } = await pendingLinkedResearch(
+    t,
+    true,
+  );
   await ok(await invoke("/automations/inbox"));
   const cards = async () =>
     (await ok(await invoke(`/chats/${main.id}`))).chat.messages.filter(
@@ -2276,11 +2269,22 @@ void test("a deferred staged Main notice owns its inbox projection and replays o
     0,
     "Inbox projection must not bypass staged Main ownership.",
   );
+  const linkedMessages = async () =>
+    (await ok(await invoke(`/chats/${linked.id}`))).chat.messages.filter(
+      (message: ProtectedMessage) => message.text === "Synthetic queued linked Research finding.",
+    );
+  const deliveredLinked = await linkedMessages();
+  assert.equal(deliveredLinked.length, 1, "A busy Main cannot block the accessible linked chat.");
   await restart();
   assert.equal(canonical.requests.length, 3, "Delivery replay cannot rerun Research.");
   const delivered = await cards();
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].automationAlert.topicId, "scheduled-ready");
+  assert.deepEqual(
+    (await linkedMessages()).map((message: ProtectedMessage) => message.id),
+    deliveredLinked.map((message: ProtectedMessage) => message.id),
+    "Restart must retain the actual linked message without delivering it twice.",
+  );
   assert.equal((await ok(await invoke("/research/outcomes"))).outcomes.length, 1);
 });
 

@@ -40,7 +40,10 @@ export function createProtectedAutomationConversations(input: {
     automationId: string,
     resultId: string,
   ): Promise<Result>;
-  assertResearchOwner(authority: ConversationAdmission, automationId: string): Promise<void>;
+  assertPublicationSource(
+    authority: ConversationAdmission,
+    publication: ResearchPublication,
+  ): Promise<void>;
   withStorage<T>(
     authority: ConversationAdmission,
     kind: "create" | "turn",
@@ -409,19 +412,19 @@ export function createProtectedAutomationConversations(input: {
         }
         await authority.revalidate();
         authority.assertCurrent();
-        await input.assertResearchOwner(authority, publication.automationId);
+        await input.assertPublicationSource(authority, publication);
         const receipt = await append(authority, chatId, {
           operationId: `protected-research-publication:${publication.operationId}`,
           text: publication.message,
           expectedLifecycleRevision: publication.destinationLifecycleRevision,
-          ...(publication.kind === "main"
+          ...(publication.kind === "main" && publication.automationId !== null
             ? {
                 alert: {
                   automationId: publication.automationId,
                   resultId: publication.resultId,
                   audience: "owner" as const,
                   runId: publication.runId,
-                  topicId: publication.topicId,
+                  ...(publication.topicId !== null ? { topicId: publication.topicId } : {}),
                 },
               }
             : {}),

@@ -1434,7 +1434,7 @@ links the existing-owner implementation.
 
 The encrypted member/lane Research ledger owns per-destination delivery
 operations alongside completion destinations. Each operation retains the
-server-bound automation, native run, topic generation, destination, requested
+server-bound source, native run, optional topic generation, destination, requested
 text, committed result association, delivery status, and actual native receipt.
 This is delivery state, not another live-topic archive.
 
@@ -1447,7 +1447,7 @@ New protected chats receive a fresh revision. This implements the accepted
 destination identity contract without another transcript-generation owner.
 
 Staging consumes admitted quota before the tool accepts a request. Only the
-automation result owner can bind an authoritative committed result. A staged
+native source owner can bind an authoritative committed result. A staged
 intent is not a sent card, result receipt, or completion acknowledgment.
 Each destination uses its own repeat-safe native operation identity. Delivery
 and restart recovery do not rerun successful Research or start a model turn.
@@ -1464,16 +1464,33 @@ Older plugins refuse extended envelopes. Operation records remain subject to
 the existing quota, closure, retirement, and unsettled-write recovery owners.
 This design changes no production state under the current approval.
 
-Managed passes receive a host-only `resultScope` containing the actual automation
-and lifecycle run identities and an authority-checked Main resolver. Model
-arguments cannot choose those identities. `complete` records pending completion;
-`post_update` and `notify_main` stage admitted cards without using the personal
-Main model handoff. Model-supplied completion receipt actions are refused.
+Admitted chats and automation runs use `sessions_send mode=post`. The host resolves
+`main` or an exact linked reference from the selected topic. Topic posts use the
+current `deliveryContextId` from `research_topics`. Each retry uses the same
+`operationId`. The host binds the actual source, lane, and destination. Model
+arguments cannot choose native source identities. The tool returns
+`staged` with `pending-source-commit`, not a saved-message receipt.
+
+Ordinary chat sources retain their native session, lifecycle revision, run, and
+committed response association. They do not invent automation records or topics.
+A post without a topic can reach only Main. Recovery uses the exact saved
+run-to-response association, never the latest reply. Source and destination
+replacement fence pending operations. Delivery starts no model turn.
+
+Managed passes use fresh normal Grogu turns without Research child agents.
+Each pass uses the existing detached, in-memory transcript. Native source owners
+save its input and actual final assistant report in the stable run chat.
+Later passes do not replay retained reports into the model.
+`complete` records pending completion. The legacy `post_update` and `notify_main`
+adapters remain internal automation compatibility paths, not duplicate advertised
+send choices. Model-supplied completion receipt and finalization actions are refused.
 
 Other automation runs receive producer-only Research intake in their admitted
 member or isolated lane. They can read and add/update topics and record source
 attempts/results. They cannot select the Research queue, change source budgets,
-advance useful-work counters, complete goals, deliver findings, or retire topics.
+advance useful-work counters, complete goals, or retire topics. Their shared
+`sessions_send` capability can post to host-authorized destinations. Topic posts
+still require an admitted topic context.
 The host binds automation origin without inventing an originating conversation.
 Both the tool schema and runtime enforce the same action ceiling.
 
@@ -2531,10 +2548,11 @@ This proves neither a real provider nor the Access identity response. The
 authoritative client DTOs are exported from `@openclaw/gateway-protocol/protected`.
 
 The managed Research fixture uses the real runner and a loopback synthetic
-provider. It admits native children, executes their Research tools, and reads
-their saved parent results. Two scheduled checks exercise both lanes with
-distinct topics and saved results at the same scheduled time. Later children
-receive no prior report or session-history tool.
+provider. Research executes fresh normal Grogu automation turns, without child
+agents, and uses its admitted lane's topic tools and native saved results.
+Two scheduled checks exercise both lanes with distinct topics and saved results
+at the same scheduled time. Later turns receive no prior report or
+session-history tool.
 It creates a private HOME and configuration and
 closes the native runtime and skill watchers before deleting its state.
 Build Research Topics before this fixture. The native loader uses the package's
@@ -2551,8 +2569,9 @@ env -i PATH="$PATH" HOME="$PWD/.artifacts" \
   grogu/protected/sharing-http.test.ts
 ```
 
-The fixture uses only its synthetic provider key. It does not prove live
-provider behavior, production provisioning, or successful Research delivery.
+The fixture uses only its synthetic provider key. The deferred-Main case proves
+native linked delivery and restart replay without another Research turn.
+It does not prove live provider behavior or production provisioning.
 
 #### Paired conversation fixture
 
@@ -2595,16 +2614,16 @@ Send control requests to `origin + controls.path` with `controls.headers` and
 JSON content type. The request must have a Content-Length of 1-16,384 bytes.
 These controls are private fixture capabilities, not production API routes.
 
-| Action          | Request fields                                                           | Response                                                   |
-| --------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `script`        | `text`, `calls: [{name, arguments}]`, optional `hold`                    | `scriptId`                                                 |
-| `script-status` | `scriptId`                                                               | `started`, `completed`                                     |
-| `wait-script`   | `scriptId`                                                               | `started`, `completed`, `stopped`                          |
-| `release`       | `scriptId`                                                               | `started`                                                  |
-| `scenario`      | `name: desktop`, `phone`, or `api`                                       | Seed fields plus `scene`, `activeTopicId`, `status`        |
+| Action          | Request fields                                                           | Response                                                                             |
+| --------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `script`        | `text`, `calls: [{name, arguments}]`, optional `hold`                    | `scriptId`                                                                           |
+| `script-status` | `scriptId`                                                               | `started`, `completed`                                                               |
+| `wait-script`   | `scriptId`                                                               | `started`, `completed`, `stopped`                                                    |
+| `release`       | `scriptId`                                                               | `started`                                                                            |
+| `scenario`      | `name: desktop`, `phone`, or `api`                                       | Seed fields plus `scene`, `activeTopicId`, `status`                                  |
 | `research`      | `member: owner`, `recipient`, or `outsider`; `mode: check` or `complete` | `enabled`, `modelRequests`, `completedModelRequests`, native `topics` and `outcomes` |
-| `restart`       | None                                                                     | `restarted`, total `modelRequests`                         |
-| `stats`         | None                                                                     | Total `modelRequests`, recorded `errors`                   |
+| `restart`       | None                                                                     | `restarted`, total `modelRequests`                                                   |
+| `stats`         | None                                                                     | Total `modelRequests`, recorded `errors`                                             |
 
 Scripts match the actual member turn's text. They allow at most eight
 automation/Research calls, 2,048 text characters, and 64 scripts per host.

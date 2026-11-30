@@ -16,6 +16,7 @@ import {
   type SqliteWorkerNativeSettlement,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import type { createDelivery } from "./delivery.js";
+import { isHostResultSource, type HostResultPost } from "./member-publication.schema.js";
 import {
   parseLedgerRequest,
   researchReadActions,
@@ -91,8 +92,7 @@ export type ResearchMemberBinding = {
   producer?: true;
   conversation?: NonNullable<LedgerOperations["request"]["input"]["caller"]>;
   resultScope?: {
-    automationId: string;
-    runId: string;
+    source: HostResultPost["source"];
     mainSession(assertCurrent: () => void): Promise<
       NonNullable<LedgerOperations["request"]["input"]["mainSession"]> & {
         lifecycleRevision: string | null;
@@ -173,14 +173,8 @@ export function isResearchMemberBinding(value: unknown): value is ResearchMember
     if (
       !scope ||
       typeof scope !== "object" ||
-      !("automationId" in scope) ||
-      typeof scope.automationId !== "string" ||
-      !scope.automationId.trim() ||
-      scope.automationId.length > 128 ||
-      !("runId" in scope) ||
-      typeof scope.runId !== "string" ||
-      !scope.runId.trim() ||
-      scope.runId.length > 128 ||
+      !("source" in scope) ||
+      !isHostResultSource(scope.source) ||
       !("mainSession" in scope) ||
       typeof scope.mainSession !== "function" ||
       !("resolveSession" in scope) ||

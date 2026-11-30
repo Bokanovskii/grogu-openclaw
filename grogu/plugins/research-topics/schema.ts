@@ -1,16 +1,12 @@
 import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Type, type Static, type TObject, type TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
+import type { HostResultPost } from "./member-publication.schema.js";
+import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.js";
 
-const object = <T extends Record<string, import("typebox").TSchema>>(properties: T) =>
-  Type.Object(properties, { additionalProperties: false });
-const id = Type.String({ pattern: "^[a-z0-9][a-z0-9._-]{0,95}$" });
 const text = (maxLength: number) => Type.String({ maxLength });
-const nonblank = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: "\\S" });
-const timestamp = Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 });
 const nullableTimestamp = Type.Union([timestamp, Type.Null()]);
 const minutes = Type.Integer({ minimum: 1, maximum: 525_600 });
-const revision = Type.Integer({ minimum: 1 });
 const priority = Type.Union([Type.Literal("high"), Type.Literal("normal"), Type.Literal("low")]);
 const purpose = Type.Union([
   Type.Literal("answer"),
@@ -28,7 +24,6 @@ const origin = Type.Union([
   Type.Literal("noticed"),
   Type.Literal("automation"),
 ]);
-const session = { sessionKey: nonblank(512), sessionId: nonblank(128) };
 const sessionRef = object({ ...session, messageId: Type.Optional(nonblank(256)) });
 const sourceIds = Type.Array(id, { maxItems: 20 });
 const aliases = Type.Array(nonblank(160), { maxItems: 32 });
@@ -170,6 +165,25 @@ export const requestSchema = Type.Union([
 
 // Keep an object root without flattening away each action's allowed fields.
 export const toolSchema = Type.Intersect([Type.Object({}), requestSchema], { type: "object" });
+export const memberToolSchema = Type.Intersect(
+  [
+    Type.Object({}),
+    Type.Union(
+      requestSchema.anyOf.filter(
+        (schema) =>
+          ![
+            "post_update",
+            "notify_main",
+            "prepare_text",
+            "confirm_completion",
+            "finalize",
+            "forget",
+          ].includes(schema.properties.action.const),
+      ),
+    ),
+  ],
+  { type: "object" },
+);
 
 export type Request = Static<typeof requestSchema>;
 export const producerActions: ReadonlySet<Request["action"]> = new Set([
@@ -298,11 +312,14 @@ export type TopicRecord = Topic & {
 };
 export type ResearchPublication = {
   operationId: string;
-  automationId: string;
+  automationId: string | null;
   runId: string;
-  topicId: string;
-  topicCreatedAtMs: number;
-  topicRevision: number;
+  sourceSessionKey: string | null;
+  sourceSessionId: string | null;
+  sourceLifecycleRevision: string | null;
+  topicId: string | null;
+  topicCreatedAtMs: number | null;
+  topicRevision: number | null;
   completionId: string | null;
   kind: "main" | "session";
   sessionKey: string;
@@ -336,18 +353,20 @@ export type LedgerDatabase = {
 };
 export type LedgerOperations = {
   hostStagePublication: {
-    input: {
-      automationId: string;
-      runId: string;
-      request: Extract<Request, { action: "post_update" | "notify_main" }>;
-      mainSession?: Pick<SessionRef, "sessionKey" | "sessionId">;
-      destinationLifecycleRevision: string | null;
-      now: number;
-    };
+    input:
+      | {
+          automationId: string;
+          runId: string;
+          request: Extract<Request, { action: "post_update" | "notify_main" }>;
+          mainSession?: Pick<SessionRef, "sessionKey" | "sessionId">;
+          destinationLifecycleRevision: string | null;
+          now: number;
+        }
+      | HostResultPost;
     output: { status: "staged"; operationId: string; replayed: boolean };
   };
   hostBindPublications: {
-    input: { operationId: string; automationId: string; runId: string; resultId: string };
+    input: { operationId: string; automationId: string | null; runId: string; resultId: string };
     output: { bound: number };
   };
   memberPublications: {
@@ -362,7 +381,7 @@ export type LedgerOperations = {
     output: { operations: ResearchPublication[]; hasMore: boolean };
   };
   hostDiscardPublications: {
-    input: { automationId: string; runId: string };
+    input: { automationId: string | null; runId: string };
     output: { discarded: number };
   };
   hostConfirmPublication: {
@@ -662,11 +681,11 @@ export const memberToolDescription =
   "existing refs survive updates/merges. Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
   "No claims: overlapping research is allowed. " +
   sharedSchedulingDescription +
-  "Member delivery requires host-provided authorized operations. Do not assume inbox delivery is available. " +
-  "For an inbox-only host, deliver only to the owner's protected inbox; never send updates to conversations, " +
-  "never send texts or use the message tool for member research. " +
+  "When sessions_send provides mode=post, use it to stage results for main or an exact recorded linked-chat reference. " +
+  "For topic updates, pass the current topic's deliveryContextId as contextId; never invent native destination identities. " +
+  "A staged pending-source-commit result is not a delivery receipt and starts no model turn. " +
   "Do not claim delivery without native evidence. Complete only when the host can support the required destinations; " +
-  "finalize only after every destination has a native receipt. If delivery is unavailable, report the blocker " +
+  "The host finalizes only after every destination has a native receipt. If delivery is unavailable, report the blocker " +
   "and leave the topic active or pending. For an explicit owner correction, reopen with expectedRevision, " +
   "then update the returned revision; this invalidates the old completion. Ordinary producer updates must not reopen automatically. " +
   "forget is unavailable in MEMBER mode; only the host's confirmed Close operation can remove a goal without completion. " +
@@ -677,5 +696,6 @@ export const memberProducerToolDescription =
   "Bounded intake into this member's encrypted Research lane. Use lookup/get for likely matching goals, then add a distinct goal or update its current revision with new evidence, sources, and uncertainty. " +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Use source_list, source_attempt and source_result for admitted provider budgets. Record actual outcomes, never invent evidence. " +
-  "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, record useful-work counters, change source budgets, complete goals, deliver cards, or retire topics. " +
+  "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, record useful-work counters, change source budgets, complete goals, or retire topics. " +
+  "When supplied, sessions_send mode=post requests host-owned Main or linked delivery without granting these Research actions. " +
   "Make one bounded source-intake pass, not another deep research loop. Native automation settlement owns the run result and any alert.";

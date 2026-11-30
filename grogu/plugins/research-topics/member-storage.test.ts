@@ -3,6 +3,11 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SqliteWorkerStoreContextV1 } from "openclaw/plugin-sdk/sqlite-runtime";
+import {
+  openNodeSqliteDatabase,
+  openSqliteStorageBytes,
+  sealSqliteStorageBytes,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -11,6 +16,7 @@ import {
   type MemberNativeSettlement,
   type MemberRetirementAdmission,
 } from "./ledger.js";
+import type { HostResultPost } from "./member-publication.schema.js";
 import {
   parseRequest,
   type MemberMutationProjection,
@@ -109,6 +115,83 @@ beforeAll(() => {
 });
 
 describe("encrypted MEMBER research owner", () => {
+  it("persists a real chat source without inventing a topic or automation and binds only that run", async () => {
+    const filename = path.join(path.dirname(databasePath), "chat-publication.sqlite");
+    let owner = open(filename);
+    const input: HostResultPost = {
+      source: {
+        kind: "chat",
+        ...caller,
+        lifecycleRevision: "chat-generation",
+        runId: "chat-run",
+      },
+      destination: { kind: "main", ...mainSession, lifecycleRevision: "main-generation" },
+      mainSession,
+      operationId: "chat-post",
+      message: "Synthetic chat finding",
+      now,
+    };
+    const stage = (post = input) =>
+      owner.run(
+        (scope) => scope.execute({ type: "hostStagePublication", input: post }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    const page = () =>
+      owner.run(
+        (scope) => scope.execute({ type: "memberPublications", input: { limit: 10 } }),
+        assertCurrent,
+        false,
+      );
+    const staged = await stage();
+    await owner.close();
+    owner = open(filename);
+    expect(await stage()).toMatchObject({ ...staged, replayed: true });
+    await expect(stage({ ...input, message: "Different finding" })).rejects.toThrow(
+      "different request",
+    );
+    const [publication] = (await page()).operations;
+    expect(publication).toMatchObject({
+      automationId: null,
+      topicId: null,
+      sourceSessionKey: caller.sessionKey,
+      sourceSessionId: caller.sessionId,
+      sourceLifecycleRevision: "chat-generation",
+      resultId: null,
+      receiptJson: null,
+    });
+    if (!publication) {
+      throw new Error("Expected the persisted chat publication");
+    }
+    const bind = (runId: string) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostBindPublications",
+            input: {
+              operationId: publication.operationId,
+              automationId: null,
+              runId,
+              resultId: "native-chat-response",
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    await expect(bind("different-run")).rejects.toThrow();
+    expect((await page()).operations[0]?.resultId).toBeNull();
+    await bind(input.source.runId);
+    expect((await page()).operations[0]?.resultId).toBe("native-chat-response");
+    const encrypted = readFileSync(filename);
+    for (const secret of [caller.sessionKey, caller.sessionId, input.message]) {
+      expect(encrypted.includes(Buffer.from(secret))).toBe(false);
+    }
+  });
+
   it("keeps private fields and native completion evidence encrypted, and authenticates reopen", async () => {
     const missingPath = path.join(path.dirname(databasePath), "missing-member.sqlite");
     const missing = open(missingPath);
@@ -362,7 +445,7 @@ describe("encrypted MEMBER research owner", () => {
           input: { ...host, request: { ...post, ...mainSession, operationId: "main-as-session" } },
         }),
       ),
-    ).rejects.toThrow("Use notify_main");
+    ).rejects.toThrow("Use the Main reference");
     await expect(
       owner.run(
         (scope) =>
@@ -411,6 +494,36 @@ describe("encrypted MEMBER research owner", () => {
     expect(secondPage.hasMore).toBe(false);
     expect([...firstPage.operations, ...secondPage.operations]).toEqual(pending);
     await owner.close();
+    const database = openNodeSqliteDatabase(filename, undefined, {
+      version: 1,
+      encryption: "required",
+      environment: workerContext.stateContext.environment,
+    });
+    try {
+      const payload = database
+        .prepare("SELECT payload FROM member_ledger WHERE singleton=1")
+        .get()?.payload;
+      if (!(payload instanceof Uint8Array)) {
+        throw new Error("Expected the encrypted publication fixture");
+      }
+      const aad = JSON.stringify(["research-member-storage-v1", "synthetic-member", "research"]);
+      const state: unknown = JSON.parse(openSqliteStorageBytes(database, payload, aad).toString());
+      if (!Array.isArray(state) || !Array.isArray(state[8])) {
+        throw new Error("Expected the publication table in the encrypted fixture");
+      }
+      // Existing automation envelopes used 17 cells before native chat sources were added.
+      state[8] = state[8].map((row: unknown) => {
+        if (!Array.isArray(row)) {
+          throw new Error("Expected a persisted publication row");
+        }
+        return row.slice(0, 17);
+      });
+      database
+        .prepare("UPDATE member_ledger SET payload=? WHERE singleton=1")
+        .run(sealSqliteStorageBytes(database, Buffer.from(JSON.stringify(state)), aad));
+    } finally {
+      database.close();
+    }
     owner = open(filename);
     expect((await page()).operations).toEqual(pending);
     await expect(

@@ -84,7 +84,8 @@ test("automation conversations use private native Main anchors and replay-bound 
         },
       };
     },
-    async assertResearchOwner(authority, selectedAutomationId) {
+    async assertPublicationSource(authority, publication) {
+      const selectedAutomationId = publication.automationId;
       if (authority.profileId !== member.profileId || selectedAutomationId !== automationId) {
         throw new ProtectedError(403, "forbidden", "Research delivery requires member ownership.");
       }
@@ -766,6 +767,58 @@ void test("latest run input includes cached prompt reads and writes", async (t) 
       model: "synthetic",
     });
   }
+});
+
+void test("chat publication recovers only its committed native run, excluding inherited side replies", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  await append(parent.id, [user("Parent question"), assistant("Parent answer")]);
+  const parentResponse = (await chats.read(authority, parent.id)).messages.at(-1);
+  assert.ok(parentResponse);
+  await chats.saveRunUsage(authority, parent.id, {
+    runId: "parent-run",
+    responseId: parentResponse.id,
+    parentLifecycleRevision:
+      (await chats.readEntry(authority, parent.id)).lifecycleRevision ?? null,
+    requests: [],
+  });
+  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
+  const source = {
+    ...chats.scope(authority, side.id),
+    sessionId: side.id,
+    lifecycleRevision: (await chats.readEntry(authority, side.id)).lifecycleRevision ?? null,
+    runId: "parent-run",
+  };
+  assert.equal(await chats.readRunSource(authority, source), undefined);
+  await append(side.id, [
+    user("Side question"),
+    { ...assistant("Side answer"), usage: { input: 8, output: 3 } },
+  ]);
+  const response = (await chats.read(authority, side.id)).messages.at(-1);
+  assert.ok(response);
+  const sideSource = { ...source, runId: "side-run" };
+  assert.equal(await chats.readRunSource(authority, sideSource), undefined);
+  await chats.saveRunUsage(authority, side.id, {
+    runId: sideSource.runId,
+    responseId: response.id,
+    parentLifecycleRevision: source.lifecycleRevision,
+    requests: [],
+  });
+  assert.deepEqual((await chats.readWithUsage(authority, side.id)).usage, {
+    contextTokens: 8,
+    inputTokens: 8,
+    outputTokens: 3,
+    provider: "sparky",
+    model: "synthetic",
+  });
+  assert.deepEqual(await chats.readRunSource(authority, sideSource), { responseId: response.id });
+  await assert.rejects(
+    chats.readRunSource(authority, { ...sideSource, responseId: parentResponse.id }),
+    /association changed/,
+  );
+  await assert.rejects(
+    chats.readRunSource(authority, { ...sideSource, lifecycleRevision: "replacement" }),
+    /replaced/,
+  );
 });
 
 void test("latest run tokens sum model requests without counting tools, receipts or earlier turns", async (t) => {

@@ -36,7 +36,7 @@ const TABLES = [
   ["topic_tombstones", "id revision operationId"],
   [
     "research_publications",
-    "operationId automationId runId topicId topicCreatedAtMs topicRevision completionId kind sessionKey sessionId message requestFingerprint createdAtMs resultId receiptJson blockedCode destinationLifecycleRevision",
+    "operationId automationId runId topicId topicCreatedAtMs topicRevision completionId kind sessionKey sessionId message requestFingerprint createdAtMs resultId receiptJson blockedCode destinationLifecycleRevision sourceSessionKey sourceSessionId sourceLifecycleRevision",
   ],
 ] as const;
 
@@ -136,13 +136,24 @@ export class MemberStorage {
             id TEXT PRIMARY KEY, revision INTEGER NOT NULL, operationId TEXT
           ) STRICT;
           CREATE TABLE research_publications (
-            operationId TEXT PRIMARY KEY, automationId TEXT NOT NULL, runId TEXT NOT NULL,
-            topicId TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
-            topicCreatedAtMs INTEGER NOT NULL, topicRevision INTEGER NOT NULL,
+            operationId TEXT PRIMARY KEY, automationId TEXT, runId TEXT NOT NULL,
+            topicId TEXT REFERENCES topics(id) ON DELETE CASCADE,
+            topicCreatedAtMs INTEGER, topicRevision INTEGER,
             completionId TEXT, kind TEXT NOT NULL CHECK(kind IN ('main', 'session')),
             sessionKey TEXT NOT NULL, sessionId TEXT NOT NULL, message TEXT NOT NULL,
             requestFingerprint TEXT NOT NULL, createdAtMs INTEGER NOT NULL,
-            resultId TEXT, receiptJson TEXT, blockedCode TEXT, destinationLifecycleRevision TEXT
+            resultId TEXT, receiptJson TEXT, blockedCode TEXT, destinationLifecycleRevision TEXT,
+            sourceSessionKey TEXT, sourceSessionId TEXT, sourceLifecycleRevision TEXT,
+            CHECK (
+              (automationId IS NOT NULL AND sourceSessionKey IS NULL
+                AND sourceSessionId IS NULL AND sourceLifecycleRevision IS NULL)
+              OR (automationId IS NULL AND sourceSessionKey IS NOT NULL AND sourceSessionId IS NOT NULL)
+            ),
+            CHECK (
+              (topicId IS NOT NULL AND topicCreatedAtMs IS NOT NULL AND topicRevision IS NOT NULL)
+              OR (topicId IS NULL AND topicCreatedAtMs IS NULL AND topicRevision IS NULL
+                AND completionId IS NULL AND kind='main')
+            )
           ) STRICT;
           CREATE INDEX research_publications_pending
             ON research_publications(receiptJson, createdAtMs, operationId);
@@ -218,11 +229,19 @@ export class MemberStorage {
           `INSERT INTO ${table} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
         );
         for (const row of rows) {
-          if (!Array.isArray(row) || row.length !== columns.length) {
+          if (!Array.isArray(row)) {
+            throw new Error("Invalid MEMBER ledger cells.");
+          }
+          // The original publication codec contained only real automation sources.
+          const values =
+            table === "research_publications" && row.length === 17
+              ? [...row, null, null, null]
+              : row;
+          if (values.length !== columns.length) {
             throw new Error("Invalid MEMBER ledger cells.");
           }
           const cells: Cell[] = [];
-          for (const value of row) {
+          for (const value of values) {
             const cell: unknown = value;
             if (
               cell === null ||

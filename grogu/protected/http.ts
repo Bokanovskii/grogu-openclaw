@@ -108,6 +108,10 @@ import { createProfileAvatarReader } from "../../src/state/user-profiles-avatar.
 import { formatUserProfileAvatarEtag } from "../../src/state/user-profiles.js";
 import { createSqliteStorageValueEncryptionFromEnvironment } from "../../src/storage/sqlite-encryption.js";
 import {
+  parseTopicDeliveryContext,
+  type HostResultPost,
+} from "../plugins/research-topics/member-publication.schema.js";
+import {
   editProtectedAccessRequest,
   isProtectedAdmissionCurrent,
   listPendingProtectedPolicy,
@@ -140,6 +144,7 @@ import {
 } from "./attachments.js";
 import {
   createProtectedAutomationConversations,
+  protectedConversationId,
   type ConversationAdmission,
 } from "./automation-conversations.js";
 import {
@@ -977,21 +982,50 @@ export function createProtectedHttp(options: {
         alert: { automationId, resultId, audience: "follower" },
       };
     },
-    async assertResearchOwner(authority, automationId) {
+    async assertPublicationSource(authority, publication) {
+      if (publication.automationId === null) {
+        if (
+          !publication.sourceSessionKey ||
+          !publication.sourceSessionId ||
+          !publication.resultId
+        ) {
+          throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
+        }
+        await chats.readRunSource(authority, {
+          sessionKey: publication.sourceSessionKey,
+          sessionId: publication.sourceSessionId,
+          lifecycleRevision: publication.sourceLifecycleRevision,
+          runId: publication.runId,
+          responseId: publication.resultId,
+        });
+        await authority.revalidate();
+        authority.assertCurrent();
+        return;
+      }
       const automation = await readOwnedProtectedAutomationStorageRecord(
         options.stateDir,
-        automationId,
+        publication.automationId,
         authority,
       );
       await authority.revalidate();
       authority.assertCurrent();
-      if (!automation || !isManagedResearchAutomation(authority.profileId, automationId)) {
+      if (!automation) {
         throw new ProtectedError(
           403,
           "forbidden",
-          "Research delivery requires current member ownership.",
+          "Result delivery requires current member ownership.",
         );
       }
+      if (!publication.resultId) {
+        throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
+      }
+      await readProtectedAutomationRunRecord(
+        options.stateDir,
+        { automationId: publication.automationId, id: publication.resultId },
+        authority,
+      );
+      await authority.revalidate();
+      authority.assertCurrent();
     },
     assertIdle(profileId, chatId, turnRunId) {
       const run = runs.get(chatId);
@@ -1066,6 +1100,69 @@ export function createProtectedHttp(options: {
         conversations.deliverResearch({ ...authority, assertCurrent }, publication),
       bindUncommitted,
     );
+  };
+  const reconcileChatResults = async (profileId: string, runId?: string) => {
+    if (!researchStorage) {
+      throw new ProtectedError(503, "unavailable", "Result publication storage is unavailable.");
+    }
+    const member = await findAutomationMember(profileId);
+    if (!member) {
+      throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+    }
+    const authority = {
+      ...createAutomationPublicationAuthority(automationAuthority(member)).lifecycle,
+      retainUncertainCommit: automationStorageRecovery.retainUncertainRemovalCommit,
+    };
+    for (const lane of ["member", "isolated"] as const) {
+      const reconciled = new Set<string>();
+      for await (const publication of researchStorage.publications(authority, lane, {
+        ...(runId ? { runId } : {}),
+        recoveryOnly: true,
+      })) {
+        if (publication.automationId !== null || reconciled.has(publication.runId)) {
+          continue;
+        }
+        if (!publication.sourceSessionKey || !publication.sourceSessionId) {
+          throw new Error("Chat result publication has no native source identity.");
+        }
+        if (runs.has(publication.sourceSessionId)) {
+          continue;
+        }
+        let responseId = publication.resultId;
+        if (responseId === null) {
+          try {
+            const source = await chats.readRunSource(authority, {
+              sessionKey: publication.sourceSessionKey,
+              sessionId: publication.sourceSessionId,
+              lifecycleRevision: publication.sourceLifecycleRevision,
+              runId: publication.runId,
+            });
+            responseId = source?.responseId ?? null;
+          } catch (error) {
+            if (
+              !(error instanceof ProtectedError) ||
+              !["not_found", "delivery_pending", "forbidden"].includes(error.code)
+            ) {
+              throw error;
+            }
+            process.stderr.write(`Protected result source remains pending (${error.code}).\n`);
+            continue;
+          }
+          if (responseId === null) {
+            process.stderr.write("Protected result intent is awaiting its native source commit.\n");
+            continue;
+          }
+        }
+        reconciled.add(publication.runId);
+        await researchStorage.reconcileResult(
+          authority,
+          lane,
+          { automationId: null, runId: publication.runId, resultId: responseId },
+          (current, assertCurrent) =>
+            conversations.deliverResearch({ ...authority, assertCurrent }, current),
+        );
+      }
+    }
   };
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
@@ -2181,7 +2278,7 @@ export function createProtectedHttp(options: {
         : undefined;
     const parentSessionKey = chats.scope(runAuthority, id).sessionKey;
     const researchOwner = researchStorage;
-    const researchAuthority = { ...runAuthority, revalidate: checkRun };
+    const researchAuthority = { ...runAuthority, revalidate: checkRun, turnRunId: run.id };
     const resolveResearchSession = async (
       destination: { sessionKey: string; sessionId: string },
       assertCurrent: () => void,
@@ -2203,21 +2300,27 @@ export function createProtectedHttp(options: {
       };
     };
     const researchTopics: ProtectedTurn["researchTopics"] =
-      researchOwner &&
-      !authoring &&
-      replyResearchAllowed &&
-      (researchPass ||
-        producerPass ||
-        (context.automationContextAccess !== "isolated" &&
-          hasClientCapability(request.headers, protectedConversationsCapability)))
+      researchOwner && !authoring && replyResearchAllowed
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
             ...(producerPass ? { producer: true as const } : {}),
-            ...(researchPass && context.automationId && context.automationRunId
+            ...(!producerPass
               ? {
                   resultScope: {
-                    automationId: context.automationId,
-                    runId: context.automationRunId,
+                    source:
+                      context.automationId && context.automationRunId
+                        ? {
+                            kind: "automation" as const,
+                            automationId: context.automationId,
+                            runId: context.automationRunId,
+                          }
+                        : {
+                            kind: "chat" as const,
+                            sessionKey: parentSessionKey,
+                            sessionId: parentSessionId,
+                            lifecycleRevision: parentLifecycleRevision,
+                            runId: run.id,
+                          },
                     mainSession: async (assertCurrent: () => void) => {
                       assertCurrent();
                       await checkRun();
@@ -2304,6 +2407,7 @@ export function createProtectedHttp(options: {
       await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
       await checkRun();
     };
+    let chatPublicationRequested = false;
     const sessionAccess = {
       creatorProfileId: profile.id,
       ...(context.automationContextAccess === "isolated" && !researchPass
@@ -2312,6 +2416,151 @@ export function createProtectedHttp(options: {
       assertCurrent: assertRun,
       revalidate: checkRun,
       signal,
+      ...(researchOwner && !authoring
+        ? {
+            postResult: async (
+              post: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0],
+            ) => {
+              const assertOriginCurrent = () => {
+                assertRun();
+                post.assertCurrent();
+              };
+              const postAuthority = {
+                ...researchAuthority,
+                assertCurrent: assertOriginCurrent,
+                revalidate: async () => {
+                  await checkRun();
+                  assertOriginCurrent();
+                },
+              };
+              await postAuthority.revalidate();
+              if (
+                (context.automationId === undefined) !==
+                (context.automationRunId === undefined)
+              ) {
+                throw new ProtectedError(
+                  403,
+                  "forbidden",
+                  "This run has no publication source grant.",
+                );
+              }
+              const topicContext =
+                post.contextId === undefined
+                  ? undefined
+                  : parseTopicDeliveryContext(post.contextId);
+              if (topicContext && !researchTopics) {
+                throw new ProtectedError(403, "forbidden", "This turn has no topic context grant.");
+              }
+              const ledger = researchOwner.ledger(postAuthority, researchLane);
+              const topic = topicContext
+                ? await ledger.run(
+                    (scope) =>
+                      scope.execute({
+                        type: "publication",
+                        input: {
+                          id: topicContext.id,
+                          expectedRevision: topicContext.expectedRevision,
+                        },
+                      }),
+                    assertOriginCurrent,
+                    false,
+                  )
+                : undefined;
+              if (
+                topic &&
+                topicContext &&
+                (topic.createdAtMs !== topicContext.createdAtMs ||
+                  topic.completionId !== topicContext.completionId)
+              ) {
+                throw new ProtectedError(409, "delivery_pending", "The topic context changed.");
+              }
+              let mainSession: { sessionKey: string; sessionId: string } | undefined;
+              let selected: { sessionKey: string; sessionId: string };
+              if (post.reference === "main") {
+                const main = await conversations.main(postAuthority);
+                selected = {
+                  sessionKey: chats.scope(postAuthority, main.chatId).sessionKey,
+                  sessionId: main.chatId,
+                };
+                mainSession = selected;
+              } else {
+                const matches = topic?.sessionRefs.filter(
+                  (ref) => ref.sessionId === post.reference || ref.sessionKey === post.reference,
+                );
+                const linked = matches?.[0];
+                if (!linked || matches?.length !== 1) {
+                  throw new ProtectedError(
+                    403,
+                    "forbidden",
+                    "Use main or an exact linked-chat reference from this topic.",
+                  );
+                }
+                if (linked.sessionId === protectedConversationId(profile.id, "main")) {
+                  throw new ProtectedError(422, "invalid_request", "Use main for Main delivery.");
+                }
+                selected = { sessionKey: linked.sessionKey, sessionId: linked.sessionId };
+              }
+              const destination = await resolveResearchSession(selected, assertOriginCurrent);
+              await postAuthority.revalidate();
+              const postInput: HostResultPost = {
+                source:
+                  context.automationId && context.automationRunId
+                    ? {
+                        kind: "automation",
+                        automationId: context.automationId,
+                        runId: context.automationRunId,
+                      }
+                    : {
+                        kind: "chat",
+                        sessionKey: parentSessionKey,
+                        sessionId: parentSessionId,
+                        lifecycleRevision: parentLifecycleRevision,
+                        runId: run.id,
+                      },
+                ...(topicContext ? { topic: topicContext } : {}),
+                destination: {
+                  ...destination,
+                  kind: mainSession ? "main" : "session",
+                },
+                ...(mainSession ? { mainSession } : {}),
+                operationId: post.operationId,
+                message: post.message,
+                now: Date.now(),
+              };
+              if (postInput.source.kind === "chat") {
+                chatPublicationRequested = true;
+              }
+              const staged = await researchOwner.mutate(
+                postAuthority,
+                researchLane,
+                (assertAdmission, ledgerAdmission) =>
+                  ledger.run(
+                    (scope) => scope.execute({ type: "hostStagePublication", input: postInput }),
+                    assertAdmission,
+                    true,
+                    ledgerAdmission,
+                  ),
+              );
+              assertOriginCurrent();
+              if (
+                !isRecord(staged) ||
+                staged.status !== "staged" ||
+                typeof staged.operationId !== "string"
+              ) {
+                throw new ProtectedError(
+                  500,
+                  "save_failed",
+                  "The result intent was not confirmed.",
+                );
+              }
+              return {
+                status: "staged" as const,
+                state: "pending-source-commit" as const,
+                operationId: post.operationId,
+              };
+            },
+          }
+        : {}),
       resolve: async ({
         action,
         requesterSessionKey,
@@ -2627,7 +2876,7 @@ export function createProtectedHttp(options: {
                         }
                       : {}),
                     agent: selectedAgent,
-                    ...(authoring ? {} : { routing: agentRouting }),
+                    ...(authoring || researchPass ? {} : { routing: agentRouting }),
                     sessionAccess,
                     sessionEntry,
                     files: storageFiles ?? owned,
@@ -2815,7 +3064,7 @@ export function createProtectedHttp(options: {
                 "The reply could not be confirmed as saved.",
               );
             }
-            if (modelRequests.length && responseId !== null) {
+            if (responseId !== null) {
               const completedResponseId = responseId;
               const saveUsage = () =>
                 chats.saveRunUsage(runAuthority, id, {
@@ -3083,6 +3332,19 @@ export function createProtectedHttp(options: {
           return { runId: run.id, outcome, errorCode, responseId };
         };
         completion = track(complete());
+        void track(
+          completion.then(async () => {
+            if (chatPublicationRequested) {
+              try {
+                await reconcileChatResults(profile.id, run.id);
+              } catch (error) {
+                process.stderr.write(
+                  `Protected result publication remains pending (${publicError(error).code}).\n`,
+                );
+              }
+            }
+          }),
+        );
       },
       cancel() {
         // Stop is an explicit route. A closed connection only detaches the reader.
@@ -3483,7 +3745,7 @@ export function createProtectedHttp(options: {
     });
     const lifecycle = createAutomationPublicationAuthority(memberAuthority).lifecycle;
     let unsettledAssociation = false;
-    if (researchStorage && isManagedResearchAutomation(member.profileId, automationId)) {
+    if (researchStorage) {
       for (const lane of ["member", "isolated"] as const) {
         const reconciled = new Set<string>();
         for await (const publication of researchStorage.publications(lifecycle, lane, {
@@ -3570,19 +3832,11 @@ export function createProtectedHttp(options: {
     const entries = await listProtectedAutomationOwnerInbox(options.stateDir, authority);
     const anchors = await conversations.anchors(authority);
     const stagedMainRuns = new Set<string>();
-    const managedEntry = entries.find((item) =>
-      isManagedResearchAutomation(authority.profileId, item.automationId),
-    );
-    if (researchStorage && managedEntry) {
+    if (researchStorage) {
       for (const lane of ["member", "isolated"] as const) {
-        for await (const publication of researchStorage.publications(authority, lane, {
-          automationId: managedEntry.automationId,
-        })) {
-          if (
-            publication.kind === "main" &&
-            isManagedResearchAutomation(authority.profileId, publication.automationId)
-          ) {
-            stagedMainRuns.add(publication.runId);
+        for await (const publication of researchStorage.publications(authority, lane)) {
+          if (publication.kind === "main" && publication.automationId !== null) {
+            stagedMainRuns.add(JSON.stringify([publication.automationId, publication.runId]));
           }
         }
       }
@@ -3598,7 +3852,7 @@ export function createProtectedHttp(options: {
       let main = anchor?.main;
       if (
         !main &&
-        !stagedMainRuns.has(entry.runId) &&
+        !stagedMainRuns.has(JSON.stringify([entry.automationId, entry.runId])) &&
         (!selected ||
           (entry.automationId === selected.automationId && entry.runId === selected.runId))
       ) {
@@ -3969,12 +4223,16 @@ export function createProtectedHttp(options: {
           }
           succeeded = true;
           committedCheck = completed.check;
-          if (researchLane && researchStorage) {
-            await reconcileResearchResult(memberAuthority, researchLane, {
-              automationId: automation.id,
-              runId,
-              resultId: finished.id,
-            });
+          if (researchStorage) {
+            await reconcileResearchResult(
+              memberAuthority,
+              researchLane ?? (admission.contextAccess === "isolated" ? "isolated" : "member"),
+              {
+                automationId: automation.id,
+                runId,
+                resultId: finished.id,
+              },
+            );
           }
           const delivered = await writeProtectedAutomationLifecycle(
             options.stateDir,
@@ -6434,6 +6692,9 @@ export function createProtectedHttp(options: {
       }
       if (hasClientCapability(request.headers, automationRunsCapability) && method === "GET") {
         if (pathname === "/automations/inbox") {
+          if (researchStorage) {
+            await reconcileChatResults(profile.id);
+          }
           const entries = await syncMainInbox({ ...authority, revalidate });
           return json({
             entries: entries.map(({ main, ...entry }) =>
@@ -8807,6 +9068,9 @@ export function createProtectedHttp(options: {
           try {
             await conversations.main({ ...authority.authority, revalidate: authority.revalidate });
             await syncMainInbox({ ...authority.authority, revalidate: authority.revalidate });
+            if (researchStorage) {
+              await reconcileChatResults(member.profileId);
+            }
           } catch (error) {
             if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
               throw error;

@@ -28,8 +28,10 @@ export const managedResearchInstructions = [
   "Advance useful eligible research topics for this member.",
   "Read the fair due queue through research_topics and respect its order and source budgets.",
   "Keep member-private topics and isolated topics in their separately admitted passes.",
+  "Use this fresh Grogu automation turn directly; do not delegate Research to child agents.",
   "Save evidence, findings, and uncertainty in the existing topic owner.",
-  "Return useful findings to linked conversations and alerts to Main through admitted delivery.",
+  "Return useful findings with sessions_send mode=post to permitted linked references and main, using the topic's current deliveryContextId and a stable operationId.",
+  "A staged post is pending source commit, not a delivery receipt. The host delivers after this turn commits.",
   "Request completion only after evidence satisfies the goal. Required delivery receipts must settle before finalization.",
   "Do not read unrelated conversations, invent evidence, publish content, or duplicate producer intake.",
 ].join("\n");

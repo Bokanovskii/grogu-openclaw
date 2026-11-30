@@ -12,6 +12,7 @@ import {
   type LedgerOperations,
   memberToolDescription,
   memberProducerToolDescription,
+  memberToolSchema,
   parseRequest,
   producerActions,
   producerToolSchema,
@@ -181,10 +182,14 @@ export default definePluginEntry({
                 ? memberProducerToolDescription
                 : memberToolDescription +
                   (resultScope
-                    ? " This managed pass can complete goals and stage post_update or notify_main cards. Staged intent is not a delivery receipt: the host commits the run result before delivering cards and confirming completion."
+                    ? " This invocation can request goal completion. The host commits its native source before sessions_send result delivery and receipt-bound finalization."
                     : "")
               : toolDescription,
-            parameters: member?.producer ? producerToolSchema : toolSchema,
+            parameters: member?.producer
+              ? producerToolSchema
+              : member
+                ? memberToolSchema
+                : toolSchema,
             execute: async (_callId, value) => {
               let request = parseRequest(value);
               const assertCurrent = () => {
@@ -194,6 +199,14 @@ export default definePluginEntry({
                 member?.assertCurrent();
               };
               assertCurrent();
+              if (
+                member &&
+                ["prepare_text", "confirm_completion", "finalize", "forget"].includes(
+                  request.action,
+                )
+              ) {
+                throw new Error("Member receipts and topic retirement are owned by the host.");
+              }
               if (member?.producer && !producerActions.has(request.action)) {
                 throw new Error(
                   "This producer admits source and topic intake only. Leave Research checks, completion, delivery, and retirement to managed Research.",
@@ -292,17 +305,22 @@ export default definePluginEntry({
                           "Managed Research requires its native destination identity.",
                         );
                       }
-                      return scope.execute({
-                        type: "hostStagePublication",
-                        input: {
-                          automationId: resultScope.automationId,
-                          runId: resultScope.runId,
-                          request,
-                          mainSession,
-                          destinationLifecycleRevision: publicationDestination.lifecycleRevision,
-                          now: Date.now(),
-                        },
-                      });
+                      if (resultScope.source.kind === "automation") {
+                        return scope.execute({
+                          type: "hostStagePublication",
+                          input: {
+                            automationId: resultScope.source.automationId,
+                            runId: resultScope.source.runId,
+                            request,
+                            mainSession,
+                            destinationLifecycleRevision: publicationDestination.lifecycleRevision,
+                            now: Date.now(),
+                          },
+                        });
+                      }
+                      throw new Error(
+                        "Use sessions_send mode=post with the topic's deliveryContextId.",
+                      );
                     }
                     const execute = (input: Partial<LedgerOperations["request"]["input"]> = {}) =>
                       scope.execute({

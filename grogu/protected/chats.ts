@@ -566,7 +566,7 @@ export function createProtectedChats(options: {
         event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
         isRecord(runReceipt)
       ) {
-        if (usage && reply?.id === runReceipt.responseId) {
+        if (usage && reply?.id === runReceipt.responseId && runReceipt.sourceOnly !== true) {
           for (const field of ["inputTokens", "outputTokens"] as const) {
             delete usage[field];
             const value = runReceipt[field];
@@ -1295,6 +1295,7 @@ export function createProtectedChats(options: {
         protectedRunUsage: {
           runId: result.runId,
           responseId: result.responseId,
+          ...(result.requests.length === 0 ? { sourceOnly: true } : {}),
           ...counters,
         },
       } satisfies SessionTranscriptAssistantMessage & {
@@ -1303,6 +1304,7 @@ export function createProtectedChats(options: {
           responseId: string;
           inputTokens?: number;
           outputTokens?: number;
+          sourceOnly?: boolean;
         };
       };
       const saved = await appendExactAssistantMessageToSessionTranscript({
@@ -1315,8 +1317,81 @@ export function createProtectedChats(options: {
       });
       authority.assertCurrent();
       if (!saved.ok) {
-        throw new ProtectedError(500, "save_failed", "The run's token counts could not be saved.");
+        throw new ProtectedError(
+          500,
+          "save_failed",
+          "The run's saved reply could not be recorded.",
+        );
       }
+    },
+    async readRunSource(
+      authority: ProtectedChatAuthority,
+      source: {
+        sessionKey: string;
+        sessionId: string;
+        lifecycleRevision: string | null;
+        runId: string;
+        responseId?: string;
+      },
+    ) {
+      if (scope(authority, source.sessionId).sessionKey !== source.sessionKey) {
+        throw new ProtectedError(403, "forbidden", "The result source is outside this member.");
+      }
+      const { entry, events } = await readTranscriptSource(authority, source.sessionId);
+      if ((entry.lifecycleRevision ?? null) !== source.lifecycleRevision) {
+        throw new ProtectedError(409, "delivery_pending", "The result source was replaced.");
+      }
+      const ownEvents = events.slice(entry.protectedSideForkedAt?.eventCount ?? 0);
+      const responses = new Set<string>();
+      for (const event of ownEvents) {
+        if (
+          !isRecord(event) ||
+          !isRecord(event.message) ||
+          event.message.role !== "assistant" ||
+          event.message.api !== OPENCLAW_TRANSCRIPT_ARTIFACT_API ||
+          event.message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
+          event.message.model !== OPENCLAW_DELIVERY_MIRROR_MODEL
+        ) {
+          continue;
+        }
+        const receipt = event.message.protectedRunUsage;
+        if (isRecord(receipt) && receipt.runId === source.runId) {
+          if (typeof receipt.responseId !== "string" || !receipt.responseId) {
+            throw new ProtectedError(
+              409,
+              "delivery_pending",
+              "The result source has no saved reply.",
+            );
+          }
+          responses.add(receipt.responseId);
+        }
+      }
+      if (
+        responses.size > 1 ||
+        (source.responseId !== undefined &&
+          responses.size === 1 &&
+          !responses.has(source.responseId))
+      ) {
+        throw new ProtectedError(409, "delivery_pending", "The result source association changed.");
+      }
+      // A bound encrypted intent already records the host's exact committed response.
+      const responseId = source.responseId ?? responses.values().next().value;
+      if (responseId === undefined) {
+        return undefined;
+      }
+      const response = projectTranscriptSource(
+        { ...entry, protectedSideForkedAt: undefined },
+        ownEvents,
+      ).chat.messages.find((message) => message.id === responseId);
+      if (!response || response.role !== "assistant" || response.status !== "complete") {
+        throw new ProtectedError(
+          409,
+          "delivery_pending",
+          "The result source reply is unavailable.",
+        );
+      }
+      authority.assertCurrent();
+      return { responseId: response.id };
     },
     async readReportChatSource(authority: ProtectedChatAuthority, id: string, eventCount?: number) {
       const { entry, events } = await readTranscriptSource(authority, id);

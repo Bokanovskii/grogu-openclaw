@@ -3,6 +3,7 @@ import {
   getNodeSqliteKysely,
   type openNodeSqliteDatabase,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { topicDeliveryContextId } from "./member-publication.schema.js";
 import type { LedgerDatabase, SessionRef, Topic } from "./schema.js";
 import { requireResearchTopic } from "./schema.js";
 
@@ -161,6 +162,7 @@ export class Records {
     const topic = this.topic(id);
     return {
       ...topic,
+      deliveryContextId: topicDeliveryContextId(topic),
       ...this.links(id),
       sources: this.sources(id),
       destinations: this.destinations(id).map(({ receiptJson, ...destination }) => {

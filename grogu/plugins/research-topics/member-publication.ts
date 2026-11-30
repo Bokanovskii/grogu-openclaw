@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { executeSqliteQuerySync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { recordConfirmation } from "./completion.js";
+import { validateHostResultPost, type HostResultPost } from "./member-publication.schema.js";
 import type { Records } from "./records.js";
 import {
   parseLedgerRequest,
@@ -29,6 +30,9 @@ function operation(r: Records, operationId: string, resultId: string) {
 }
 
 export function assertPublicationTopic(r: Records, publication: ResearchPublication) {
+  if (publication.topicId === null) {
+    return undefined;
+  }
   r.assertOpen(publication.topicId);
   const topic = r.topic(publication.topicId);
   if (
@@ -45,6 +49,128 @@ export function stagePublication(
   r: Records,
   input: LedgerOperations["hostStagePublication"]["input"],
 ) {
+  const post = "source" in input ? input : legacyResultPost(r, input);
+  validateHostResultPost(post);
+  const { source, destination, now } = post;
+  if (post.topic) {
+    r.assertOpen(post.topic.id);
+  }
+  const topic = post.topic ? r.topic(post.topic.id) : undefined;
+  if (topic) {
+    if (topic.createdAtMs !== post.topic?.createdAtMs) {
+      throw new Error("Result staging belongs to a retired topic generation.");
+    }
+  } else if (destination.kind !== "main") {
+    throw new Error("A linked-chat result requires its recorded topic context.");
+  }
+  if (
+    destination.kind === "main"
+      ? !post.mainSession ||
+        post.mainSession.sessionKey !== destination.sessionKey ||
+        post.mainSession.sessionId !== destination.sessionId
+      : !topic ||
+        !r
+          .links(topic.id)
+          .sessionRefs.some(
+            (ref) =>
+              ref.sessionKey === destination.sessionKey && ref.sessionId === destination.sessionId,
+          )
+  ) {
+    throw new Error("Result staging requires its actual Main or a recorded conversation.");
+  }
+  if (
+    destination.kind === "session" &&
+    topic &&
+    r
+      .destinations(topic.id)
+      .some(
+        (item) =>
+          item.kind === "main" &&
+          item.sessionKey === destination.sessionKey &&
+          item.sessionId === destination.sessionId,
+      )
+  ) {
+    throw new Error("Use the Main reference for the recorded Main completion destination.");
+  }
+  const sourceIdentity =
+    source.kind === "automation"
+      ? [source.automationId, source.runId]
+      : ["chat", source.sessionKey, source.sessionId, source.lifecycleRevision, source.runId];
+  const operationId = createHash("sha256")
+    .update(
+      JSON.stringify([
+        ...sourceIdentity,
+        topic?.id ?? null,
+        topic?.createdAtMs ?? null,
+        destination.kind,
+        destination.sessionKey,
+        destination.sessionId,
+        post.operationId,
+      ]),
+    )
+    .digest("hex");
+  const requestFingerprint = createHash("sha256")
+    .update(
+      JSON.stringify([
+        destination.kind === "main" ? "notify_main" : "post_update",
+        topic?.id ?? null,
+        post.topic?.expectedRevision ?? null,
+        post.operationId,
+        post.message,
+        destination.kind === "session" ? (post.topic?.completionId ?? null) : null,
+        destination.lifecycleRevision,
+      ]),
+    )
+    .digest("hex");
+  const existing = executeSqliteQuerySync(
+    r.db,
+    r.query.selectFrom("research_publications").selectAll().where("operationId", "=", operationId),
+  ).rows[0];
+  if (existing) {
+    assertPublicationTopic(r, existing);
+    if (existing.requestFingerprint !== requestFingerprint) {
+      throw new Error("Result publication operation already describes a different request.");
+    }
+    return { status: "staged" as const, operationId, replayed: true };
+  }
+  if (topic && post.topic) {
+    r.expectRevision(topic, post.topic.expectedRevision);
+    if (topic.completionId !== post.topic.completionId) {
+      throw new Error("Result staging requires the current completion identity.");
+    }
+  }
+  executeSqliteQuerySync(
+    r.db,
+    r.query.insertInto("research_publications").values({
+      operationId,
+      automationId: source.kind === "automation" ? source.automationId : null,
+      runId: source.runId,
+      sourceSessionKey: source.kind === "chat" ? source.sessionKey : null,
+      sourceSessionId: source.kind === "chat" ? source.sessionId : null,
+      sourceLifecycleRevision: source.kind === "chat" ? source.lifecycleRevision : null,
+      topicId: topic?.id ?? null,
+      topicCreatedAtMs: topic?.createdAtMs ?? null,
+      topicRevision: topic?.revision ?? null,
+      completionId: topic?.completionId ?? null,
+      kind: destination.kind,
+      sessionKey: destination.sessionKey,
+      sessionId: destination.sessionId,
+      message: post.message,
+      requestFingerprint,
+      createdAtMs: now,
+      resultId: null,
+      receiptJson: null,
+      blockedCode: null,
+      destinationLifecycleRevision: destination.lifecycleRevision,
+    }),
+  );
+  return { status: "staged" as const, operationId, replayed: false };
+}
+
+function legacyResultPost(
+  r: Records,
+  input: Exclude<LedgerOperations["hostStagePublication"]["input"], HostResultPost>,
+): HostResultPost {
   hostIdentity(input.automationId, input.runId);
   if (input.destinationLifecycleRevision !== null) {
     hostIdentity(input.destinationLifecycleRevision);
@@ -66,104 +192,50 @@ export function stagePublication(
   if (!destination) {
     throw new Error("Research publication requires its actual Main or a recorded conversation.");
   }
-  const kind = request.action === "notify_main" ? "main" : "session";
-  if (
-    kind === "session" &&
-    r
-      .destinations(topic.id)
-      .some(
-        (item) =>
-          item.kind === "main" &&
-          item.sessionKey === destination.sessionKey &&
-          item.sessionId === destination.sessionId,
-      )
-  ) {
-    throw new Error("Use notify_main for the recorded Main completion destination.");
-  }
-  const operationId = createHash("sha256")
-    .update(
-      JSON.stringify([
-        input.automationId,
-        input.runId,
-        topic.id,
-        topic.createdAtMs,
-        kind,
-        destination.sessionKey,
-        destination.sessionId,
-        request.operationId,
-      ]),
-    )
-    .digest("hex");
-  const requestFingerprint = createHash("sha256")
-    .update(
-      JSON.stringify([
-        request.action,
-        request.id,
-        request.expectedRevision,
-        request.operationId,
-        request.message,
-        request.action === "post_update" ? (request.completionId ?? null) : null,
-        input.destinationLifecycleRevision,
-      ]),
-    )
-    .digest("hex");
-  const existing = executeSqliteQuerySync(
-    r.db,
-    r.query.selectFrom("research_publications").selectAll().where("operationId", "=", operationId),
-  ).rows[0];
-  if (existing) {
-    assertPublicationTopic(r, existing);
-    if (existing.requestFingerprint !== requestFingerprint) {
-      throw new Error("Research publication operation already describes a different request.");
-    }
-    return { status: "staged" as const, operationId, replayed: true };
-  }
-  r.expectRevision(topic, request.expectedRevision);
-  if (
-    request.action === "post_update" &&
-    (topic.status === "completion_pending"
-      ? request.completionId !== topic.completionId
-      : request.completionId !== undefined)
-  ) {
-    throw new Error("Research publication requires the current completion identity.");
-  }
-  executeSqliteQuerySync(
-    r.db,
-    r.query.insertInto("research_publications").values({
-      operationId,
-      automationId: input.automationId,
-      runId: input.runId,
-      topicId: topic.id,
-      topicCreatedAtMs: topic.createdAtMs,
-      topicRevision: topic.revision,
-      completionId: topic.completionId,
-      kind,
+  return {
+    source: { kind: "automation", automationId: input.automationId, runId: input.runId },
+    topic: {
+      id: topic.id,
+      expectedRevision: request.expectedRevision,
+      createdAtMs: topic.createdAtMs,
+      completionId:
+        request.action === "post_update" ? (request.completionId ?? null) : topic.completionId,
+    },
+    destination: {
       sessionKey: destination.sessionKey,
       sessionId: destination.sessionId,
-      message: request.message,
-      requestFingerprint,
-      createdAtMs: now,
-      resultId: null,
-      receiptJson: null,
-      blockedCode: null,
-      destinationLifecycleRevision: input.destinationLifecycleRevision,
-    }),
-  );
-  return { status: "staged" as const, operationId, replayed: false };
+      kind: request.action === "notify_main" ? "main" : "session",
+      lifecycleRevision: input.destinationLifecycleRevision,
+    },
+    ...(input.mainSession
+      ? {
+          mainSession: {
+            sessionKey: input.mainSession.sessionKey,
+            sessionId: input.mainSession.sessionId,
+          },
+        }
+      : {}),
+    operationId: request.operationId,
+    message: request.message,
+    now,
+  };
 }
 
 export function bindPublications(
   r: Records,
   input: LedgerOperations["hostBindPublications"]["input"],
 ) {
-  hostIdentity(input.operationId, input.automationId, input.runId, input.resultId);
+  hostIdentity(input.operationId, input.runId, input.resultId);
+  if (input.automationId !== null) {
+    hostIdentity(input.automationId);
+  }
   const pending = executeSqliteQuerySync(
     r.db,
     r.query
       .selectFrom("research_publications")
       .selectAll()
       .where("operationId", "=", input.operationId)
-      .where("automationId", "=", input.automationId)
+      .where("automationId", input.automationId === null ? "is" : "=", input.automationId)
       .where("runId", "=", input.runId),
   ).rows;
   if (pending.length !== 1) {
@@ -181,7 +253,7 @@ export function bindPublications(
       .updateTable("research_publications")
       .set({ resultId: input.resultId })
       .where("operationId", "=", input.operationId)
-      .where("automationId", "=", input.automationId)
+      .where("automationId", input.automationId === null ? "is" : "=", input.automationId)
       .where("runId", "=", input.runId)
       .where("resultId", "is", null)
       .returning("operationId"),
@@ -259,12 +331,15 @@ export function discardPublications(
   r: Records,
   input: LedgerOperations["hostDiscardPublications"]["input"],
 ) {
-  hostIdentity(input.automationId, input.runId);
+  hostIdentity(input.runId);
+  if (input.automationId !== null) {
+    hostIdentity(input.automationId);
+  }
   const result = executeSqliteQuerySync(
     r.db,
     r.query
       .deleteFrom("research_publications")
-      .where("automationId", "=", input.automationId)
+      .where("automationId", input.automationId === null ? "is" : "=", input.automationId)
       .where("runId", "=", input.runId)
       .where("resultId", "is", null)
       .returning("operationId"),
@@ -297,6 +372,9 @@ export function confirmPublication(
     return { confirmed: true as const, replayed: true };
   }
   if (publication.completionId !== null) {
+    if (!topic) {
+      throw new Error("A completion receipt requires its recorded topic.");
+    }
     const destination = r
       .destinations(topic.id)
       .find(

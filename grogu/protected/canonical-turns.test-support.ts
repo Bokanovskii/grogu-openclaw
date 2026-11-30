@@ -11,7 +11,7 @@ import { createCanonicalProtectedTurns } from "./turns.js";
 
 export const priorResearchMarker = "SYNTHETIC_PRIOR_RESEARCH_REPORT";
 
-/** A local provider exercises the real runner, child admission, tools, and saved result. */
+/** A local provider exercises the real runner, scoped tools, and saved result. */
 export type SyntheticModelResponder = (
   body: Record<string, unknown>,
   respond: (delta: object, finished: boolean) => void,
@@ -71,11 +71,11 @@ export async function canonicalProtectedTurns(
         assert.equal(
           text.includes(priorResearchMarker),
           false,
-          "A fresh child cannot read prior run reports.",
+          "A fresh Research turn cannot read prior run reports.",
         );
       }
       assert.ok(
-        requests.length < (responder ? 128 : 8),
+        requests.length < (responder ? 128 : 12),
         "Synthetic provider request budget exhausted.",
       );
       requests.push(text);
@@ -110,12 +110,13 @@ export async function canonicalProtectedTurns(
         );
         assert.ok(
           names.has("research_topics"),
-          `The child must receive its lane tool; received ${[...names].join(", ")}.`,
+          `The turn must receive its lane tool; received ${[...names].join(", ")}.`,
         );
         assert.ok(
           names.has("notification_decision"),
-          "The child must receive a live decision grant.",
+          "The turn must receive a live decision grant.",
         );
+        assert.ok(names.has("sessions_send"), "The turn must receive host-owned result posting.");
         assert.equal(
           names.has("sessions_history") || names.has("sessions_list"),
           false,
@@ -153,12 +154,11 @@ export async function canonicalProtectedTurns(
         assert.ok(isRecord(due) && Array.isArray(due.topics));
         assert.ok(
           due.topics.some((topic) => isRecord(topic) && topic.id === "scheduled-ready"),
-          "The real child tool must read the admitted topic.",
+          "The real turn tool must read the admitted topic.",
         );
         assert.equal(due.topics.length, 1);
         const topic = due.topics[0];
         assert.ok(isRecord(topic) && typeof topic.title === "string");
-        topicTitles.push(topic.title);
         const decisionCall = calls.find(
           (call) =>
             isRecord(call) &&
@@ -177,37 +177,44 @@ export async function canonicalProtectedTurns(
         assert.ok(
           isRecord(decision) && decision.status === "decided" && decision.notify === notify,
         );
-        const stageCalls = researchCalls.filter(
-          (item) => item.action === "notify_main" || item.action === "post_update",
+        const stageCalls = calls.filter(
+          (call) =>
+            isRecord(call) && isRecord(call.function) && call.function.name === "sessions_send",
         );
-        if (completion === "linked" && stageCalls.length === 0) {
-          const completeCall = researchCalls.find((item) => item.action === "complete")?.call;
-          assert.ok(isRecord(completeCall) && typeof completeCall.id === "string");
-          const completeMessage = body.messages.find(
-            (message) =>
-              isRecord(message) &&
-              message.role === "tool" &&
-              message.tool_call_id === completeCall.id,
-          );
-          assert.ok(isRecord(completeMessage) && typeof completeMessage.content === "string");
-          const completed: unknown = JSON.parse(completeMessage.content);
+        if (stageCalls.length === 0) {
+          topicTitles.push(topic.title);
+          const completeCall = researchCalls.find(
+            (item) => item.action === (completeTopics ? "complete" : "get"),
+          )?.call;
+          const completeMessage = isRecord(completeCall)
+            ? body.messages.find(
+                (message) =>
+                  isRecord(message) &&
+                  message.role === "tool" &&
+                  message.tool_call_id === completeCall.id,
+              )
+            : undefined;
+          const completed: unknown =
+            isRecord(completeMessage) && typeof completeMessage.content === "string"
+              ? JSON.parse(completeMessage.content)
+              : undefined;
           assert.ok(
             isRecord(completed) &&
-              completed.status === "completion_pending" &&
-              typeof completed.completionId === "string" &&
-              typeof completed.revision === "number" &&
+              typeof completed.deliveryContextId === "string" &&
               Array.isArray(completed.destinations),
           );
+          if (completeTopics) {
+            assert.equal(completed.status, "completion_pending");
+            assert.equal(typeof completed.completionId, "string");
+          }
           const linked = completed.destinations.filter(
             (destination) => isRecord(destination) && destination.kind === "session",
           );
-          assert.equal(linked.length, 1);
           const destination = linked[0];
-          assert.ok(
-            isRecord(destination) &&
-              typeof destination.sessionKey === "string" &&
-              typeof destination.sessionId === "string",
-          );
+          if (completion === "linked") {
+            assert.equal(linked.length, 1);
+            assert.ok(isRecord(destination) && typeof destination.sessionId === "string");
+          }
           respond(
             {
               role: "assistant",
@@ -217,43 +224,43 @@ export async function canonicalProtectedTurns(
                   id: "synthetic-main-stage",
                   type: "function",
                   function: {
-                    name: "research_topics",
+                    name: "sessions_send",
                     arguments: JSON.stringify({
-                      action: "notify_main",
-                      id: topic.id,
-                      expectedRevision: completed.revision,
+                      mode: "post",
+                      sessionKey: "main",
+                      contextId: completed.deliveryContextId,
                       operationId: "native-main-finding",
                       message: "Synthetic queued Research finding.",
                     }),
                   },
                 },
-                {
-                  index: 1,
-                  id: "synthetic-linked-stage",
-                  type: "function",
-                  function: {
-                    name: "research_topics",
-                    arguments: JSON.stringify({
-                      action: "post_update",
-                      id: topic.id,
-                      expectedRevision: completed.revision,
-                      completionId: completed.completionId,
-                      operationId: "native-linked-finding",
-                      sessionKey: destination.sessionKey,
-                      sessionId: destination.sessionId,
-                      message: "Synthetic queued linked Research finding.",
-                    }),
-                  },
-                },
+                ...(completion === "linked" && isRecord(destination)
+                  ? [
+                      {
+                        index: 1,
+                        id: "synthetic-linked-stage",
+                        type: "function",
+                        function: {
+                          name: "sessions_send",
+                          arguments: JSON.stringify({
+                            mode: "post",
+                            contextId: completed.deliveryContextId,
+                            operationId: "native-linked-finding",
+                            sessionKey: destination.sessionId,
+                            message: "Synthetic queued linked Research finding.",
+                          }),
+                        },
+                      },
+                    ]
+                  : []),
               ],
             },
             false,
           );
           return;
         }
-        assert.ok(stageCalls.some((item) => item.action === "notify_main"));
-        for (const { call: stageCall } of stageCalls) {
-          assert.ok(typeof stageCall.id === "string");
+        for (const stageCall of stageCalls) {
+          assert.ok(isRecord(stageCall) && typeof stageCall.id === "string");
           const stageMessage: unknown = body.messages.find(
             (message) =>
               isRecord(message) && message.role === "tool" && message.tool_call_id === stageCall.id,
@@ -264,9 +271,8 @@ export async function canonicalProtectedTurns(
             isRecord(staged) &&
               staged.status === "staged" &&
               typeof staged.operationId === "string" &&
-              /^[a-f0-9]{64}$/u.test(staged.operationId) &&
-              staged.replayed === false,
-            "The native child must stage an admitted operation, not fabricate a delivery receipt.",
+              staged.state === "pending-source-commit",
+            "The native turn must stage an admitted operation, not fabricate a delivery receipt.",
           );
           assert.equal("receipt" in staged, false);
           stagedOperations.push(staged.operationId);
@@ -312,26 +318,17 @@ export async function canonicalProtectedTurns(
                       },
                     },
                   ]
-                : []),
-              ...(completion !== "linked"
-                ? [
+                : [
                     {
-                      index: completeTopics ? 3 : 2,
-                      id: "synthetic-main-stage",
+                      index: 2,
+                      id: "synthetic-topic-read",
                       type: "function",
                       function: {
                         name: "research_topics",
-                        arguments: JSON.stringify({
-                          action: "notify_main",
-                          id: "scheduled-ready",
-                          expectedRevision: completeTopics ? 2 : 1,
-                          operationId: "native-main-finding",
-                          message: "Synthetic queued Research finding.",
-                        }),
+                        arguments: JSON.stringify({ action: "get", id: "scheduled-ready" }),
                       },
                     },
-                  ]
-                : []),
+                  ]),
             ],
           };
       respond(delta, hasToolResult);

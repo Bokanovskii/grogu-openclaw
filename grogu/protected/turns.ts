@@ -28,6 +28,7 @@ import {
 } from "../../src/agents/prepared-model-runtime-generation-scope.js";
 import { createRequestModelCredential } from "../../src/agents/request-model-credential.js";
 import { withRequestScopedChildExecution } from "../../src/agents/request-scoped-child-execution.js";
+import { SessionManager } from "../../src/agents/sessions/session-manager.js";
 import { bindRequestOwnedSubagentExecution } from "../../src/agents/subagents/registry/subagent-registry-transient-content.js";
 import { spawnSubagentDirect } from "../../src/agents/subagents/spawn/subagent-spawn.js";
 import {
@@ -277,12 +278,15 @@ type ProtectedMemberMemoryLease = Awaited<
 
 function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
   if (turn.researchPass) {
-    return agent.tools.filter((name) => !name.startsWith("sessions_"));
+    return agent.tools.filter((name) => !name.startsWith("sessions_") || name === "sessions_send");
   }
   return turn.automationContextAccess === "isolated"
     ? agent.tools.filter(
         (name) =>
-          !name.startsWith("sessions_") || name === "sessions_list" || name === "sessions_history",
+          !name.startsWith("sessions_") ||
+          name === "sessions_list" ||
+          name === "sessions_history" ||
+          name === "sessions_send",
       )
     : agent.tools;
 }
@@ -417,7 +421,6 @@ async function runMentionedAgent(
         }
       };
       const parentResearch = turn.researchTopics;
-      const runTools = turn.researchPass ? automationRunTools(turn, assertChildCurrent) : undefined;
       const researchTopics = parentResearch
         ? {
             ...parentResearch,
@@ -463,9 +466,7 @@ async function runMentionedAgent(
               }
             : {}),
           ...(child.scripts ? { [SCRIPT_PLUGIN_ID]: child.scripts.bindings } : {}),
-          ...(automationChat || runTools
-            ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationChat ?? runTools?.bindings }
-            : {}),
+          ...(automationChat ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationChat } : {}),
           ...(researchTopics ? { "research-topics": researchTopics } : {}),
         },
         assertInvocationCurrent: assertChildCurrent,
@@ -484,7 +485,6 @@ async function runMentionedAgent(
           ...(child.memoryGrant ? memberMemoryToolNames : []),
           ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
           ...(automationChat ? AUTOMATIONS_CHAT_TOOL_NAMES : []),
-          ...(runTools?.names ?? []),
           ...(researchTopics ? researchToolNames : []),
         ],
         toolExecutionAllow: [
@@ -495,7 +495,6 @@ async function runMentionedAgent(
           ...(child.memoryGrant ? memberMemoryToolNames : []),
           ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
           ...(automationChat ? AUTOMATIONS_CHAT_TOOL_NAMES : []),
-          ...(runTools?.names ?? []),
           ...(researchTopics ? researchToolNames : []),
         ],
         extraSystemPrompt: [
@@ -1348,15 +1347,9 @@ export function createCanonicalProtectedTurns(options: {
           await runChildren([turn.specialistRetry]);
           return;
         }
-        if (turn.researchPass || turn.mentionedAgents.length) {
-          // Native isolated children keep prior run-chat history out of Research and avoid
-          // another model round trip when the answering agent is already selected.
+        if (!turn.researchPass && turn.mentionedAgents.length) {
           await turn.saveUserMessage();
-          await runChildren(
-            turn.researchPass
-              ? [{ agent: turn.agent }]
-              : turn.mentionedAgents.map((agent) => ({ agent })),
-          );
+          await runChildren(turn.mentionedAgents.map((agent) => ({ agent })));
           turn.markStep("childrenFinished");
           return;
         }
@@ -1522,6 +1515,38 @@ export function createCanonicalProtectedTurns(options: {
           beforeCompaction = () => flushMemberMemory(true);
         }
         turn.markStep("runnerStarting");
+        const researchSession = turn.researchPass
+          ? SessionManager.inMemory(options.workspaceDir)
+          : undefined;
+        const userRecorder =
+          turn.userTurnTranscriptRecorder ??
+          (researchSession || turn.input.requestId || turn.input.attachments?.length
+            ? createUserTurnTranscriptRecorder({
+                message: protectedUserMessage({
+                  text: turn.input.text,
+                  runId: turn.runId,
+                  requestId: turn.input.requestId,
+                  attachments: turn.input.attachments,
+                }),
+                target: {
+                  sessionId: turn.id,
+                  expectedSessionId: turn.target.nativeSessionId,
+                  sessionKey: turn.target.sessionKey,
+                  sessionEntry: turn.sessionEntry,
+                  storePath: turn.target.storePath,
+                  agentId: turn.target.agentId,
+                  config,
+                },
+                assertOriginalInputCommit: turn.assertCurrent,
+              })
+            : undefined);
+        if (researchSession) {
+          const saved = await userRecorder?.persistApproved();
+          turn.assertCurrent();
+          if (!saved) {
+            throw new ProtectedError(500, "save_failed", "The Research input could not be saved.");
+          }
+        }
         const result = await withProtectedGatewayAuthority(config, turn, () =>
           withoutModelRequestTelemetry(
             () =>
@@ -1535,6 +1560,9 @@ export function createCanonicalProtectedTurns(options: {
                     sessionId: turn.id,
                   }),
                   runId: turn.runId,
+                  ...(researchSession
+                    ? { sessionManager: researchSession, sessionPersistence: "detached" as const }
+                    : {}),
                   timeoutMs: protectedTurnTimeoutMs,
                   abortSignal: turn.signal,
                   config,
@@ -1543,29 +1571,8 @@ export function createCanonicalProtectedTurns(options: {
                   prompt: turn.input.text,
                   transcriptPrompt: turn.input.text,
                   images: protectedAttachmentImages(turn.input.attachments ?? []),
-                  ...(turn.input.requestId || turn.input.attachments?.length
-                    ? {
-                        userTurnTranscriptRecorder:
-                          turn.userTurnTranscriptRecorder ??
-                          createUserTurnTranscriptRecorder({
-                            message: protectedUserMessage({
-                              text: turn.input.text,
-                              runId: turn.runId,
-                              requestId: turn.input.requestId,
-                              attachments: turn.input.attachments,
-                            }),
-                            target: {
-                              sessionId: turn.id,
-                              expectedSessionId: turn.target.nativeSessionId,
-                              sessionKey: turn.target.sessionKey,
-                              sessionEntry: turn.sessionEntry,
-                              storePath: turn.target.storePath,
-                              agentId: turn.target.agentId,
-                              config,
-                            },
-                            assertOriginalInputCommit: turn.assertCurrent,
-                          }),
-                      }
+                  ...(!researchSession && userRecorder
+                    ? { userTurnTranscriptRecorder: userRecorder }
                     : {}),
                   extraSystemPrompt: systemPrompt,
                   skillsSnapshot: turn.agent.skillsSnapshot,
@@ -1704,6 +1711,44 @@ export function createCanonicalProtectedTurns(options: {
         ) {
           throw new ProtectedError(502, "provider_failed", "The model did not complete the reply.");
         }
+        // A final widget with a note asks its host to deliver the reply, rather than
+        // setting the note-less tool-batch marker. The widget itself proves neither.
+        const closingText = result.messagingToolSourceReplyPayloads
+          ?.filter(
+            (reply) => reply.toolAuthored && reply.sourceReplyFinal && !reply.transcriptOwner,
+          )
+          .map((reply) => reply.text?.trim())
+          .filter(Boolean)
+          .join("\n\n");
+        if (researchSession && !closingText && !result.meta.intentionalTerminalCompletion) {
+          const final = researchSession
+            .getBranch()
+            .toReversed()
+            .find((entry) => entry.type === "message" && entry.message.role === "assistant");
+          if (
+            final?.type !== "message" ||
+            final.message.role !== "assistant" ||
+            final.message.stopReason !== "stop"
+          ) {
+            throw new ProtectedError(
+              502,
+              "provider_failed",
+              "Research did not save a final report.",
+            );
+          }
+          const saved = await appendExactAssistantMessageToSessionTranscript({
+            ...turn.target,
+            expectedSessionId: turn.target.nativeSessionId,
+            expectedLifecycleRevision: turn.target.lifecycleRevision,
+            idempotencyKey: `protected-research-source:${turn.runId}`,
+            assertCurrent: turn.assertCurrent,
+            message: final.message,
+          });
+          turn.assertCurrent();
+          if (!saved.ok) {
+            throw new ProtectedError(500, "save_failed", "The Research report could not be saved.");
+          }
+        }
         const effectiveBudget = result.meta.agentMeta?.contextTokens;
         if (
           turn.input.contextSize !== undefined &&
@@ -1715,15 +1760,6 @@ export function createCanonicalProtectedTurns(options: {
         ) {
           turn.contextBudget(effectiveBudget);
         }
-        // A final widget with a note asks its host to deliver the reply, rather than
-        // setting the note-less tool-batch marker. The widget itself proves neither.
-        const closingText = result.messagingToolSourceReplyPayloads
-          ?.filter(
-            (reply) => reply.toolAuthored && reply.sourceReplyFinal && !reply.transcriptOwner,
-          )
-          .map((reply) => reply.text?.trim())
-          .filter(Boolean)
-          .join("\n\n");
         if (closingText || result.meta.intentionalTerminalCompletion === "tool-batch") {
           const message = {
             role: "assistant",

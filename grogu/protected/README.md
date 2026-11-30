@@ -34,6 +34,13 @@ The reason is `disabled`, `unavailable`, or `ready`.
 Only `ready` permits the host to bind temporary tools to an admitted turn.
 Older clients receive neither this capability nor the optional script activity details.
 
+Cold preparation waits at most 120 seconds for native boot admission. It repeats
+only an authenticated, request-matched `readiness` response with `error: "not-ready"`,
+with 250 ms between requests. Cancellation or lost current authority stops the wait.
+Malformed responses, transport failures, and other native errors remain latched.
+No Job is retried, and each Job keeps its 60-second deadline.
+Disabled member mode still requires the existing private test admission.
+
 The host selects the member, session, run, workspace, and job.
 Tools accept only relative scratch paths, language choices, text, and byte ranges.
 The tools are `temporary_file_read`, `temporary_file_write`, `temporary_file_edit`,

@@ -1381,6 +1381,60 @@ Do not remove a member while the older release runs. The older release does not
 retire the member's parked rows. Storage accounting stays exact through the
 restore and the roll-forward, and the roll-forward charges no item twice.
 
+### Resume an already promoted backend
+
+A backend release can stop after promotion and before its runtime is ready.
+In that state, `service/` holds the new code, `releases/previous/` holds the
+older code, and `releases/candidate.tar` is the exact transport archive. The
+runtime is stopped and maintenance stays active. If recovery refuses the
+predecessor, the ordinary `ready` command also refuses because the archive remains.
+
+The prepared release owner has two actions that resume the same generation. The
+generation is the full source commit and the SHA256 of the transport archive.
+Both actions take only these two values. The release wrapper runs them as the
+`groguProtected` service account, with `HOME` set to the service home:
+
+```sh
+"$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" \
+  resume-check <full backend commit> <archive SHA256>
+"$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" \
+  resume <full backend commit> <archive SHA256>
+```
+
+`resume-check` runs while the runtime is stopped. It refuses unless the release
+entry reports active maintenance and a runtime that is not ready. `releases/`
+must contain only `previous`, `candidate.tar`, `rollback-preparation.json`, and
+`resume.json`. The `service/` manifest must name the same backend commit, and
+the archive digest must match. Then the installed code must pass `release-check`.
+The action writes the receipt `releases/resume.json` with mode `0600` and the
+phase `checked`. It does not replace a receipt for another generation.
+
+The caller then starts the runtime with the native control helper. The native
+start also runs `release-check`. `resume` waits up to 10 minutes for the release
+entry to report a ready runtime while maintenance stays active. It records the
+phase `retiring`, removes only `releases/candidate.tar`, and clears maintenance.
+Then it removes the receipt. It never changes `releases/previous/`, a candidate
+directory, or the rollback preparation receipt.
+
+If an action fails, maintenance and the receipt stay. Stop the runtime and run
+`resume-check` and `resume` again with the same values. The `retiring` receipt
+lets a rerun continue after the archive is gone. If maintenance was already
+cleared, `resume` only removes the receipt. A receipt that is malformed or
+names another generation needs inspection. While a receipt exists, `prepare`
+refuses another release.
+
+The release entry action `probe` reports maintenance and runtime readiness. It
+does not clear maintenance. The release entry and the prepared release owner
+must come from the same reviewed source.
+
+The installed release wrapper has no `resume` command yet. That caller is a
+separate reviewed change. It must hold the same deployment lock and the
+pending entry upgrade guard. It must refuse while `control status runtime`
+reports a loaded runtime, and then run `resume-check`, the native start, and
+`resume` in that order. The entry upgrade refuses while `releases/candidate.tar`
+exists. So an installation that is already in this state cannot receive the new
+entry through `--upgrade-entry` until the deployment owner decides that seam.
+
 ### Member memory
 
 Grogu and Travel chats can save and search the signed-in member's memory. Notes

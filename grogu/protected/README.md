@@ -2100,6 +2100,41 @@ and native permissions for both accounts. The pilot also needs an authenticated
 connection from the protected runtime and stop proof under the installed identities.
 This change does not install or start a LaunchAgent, provider, or pilot.
 
+### Gmail sign-in admission (source only)
+
+`gmail-oauth-admission.ts` binds one Google OAuth attempt per member to an
+admitted Alcove session for five minutes. OAuth grants access without sharing
+a password. The operator supplies a fixed client ID and an exact HTTPS callback
+URI. The server supplies the profile, session identity, and live authority.
+The session signal must stay active across requests and abort when the session
+ends. The server consumes each callback once, before it waits or exchanges
+the code. Canceling the attempt or closing the owner aborts pending work.
+
+[Google requires an AI-agent OAuth client for Gmail MCP](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server).
+Google lists `gmail.messages.readonly` for
+[`search_threads`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/search_threads),
+[`get_thread`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_thread),
+and [`get_message`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_message).
+The admission owner requests only that scope (the permission Google grants)
+and refuses a broader grant. Google's setup guide lists the broader
+`gmail.readonly` scope, so a separate live acceptance check must make sure
+that Google grants the narrower scope to the reviewed client.
+
+The exchange transport takes the fixed token endpoint, callback code, and
+verifier. The verifier proves that the server started the attempt. The
+credential owner receives only the short-lived access token and its expiry,
+bound to the admitted member and session. Both dependencies must honor
+cancellation and make sure that authority remains current at the actual
+request or write. Cancellation cannot undo a write that already took place.
+Do not log callback URLs, authorization codes, verifiers, or tokens in the
+future transport or routes.
+
+This source does not install a client, implement the exchange or credential
+store, register the Gmail read adapter, or expose routes or UI. Before
+activation, review account binding, credential storage, revocation, and
+retention. Also review how model requests and transcripts can use Gmail
+results. The source does not request refresh tokens or define those policies.
+
 ### Personal connection status
 
 When an authoritative status reader is installed, an admitted human account

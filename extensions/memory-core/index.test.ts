@@ -96,8 +96,13 @@ function captureMemoryModelContract(
         promptBuilder = capability.promptBuilder;
       },
       registerTool(factory, options) {
+        const create =
+          typeof factory === "function"
+            ? factory
+            : "contextVersion" in factory
+              ? factory.create
+              : () => factory;
         for (const name of options?.names ?? []) {
-          const create = typeof factory === "function" ? factory : factory.create;
           factories.set(name, [...(factories.get(name) ?? []), create]);
         }
       },

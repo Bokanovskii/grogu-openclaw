@@ -103,6 +103,10 @@ export const ProtectedAutomationInboxEntrySchema = Type.Object(
     resultId: id,
     createdAtMs: timestamp,
     push: Type.Literal("not-started"),
+    // Present only after a confirmed native Main append, for automation-conversations-v1.
+    main: Type.Optional(
+      Type.Object({ chatId: id, messageId: id }, { additionalProperties: false }),
+    ),
   },
   { additionalProperties: false },
 );

@@ -1,7 +1,9 @@
 import { constants, type Stats } from "node:fs";
 import { access, lstat, open } from "node:fs/promises";
 import path from "node:path";
+import { Type } from "typebox";
 import { isPlainObject } from "../../src/infra/plain-object.js";
+import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 
 const maxFileBytes = 64 * 1024;
 const maxLeaseMs = 2 ** 31 - 1;
@@ -36,6 +38,31 @@ function strings(value: unknown): string[] {
     throw new Error("Invalid operator configuration list.");
   }
   return value.map(text);
+}
+
+function providerPolicy(provider: unknown) {
+  const common = ["command", "env", "stateDir"] as const;
+  if (isPlainObject(provider) && Object.hasOwn(provider, "mode")) {
+    const manifest = record(provider, ...common, "mode", "selectedCalendarIds");
+    if (manifest.mode !== "apple-calendar") {
+      throw new Error("Unsupported provider mode.");
+    }
+    const args = strings(manifest.selectedCalendarIds);
+    return { manifest, args, readTools: createAppleCalendarReadPolicy(args) };
+  }
+  const manifest = record(provider, ...common, "args", "tools");
+  const tools = strings(manifest.tools);
+  if (tools.length === 0 || new Set(tools).size !== tools.length) {
+    throw new Error("Provider requires a unique, nonempty tool list.");
+  }
+  return {
+    manifest,
+    args: strings(manifest.args),
+    readTools: tools.map((name) => ({
+      name,
+      arguments: Type.Object({}, { additionalProperties: false }),
+    })),
+  };
 }
 
 async function safePath(value: unknown, owners: readonly number[], ancestorOwners = owners) {
@@ -146,7 +173,7 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
   if (new Set(Object.values(files)).size !== 3) {
     throw new Error("Peer trust, service certificate, and service key need separate files.");
   }
-  const manifest = record(provider, "command", "args", "env", "stateDir", "tools");
+  const { manifest, args, readTools } = providerPolicy(provider);
   if (!isPlainObject(manifest.env)) {
     throw new Error("Provider requires an explicit environment.");
   }
@@ -165,12 +192,6 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
       return [name, value];
     }),
   );
-  const args = strings(manifest.args);
-  const tools = strings(manifest.tools);
-  if (tools.length === 0 || new Set(tools).size !== tools.length) {
-    throw new Error("Provider requires a unique, nonempty tool list.");
-  }
-
   const serviceOwners = [0, uid];
   const [admission, command, state, ca, cert, key] = await Promise.all([
     safePath(admissionDir, [uid], [0]),
@@ -202,7 +223,8 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
       binding: approved,
       expiresAtMs: expiry,
       rpc: { port: listenPort, ca, cert, key },
-      provider: { command: command.file, args, env, stateDir: state.file, tools },
+      provider: { command: command.file, args, env, stateDir: state.file },
+      readTools,
     },
   };
 }

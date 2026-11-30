@@ -511,7 +511,7 @@ void test("resume fails closed without the exact recorded generation and keeps m
   await writeFile(generation.archive, generation.bytes);
   await mkdir(path.join(generation.releases, "candidate"));
   await refuses(sourceCommit, /partial release staging/u);
-  await rm(path.join(generation.releases, "candidate"));
+  await rm(path.join(generation.releases, "candidate"), { recursive: true });
   await writeFile(path.join(generation.home, "listener"), "");
   await assert.rejects(release.resumeCheck(sourceCommit, sha256));
   await rm(path.join(generation.home, "listener"));

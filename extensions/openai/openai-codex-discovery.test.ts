@@ -125,14 +125,13 @@ describe("OpenAI discovered subscription models", () => {
         expect(
           clampThinkingLevel(
             {
-              ...discovered,
+              id: discovered.id,
               provider: "openai",
               api: "openai-chatgpt-responses",
-              baseUrl: provider.baseUrl,
-              input: discovered.input.filter(
-                (modality) => modality === "text" || modality === "image",
-              ),
-              contextWindow: discovered.contextWindow ?? 1_050_000,
+              reasoning: discovered.reasoning,
+              thinkingLevelMap: discovered.thinkingLevelMap,
+              params: discovered.params,
+              compat: discovered.compat,
             },
             "off",
           ),

@@ -25,6 +25,7 @@ import {
   PROTECTED_FILES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
@@ -8979,6 +8980,15 @@ export function createProtectedHttp(options: {
         const pageRequest = hasClientCapability(request.headers, chatPagesCapability)
           ? parseChatPageQuery(new URL(request.url).searchParams)
           : undefined;
+        const wantsTitleWork =
+          !recoveryRequest &&
+          hasClientCapability(request.headers, PROTECTED_CHAT_TITLE_WORK_CAPABILITY);
+        const hasOwnedTitleWork = () => {
+          const work = namingChats.get(id);
+          return work?.profileId === profile.id && work.sessionHash === identity.sessionId;
+        };
+        // A title can commit and retire while this read still holds the old chat version.
+        const hadTitleWork = wantsTitleWork && hasOwnedTitleWork();
         // If a run finishes during the read, keep the client polling for its final transcript.
         const wasBusy = runs.has(id) || mutations.has(id);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
@@ -9015,6 +9025,7 @@ export function createProtectedHttp(options: {
           ...(active?.profileId === profile.id && active.sessionHash === identity.sessionId
             ? { activeRun: { id: active.id } }
             : {}),
+          ...(wantsTitleWork && (hadTitleWork || hasOwnedTitleWork()) ? { titleWork: true } : {}),
         });
       }
       if (rest === "feedback" && method === "GET") {

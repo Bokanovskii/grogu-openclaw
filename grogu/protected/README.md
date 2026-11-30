@@ -1441,6 +1441,13 @@ stays unavailable, a later message can try again. A chat read or list refresh
 shows the saved title. Manual names, existing chats, side chats, and automation
 chats do not get automatic titles.
 
+With `X-Alcove-Capabilities: chat-title-work-v1`, `GET /chats/:id` can return
+`titleWork: true` beside `chat`. The marker applies only to the same signed-in
+session that started the work. If naming finishes during a read, the response
+can still include the marker. When it clears, use the title and version from
+that final read. Chat lists and first-turn recovery responses do not include
+the marker.
+
 The route returns 428 without `If-Match`, 422 with code `invalid_title` for
 an invalid title, 412 with code `version_conflict` for a stale version, and
 409 with code `busy` while the chat runs or another mutation holds it.

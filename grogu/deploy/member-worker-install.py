@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import os
 import plistlib
+import re
 import stat
 import struct
 import subprocess
@@ -24,11 +25,11 @@ BASE = "/private/var/db/" + LABEL
 INPUT = "/private/var/db/" + LABEL + "-payload"
 HELPER = "/Library/PrivilegedHelperTools/" + LABEL + "-control"
 PLIST = "/Library/LaunchDaemons/" + LABEL + ".plist"
-SOCKET = "/private/var/run/" + LABEL + ".sock"
+SOCKET = "/private/var/db/" + LABEL + ".sock"
 PROTECTED_ACCOUNT = "groguProtected"
 DISK_BYTES = 8 * 1024**3
 CONTRACT = "member-worker-service-v1"
-# Only the reviewed production producer can populate these pins in a later change.
+# The host endpoint cutover requires newly built service artifacts and byte admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = None
 LIMITS = {
@@ -216,14 +217,23 @@ def checked(arguments, timeout=15):
     return result.stdout
 
 
+def native_id(text):
+    require(re.fullmatch(r"-?[0-9]+", text) is not None,
+            "DirectoryService IDs require ASCII signed decimal integers.")
+    value = int(text)
+    require(-2**31 <= value < 2**31, "DirectoryService ID exceeds its signed 32-bit range.")
+    # DirectoryService stores signed 32-bit strings; Darwin uid_t/gid_t use unsigned bits.
+    return value & 0xffffffff
+
+
 def identity_inventory(kind, attribute):
     rows = checked(["/usr/bin/dscl", ".", "-list", "/" + kind, attribute]).decode().splitlines()
     inventory = {}
     for row in rows:
         fields = row.split()
-        require(len(fields) == 2 and fields[1].isdigit(),
+        require(len(fields) == 2 and fields[0] not in inventory,
                 "Cannot admit the native identity inventory.")
-        inventory[fields[0]] = int(fields[1])
+        inventory[fields[0]] = native_id(fields[1])
     return inventory
 
 
@@ -291,14 +301,13 @@ def protected_identity():
         require(isinstance(value, list) and len(value) == 1 and isinstance(value[0], str),
                 "The existing protected service identity is incomplete.")
         values[field] = value[0]
-    require(values["UniqueID"].isdigit() and values["PrimaryGroupID"].isdigit()
-            and int(values["UniqueID"]) not in (0, IDENTITY),
+    uid, gid = native_id(values["UniqueID"]), native_id(values["PrimaryGroupID"])
+    require(uid not in (0, IDENTITY),
             "The protected service must retain its separate unprivileged identity.")
     require([name for name, value in identity_inventory("Users", "UniqueID").items()
-             if value == int(values["UniqueID"])] == [PROTECTED_ACCOUNT],
+             if value == uid] == [PROTECTED_ACCOUNT],
             "The protected service UID must remain exclusive.")
-    return {"uid": int(values["UniqueID"]), "gid": int(values["PrimaryGroupID"]),
-            "uuid": values["GeneratedUID"]}
+    return {"uid": uid, "gid": gid, "uuid": values["GeneratedUID"]}
 
 
 def daemon(peer=None):
@@ -401,7 +410,7 @@ def verify_disk(fd):
 
 @contextlib.contextmanager
 def locked():
-    with directory("/private/var/run") as parent:
+    with directory("/private/var/db") as parent:
         fd = os.open(LABEL + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                      0o600, dir_fd=parent)
         try:
@@ -416,8 +425,8 @@ def bootstrap():
     pins = production_pins()
     code = installer_source()
     peer = protected_identity()
-    with directory("/private/var/run") as run:
-        require(os.path.basename(SOCKET) not in os.listdir(run),
+    with directory("/private/var/db") as db:
+        require(os.path.basename(SOCKET) not in os.listdir(db),
                 "Existing worker socket custody requires its owner.")
     with directory(INPUT) as source:
         inspect(source, ROOT, 0o700, True)

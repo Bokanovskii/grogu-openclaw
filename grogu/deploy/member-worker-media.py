@@ -30,19 +30,19 @@ PINS = {
 }
 OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof")
 LIMIT = 2 * 1024**3
-BROWSER_PROOF_BYTES = 30451
-BROWSER_PROOF_SHA256 = "385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087"
-RELAY_SOURCE_REVISION = "13ee47efe864034f33d235ed66c736e43506e0fe"
+BROWSER_PROOF_BYTES = 32910
+BROWSER_PROOF_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
+RELAY_SOURCE_REVISION = "7e5be083fae124fabd0c41922b9fa8a8bd8b1722"
 RELAY_SOURCE_PINS = {
-    "member_worker_resources.py": "bee9a1ce8a804c154d7879798bbba954641a7ce664a33d0d33d00fa65bc22240",
-    "member_worker_relay.py": "b33b7e01910d5e8ed9659461e24f8e97681c6eb06f20eec14c8fee71600101d0",
-    "member_worker_relay_engine.py": "cbcc674de121fdd7f7e681bc00062b5d221ef7f20c0795c7c82b678c49f1608e",
-    "member_worker_relay_files.py": "f71ceacc396e188b1d0f6f140ed5129392740b75962370e2a9307c9fb7dc0412",
+    "member_worker_resources.py": "c9d42114401c0179bf83d8185d982971f8d6484ae5e0086f448e33a92fbba3bf",
+    "member_worker_relay.py": "f2c3dc449503f219d1117b0462d92806d0baee71219a589566208af8bf17f530",
+    "member_worker_relay_engine.py": "dd12ff307dae7b988bcd3b462457433acbf475d5bd2f429bfabb0a11409c0493",
+    "member_worker_relay_files.py": "e9d0e2be6e30fc4bf53706d951d8257006d0818b1e3d13de8385248d5b5910ae",
     "member_worker_relay_file_worker.py": "921d2ce310744a351918cce6664005ab5df7f043a3ee9d4379021c6348aec480",
     "member_worker_relay_protocol.py": "ff57c3161db2eba33e8b90eefa64c13654bb675c6ed528e9bad4c8c882a4c197",
-    "member_worker_relay_network.py": "224ff8fc176f52620316765ca140f85a832fd7167ece368759efe6cc2bbbfea6",
+    "member_worker_relay_network.py": "8cbf6e8d550ef91f08d2563356b7730809442b192946f531bb6226408177774f",
     "member_worker_relay_ipc.py": "448b8e00f67e15eed2c1c90b9b467a73f7c1a3e9c3963590ddde49d355caaf01",
-    "member_worker_relay_proof.py": "c9050e3adac29992b9fe804b0b01988d0c990afdb17d076becc8a43d1ac9c525",
+    "member_worker_relay_proof.py": "9473f76e23ec4104910401284f188dd75f568ea8de6cbda283ec68d951b2ed4a",
 }
 
 

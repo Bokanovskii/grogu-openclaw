@@ -100,6 +100,8 @@ import {
   type StoredSpecialistTask,
 } from "./specialist-tasks.js";
 import {
+  activityDurations,
+  applyActivityDurations,
   createWidgetChain,
   projectActivity,
   projectToolCallId,
@@ -544,6 +546,7 @@ export function createProtectedChats(options: {
     let reasoning: string[] = [];
     let activity = new Map<string, ProtectedActivity>();
     let turnStartedAt: number | undefined;
+    let turnMessageStart = 0;
     let usage: ProtectedChatResponse["usage"];
     let runUsage = createSessionTranscriptUsageAccumulator();
     const widgetChain = createWidgetChain();
@@ -566,6 +569,17 @@ export function createProtectedChats(options: {
         event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
         isRecord(runReceipt)
       ) {
+        if (reply?.id === runReceipt.responseId) {
+          // Specialist rows use run-scoped activity ids, so main-run durations never match them.
+          for (const message of messages.slice(turnMessageStart)) {
+            if (message.activity) {
+              message.activity = applyActivityDurations(
+                message.activity,
+                runReceipt.activityDurations,
+              );
+            }
+          }
+        }
         if (usage && reply?.id === runReceipt.responseId && runReceipt.sourceOnly !== true) {
           for (const field of ["inputTokens", "outputTokens"] as const) {
             delete usage[field];
@@ -652,6 +666,11 @@ export function createProtectedChats(options: {
         continue;
       }
       if (message.role !== "user" && message.role !== "assistant") {
+        continue;
+      }
+      // Hidden runner prompts (retry continuations) are model-only context, not member turns,
+      // so they neither show nor start a new turn.
+      if (message.role === "user" && message.display === false) {
         continue;
       }
       const content = transcriptText(message.content);
@@ -831,6 +850,7 @@ export function createProtectedChats(options: {
         const timestamp =
           typeof event.timestamp === "string" ? Date.parse(event.timestamp) : Number.NaN;
         turnStartedAt = Number.isFinite(timestamp) ? timestamp : undefined;
+        turnMessageStart = messages.length;
       } else if (!completedReply && Array.isArray(message.content)) {
         for (const block of message.content) {
           if (!isRecord(block)) {
@@ -871,6 +891,10 @@ export function createProtectedChats(options: {
           childActivity.push(item);
         }
       }
+      const timedChildActivity = applyActivityDurations(
+        childActivity,
+        message.protectedChildActivityDurations,
+      );
       const projected: ProtectedMessage = {
         id:
           completedReply?.id ??
@@ -933,8 +957,8 @@ export function createProtectedChats(options: {
         ...(message.role === "assistant" && !childMessage && status !== "failed" && activity.size
           ? { activity: [...activity.values()] }
           : {}),
-        ...(message.role === "assistant" && childActivity.length
-          ? { activity: childActivity }
+        ...(message.role === "assistant" && timedChildActivity.length
+          ? { activity: timedChildActivity }
           : {}),
         ...(message.role === "assistant" &&
         status === "complete" &&
@@ -993,11 +1017,17 @@ export function createProtectedChats(options: {
         message.status !== "failed",
     );
     const tasks = collectSpecialistTasks(events.slice(inheritedEvents));
+    // The fork's last inherited message anchors the slice; its stored count predates
+    // projection changes such as hiding runtime prompts.
+    const forkedAt = entry.protectedSideForkedAt;
+    const forkIndex = forkedAt
+      ? visible.findIndex((message) => message.id === forkedAt.messageId)
+      : -1;
     const chat: ProtectedChat = {
       ...summary(entry),
       // The forked prefix stays in the transcript for the model and is never re-sent to the client.
-      messages: entry.protectedSideForkedAt
-        ? visible.slice(entry.protectedSideForkedAt.messageCount)
+      messages: forkedAt
+        ? visible.slice(forkIndex >= 0 ? forkIndex + 1 : forkedAt.messageCount)
         : visible,
       specialistTasks: tasks.map(presentSpecialistTask),
     };
@@ -1259,6 +1289,7 @@ export function createProtectedChats(options: {
         responseId: string;
         parentLifecycleRevision: string | null;
         requests: readonly TerminalModelRequestMetadata[];
+        activityDurations?: Readonly<Record<string, number>>;
       },
     ) {
       const tokens = aggregateSessionTranscriptUsage(
@@ -1297,6 +1328,7 @@ export function createProtectedChats(options: {
           responseId: result.responseId,
           ...(result.requests.length === 0 ? { sourceOnly: true } : {}),
           ...counters,
+          ...(result.activityDurations ? { activityDurations: result.activityDurations } : {}),
         },
       } satisfies SessionTranscriptAssistantMessage & {
         protectedRunUsage: {
@@ -1305,6 +1337,8 @@ export function createProtectedChats(options: {
           inputTokens?: number;
           outputTokens?: number;
           sourceOnly?: boolean;
+          // Older runtimes read only the token counters from this receipt.
+          activityDurations?: Readonly<Record<string, number>>;
         };
       };
       const saved = await appendExactAssistantMessageToSessionTranscript({
@@ -1485,6 +1519,7 @@ export function createProtectedChats(options: {
       ) {
         throw new ProtectedError(500, "save_failed", "The agent result could not be saved.");
       }
+      const childDurations = activityDurations(result.activity ?? []);
       const message = {
         role: "assistant",
         content: [{ type: "text", text: result.text }],
@@ -1499,7 +1534,17 @@ export function createProtectedChats(options: {
         protectedChildStatus: result.status ?? "complete",
         protectedChildWidgets: result.widgets ?? [],
         protectedChildFiles: result.files ?? [],
-        ...(result.activity?.length ? { protectedChildActivity: result.activity } : {}),
+        // Older runtimes validate each saved activity item strictly, so durations stay beside it.
+        ...(result.activity?.length
+          ? {
+              protectedChildActivity: result.activity.map((item) => {
+                const stored = { ...item };
+                delete stored.durationMs;
+                return stored;
+              }),
+              ...(childDurations ? { protectedChildActivityDurations: childDurations } : {}),
+            }
+          : {}),
         ...(result.usage ? { protectedChildUsage: result.usage } : {}),
       } satisfies SessionTranscriptAssistantMessage & {
         protectedAgentId: string;
@@ -1508,6 +1553,7 @@ export function createProtectedChats(options: {
         protectedChildWidgets: Widget[];
         protectedChildFiles: ProtectedFileReference[];
         protectedChildActivity?: ProtectedActivity[];
+        protectedChildActivityDurations?: Record<string, number>;
         protectedChildUsage?: SessionTranscriptUsageSnapshot;
       };
       const saved = await appendExactAssistantMessageToSessionTranscript({

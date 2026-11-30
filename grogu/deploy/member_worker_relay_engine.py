@@ -3,6 +3,7 @@
 import hashlib
 import fcntl
 import json
+import logging
 import os
 from pathlib import Path
 import selectors
@@ -21,6 +22,7 @@ from member_worker_relay_protocol import handle
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
     CGROUP, GUEST_ROOT, EXECUTION_SECONDS, container_args, create_leaf, docker, verify_aggregate,
+    TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
 )
 
 
@@ -197,6 +199,7 @@ class Workspace:
         self.member_key = member_key
         self.name = "grogu-relay-" + identity
         self.group = create_leaf(self.name)
+        self.task_custody = task_budget_custody(self.group)
         self.staging_group = self.group / "staging"
         self.staging_group.mkdir()
         self.image_path = ROOT / "images" / (identity + ".img")
@@ -272,6 +275,7 @@ class Job:
         self._browser_profile = None
         self._launch_started = False
         self._browser_inputs = False
+        self._task_budget = None
         self.started = time.monotonic()
         self.network = JobNetwork(self)
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -327,7 +331,7 @@ class Job:
             self._require_current(self.workspace, self.identity)
             args = container_args(self.name, self.workspace.name, self.engine.image,
                                   seccomp, self.workspace.mount / "work",
-                                  self.network.endpoint.path)
+                                  self.network.endpoint.path, browser=self._browser_profile is not None)
             if self.request["language"] == "browser":
                 if not self._browser_inputs or self._browser_profile is None:
                     raise Refused("not-ready")
@@ -339,7 +343,28 @@ class Job:
                 for path in browser_paths(self.identity):
                     source = self.workspace.mount / "stage/browser" / Path(path).name
                     args += ["--mount", f"type=bind,src={source},dst=/work/{path},readonly"]
+            if self._browser_profile is not None:
+                self._task_budget = (workspace, identity, workspace.group, workspace.task_custody)
+                set_browser_task_budget(
+                    workspace.group, workspace.task_custody, True,
+                    lambda: self._require_current(workspace, identity),
+                )
+                self._require_current(workspace, identity)
             return args
+
+    def _restore_task_budget(self):
+        if self._task_budget is None:
+            return
+        workspace, identity, group, custody = self._task_budget
+
+        def current():
+            if (workspace is not self.workspace or workspace.job is not self
+                    or workspace.group != group or identity != self.identity
+                    or identity != self.request["jobId"] or self.settled or workspace.settled):
+                raise Refused("not-ready")
+
+        set_browser_task_budget(group, custody, False, current)
+        self._task_budget = None
 
     def run(self):
         process = None
@@ -398,6 +423,10 @@ class Job:
                     state = json.loads(command(docker("inspect", "--format={{json .State}}",
                                                        self.name)))
                     self.exit_code = state["ExitCode"]
+        except TaskBudgetRefused as error:
+            logging.getLogger(__name__).error("Browser task budget admission refused: %s", error)
+            self.engine.available = False
+            failed = True
         except (OSError, ValueError, Refused, subprocess.SubprocessError):
             failed = True
         finally:
@@ -422,10 +451,12 @@ class Job:
                     }) != {"settled": True}:
                         raise Refused("not-ready")
                 with self.lock:
+                    self._restore_task_budget()
                     self.settled = True
                     self.state = "cancelled" if self.cancel.is_set() else "failed" if failed else "exited"
                 self.workspace.last_used = time.monotonic()
-            except (OSError, Refused, subprocess.SubprocessError):
+            except (OSError, Refused, TaskBudgetRefused, subprocess.SubprocessError) as error:
+                logging.getLogger(__name__).error("Job cleanup did not settle: %s", error)
                 with self.lock:
                     self.state = "failed"
                 self.engine.available = False

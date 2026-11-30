@@ -5,8 +5,8 @@ import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { ProtectedError } from "./errors.js";
 
-const moduleBytes = 30451;
-const moduleSha256 = "385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087";
+const moduleBytes = 32910;
+const moduleSha256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048";
 
 function unavailable(): never {
   throw new ProtectedError(

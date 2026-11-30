@@ -9,7 +9,7 @@ func launchActivateSocket(
 ) -> Int32
 
 let workerBase = "/private/var/db/ai.grogu.member-worker"
-let workerSocket = "/private/var/run/ai.grogu.member-worker.sock"
+let workerSocket = "/private/var/db/ai.grogu.member-worker.sock"
 let workerVersion = "member-worker-private-v1"
 let workerUID: uid_t = 498
 let guestPort: UInt32 = 4051
@@ -126,7 +126,7 @@ func borrowDisk(_ state: Int32) throws -> Int32 {
 }
 
 func activatedListener(identity: PeerIdentity) throws -> Int32 {
-  let parent = try openCustodyDirectory("/private/var/run")
+  let parent = try openCustodyDirectory("/private/var/db")
   defer { close(parent) }
   var descriptors: UnsafeMutablePointer<Int32>?
   var count = 0

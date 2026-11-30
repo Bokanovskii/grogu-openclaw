@@ -20,6 +20,95 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
+## Local connection RPC (source only)
+
+`local-connection-rpc.ts` supplies a client and a listener for a future local
+connection service. Nothing in the protected runtime starts or calls either
+one. This transport does not authorize members, connections, or operations;
+the private broker must validate the payload and own those decisions.
+
+Both entry points take operator-provided `{ port, ca, cert, key }` with a fixed
+nonzero port and explicit PEM credentials. They dial and bind only
+`127.0.0.1`. TLS 1.3 validates the configured trust root and requires a single,
+exact DNS SAN: `protected-runtime.localhost` for the client and
+`connection-service.localhost` for the service. Neither hostname is resolved.
+The client uses a new direct connection per call; it does not follow redirects
+or use the system proxy.
+
+The only request is HTTP/1.1 `POST /rpc/v1` with
+`{ requestId, deadlineMs, payload }`.
+`deadlineMs` is absolute Unix time in milliseconds, at most 30 seconds ahead.
+The client generates a fresh UUIDv4 per call. HTTP 200 contains
+`{ requestId, result }` with the matching ID. Header and body limits are 8 KiB
+and 64 KiB in each direction. The listener accepts at most 32 concurrent
+connections and one request per connection. Bodies are length-delimited UTF-8
+JSON with `Content-Type: application/json`; compressed and chunked bodies
+are rejected.
+Invalid peers or envelopes are not dispatched or returned as success. The
+client aborts on timeout or caller cancellation. The handler receives an abort
+signal on deadline or disconnect and must cooperate; neither event proves an
+operation was rolled back or makes a retry safe.
+
+Before any activation, deployment must review port ownership and provision a
+dedicated trust root and role-separated credentials, with private keys readable
+only by their respective runtime accounts. Separate acceptance must prove
+credential custody and rotation, correct listener ownership, and broker
+authorization. This slice adds no bootstrap, configuration loader, listener
+installation, or privilege changes.
+
+### Personal Connections pilot host preflight
+
+The pilot proposes a LaunchAgent under `charlieward`, separate from
+`groguProtected`. The preflight does not select a launch label, domain, or port.
+Record the reviewed label, domain, account-to-UID mappings, and artifact paths
+in the deployment owner's handoff. Supply values from that handoff, not from
+member requests. The command-line flags are for inspection, not a service
+configuration format.
+
+Run this command from the reviewed checkout. Use an approved observer
+that can already inspect both sets of paths. Do not loosen permissions to run it.
+
+```sh
+python3 -B -I -S grogu/deploy/personal-mcp-host-preflight.py \
+  --host 127.0.0.1 --port "$REVIEWED_PORT" \
+  --service-uid "$SERVICE_UID" --runtime-uid "$RUNTIME_UID" \
+  --launch-agent "$LAUNCH_AGENT" --service-executable "$SERVICE_EXECUTABLE" \
+  --provider-executable "$PROVIDER_EXECUTABLE" --provider-state "$PROVIDER_STATE" \
+  --service-ca "$SERVICE_CA" --service-cert "$SERVICE_CERT" --service-key "$SERVICE_KEY" \
+  --runtime-ca "$RUNTIME_CA" --runtime-cert "$RUNTIME_CERT" --runtime-key "$RUNTIME_KEY"
+```
+
+Use absolute paths with no symbolic links. Each ancestor must belong to root
+or the artifact's account. Groups and other users cannot have write access
+under the mode bits. The service account must own the LaunchAgent file
+and the provider state directory. The state directory must use mode `0700`.
+Executables and public trust files can belong to root or their runtime account.
+Mode bits must permit traversal, reads, and execution where required.
+For root-owned paths, the observer must still confirm group access under the role.
+Each key must be a separate file with mode `0600` in a `0700` directory.
+The same role account must own the key and its directory.
+
+Exit `0` reports `stage: "host-metadata-only"` and `featureReady: false`.
+Exit `64` means the arguments are invalid. Exit `69` names the first failed
+check without printing the path or file contents. The command reads file
+metadata only. It does not open a network connection or reserve a port.
+It does not inspect the [standalone helper admission directory](#source-only-personal-mcp-service).
+The deployment owner must make sure that the native launcher uses the reviewed directory.
+
+Before activation, the deployment owner must complete these checks:
+
+1. Match the launch definition to the reviewed label, domain, account, and service artifact.
+2. Match the provider executable, arguments, environment, state, and tool names to the reviewed process manifest.
+3. Make sure that macOS access control lists do not grant extra access, and each role can read only its own key.
+4. Prove that the two keys differ and that each matches its certificate and the exact role DNS name above.
+5. Prove trust, credential rotation, native permissions, and ownership of the chosen listener under the actual accounts.
+6. Prove that only the admitted broker can use the listener for an authorized member operation.
+
+If any check fails, keep the pilot unavailable. Do not start a fallback listener
+or reuse the other role's key. Correct the reviewed inputs and run the preflight
+again. If a provider generation already exists, confirm that it stopped before
+admitting a replacement.
+
 ## Temporary member scripts
 
 The temporary script plugin is disabled in the production entrypoint.
@@ -79,7 +168,7 @@ Cancellation requires both execution settlement and scratch removal.
 The standard Stop response waits for confirmed cleanup before returning `stopped: true`.
 Unknown transport outcomes retain cleanup custody and disable further execution.
 The source transport uses only the fixed launchd socket
-`/private/var/run/ai.grogu.member-worker.sock`, with root-owned nonwritable
+`/private/var/db/ai.grogu.member-worker.sock`, with root-owned nonwritable
 ancestors and mode `0600` for the protected process's actual UID/GID.
 It does not create, replace, or change that endpoint.
 Native `getpeereid` authentication and installed launchd credentials remain separate acceptance gates.
@@ -101,6 +190,15 @@ node grogu/protected/browser/build-guest.mjs
 ```
 
 The module is `.artifacts/member-runtime/member-tools/browser.mjs`.
+The exact backend release archive must explicitly include the reviewed module at
+`.artifacts/member-runtime/member-tools/browser.mjs`, relative to the archive root.
+After installation, its path relative to the protected home is
+`service/.artifacts/member-runtime/member-tools/browser.mjs`.
+Host and guest admission require 32910 bytes and SHA-256
+`5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.
+The worker's six media/control artifacts do not deliver this production host module.
+A successful `pnpm build`, `git archive`, or health check alone does not qualify its delivery.
+Make sure that the extracted backend release archive contains the exact admitted bytes.
 It is staged in the actual job workspace together with a separately staged
 function and fixed Node launcher. The host never imports or executes guest code.
 Only one controlled browser execution can run at a time.
@@ -110,7 +208,7 @@ receive no browser grant. Generic Node code with a browser grant can use the
 opaque proxy, so this is not a browser-only method or body restriction.
 
 These source adapters do not prove production `4051` readiness, the live clock,
-installed native custody, integrated browser capacity under the 64-task limit,
+installed native custody, integrated browser capacity under the 256-task limit,
 actual file-format readability, or the host bridge's measured memory overhead.
 The production entrypoint remains disabled. Building the module is not permission
 to install, start, deploy, or enable the native worker.
@@ -207,6 +305,45 @@ interruption outcomes. No command kills processes or writes member databases.
 The runtime has a private, mode 0600 deployment socket in its configuration
 directory. It exposes no drain operation on the public HTTP listener.
 
+The entry uses its own private socket for empty `begin`, `ready`, and `status`
+requests. Runtime control accepts only empty `drain` and
+`member-worker-acceptance` requests. Trusted startup code selects each socket
+target once. Request paths, headers, and bodies cannot change that target.
+
+### Restricted worker acceptance
+
+The same private deployment socket supports the fixed, empty-request
+`member-worker-acceptance` operation through
+`ai.grogu.protected-maintain run member-worker-acceptance`. It uses the existing
+isolated service-account custody, not a public HTTP route or a new privilege
+rule. Matching reviewed artifacts and administrator installation remain
+prerequisites; source coverage does not authorize an installed run.
+
+The service lease admits one current, explicitly operator-synthetic invocation
+with fresh identities and no member records, inputs, library, or file-publication
+capability. Its existing broker may prepare internally for this invocation while
+member availability and ordinary `openSession` remain disabled. Enabled member
+mode, concurrent tests, stale authority, cancellation, and unresolved cleanup
+refuse admission. The browser loader remains part of runtime preparation.
+
+The fixed operation first checks Bash and Node calculations and scratch files.
+Its Python case checks NumPy/pandas calculations, an openpyxl workbook round
+trip, and a Pillow image round trip. The host reads small deterministic results
+through the existing worker file tool and confirms cleanup after each case.
+Python guest clocks and the traffic-free 601-second workspace idle interval
+follow these checks. This is not browser, proxy, durable publication, or
+every-member acceptance. Each Job retains its 60-second deadline.
+Disconnect and shutdown cancel the owned test.
+
+One current in-memory result, bounded to 8192 bytes, is returned privately with
+`ownership: "operator-synthetic"` and
+`scope: "ordinary-runtime-clock-idle-expiry"`. Its `runtimeChecks` list records
+only completed and cleaned-up cases. It is not a
+member artifact, persistent evidence store, or generic log receipt. Failed
+acceptance returns explicit failed evidence and a nonzero maintenance-client
+exit status. Unconfirmed cleanup keeps the admission held; it never enables
+members or claims settlement.
+
 ### Prepare exact artifacts
 
 Build each backend archive from one clean, reviewed source revision.
@@ -224,10 +361,21 @@ matching source. Include `grogu-release.json` at the archive root:
 Add `rollbackCompatibleWith` only when review proves compatibility with that
 exact predecessor. Record the paired-revision compatibility test and both full
 commits in the release PR. Matching schema numbers alone do not certify recovery.
-Do not certify a release that changes stored formats,
-schema versions, or update admission. Without certification, failed startup
-keeps maintenance active until the operator resolves compatibility.
+Stored-format changes require migration and recovery qualification for the exact
+paired revisions, with documented recovery limits. If recovery needs
+`rollback-prepare-v1`, qualify the installed entry and the
+[artifact restore](#restore-legacy-artifacts-before-a-rollback) before activation.
+Do not certify unproven compatibility, schema-version or update-admission changes,
+or code-only recovery that cannot read current data. Without certification, failed
+startup keeps maintenance active until the operator resolves compatibility.
 Never add private configuration, credentials, state, or member files to an archive.
+
+An approved, qualified deployment includes its tested data migrations and
+automatic rollback within the documented recovery limits. These tested steps do
+not need separate approval. Ask the user only for sudo authentication or other
+steps that need credentials. Never collect credentials in chat or reuse cached
+administrator authentication. Required platform permissions and safety gates
+still apply.
 
 A frontend archive contains only its built client files and
 `grogu-release.json` with `kind: "frontend"` and its full reviewed source commit.
@@ -1206,6 +1354,45 @@ deleted. The parent model sees the copied text on its next turn. A replayed
 without the capability, and recipients of a shared chat, read the message as
 plain parent text without `sideNote` or its widgets.
 
+### Provider load status
+
+Clients opt in with `x-alcove-capabilities: turn-progress-v1` on the turn request.
+The turn stream then can include `progress` events that tell the member why a reply
+has not started. Without the capability the stream is unchanged. Sparky does not
+expose a queue, queue position, or prefill progress, and its cached-token counts
+arrive only when a request ends. So every event reports a state the runtime
+observed, and only a scheduled retry carries a duration:
+
+- `{phase: "waiting", elapsedMs}`: a model request has had no output for 10 s, or
+  a new request started while another status was showing (`elapsedMs: 0`).
+- `{phase: "retrying", reason, attempt, maxAttempts, retryInMs}`: the runner
+  scheduled a retry. `reason` is `busy` when the provider refused admission or was
+  overloaded (Sparky answers HTTP 429 `prefill_budget_exceeded`), otherwise
+  `unavailable`. `attempt` is the next attempt number.
+- `{phase: "compacting"}` and `{phase: "saving-memory"}`: automatic compaction, and
+  the member memory save that runs before it.
+- `{phase: "responding"}`: output began after a status was shown.
+
+Each event replaces the previous status, and `done` or `error` ends it. Events hold
+only these fields, never prompt text. Specialist child runs do not report them.
+
+### Step durations
+
+Clients opt in with `x-alcove-capabilities: activity-timing-v1`. Activity items in
+the turn stream and in saved chat reads may then include `durationMs`, the whole
+milliseconds between a tool call's start and its result. The runtime measures each
+call with a monotonic clock within one run. Running, interrupted or unmeasured
+steps, chats saved before this field existed, and failed turns have no
+`durationMs`. Clients show nothing then and never estimate. Without the capability
+the field is removed from both the stream and chat reads.
+
+Main-run durations are saved in the run's existing `protectedRunUsage` transcript
+receipt under `activityDurations`, keyed by activity id. Specialist durations are
+saved as `protectedChildActivityDurations` beside `protectedChildActivity`, never
+inside it. Older runtimes read only the token counters from the receipt and validate
+saved specialist activity strictly, so after a rollback every activity row stays
+readable and only the durations disappear. Each record holds at most 256 durations.
+
 ### Public automations
 
 Automation definitions record `contextAccess` as `isolated` or `member`.
@@ -1758,6 +1945,27 @@ not evidence that an automation can be saved or dispatched. Native Cron owns
 the DST behavior, and its isolated schedule tests cover the advertised
 `America/Los_Angeles` zone.
 
+Clients that send `X-Alcove-Capabilities: automations-intraday-v1` receive
+`schedule.intraday` in the catalog. Its `minuteList`, `step`, and `hourRange`
+fields each contain inclusive `minimum` and `maximum` values. Without this
+capability the catalog keeps its existing shape. Draft validation, create,
+patch, and chat authoring use the same negotiated schedule choices.
+
+An intraday schedule accepts a fixed minute or distinct minutes with wildcard
+hours. It also accepts `*/N` with wildcard hours or an increasing, inclusive
+hour range. Minutes use 0 through 59, hours use 0 through 23, and steps use 2
+through 59. Day, month, and weekday must all be `*`. The validator sorts minute
+lists and removes leading zeros on authoring writes. Intraday schedules use the
+same time zone and daylight saving rules as fixed calendar schedules. They do
+not support pacing.
+
+Older clients can read the stored `expr` and `tz`. They can send only
+`{"enabled":false}` with the current `If-Match` version to pause a saved
+intraday automation. This leaves `expr` and `tz` unchanged and still requires
+the member's access and a writable automation. Older clients cannot submit an
+intraday schedule or resume one. Enabling still requires `automation-runs-v1`
+and an available scheduler.
+
 List, detail, create, and patch responses use the full record shape: the draft
 fields above plus `id`, opaque `version`, `enabled`, `state: "active" | "paused"`,
 and `nextCheckAt: string | null`; records include the resolved effective
@@ -2065,6 +2273,247 @@ refuses to create a replacement; restore the original key instead. An interrupte
 migration can be retried with the same key. Startup resumes shared-state cleanup
 and repeats the idempotent file migration before opening the listener. Start the
 listener again only after maintenance succeeds.
+
+## Personal MCP connection foundation
+
+The protected HTTP owner can pass a private broker handle to an admitted
+ordinary human chat run. Production does not configure a broker or register
+any model tools. There is no credential flow or worker network access.
+Development identities, automation authoring
+and run chats, side chats, and specialist retries do not receive a handle.
+
+A future operator integration must supply an already-connected client bound
+to one member account, a revocation signal, and fixed read tool names with
+closed argument schemas. The broker never discovers or trusts upstream tool
+metadata. It checks live run authority before calls and before accepting
+results, stops waiting on revocation or after ten seconds, and accepts only
+up to 32 KiB of untrusted text. Timeouts and revocation suppress results;
+they cannot undo work already accepted by a remote server. Any future tool
+or UI integration must independently define how personal results can reach
+models, transcripts, or shared views before it enables access.
+
+`personal-mcp-local.ts` owns one local provider launch attempt per connection
+generation on macOS and Linux. The installation owner supplies a reviewed
+absolute executable, fixed arguments, an exact environment, a private state
+directory, and the exact allowed tool names. The connector copies these values.
+It never reads process settings from a request. If the manifest omits
+`NODE_V8_COVERAGE`, the connector sets it to empty to block Node's automatic
+inheritance. Startup rejects extra, missing,
+duplicate, or paginated tool names. The connector accepts one call at a time
+and rejects overlapping calls instead of queueing them.
+
+Startup and calls each have a ten-second limit. A call can use a shorter
+limit and takes a JSON object as text, up to 32 KiB. Bound the text at the
+request entry point before handing it to the connector. The reader limits
+each response frame to 64 KiB. Active call cancellation, timeout, revocation,
+provider failure, or stop retires the generation and blocks late replies. `stop()`
+waits for the OpenClaw process owner to confirm cleanup. If it cannot confirm
+cleanup, `stop()` rejects. The caller must not create a replacement until
+cleanup succeeds and the operator admits a new generation.
+
+This source does not install or activate a provider. The installation owner
+must establish trust in the executable and state paths and confirm native
+permissions under the intended service identity. `personal-mcp-rpc.ts` pairs
+the broker with the authenticated loopback transport and stdio supervisor for
+one pre-admitted run and one connector generation. The dispatcher takes its
+member binding from the operator, not the request. It rejects mismatched
+connection, generation, or run identifiers, duplicate request IDs within
+that admission, and tool arguments outside the operator's closed contract.
+It checks live authority before dispatch and at the HTTP response write.
+The RPC and broker carry cancellations to the active read.
+
+The pairing is exercised only with synthetic data. Production still needs an
+owner to admit runs to the connection service and manage connector generations,
+plus host validation. No model tools, result persistence, or provider
+installation is enabled. Hosted Gmail needs its own account-bound transport.
+
+For Apple Calendar, the helper below uses the same reviewed calendar IDs
+for the native executable and `createAppleCalendarReadPolicy(ids)`. A future
+protected runtime caller must use the same policy with the same operator
+selection. Do not construct it from the provider's tool list.
+
+### Source-only Personal MCP service
+
+The helper serves one admission for a preselected run. The file is not
+a live protected-runtime grant. Both peers present a certificate on `127.0.0.1`.
+The helper starts neither the Gateway nor the protected runtime. It registers
+no provider or tools in those processes.
+
+Use the reviewed absolute Node executable and the same reviewed source revision
+for both paths. Run with a clean environment under the non-root service account.
+
+```sh
+"$PINNED_NODE" --import "$SOURCE/scripts/tsx.mjs" \
+  "$SOURCE/grogu/protected/personal-mcp-service-main.ts" --config "$OPERATOR_FILE"
+```
+
+The operator file is a UTF-8 JSON object with exactly these fields:
+
+| Field                      | Accepted value                                                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `serviceUid`, `runtimeUid` | Distinct non-root numeric user IDs. The process must run as `serviceUid`.                                              |
+| `binding`                  | The approved `profileId`, `connectionId`, `generation`, and `runId` strings.                                           |
+| `expiresAtMs`              | A future Unix time in milliseconds. One admission lasts at most `2147483647` ms.                                       |
+| `admissionDir`             | The absolute path to the host's private admission directory. Use one fixed path for all pilot generations.             |
+| `port`                     | A fixed operator-selected port on `127.0.0.1`.                                                                         |
+| `tls`                      | Absolute paths `ca`, `cert`, and `key`. They hold the runtime peer trust bundle, service certificate, and service key. |
+| `provider`                 | One of the exact provider shapes below. Both require absolute `command` and `stateDir` paths and explicit `env`.       |
+
+- **Synthetic:** `{command, stateDir, env, args, tools}`. Supply fixed `args` and
+  a unique, nonempty list of read-only `tools`. Each tool accepts only `{}`.
+  The operator must verify that the named tools are read-only.
+- **Apple Calendar:** `{mode: "apple-calendar", command, stateDir, env, selectedCalendarIds}`.
+  Point `command` at the reviewed [CalendarMCP executable](calendar-mcp/README.md).
+  Supply a nonempty list of unique, exact native calendar identifiers. Do not
+  supply `args` or `tools`. Each identifier goes to the executable as one
+  positional argument, and those same identifiers bound the helper's read policy.
+  The helper permits `calendar_status` and `calendar_list_calendars` with `{}`,
+  and `calendar_list_events` for a selected ID with a positive RFC 3339 window
+  of at most 31 days and an optional integer limit from 1 to 100. It rejects
+  invalid calls before provider dispatch.
+
+The helper checks the provider's advertised tool names at startup but does not
+take its read policy from provider metadata.
+
+Root must own the operator file, provider executable, and their parent paths.
+Do not use symbolic links or allow group or other users to write to these paths.
+The service account must own its `0700` state and key directories and its
+`0600` key. The helper never loads the protected runtime's key or its paths.
+The provider runs as the service account. Review it as trusted by that account.
+Do not store secrets in the operator JSON.
+
+Use a private `0700` admission directory owned by the service account. Root
+must own all its parent directories. Keep it separate from the provider state.
+The host owner must supply the same directory on a local filesystem for every
+invocation. Do not share write access, switch directories, or restore an older copy.
+
+Before it starts the provider, the helper creates two empty files. The `active`
+file blocks concurrent invocations, including a different generation. The
+`used-<digest>` file marks the profile, connection, and generation as used.
+The file name contains a hash, not the binding values or secrets. Changing the
+run ID does not renew a generation. Keep the used files for this one-shot
+pilot. Do not store them in protected member state.
+
+The helper prints `personal-mcp-service ready` after it matches the provider's
+complete tool list and binds the listener with its TLS credentials. This line
+does not prove that the protected runtime can connect with its installed key.
+`SIGTERM`, `SIGINT`, and admission expiry stop calls and close the provider and
+listener. The helper removes `active` only if it never started the provider or
+it received confirmation that the provider and listener stopped. Exit `0` means
+normal stop. Exit `64` means bad arguments. Exit `78` means rejected configuration
+or admission. Exit `69` means startup or service failure with cleanup complete.
+Exit `74` means that the admission record or cleanup is uncertain.
+
+Do not restart the helper automatically or reuse the operator file. If the
+helper exits unexpectedly or reports uncertainty, stop the pilot. Do not clear
+`active` based on a dead helper alone. Before recovery, the host lifecycle owner
+must make sure that the old helper, child, and listener are gone. Retire the
+old operator file and generation. Keep any used marker. Remove a stale `active`
+file only after that proof, with other launches disabled. Use a newly reviewed
+generation for the next attempt.
+
+Before installation, the host lifecycle owner must fix the admission path in
+the native launcher and review the immutable Node and source paths. That owner
+must also prove actual access controls, native permissions for both accounts,
+an authenticated call from the protected runtime, and cleanup under the installed
+identities. This source does not install or start a LaunchAgent, provider, or pilot.
+
+### Gmail sign-in admission (source only)
+
+`gmail-oauth-admission.ts` binds one Google OAuth attempt per member to an
+admitted Alcove session for five minutes. OAuth grants access without sharing
+a password. The operator supplies a fixed client ID and an exact HTTPS callback
+URI. The server supplies the profile, session identity, and live authority.
+The session signal must stay active across requests and abort when the session
+ends. The server consumes each callback once, before it waits or exchanges
+the code. Canceling the attempt or closing the owner aborts pending work.
+
+[Google requires an AI-agent OAuth client for Gmail MCP](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server).
+Google lists `gmail.messages.readonly` for
+[`search_threads`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/search_threads),
+[`get_thread`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_thread),
+and [`get_message`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_message).
+The admission owner requests only that scope (the permission Google grants)
+and refuses a broader grant. Google's setup guide lists the broader
+`gmail.readonly` scope, so a separate live acceptance check must make sure
+that Google grants the narrower scope to the reviewed client.
+
+The exchange transport takes the fixed token endpoint, callback code, and
+verifier. The verifier proves that the server started the attempt. The
+credential owner receives only the short-lived access token and its expiry,
+bound to the admitted member and session. Both dependencies must honor
+cancellation and make sure that authority remains current at the actual
+request or write. Cancellation cannot undo a write that already took place.
+Do not log callback URLs, authorization codes, verifiers, or tokens in the
+future transport or routes.
+
+This source does not install a client, implement the exchange, register the
+Gmail read adapter, or expose routes or UI. It does not request refresh tokens.
+
+### Gmail credential custody (source only)
+
+`gmail-credential-custody.ts` defines the boundary between protected admission,
+encrypted storage, and the Gmail adapter. Bind each OAuth attempt to its own
+prepared acceptor before starting sign-in. It checks the original member and
+session and requires an injected verifier to check the token against the
+admitted, immutable Google account ID. The OAuth exchange does not supply that
+identity. The adapter receives a bearer token only for the admitted operation;
+the custody result contains the read result or an explicit disconnected or
+reauthorization-required outcome. Refresh is injected and can return a new
+verified access grant or require sign-in; custody never accepts a refresh token.
+
+The store must encrypt the grant in the existing protected storage owner,
+compare and replace by version in the writer transaction, and invalidate older
+operation authority when the write commits. Disconnect first replaces the grant
+with a durable token-free tombstone, including when a callback has not yet written.
+Older callbacks and refreshes cannot write across that version. Provider revocation
+is tied to the retired grant, so another disconnect can fence sign-in without
+canceling the original revocation. If revocation cannot be confirmed, local access
+stays disconnected and the caller must surface that Google may still have the
+grant. A subsequent disconnect
+with no retained credential does not retry or attest to earlier revocation.
+
+The source-only binding uses private member/connection records in the existing
+encrypted `secret_store_entries` table. It rejects unencrypted shared state.
+The protected worker compares and replaces inside the writer transaction. The
+listener fences the old version before releasing the commit grant and installs
+the new version from the commit receipt. A missing receipt leaves the affected
+authority closed pending reconciliation. Member removal replaces each grant
+with a new token-free fence in the same transaction. Re-admission does not
+restore the grant; ordinary restarts and deployments retain valid grants.
+
+The binding remains unregistered. There is no provider identity verifier, OAuth
+attempt wiring, refresh, or revoke transport. Before activation, prove exact
+member admission, Google's account binding and grant-level revocation under
+concurrent reconnect, and a fail-closed restore fence independent of an older
+state copy. Restoring one can otherwise undo a disconnect. After older-state
+recovery the member must sign in again; routine restart or deploy must not
+force sign-in. A local tombstone is not forensic erasure or proof that Google
+revoked the grant. Gmail results are not persisted or sent to model requests.
+
+### Personal connection status
+
+When an authoritative status reader is installed, an admitted human account
+that sends `X-Alcove-Capabilities: personal-connections-status-v1` sees
+`capabilities.personalConnectionsStatus: true` on `GET /api/protected/v1/me`.
+Send the same capability and the current `x-grogu-profile` on
+`GET /api/protected/v1/personal-connections/status`. The route checks the
+admitted account again after reading and never selects an account from the URL
+or request body, even for an admin.
+
+The no-store response is `{ connections: [{ id, kind, state }] }`. IDs are
+opaque. Kinds are `seaglass`, `calendar`, and `gmail`; states are `connected`,
+`unavailable`, and `reauthorization_required`. These states, including
+`connected`, come only from the reader, not configuration. An authorized member
+with no rows gets `{ connections: [] }`. Missing negotiation or a missing
+reader returns `404`; an admitted profile mismatch returns `403`, a lost
+admission returns `401`, and a reader failure returns a generic `503`.
+Production does not install a status reader yet.
+
+To export fixture responses from the isolated HTTP harness, set
+`OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE` to a new absolute file path and run
+`bash grogu/protected/test-http-isolated.sh --test-name-pattern='personal connection status'`
+with the prerequisites in [isolated verification](#isolated-verification).
 
 ## Protected chat agents
 
@@ -2375,11 +2824,19 @@ The JSON result separates the script result, browser document result,
 actual browser evidence, and job network outcomes.
 MCP errors, missing results, malformed JSON, and oversized output are failures.
 The helper does not return raw MCP snapshots, code echoes, images, or error stacks.
-Before Chromium's private endpoint becomes ready, failures include
-`diagnostics.chromium` with the observed exit code, signal, and last 4 KiB of stderr.
+Before Chromium's browser evidence is validated, failures include
+`diagnostics.chromium` with the observed exit code, signal, process state, and last 4 KiB of stderr.
 The receipt records observed stderr bytes, truncation, stream completion, and read failure.
 It captures process status before cleanup, so a cleanup signal is not the startup cause.
-An incomplete stderr receipt does not establish the cause of a Chromium failure.
+Running means no exit has been observed, not a separate kernel liveness check.
+Sandbox validation requires distinct `#sandbox-status` label/value rows for PID namespaces,
+Network namespaces, and Seccomp-BPF sandbox, each with the exact value `Yes`.
+Chromium 159.0.8154.6 creates adjacent cells without text separators;
+concatenated body text is not a reliable status parser.
+Failure-only sandbox diagnostics retain bounded internal-page text, required rows,
+URL, readiness, and explicit capture failure or truncation.
+Neither incomplete stderr nor missing diagnostic rows establish a Chromium failure's cause.
+Diagnostic capture stops before member page or code execution.
 Treat diagnostic text as untrusted data. The complete result remains limited to 64 KiB.
 It requests only `browser_run_code_unsafe`; it does not register MCP's other
 tools as member tools.

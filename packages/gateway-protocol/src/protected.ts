@@ -3,7 +3,6 @@ import { Value } from "typebox/value";
 import {
   ProtectedAttachmentInputSchema,
   ProtectedAttachmentSchema,
-  ProtectedAttachmentPolicySchema,
   ProtectedModelAttachmentsSchema,
 } from "./protected-attachments.js";
 import {
@@ -11,11 +10,11 @@ import {
   ProtectedAutomationIdSchema,
   ProtectedAutomationScheduleCatalogSchema,
 } from "./protected-automation.js";
+import { protectedMeCapabilities } from "./protected-capabilities.js";
 import {
   ProtectedAutomationAlertSchema,
   ProtectedAutomationReplyContextSchema,
   ProtectedAutomationCreationReceiptSchema,
-  ProtectedConversationCapabilitiesSchema,
 } from "./protected-conversations.js";
 import {
   id,
@@ -28,11 +27,19 @@ import {
 import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
 import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
+import {
+  ProtectedTurnProgressEventSchema,
+  ProtectedWidgetDraftEventSchema,
+} from "./protected-turn-events.js";
 
 export * from "./protected-automation.js";
 export * from "./protected-conversations.js";
 export * from "./protected-files.js";
 export * from "./protected-attachments.js";
+export {
+  ProtectedTurnProgressEventSchema,
+  type ProtectedTurnProgressEvent,
+} from "./protected-turn-events.js";
 export * from "./protected-scripts.js";
 export {
   ProtectedThinkLevelSchema,
@@ -40,6 +47,12 @@ export {
   ProtectedCredentialSchema,
 } from "./protected-fields.js";
 export * from "./protected-specialists.js";
+export {
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  ProtectedPersonalConnectionsStatusSchema,
+  isProtectedPersonalConnectionsStatus,
+  type ProtectedPersonalConnectionsStatus,
+} from "./protected-capabilities.js";
 
 export const ProtectedServiceStatusSchema = node({
   status: Type.Union([
@@ -140,22 +153,8 @@ export const ProtectedActivitySchema = node({
   label: Type.String({ maxLength: 200 }),
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
   script: Type.Optional(ProtectedScriptActivitySchema),
-});
-const ProtectedWidgetDraftEventSchema = node({
-  type: Type.Literal("widget-draft"),
-  id,
-  title: Type.Optional(Type.String({ maxLength: 200 })),
-  html: Type.Optional(Type.String({ maxLength: 262144 })),
-  offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 262144 })),
-  receivedChars: Type.Integer({ minimum: 0 }),
-  unavailable: Type.Optional(
-    Type.Union([
-      Type.Literal("limit"),
-      Type.Literal("gap"),
-      Type.Literal("unsupported"),
-      Type.Literal("invalid"),
-    ]),
-  ),
+  // Only for activity-timing-v1 clients; set only when the runtime timed start and result.
+  durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,
@@ -216,6 +215,7 @@ export const ProtectedTurnEventSchema = Type.Union([
     contextSize: Type.Optional(Type.Integer({ minimum: 1 })),
   }),
   ProtectedWidgetDraftEventSchema,
+  ...ProtectedTurnProgressEventSchema.anyOf,
   node({ type: Type.Literal("done"), chatVersion: Type.String() }),
   node({ type: Type.Literal("error"), code: Type.String(), message: Type.String() }),
 ]);
@@ -323,33 +323,7 @@ export const ProtectedMeSchema = node({
   user: node({ id, displayName: Type.String(), ...profileSetupFields }),
   disclosure: Type.String(),
   models: Type.Array(ProtectedModelSchema),
-  capabilities: node({
-    copilotConnect: Type.Boolean(),
-    openaiConnect: Type.Boolean(),
-    admin: Type.Boolean(),
-    feedback: Type.Optional(Type.Boolean()),
-    telemetry: Type.Optional(Type.Boolean()),
-    reportChat: Type.Optional(Type.Boolean()),
-    memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
-    sharing: Type.Optional(Type.Boolean()),
-    sideChats: Type.Optional(Type.Boolean()),
-    firstTurn: Type.Optional(Type.Boolean()),
-    files: Type.Optional(Type.Boolean()),
-    artifactRetention: Type.Optional(Type.Boolean()),
-    specialistRetry: Type.Optional(Type.Boolean()),
-    attachments: Type.Optional(ProtectedAttachmentPolicySchema),
-    scripts: Type.Optional(
-      node({
-        available: Type.Boolean(),
-        reason: Type.Union([
-          Type.Literal("disabled"),
-          Type.Literal("unavailable"),
-          Type.Literal("ready"),
-        ]),
-      }),
-    ),
-    conversations: Type.Optional(ProtectedConversationCapabilitiesSchema),
-  }),
+  capabilities: protectedMeCapabilities,
 });
 const protectedAutomationCatalogFields = {
   capabilities: node({

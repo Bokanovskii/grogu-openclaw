@@ -1,0 +1,348 @@
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { z } from "zod";
+import {
+  MCP_ELICITATION_TIMEOUT_MS,
+  type McpElicitationHandler,
+} from "../../src/agents/mcp-client-elicitation.js";
+import { OpenClawStreamableHTTPClientTransport } from "../../src/agents/mcp-http-transport.js";
+import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
+import { fetchWithSsrFGuard } from "../../src/infra/net/fetch-guard.js";
+import { wrapGuardedBodyStream } from "../../src/infra/net/guarded-body-stream.js";
+
+const ENDPOINT = "https://gmailmcp.googleapis.com/mcp/v1";
+const PROTOCOL_VERSION = "2026-07-28";
+const REQUEST_TIMEOUT_MS = 30_000;
+const CLIENT_META = {
+  "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+  "io.modelcontextprotocol/clientInfo": { name: "OpenClaw Alcove", version: "0.0.0" },
+  "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } },
+};
+const id = z.string().min(1);
+const requestSchema = z.discriminatedUnion("tool", [
+  z.strictObject({
+    tool: z.literal("search_threads"),
+    query: z.string().optional(),
+    pageSize: z.number().int().min(1).max(50).optional(),
+    pageToken: id.optional(),
+  }),
+  z.strictObject({ tool: z.literal("get_thread"), threadId: id }),
+  z.strictObject({ tool: z.literal("get_message"), messageId: id }),
+]);
+
+const messagePreview = z.object({
+  id,
+  threadId: id.optional(),
+  subject: z.string().optional(),
+  snippet: z.string().optional(),
+  sender: z.string().optional(),
+  toRecipients: z.array(z.string()).optional(),
+  ccRecipients: z.array(z.string()).optional(),
+  date: z.string().optional(),
+  labelIds: z.array(z.string()).optional(),
+});
+const message = messagePreview.extend({ plaintextBody: z.string().optional() });
+const threadMetadata = z.object({ id, messageCount: z.number().int().nonnegative().optional() });
+const searchPage = z.strictObject({
+  threads: z
+    .array(threadMetadata.extend({ messages: z.array(messagePreview).max(5).optional() }))
+    .optional(),
+  nextPageToken: id.optional(),
+  resultCountEstimate: z.string().regex(/^\d+$/).optional(),
+  omittedContent: z
+    .object({
+      omittedReasonCounts: z.array(
+        z.object({
+          reason: z.enum([
+            "OMISSION_REASON_UNSPECIFIED",
+            "SPAM",
+            "CONFIDENTIAL",
+            "ENCRYPTED",
+            "SUSPICIOUS_SENDER",
+            "SUSPICIOUS_CONTENT",
+            "PROMPT_INJECTION_SUSPECTED",
+            "DATA_PROTECTION_POLICY",
+          ]),
+          omittedCount: z.number().int().positive(),
+        }),
+      ),
+    })
+    .optional(),
+});
+const thread = threadMetadata.extend({ messages: z.array(message) });
+const resultEnvelope = z.object({
+  resultType: z.literal("complete"),
+  isError: z.boolean().optional(),
+  structuredContent: z.record(z.string(), z.unknown()).optional(),
+  content: z.array(z.unknown()).optional(),
+});
+const textContent = z.object({ type: z.literal("text"), text: z.string() });
+const approvalChallenge = z.object({
+  resultType: z.literal("input_required"),
+  requestState: id,
+  inputRequests: z.strictObject({
+    approval_choice: z.object({
+      method: z.literal("elicitation/create"),
+      params: z.object({
+        mode: z.literal("form"),
+        message: id,
+        requestedSchema: z.object({
+          type: z.literal("object"),
+          required: z.tuple([z.literal("approval_choice")]),
+          properties: z.strictObject({
+            approval_choice: z.object({
+              type: z.literal("string"),
+              title: z.string().optional(),
+              enum: z.array(id),
+              enumNames: z.array(z.string()).optional(),
+            }),
+          }),
+        }),
+      }),
+    }),
+  }),
+});
+
+type GmailMcpRequest = z.infer<typeof requestSchema>;
+
+/** The broker supplies a credential and live authority bound to this exact operation. */
+export type AdmittedGmailMcpOperation = Readonly<{
+  request: Readonly<GmailMcpRequest>;
+  accessToken: string;
+  signal: AbortSignal;
+  assertCurrent: () => undefined;
+}> &
+  (
+    | { readonly mode: "foreground"; readonly approveForm: McpElicitationHandler }
+    | { readonly mode: "unattended" }
+  );
+
+function providerCall(request: GmailMcpRequest) {
+  switch (request.tool) {
+    case "search_threads": {
+      const { query, pageSize, pageToken } = request;
+      return {
+        name: request.tool,
+        arguments: { query, pageSize, pageToken, view: "THREAD_VIEW_MINIMAL" },
+      };
+    }
+    case "get_thread":
+      return {
+        name: request.tool,
+        arguments: { threadId: request.threadId, messageFormat: "PLAIN_TEXT" },
+      };
+    case "get_message":
+      return {
+        name: request.tool,
+        arguments: { messageId: request.messageId, messageFormat: "PLAIN_TEXT" },
+      };
+  }
+}
+
+function projectGmailResult(request: GmailMcpRequest, result: unknown) {
+  const envelope = resultEnvelope.parse(result);
+  if (envelope.isError) {
+    throw new Error("Gmail MCP tool returned an error.");
+  }
+  // MCP also permits a JSON-serialized text result for clients without structured output.
+  const value: unknown =
+    envelope.structuredContent ??
+    JSON.parse(textContent.parse(z.tuple([z.unknown()]).parse(envelope.content)[0]).text);
+  switch (request.tool) {
+    case "search_threads": {
+      const { threads = [], ...page } = searchPage.parse(value);
+      return {
+        kind: "search_page" as const,
+        ...page,
+        threads: threads.map(({ messages = [], ...preview }) =>
+          Object.assign(preview, { messagePreview: messages }),
+        ),
+      };
+    }
+    case "get_thread": {
+      const projected = thread.parse(value);
+      if (projected.id !== request.threadId) {
+        throw new Error("Gmail MCP returned a different thread.");
+      }
+      return { kind: "thread" as const, ...projected };
+    }
+    case "get_message": {
+      const projected = message.parse(value);
+      if (projected.id !== request.messageId) {
+        throw new Error("Gmail MCP returned a different message.");
+      }
+      return { kind: "message" as const, ...projected };
+    }
+  }
+}
+
+// Google's stateless 2026-07-28 protocol uses neither initialize nor a server callback.
+// The shared transport still owns JSON/SSE framing and response size limits.
+async function postGmailTool(
+  fetchGmail: FetchLike,
+  operationSignal: AbortSignal,
+  rpcId: number,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  const signal = AbortSignal.any([operationSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+  const transport = new OpenClawStreamableHTTPClientTransport(new URL(ENDPOINT), {
+    fetch: (input, init) =>
+      fetchGmail(input, {
+        ...init,
+        signal: AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]),
+      }),
+  });
+  const response = Promise.withResolvers<unknown>();
+  // The MCP transport exposes callbacks, not EventTarget events.
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener
+  transport.onerror = response.reject;
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener
+  transport.onmessage = (reply) => {
+    if ("id" in reply && reply.id === rpcId && "result" in reply) {
+      response.resolve(reply.result);
+    } else {
+      response.reject(new Error("Invalid Gmail MCP RPC response."));
+    }
+  };
+  transport.setProtocolVersion(PROTOCOL_VERSION);
+  try {
+    await transport.start();
+    return await racePromiseWithAbortSignal(
+      Promise.all([
+        transport.send({ jsonrpc: "2.0", id: rpcId, method: "tools/call", params }),
+        response.promise,
+      ]).then(([, result]) => result),
+      signal,
+    );
+  } finally {
+    await transport.close();
+  }
+}
+
+async function requestGmailApproval(operation: AdmittedGmailMcpOperation, result: unknown) {
+  if (operation.mode !== "foreground") {
+    throw new Error("Gmail MCP requires foreground human approval.");
+  }
+  const challenge = approvalChallenge.safeParse(result);
+  if (!challenge.success) {
+    throw new Error("Gmail MCP sent an unsupported approval request.");
+  }
+  const { method, params } = challenge.data.inputRequests.approval_choice;
+  const choice = params.requestedSchema.properties.approval_choice;
+  // The pilot may grant a single read, not save a new Google approval preference.
+  const options = choice.enum.flatMap((value, index) =>
+    value === "ALLOW_ONCE" || value === "DENY_ONCE"
+      ? [{ value, label: choice.enumNames?.[index] ?? value }]
+      : [],
+  );
+  if (!options.some(({ value }) => value === "ALLOW_ONCE")) {
+    throw new Error("Gmail MCP did not offer approval for a single read.");
+  }
+  choice.enum = options.map(({ value }) => value);
+  choice.enumNames = options.map(({ label }) => label);
+  const signal = AbortSignal.any([
+    operation.signal,
+    AbortSignal.timeout(MCP_ELICITATION_TIMEOUT_MS),
+  ]);
+  let answer;
+  try {
+    answer = await racePromiseWithAbortSignal(
+      () => operation.approveForm({ method, params, signal }),
+      signal,
+    );
+  } catch {
+    throw new Error("Gmail MCP human approval did not complete.");
+  }
+  if (answer.action !== "accept" || answer.content?.approval_choice !== "ALLOW_ONCE") {
+    throw new Error("Gmail MCP human approval was declined or canceled.");
+  }
+  return {
+    requestState: challenge.data.requestState,
+    inputResponses: {
+      approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+    },
+  };
+}
+
+/** Source-only provider adapter. Keep unregistered until the broker and data-policy gates exist. */
+export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperation) {
+  const request = requestSchema.safeParse(operation.request);
+  if (!request.success) {
+    throw new Error("Unsupported or invalid Gmail MCP operation.");
+  }
+  const { accessToken, signal } = operation;
+  if (typeof accessToken !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken)) {
+    throw new Error("Gmail MCP requires an admitted access token.");
+  }
+  const assertCurrent = () => {
+    try {
+      signal.throwIfAborted();
+      if (operation.assertCurrent() !== undefined) {
+        throw new Error("Expected synchronous operation authority.");
+      }
+    } catch {
+      throw new Error("Gmail MCP operation is no longer authorized.");
+    }
+  };
+  const fetchGmail: FetchLike = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url !== ENDPOINT || init?.method !== "POST") {
+      throw new Error("Unexpected Gmail MCP HTTP request.");
+    }
+    const headers = new Headers(init?.headers);
+    headers.set("authorization", `Bearer ${accessToken}`);
+    const { response, release } = await fetchWithSsrFGuard({
+      url,
+      init: { ...init, headers },
+      signal: init.signal ?? signal,
+      maxRedirects: 0,
+      requireHttps: true,
+      capture: false,
+      beforeRequest: assertCurrent,
+    });
+    if (!response.body) {
+      await release();
+      return response;
+    }
+    return new Response(
+      wrapGuardedBodyStream({
+        body: response.body,
+        cleanup: release,
+        signal: init.signal ?? signal,
+      }),
+      {
+        status: response.status,
+        headers: response.headers,
+      },
+    );
+  };
+
+  const call = { ...providerCall(request.data), _meta: CLIENT_META };
+  const post = async (rpcId: number, params: Record<string, unknown>) => {
+    assertCurrent();
+    let result: unknown;
+    try {
+      result = await postGmailTool(fetchGmail, signal, rpcId, params);
+    } catch {
+      assertCurrent();
+      throw new Error("Gmail MCP request failed. Check the connection and provider access.");
+    }
+    assertCurrent();
+    return result;
+  };
+  let result = await post(1, call);
+  if (z.object({ resultType: z.literal("input_required") }).safeParse(result).success) {
+    let approval;
+    try {
+      approval = await requestGmailApproval(operation, result);
+    } finally {
+      assertCurrent();
+    }
+    result = await post(2, { ...call, ...approval });
+  }
+  try {
+    return projectGmailResult(request.data, result);
+  } catch {
+    // SDK, schema and provider errors can contain mail content or credentials.
+    throw new Error("Gmail MCP rejected the request or returned an invalid response.");
+  }
+}

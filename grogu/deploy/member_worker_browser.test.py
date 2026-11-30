@@ -54,6 +54,7 @@ def portable_custody(root):
                                                         gid if g == 10001 else g)))
         for module in (engine_module, ipc_module, resources):
             stack.enter_context(patch.object(module, "GUEST_ROOT", root))
+        stack.enter_context(patch.object(resources, "CGROUP", root / "groups"))
         stack.enter_context(patch.object(engine_module, "ROOT", root / "relay"))
         stack.enter_context(patch.object(relay_module.socket, "VMADDR_CID_HOST", 2, create=True))
         yield
@@ -76,6 +77,8 @@ class SourceWorkspace(engine_module.Workspace):
         self.group = resources.GUEST_ROOT / "groups" / self.name
         self.staging_group = self.group / "staging"
         self.staging_group.mkdir(parents=True)
+        (self.group / "pids.max").write_text("64\n")
+        self.task_custody = resources.task_budget_custody(self.group)
         self.mount.mkdir(mode=0o700)
         work, stage = self.mount / "work", self.mount / "stage"
         work.mkdir(mode=0o700)
@@ -148,7 +151,10 @@ class Runtime:
                 if value.startswith("type=bind,src=") and value.endswith(",readonly"):
                     source = value.split(",")[1][4:]
                     inputs[Path(source).name] = Path(source).read_bytes().decode("utf-8", errors="strict")
-            self.captures.append({"args": args, "inputs": inputs})
+            workspace = next(item for item in self.relay.workspaces.values()
+                             if "--cgroup-parent=/grogu-jobs/" + item.name in args)
+            self.captures.append({"args": args, "inputs": inputs,
+                                  "parentTasks": (workspace.group / "pids.max").read_text().strip()})
             raise protocol.Refused("not-ready")  # No Docker process or member code runs.
         if args[:1] != ["docker"] or "rm" not in args:
             raise AssertionError("Unexpected external program at the Docker-only boundary.")
@@ -224,6 +230,64 @@ def run_socket(root, ordinary):
 
 
 class BrowserAdmissionTest(unittest.TestCase):
+    def test_actual_staged_browser_uses_transient_256_then_same_workspace_node_uses_64(self):
+        wrapper = Path(os.environ["GROGU_BROWSER_MODULE_FIXTURE"]).read_bytes()
+        ordinary = Path(os.environ["GROGU_ORDINARY_POLICY_FIXTURE"])
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="gb-") as directory:
+            root = Path(directory).resolve()
+            with portable_custody(root), patch.object(relay_module, "Workspace", SourceWorkspace):
+                runtime = Runtime(root, ordinary)
+                identity, key = str(uuid.uuid4()), str(uuid.uuid4())
+
+                def call(op, **fields):
+                    return runtime.relay.dispatch({
+                        "version": protocol.VERSION, "requestId": str(uuid.uuid4()), "op": op, **fields,
+                    })
+
+                self.assertTrue(call("workspace.open", workspaceId=identity, memberKey=key)["opened"])
+                workspace = runtime.relay.workspaces[identity]
+
+                def socket_boundary(network):
+                    network.endpoint = SimpleNamespace(
+                        path=root / "relay/channels" / network.job.identity / "network.sock",
+                        close=lambda: None, settle=lambda: None,
+                    )
+
+                try:
+                    for browser in (True, False):
+                        job_id = str(uuid.uuid4())
+                        paths = files_module.browser_paths(job_id) if browser else ("browser.js",)
+                        payloads = (wrapper, b"async () => 'source'", files_module.browser_launcher(job_id)) \
+                            if browser else (b"// ordinary Node, not trusted browser admission",)
+                        for path, payload in zip(paths, payloads):
+                            self.assertTrue(call(
+                                "workspace.write", workspaceId=identity, path=path, transferId=str(uuid.uuid4()),
+                                totalBytes=len(payload), offset=0, sha256=hashlib.sha256(payload).hexdigest(),
+                                data=base64.b64encode(payload).decode(),
+                            )["complete"])
+                        self.assertEqual((workspace.group / "pids.max").read_text().strip(), "64")
+                        with patch.object(engine_module, "command", side_effect=runtime.docker_boundary), \
+                                patch.object(engine_module.JobNetwork, "start", socket_boundary), \
+                                patch.object(engine_module.subprocess, "Popen",
+                                             side_effect=AssertionError("No member code/kernel execution.")):
+                            self.assertTrue(call(
+                                "workspace.execute", workspaceId=identity, jobId=job_id,
+                                language="browser" if browser else "node", path=paths[-1],
+                            )["accepted"])
+                            workspace.job.network.exchange(str(uuid.uuid4()), [], 1, protocol.Refused)
+                            runtime.join()
+                        capture = runtime.captures[-1]
+                        tasks = "256" if browser else "64"
+                        self.assertEqual(capture["parentTasks"], tasks)
+                        self.assertIn("--pids-limit=" + tasks, capture["args"])
+                        self.assertIn("--shm-size=64m", capture["args"])
+                        self.assertEqual(len(capture["inputs"]), 3 if browser else 0)
+                        self.assertTrue(workspace.job.settled)
+                        self.assertEqual((workspace.group / "pids.max").read_text().strip(), "64")
+                        self.assertEqual(list((workspace.mount / "stage").iterdir()), [])
+                finally:
+                    self.assertTrue(runtime.relay.shutdown())
+
     def test_missing_changed_stale_cross_scope_and_reuse_refuse_without_docker(self):
         wrapper = Path(os.environ["GROGU_BROWSER_MODULE_FIXTURE"]).read_bytes()
         ordinary = Path(os.environ["GROGU_ORDINARY_POLICY_FIXTURE"])

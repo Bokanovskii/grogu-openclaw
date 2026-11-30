@@ -276,11 +276,14 @@ The guest checks their hashes before relay admission.
 The canonical resource module owns the aggregate, workspace, and container limits.
 Its I/O verifier accepts the kernel's field order and optional unlimited IOPS fields.
 It still requires exactly one fixed-device record and both 10 MiB/sec byte limits.
-The relay production pin remains unset.
+The immutable publication uses three backward-pinned source revisions: D, P, and F.
+Diagnostic `relay-proof` uses P's producer with D's nine-module closure, where the relay production pin is `None`.
+F's producer targets P's closure with the restored production literal for `service`.
+Do not use F's producer for diagnostics or change previously consumed metadata.
 
 For the separately admitted finite MCP browser proof, `relay-proof` also accepts `--browser-proof-artifact /absolute/private/browser.mjs`.
-That artifact must be a private single-link regular file of exactly 30451 bytes.
-Its SHA-256 must be `385789783b4670fcff2dc50eeb29477316432b25d7958f07c7ebad09eb5ab087`.
+That artifact must be a private single-link regular file of exactly 32910 bytes.
+Its SHA-256 must be `5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.
 The producer checks it before downloads and checks the copied bytes before it creates the manifest.
 It refuses a published relay closure without the fixed `run_mcp` entrypoint before it stages engine media.
 The guest independently enforces the same size and hash.
@@ -297,15 +300,27 @@ This wiring preserves both existing policy byte sets and does not prove Chromium
 Without this artifact, the existing relay campaign runs unchanged.
 Other operations, including `service`, reject the option.
 
-This proof uses the actual 64-task, 512 MiB, 60-second Job with its private proxy and a guest-contained controlled HTTP fixture.
+Trusted browser Jobs use a bounded 256-task budget, including the charged staging helper and Docker child.
+Ordinary Bash, Python, and Node Jobs remain at 64 tasks; every Job keeps 512 MiB, no swap, private 64 MiB shared memory, and the 60-second deadline.
+Only the existing trusted browser binding selects the higher budget, for both staged member-browser admission and the fixed MCP proof.
+The workspace starts at 64 tasks, borrows 256 only at browser launch, and restores 64 after complete child and input settlement, before another Job can be admitted.
+Controller writes require the creation owner's root-owned directory/file custody and current Job authority; failed writes or restoration disable admission and retain unsettled custody when necessary.
+No aggregate PID ceiling is changed: this bootstrap configures no finite ancestor PID ceiling, while CPU, memory, swap, I/O, workspace count, and concurrency controls remain unchanged.
+The initial 128-task browser proof recorded a same-Job PID-controller rejection at its task ceiling, but did not prove Chromium's namespace and seccomp sandbox.
+That rejection does not establish a particular EAGAIN or the entire sandbox-failure cause.
+The 256-task value is the next bounded diagnostic budget, not measured production headroom; sandbox and MCP success checks remain strict.
+This proof uses that browser Job with its private proxy and a guest-contained controlled HTTP fixture.
 Fixture policy and host identity are synthetic.
 This result cannot establish production host policy, private native routing, or public egress.
-Preparation and execution each require separate admission of the complete published proof and network source closure.
-Source changes do not authorize a new candidate, browser run, runtime rebuild, or limit increase.
+Preparation and execution require exact-source and artifact custody checks for the complete published proof and network closure.
+Bounded operator testing keeps members disabled and requires its task authority; source changes alone do not authorize production installation, enablement, image rebuilds, or sandbox weakening.
 
 The fixed MCP proof also arms a parent-side PID census through its held accepted Job before the first network bind.
 Only its existing status-wait loop observes the owned workspace subtree and ancestor PID counters; ordinary proofs do not observe them.
-The first observed positive counter delta freezes one census of at most 64 TGIDs and 16 KiB in the existing bounded control report, including on semantic browser failure.
+The first observed positive counter delta freezes one census of at most 64 TGIDs and 12 KiB in the existing bounded control report, including on semantic browser failure.
+The same wait loop continues a separate bounded 4 KiB task summary, including when no controller refusal occurs.
+It retains sampled current peaks, latest counts and limits, and available kernel `pids.peak` values; sampled peaks are not kernel peaks, and kernel peaks include earlier cgroup lifetime activity.
+First-discovered children have no invented pre-launch baseline, removed or reused groups remain explicit, and later samples never overwrite the frozen refusal census.
 It records actual sampling intervals, per-cgroup counts and limits, staging demand, and guarded process command names and thread counts.
 Child counters first discovered after launch are not pre-launch baselines.
 Unsupported, missing, malformed, replaced, truncated, and no-event observations remain explicit; diagnostics never replace primary or cleanup failures.
@@ -355,12 +370,12 @@ Its installation needs an administrator platform gate.
 Prepared releases can carry reviewed source and binaries, but do not supply this separate worker ownership.
 Do not broaden operator sudo or reuse the protected service-account helper.
 The separate [fixed worker installation owner](member-worker-installation.md)
-defines source-only custody and lifecycle. Its production pin is unset, so installation and start remain disabled.
+defines the authoritative artifact pins, custody, lifecycle, and separate administrator gates.
 
 ## Prepare the disabled production closure
 
 The `service` preparation route requires literal production admission from the relay owner.
-That admission remains unset, so this route refuses before creating a stage.
+The [relay owner](member-worker-relay.md) defines the current production admission.
 Preparation does not supply installation authority, distribution acceptance, or a ready member worker.
 
 The route requires a new private operator stage, never a renamed prototype.
@@ -370,7 +385,7 @@ The prototype builder does not supply this entrypoint.
 Production closure also requires the native owner's fixed pre-start masks for `dpkg-db-backup.service` and `dpkg-db-backup.timer`.
 The captured Noble timer starts before cloud-final, and its service finishes during final initialization.
 Disposable operator disks do not establish the no-backups policy for a persistent guest.
-The installer, native distribution, and guest production pins remain unset.
+Artifact and signature admission do not establish installed readiness; see the installation owner above.
 Do not stage, boot, or install production artifacts from source tests.
 
 The guest initializer consumes the [reviewed boot contract](member-worker-relay.md) on the same private listener.
@@ -432,7 +447,8 @@ Both aggregate and per-job controls must exist before the guest accepts a job.
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | VM                     | Two vCPUs, 2 GiB guest memory, fixed 8 GiB disk with host reservation, no snapshots |
 | Aggregate job cgroup   | One CPU, 1 GiB memory                                                               |
-| Each job               | One CPU, 512 MiB memory, 64 tasks (processes and threads), 256 MiB private scratch  |
+| Ordinary script job    | One CPU, 512 MiB memory, 64 tasks (processes and threads), 256 MiB private scratch  |
+| Trusted browser job    | Same CPU, memory, and scratch limits; 256 tasks through the trusted browser binding |
 | Execution and output   | 60 seconds, 64 KiB returned text                                                    |
 | Admission              | One active job per member, two across the worker, at most one browser job           |
 | Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                            |

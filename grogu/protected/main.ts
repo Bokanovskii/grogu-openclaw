@@ -10,6 +10,7 @@ import { createProtectedDeploymentControl } from "./deployment-control.js";
 import { publicError } from "./errors.js";
 import { loadGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
+import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
 import {
   prepareProtectedRuntimeDistribution,
@@ -211,6 +212,10 @@ async function main() {
   await scripts.start().catch((error: unknown) => {
     process.stderr.write(`Protected script runtime unavailable (${publicError(error).code}).\n`);
   });
+  const scriptAcceptance = createProtectedMemberWorkerAcceptance({
+    broker: scripts,
+    assertCurrent: () => stateOwner.assertCurrent(),
+  });
   const app = createProtectedHttp({
     origin,
     stateDir,
@@ -269,11 +274,20 @@ async function main() {
   const server = createProtectedServer(origin, app.fetch, staticClient);
   const deploymentControl = await createProtectedDeploymentControl(
     path.join(path.dirname(configPath), "runtime-control.sock"),
-    async (action) => {
-      if (action !== "drain") {
+    async (action, signal) => {
+      stateOwner.assertCurrent();
+      let result: unknown;
+      if (action === "member-worker-acceptance") {
+        result = await scriptAcceptance.run(signal);
+      } else if (action === "drain") {
+        scriptAcceptance.beginClose();
+        result = await app.drainUserRequests();
+      } else {
         throw new Error("Unknown runtime deployment operation.");
       }
-      return app.drainUserRequests();
+      stateOwner.assertCurrent();
+      signal.throwIfAborted();
+      return result;
     },
   );
   const stopKeyRefresh = verifyIdentity.startKeyRefresh();
@@ -283,6 +297,7 @@ async function main() {
   });
   process.once("SIGTERM", () => {
     stopKeyRefresh();
+    scriptAcceptance.beginClose();
     const deadline = setTimeout(() => {
       server.closeAllConnections();
       process.exit(1);
@@ -294,7 +309,9 @@ async function main() {
         shutdown: async () => {
           await Promise.all([
             app.shutdown().finally(async () => {
-              await Promise.all([browser?.shutdown(), scripts.shutdown()]);
+              await scriptAcceptance.shutdown().finally(async () => {
+                await Promise.all([browser?.shutdown(), scripts.shutdown()]);
+              });
             }),
             retention.stop(),
             policySync.stop(),

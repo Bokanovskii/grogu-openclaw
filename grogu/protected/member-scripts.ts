@@ -126,6 +126,35 @@ export function createProtectedScriptBroker(options: {
   let dispatching = false;
   let failure: unknown;
   let browserModule: Buffer | undefined;
+  let testAdmission: object | undefined;
+
+  async function prepare(assertCurrent: () => void, signal?: AbortSignal) {
+    assertCurrent();
+    if (closed || !options.control || failure) {
+      unavailable();
+    }
+    if (ready) {
+      return;
+    }
+    try {
+      await request(
+        { version, requestId: randomUUID(), op: "readiness" },
+        { ready: Type.Literal(true) },
+        assertCurrent,
+        signal,
+      );
+      if (options.loadBrowserModule) {
+        const bytes = await options.loadBrowserModule();
+        assertCurrent();
+        browserModule = validateGuestBrowserModule(bytes);
+      }
+      assertCurrent();
+      ready = true;
+    } catch (error) {
+      failure = error;
+      throw error;
+    }
+  }
 
   async function request<T extends TProperties>(
     operation: MemberWorkerRequest,
@@ -809,7 +838,7 @@ export function createProtectedScriptBroker(options: {
     return closing;
   }
 
-  return {
+  const broker = {
     availability() {
       const reason: "disabled" | "unavailable" | "ready" = !options.enabled
         ? "disabled"
@@ -822,335 +851,379 @@ export function createProtectedScriptBroker(options: {
       if (!options.enabled) {
         return { available: false, reason: "disabled" as const };
       }
-      if (closed || !options.control || failure) {
+      await prepare(() => {
+        if (closed) {
+          unavailable();
+        }
+      });
+      return { available: true, reason: "ready" as const };
+    },
+    async admitTest(owner: { signal: AbortSignal; assertCurrent: () => void }) {
+      owner.assertCurrent();
+      owner.signal.throwIfAborted();
+      if (options.enabled || testAdmission || closed || scopes.size) {
         unavailable();
       }
-      if (ready) {
-        return { available: true, reason: "ready" as const };
-      }
-      try {
-        await request(
-          { version, requestId: randomUUID(), op: "readiness" },
-          {
-            ready: Type.Literal(true),
-          },
-          () => {
-            if (closed) {
-              unavailable();
-            }
-          },
-        );
-        if (options.loadBrowserModule) {
-          const bytes = await options.loadBrowserModule();
-          if (closed) {
-            unavailable();
-          }
-          browserModule = validateGuestBrowserModule(bytes);
+      const token = {};
+      const lifetime = new AbortController();
+      const signal = AbortSignal.any([owner.signal, lifetime.signal]);
+      let retiring = false;
+      const assertCurrent = () => {
+        owner.assertCurrent();
+        signal.throwIfAborted();
+        if (testAdmission !== token || retiring || closed || options.enabled) {
+          unavailable();
         }
-        ready = true;
-        return { available: true, reason: "ready" as const };
+      };
+      const invocation: ScriptInvocation = Object.freeze({
+        memberId: `operator-synthetic-${randomUUID()}`,
+        sessionId: randomUUID(),
+        runId: randomUUID(),
+        signal,
+        assertCurrent,
+        revalidate: async () => assertCurrent(),
+        inputs: Object.freeze([]),
+      });
+      testAdmission = token;
+      try {
+        await prepare(assertCurrent, signal);
       } catch (error) {
-        failure = error;
+        lifetime.abort();
+        testAdmission = undefined;
         throw error;
       }
+      return Object.freeze({
+        invocation,
+        assertCurrent,
+        openSession(abort: AbortSignal) {
+          assertCurrent();
+          if (!(abort instanceof AbortSignal)) {
+            invalid();
+          }
+          return openSession({
+            ...invocation,
+            signal: AbortSignal.any([signal, abort]),
+          });
+        },
+        async retire() {
+          retiring = true;
+          lifetime.abort();
+          await broker.closeTurn(invocation);
+          broker.releaseTurn(invocation);
+          if (testAdmission === token) {
+            testAdmission = undefined;
+          }
+        },
+      });
     },
     openSession(invocation: ScriptInvocation) {
-      if (!ready || closed || failure) {
+      if (!options.enabled) {
         unavailable();
       }
-      invocation.assertCurrent();
-      invocation.signal.throwIfAborted();
-      if (revokedTurns.has(turnKey(invocation))) {
-        unavailable();
-      }
-      if (scopes.size >= 16) {
-        conflict("The script queue is full. Try again after a turn finishes.");
-      }
-      let totalBytes = 0;
-      const inputIds = new Set<string>();
-      if (!invocation.memberId || !invocation.sessionId || !invocation.runId) {
+      return openSession(invocation);
+    },
+    closeTurn,
+    releaseTurn,
+    shutdown,
+  };
+
+  function openSession(invocation: ScriptInvocation) {
+    if (!ready || closed || failure) {
+      unavailable();
+    }
+    invocation.assertCurrent();
+    invocation.signal.throwIfAborted();
+    if (revokedTurns.has(turnKey(invocation))) {
+      unavailable();
+    }
+    if (scopes.size >= 16) {
+      conflict("The script queue is full. Try again after a turn finishes.");
+    }
+    let totalBytes = 0;
+    const inputIds = new Set<string>();
+    if (!invocation.memberId || !invocation.sessionId || !invocation.runId) {
+      invalid();
+    }
+    if (invocation.inputs.length > 10) {
+      invalid();
+    }
+    for (const input of invocation.inputs) {
+      totalBytes += input.bytes.byteLength;
+      if (!input.id || inputIds.has(input.id) || totalBytes > maxInputsBytes) {
         invalid();
       }
-      if (invocation.inputs.length > 10) {
-        invalid();
-      }
+      inputIds.add(input.id);
+    }
+    const memberKey = memberKeys.get(invocation.memberId) ?? randomUUID();
+    const workspaceId = randomUUID();
+    const inputReservation = buffers.reserveInputs(totalBytes);
+    const inputs = new Map<string, Buffer>();
+    try {
       for (const input of invocation.inputs) {
-        totalBytes += input.bytes.byteLength;
-        if (!input.id || inputIds.has(input.id) || totalBytes > maxInputsBytes) {
+        inputs.set(input.id, Buffer.from(input.bytes));
+      }
+      invocation.signal.throwIfAborted();
+      invocation.assertCurrent();
+    } catch (error) {
+      inputs.clear();
+      inputReservation.release();
+      throw error;
+    }
+    memberKeys.set(invocation.memberId, memberKey);
+    const scope: Scope = {
+      invocation: Object.freeze({ ...invocation, inputs: [] }),
+      workspaceId,
+      memberKey,
+      inputs,
+      inputReservation,
+      opened: false,
+      closed: false,
+      busy: false,
+      removeAbort: () => {},
+      lifetime: new AbortController(),
+      operations: new Set(),
+    };
+    scopes.add(scope);
+    const abort = () => {
+      void close(scope).catch(options.onCleanupError);
+    };
+    invocation.signal.addEventListener("abort", abort, { once: true });
+    scope.removeAbort = () => invocation.signal.removeEventListener("abort", abort);
+    let executions = 0;
+    const bindings: ScriptBindings = {
+      version: 1,
+      browserAvailable: Boolean(browserModule),
+      ...(scope.invocation.files
+        ? {
+            async publish(input: ScriptPublish) {
+              if (!isScriptPublish(input)) {
+                invalid();
+              }
+              return publish(scope, input);
+            },
+          }
+        : {}),
+      async read(input) {
+        if (!isTemporaryRead(input)) {
           invalid();
         }
-        inputIds.add(input.id);
-      }
-      const memberKey = memberKeys.get(invocation.memberId) ?? randomUUID();
-      const workspaceId = randomUUID();
-      const inputReservation = buffers.reserveInputs(totalBytes);
-      const inputs = new Map<string, Buffer>();
-      try {
-        for (const input of invocation.inputs) {
-          inputs.set(input.id, Buffer.from(input.bytes));
+        return fileOperation(scope, () =>
+          readText(scope, {
+            op: "workspace.read",
+            path: input.path,
+            offset: input.offset ?? 0,
+            limit: input.limit ?? chunkBytes,
+          }),
+        );
+      },
+      async write(input) {
+        if (!isTemporaryWrite(input)) {
+          invalid();
         }
-        invocation.signal.throwIfAborted();
-        invocation.assertCurrent();
-      } catch (error) {
-        inputs.clear();
-        inputReservation.release();
-        throw error;
-      }
-      memberKeys.set(invocation.memberId, memberKey);
-      const scope: Scope = {
-        invocation: Object.freeze({ ...invocation, inputs: [] }),
-        workspaceId,
-        memberKey,
-        inputs,
-        inputReservation,
-        opened: false,
-        closed: false,
-        busy: false,
-        removeAbort: () => {},
-        lifetime: new AbortController(),
-        operations: new Set(),
-      };
-      scopes.add(scope);
-      const abort = () => {
-        void close(scope).catch(options.onCleanupError);
-      };
-      invocation.signal.addEventListener("abort", abort, { once: true });
-      scope.removeAbort = () => invocation.signal.removeEventListener("abort", abort);
-      let executions = 0;
-      const bindings: ScriptBindings = {
-        version: 1,
-        browserAvailable: Boolean(browserModule),
-        ...(scope.invocation.files
-          ? {
-              async publish(input: ScriptPublish) {
-                if (!isScriptPublish(input)) {
-                  invalid();
-                }
-                return publish(scope, input);
-              },
+        const bytes = Buffer.from(input.text, "utf8");
+        if (bytes.length > chunkBytes) {
+          invalid();
+        }
+        return fileOperation(scope, () => write(scope, input.path, bytes));
+      },
+      async edit(input) {
+        if (!isTemporaryEdit(input) || input.start > input.end) {
+          invalid();
+        }
+        const bytes = Buffer.from(input.text, "utf8");
+        if (bytes.length > chunkBytes) {
+          invalid();
+        }
+        return fileOperation(scope, () =>
+          command(
+            scope,
+            {
+              op: "workspace.edit",
+              path: input.path,
+              start: input.start,
+              end: input.end,
+              data: bytes.toString("base64"),
+            },
+            { writtenBytes: Type.Integer({ minimum: 0, maximum: maxInputsBytes + chunkBytes }) },
+          ),
+        );
+      },
+      async input(input) {
+        if (!isScriptInput(input)) {
+          invalid();
+        }
+        await check(scope);
+        const bytes = scope.inputs.get(input.attachmentId);
+        if (!bytes) {
+          throw new ProtectedError(
+            404,
+            "script_input_unavailable",
+            "This attachment is not an admitted current script input.",
+          );
+        }
+        return fileOperation(scope, () => write(scope, input.path, bytes));
+      },
+      async execute(input) {
+        if (!isScriptExecute(input)) {
+          invalid();
+        }
+        await check(scope);
+        if (scope.busy || (scope.job && !scope.job.status.settled)) {
+          conflict("Wait for this run's current script or file operation to settle.");
+        }
+        if (executions >= 256 || pending.length >= 16) {
+          conflict("The script execution budget or queue is full.");
+        }
+        scope.busy = true;
+        try {
+          await open(scope);
+          await check(scope);
+          const jobId = randomUUID();
+          const browser = input.language === "browser";
+          let executable: Job["input"];
+          if (input.language === "browser") {
+            if (!browserModule) {
+              throw new ProtectedError(
+                503,
+                "script_browser_unavailable",
+                "Maintained browser scripts are unavailable in this turn.",
+              );
             }
-          : {}),
-        async read(input) {
-          if (!isTemporaryRead(input)) {
-            invalid();
-          }
-          return fileOperation(scope, () =>
-            readText(scope, {
+            const code = await readText(scope, {
               op: "workspace.read",
               path: input.path,
-              offset: input.offset ?? 0,
-              limit: input.limit ?? chunkBytes,
-            }),
-          );
-        },
-        async write(input) {
-          if (!isTemporaryWrite(input)) {
-            invalid();
-          }
-          const bytes = Buffer.from(input.text, "utf8");
-          if (bytes.length > chunkBytes) {
-            invalid();
-          }
-          return fileOperation(scope, () => write(scope, input.path, bytes));
-        },
-        async edit(input) {
-          if (!isTemporaryEdit(input) || input.start > input.end) {
-            invalid();
-          }
-          const bytes = Buffer.from(input.text, "utf8");
-          if (bytes.length > chunkBytes) {
-            invalid();
-          }
-          return fileOperation(scope, () =>
-            command(
-              scope,
-              {
-                op: "workspace.edit",
-                path: input.path,
-                start: input.start,
-                end: input.end,
-                data: bytes.toString("base64"),
-              },
-              { writtenBytes: Type.Integer({ minimum: 0, maximum: maxInputsBytes + chunkBytes }) },
-            ),
-          );
-        },
-        async input(input) {
-          if (!isScriptInput(input)) {
-            invalid();
-          }
-          await check(scope);
-          const bytes = scope.inputs.get(input.attachmentId);
-          if (!bytes) {
-            throw new ProtectedError(
-              404,
-              "script_input_unavailable",
-              "This attachment is not an admitted current script input.",
-            );
-          }
-          return fileOperation(scope, () => write(scope, input.path, bytes));
-        },
-        async execute(input) {
-          if (!isScriptExecute(input)) {
-            invalid();
-          }
-          await check(scope);
-          if (scope.busy || (scope.job && !scope.job.status.settled)) {
-            conflict("Wait for this run's current script or file operation to settle.");
-          }
-          if (executions >= 256 || pending.length >= 16) {
-            conflict("The script execution budget or queue is full.");
-          }
-          scope.busy = true;
-          try {
-            await open(scope);
-            await check(scope);
-            const jobId = randomUUID();
-            const browser = input.language === "browser";
-            let executable: Job["input"];
-            if (input.language === "browser") {
-              if (!browserModule) {
-                throw new ProtectedError(
-                  503,
-                  "script_browser_unavailable",
-                  "Maintained browser scripts are unavailable in this turn.",
-                );
-              }
-              const code = await readText(scope, {
-                op: "workspace.read",
-                path: input.path,
-                offset: 0,
-                limit: chunkBytes,
-              });
-              if (
-                !code.text.trim() ||
-                code.totalBytes > chunkBytes ||
-                code.nextOffset !== undefined
-              ) {
-                throw new ProtectedError(
-                  422,
-                  "script_invalid",
-                  "Provide a nonempty UTF-8 browser function file of at most 48 KiB.",
-                );
-              }
-              const codePath = `member-tools/${jobId}-code.js`;
-              const launcherPath = `member-tools/${jobId}-launch.mjs`;
-              await write(scope, GUEST_BROWSER_MODULE_PATH, browserModule);
-              await write(scope, codePath, Buffer.from(code.text, "utf8"));
-              await write(scope, launcherPath, Buffer.from(guestBrowserLauncher(codePath), "utf8"));
-              executable = { language: "browser", path: launcherPath };
-            } else {
-              executable = { language: input.language, path: input.path };
+              offset: 0,
+              limit: chunkBytes,
+            });
+            if (
+              !code.text.trim() ||
+              code.totalBytes > chunkBytes ||
+              code.nextOffset !== undefined
+            ) {
+              throw new ProtectedError(
+                422,
+                "script_invalid",
+                "Provide a nonempty UTF-8 browser function file of at most 48 KiB.",
+              );
             }
-            await check(scope);
-            executions++;
-            const job: Job = {
-              id: jobId,
-              input: executable,
-              browser,
-              scope,
-              status: emptyStatus("queued"),
-            };
-            scope.job = job;
-            pending.push(job);
-            await dispatch();
-            await check(scope);
-            if (failure) {
-              unavailable();
-            }
-            return { ...job.status };
-          } finally {
-            scope.busy = false;
-          }
-        },
-        async status() {
-          currentInvocation(scope);
-          await scope.invocation.revalidate();
-          currentInvocation(scope);
-          if (!scope.job) {
-            conflict("This run has no script execution.");
-          }
-          if (active.has(scope.job) && !scope.closed && !failure) {
-            await refresh(scope.job);
-          }
-          currentInvocation(scope);
-          return { ...scope.job.status };
-        },
-        async output(input) {
-          if (!isScriptOutput(input)) {
-            invalid();
+            const codePath = `member-tools/${jobId}-code.js`;
+            const launcherPath = `member-tools/${jobId}-launch.mjs`;
+            await write(scope, GUEST_BROWSER_MODULE_PATH, browserModule);
+            await write(scope, codePath, Buffer.from(code.text, "utf8"));
+            await write(scope, launcherPath, Buffer.from(guestBrowserLauncher(codePath), "utf8"));
+            executable = { language: "browser", path: launcherPath };
+          } else {
+            executable = { language: input.language, path: input.path };
           }
           await check(scope);
-          if (!scope.job?.status.settled) {
-            conflict("Wait for this run's script to settle.");
-          }
-          const jobId = scope.job.id;
-          return fileOperation(scope, () =>
-            readText(scope, {
-              op: "workspace.output",
-              jobId,
-              offset: input.offset ?? 0,
-              limit: input.limit ?? chunkBytes,
-            }),
-          );
-        },
-        async stop() {
+          executions++;
+          const job: Job = {
+            id: jobId,
+            input: executable,
+            browser,
+            scope,
+            status: emptyStatus("queued"),
+          };
+          scope.job = job;
+          pending.push(job);
+          await dispatch();
           await check(scope);
-          if (!scope.job) {
-            conflict("This run has no script execution.");
+          if (failure) {
+            unavailable();
           }
-          const job = scope.job;
-          await close(scope, true);
-          await scope.invocation.revalidate();
-          currentInvocation(scope);
           return { ...job.status };
-        },
-      };
-      return { bindings, close: () => close(scope) };
-    },
-    async closeTurn(invocation: { memberId: string; runId: string }) {
-      const key = turnKey(invocation);
-      revokedTurns.add(key);
-      const results = await Promise.allSettled(
-        [...scopes]
-          .filter((scope) => turnKey(scope.invocation) === key)
-          .map((scope) => close(scope)),
-      );
-      const errors = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (errors.length) {
-        for (const error of errors) {
-          options.onCleanupError(error);
+        } finally {
+          scope.busy = false;
         }
-        throw new ProtectedError(
-          503,
-          "script_cleanup_pending",
-          "The script worker has not confirmed cleanup. Execution remains unavailable. Retry Stop or ask the operator to recover the worker.",
+      },
+      async status() {
+        currentInvocation(scope);
+        await scope.invocation.revalidate();
+        currentInvocation(scope);
+        if (!scope.job) {
+          conflict("This run has no script execution.");
+        }
+        if (active.has(scope.job) && !scope.closed && !failure) {
+          await refresh(scope.job);
+        }
+        currentInvocation(scope);
+        return { ...scope.job.status };
+      },
+      async output(input) {
+        if (!isScriptOutput(input)) {
+          invalid();
+        }
+        await check(scope);
+        if (!scope.job?.status.settled) {
+          conflict("Wait for this run's script to settle.");
+        }
+        const jobId = scope.job.id;
+        return fileOperation(scope, () =>
+          readText(scope, {
+            op: "workspace.output",
+            jobId,
+            offset: input.offset ?? 0,
+            limit: input.limit ?? chunkBytes,
+          }),
         );
+      },
+      async stop() {
+        await check(scope);
+        if (!scope.job) {
+          conflict("This run has no script execution.");
+        }
+        const job = scope.job;
+        await close(scope, true);
+        await scope.invocation.revalidate();
+        currentInvocation(scope);
+        return { ...job.status };
+      },
+    };
+    return { bindings, close: () => close(scope) };
+  }
+
+  async function closeTurn(invocation: { memberId: string; runId: string }) {
+    const key = turnKey(invocation);
+    revokedTurns.add(key);
+    const results = await Promise.allSettled(
+      [...scopes].filter((scope) => turnKey(scope.invocation) === key).map((scope) => close(scope)),
+    );
+    const errors = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (errors.length) {
+      for (const error of errors) {
+        options.onCleanupError(error);
       }
-    },
-    releaseTurn(invocation: { memberId: string; runId: string }) {
-      const key = turnKey(invocation);
-      if (![...scopes].some((scope) => turnKey(scope.invocation) === key)) {
-        revokedTurns.delete(key);
-      }
-    },
-    async shutdown() {
-      closed = true;
-      ready = false;
-      const results = await Promise.allSettled([...scopes].map((scope) => close(scope)));
-      const network = await Promise.allSettled([networkPolicy.restart()]);
-      results.push(...network);
-      const errors = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
+      throw new ProtectedError(
+        503,
+        "script_cleanup_pending",
+        "The script worker has not confirmed cleanup. Execution remains unavailable. Retry Stop or ask the operator to recover the worker.",
       );
-      if (errors.length) {
-        throw new AggregateError(errors, "Temporary script cleanup did not settle.");
-      }
-    },
-  };
+    }
+  }
+  function releaseTurn(invocation: { memberId: string; runId: string }) {
+    const key = turnKey(invocation);
+    if (![...scopes].some((scope) => turnKey(scope.invocation) === key)) {
+      revokedTurns.delete(key);
+    }
+  }
+  async function shutdown() {
+    closed = true;
+    ready = false;
+    const results = await Promise.allSettled([...scopes].map((scope) => close(scope)));
+    const network = await Promise.allSettled([networkPolicy.restart()]);
+    results.push(...network);
+    const errors = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (errors.length) {
+      throw new AggregateError(errors, "Temporary script cleanup did not settle.");
+    }
+  }
+  return broker;
 }
 
 export type ProtectedScriptBroker = ReturnType<typeof createProtectedScriptBroker>;
 export type ProtectedScriptSession = ReturnType<ProtectedScriptBroker["openSession"]>;
+export type ProtectedScriptTestAdmission = Awaited<ReturnType<ProtectedScriptBroker["admitTest"]>>;

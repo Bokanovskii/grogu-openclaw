@@ -4,6 +4,7 @@ import type {
   ProtectedModel,
   ProtectedActivity,
   ProtectedTurnEvent,
+  ProtectedTurnProgressEvent,
   ProtectedTurnRequest,
   ProtectedFileReference,
   ProtectedAttachment,
@@ -118,6 +119,7 @@ import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contrac
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import type { ProtectedCopilotModel } from "./models.js";
+import type { PersonalMcpRun } from "./personal-mcp.js";
 import { SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
 import {
@@ -129,6 +131,7 @@ import {
   type Source,
   type Widget,
 } from "./tool-events.js";
+import { createTurnProgress } from "./turn-progress.js";
 import { protectedTurnRuntimeInput } from "./turn-runtime.js";
 import type { ProtectedTurnMark } from "./turn-timing.js";
 
@@ -176,6 +179,8 @@ export type ProtectedTurn = {
   input: TurnInput;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   availableAttachments?: readonly ProtectedAttachment[];
+  /** Private to this admitted interactive runner; not a model or worker tool grant. */
+  personalMcp?: PersonalMcpRun;
   automationChat?: AutomationsChatBindings | AutomationsAuthoringBindings;
   researchTopics?: ResearchMemberBinding;
   researchPass?: true;
@@ -255,9 +260,13 @@ export type ProtectedTurn = {
   delta: (text: string) => Promise<void>;
   reasoning: (text: string) => Promise<void>;
   activity: (item: ProtectedActivity) => Promise<void>;
+  /** Records one measured main-run step so the saved chat can show the same duration. */
+  activityTimed: (id: string, durationMs: number) => void;
   sources: (sources: Source[]) => Promise<void>;
   widget: (widget: Widget) => Promise<void>;
   widgetDraft: (draft: Extract<ProtectedTurnEvent, { type: "widget-draft" }>) => Promise<void>;
+  /** Present only for clients that negotiated the provider-load status events. */
+  progress?: (event: ProtectedTurnProgressEvent) => void;
 };
 
 const automationsAuthoringInstructions = [
@@ -624,7 +633,7 @@ async function runMentionedAgent(
                 if (stream !== "tool") {
                   return;
                 }
-                observeTool(data);
+                const durationMs = observeTool(data);
                 if (
                   (data.phase === "start" || data.phase === "result") &&
                   SCRIPT_TOOL_NAMES.some((name) => name === data.name)
@@ -654,6 +663,7 @@ async function runMentionedAgent(
                       const item = {
                         ...activity,
                         ...(script ? { script } : {}),
+                        ...(durationMs === undefined ? {} : { durationMs }),
                       };
                       await turn.activity(item);
                       turn.assertCurrent();
@@ -1115,14 +1125,29 @@ export function createCanonicalProtectedTurns(options: {
       let lastReasoning = "";
       const draftBytes = new Map<string, number>();
       const observeTool = createToolTimer(turn.toolTiming);
+      const publishProgress = turn.progress;
+      const progress = publishProgress
+        ? createTurnProgress((event) => {
+            try {
+              publishProgress(event);
+            } catch (error) {
+              updateError ??= error;
+            }
+          })
+        : undefined;
       const unsubscribe = onAgentEventForRun(turn.runId, ({ stream, data }) => {
+        progress?.agentEvent(stream, data);
         if (stream === "tool" && (data.phase === "start" || data.phase === "result")) {
-          observeTool(data);
+          const durationMs = observeTool(data);
           const activity = projectActivity(
             data.name,
             data.toolCallId,
             data.phase === "start" ? "running" : data.isError === true ? "failed" : "done",
           );
+          if (activity && durationMs !== undefined) {
+            activity.durationMs = durationMs;
+            turn.activityTimed(activity.id, durationMs);
+          }
           const result = isRecord(data.result) ? data.result : undefined;
           const script =
             data.phase === "result"
@@ -1512,7 +1537,10 @@ export function createCanonicalProtectedTurns(options: {
             }
           };
           await flushMemberMemory(false);
-          beforeCompaction = () => flushMemberMemory(true);
+          beforeCompaction = () => {
+            progress?.savingMemory();
+            return flushMemberMemory(true);
+          };
         }
         turn.markStep("runnerStarting");
         const researchSession = turn.researchPass
@@ -1605,6 +1633,7 @@ export function createCanonicalProtectedTurns(options: {
                   onExecutionPhase: ({ phase }) => {
                     if (phase === "model_call_started") {
                       turn.markTiming("providerRequestStartMs");
+                      progress?.modelCallStarted();
                       return;
                     }
                     const step = executionPhaseSteps[phase];
@@ -1687,7 +1716,10 @@ export function createCanonicalProtectedTurns(options: {
                   },
                 }),
               ),
-            () => turn.markTiming("firstProviderOutputMs"),
+            () => {
+              turn.markTiming("firstProviderOutputMs");
+              progress?.output();
+            },
             turn.modelRequest,
           ),
         );
@@ -1801,6 +1833,7 @@ export function createCanonicalProtectedTurns(options: {
         }
       } finally {
         try {
+          progress?.close();
           unsubscribe();
           admission.close();
         } finally {

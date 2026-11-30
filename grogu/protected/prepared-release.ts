@@ -342,7 +342,11 @@ export function createProtectedPreparedRelease(home: string) {
       }
     },
     async begin() {
-      await callProtectedDeploymentControl(path.join(home, "config/entry-control.sock"), "begin");
+      await callProtectedDeploymentControl(
+        path.join(home, "config/entry-control.sock"),
+        "begin",
+        "entry",
+      );
       await this.drain();
     },
     async drain() {
@@ -426,6 +430,7 @@ export function createProtectedPreparedRelease(home: string) {
           await callProtectedDeploymentControl(
             path.join(home, "config/entry-control.sock"),
             "ready",
+            "entry",
           );
           break;
         } catch (error) {

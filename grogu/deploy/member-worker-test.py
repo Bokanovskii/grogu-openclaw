@@ -311,19 +311,78 @@ class BootstrapTests(unittest.TestCase):
 
     def test_production_composition_refuses_absent_admission_before_outputs(self):
         sources = {name: "pass\n" for name in prepare.RELAY_FILES}
-        sources["member_worker_relay.py"] = "PRODUCTION_PINS = None\n"
-        with tempfile.TemporaryDirectory() as directory:
-            stage = Path(directory).resolve() / "new-stage"
-            with patch.object(media.sys, "platform", "darwin"), \
-                    patch.object(media.os, "getuid", return_value=501), \
-                    patch.object(media, "fetch_relay_sources", return_value=sources), \
-                    patch.object(media.urllib.request, "urlopen") as network:
-                with self.assertRaisesRegex(ValueError, "remains disabled"):
-                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64)
-            self.assertFalse(stage.exists())
-            network.assert_not_called()
-            with self.assertRaisesRegex(ValueError, "never a refreshed seed"):
-                media.refresh_seed(stage, "service")
+        for admission in (None, {}, {
+            "image": "sha256:3e96df7a42deb5c78fc78b7e560ab364be65acb8785bba0cb2380ff2002b61ba",
+            "seccomp": "/var/lib/grogu-worker/seccomp.json",
+            "seccompSha256": "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
+        }):
+            sources["member_worker_relay.py"] = "PRODUCTION_PINS = " + repr(admission) + "\n"
+            with self.subTest(admission=admission), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory).resolve() / "new-stage"
+                with patch.object(media.sys, "platform", "darwin"), \
+                        patch.object(media.os, "getuid", return_value=501), \
+                        patch.object(media, "fetch_relay_sources", return_value=sources), \
+                        patch.object(media.urllib.request, "urlopen") as network:
+                    with self.assertRaisesRegex(ValueError, "remains disabled"):
+                        media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64)
+                self.assertFalse(stage.exists())
+                network.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "never a refreshed seed"):
+                    media.refresh_seed(stage, "service")
+
+    def test_production_composition_admits_manifest_and_refuses_image_or_profile_override(self):
+        sources = {name: "pass\n" for name in prepare.RELAY_FILES}
+        sources["member_worker_relay.py"] = Path(__file__).with_name("member_worker_relay.py").read_text()
+        admitted = {
+            "image": "docker.io/library/grogu-runtime@sha256:8884fda9e7d483da2689fd95cf1553e43d9da2863cbb908e8b7869cc72386aba",
+            "seccomp": "/var/lib/grogu-worker/seccomp.json",
+            "seccompSha256": "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
+        }
+        self.assertEqual(prepare.production_relay_pins(sources), admitted)
+        loader = SimpleNamespace(util=SimpleNamespace(
+            spec_from_file_location=lambda *args: SimpleNamespace(
+                loader=SimpleNamespace(exec_module=lambda module: None)),
+            module_from_spec=lambda spec: prepare,
+        ))
+        for image_digest, changed_profile, refusal in (
+            (None, False, None),
+            ("sha256:3e96df7a42deb5c78fc78b7e560ab364be65acb8785bba0cb2380ff2002b61ba",
+             False, "cannot replace the relay owner's admitted image"),
+            (None, True, "differs from the admitted ordinary seccomp profile"),
+        ):
+            with self.subTest(image=image_digest, profile=changed_profile), \
+                    tempfile.TemporaryDirectory() as directory:
+                directory = Path(directory).resolve()
+                stage = directory / "new-stage"
+                inputs = directory / "image.tar"
+                with tarfile.open(inputs, "w") as archive:
+                    entry = tarfile.TarInfo("index.json")
+                    entry.size = 2
+                    archive.addfile(entry, io.BytesIO(b"{}"))
+                inputs.chmod(0o600)
+                selected_sources = dict(sources)
+                if changed_profile:
+                    selected_sources["member_worker_relay.py"] = (
+                        "PRODUCTION_PINS = " + repr({**admitted, "seccompSha256": "a" * 64}) + "\n")
+                with patch.object(media.sys, "platform", "darwin"), \
+                        patch.object(media, "importlib", loader), \
+                        patch.object(media, "fetch_relay_sources", return_value=selected_sources), \
+                        patch.object(prepare, "prepare",
+                                     side_effect=RuntimeError("Native preparation boundary unavailable.")) as native, \
+                        patch.object(media.urllib.request, "urlopen") as network, \
+                        patch.object(media.subprocess, "run") as process:
+                    if refusal is None:
+                        with self.assertRaisesRegex(RuntimeError, "Native preparation boundary unavailable"):
+                            media.prepare(stage, "service", inputs, media.digest(inputs))
+                        native.assert_called_once_with(stage, production=True)
+                    else:
+                        with self.assertRaisesRegex(ValueError, refusal):
+                            media.prepare(stage, "service", inputs, media.digest(inputs),
+                                          image_digest=image_digest)
+                        native.assert_not_called()
+                    network.assert_not_called()
+                    process.assert_not_called()
+                self.assertFalse(stage.exists())
 
     def test_acknowledged_clock_start_failure_refuses_readiness_and_settles(self):
         hello = {"version": "member-worker-boot-v1", "op": "hello",
@@ -715,7 +774,10 @@ class BootstrapTests(unittest.TestCase):
                 {"digest": "sha256:" + manifest_sha, "size": len(manifest),
                  "platform": {"os": "linux", "architecture": "arm64"}}
             ]}))
-            control.inspect_oci(layout, "sha256:" + manifest_sha)
+            self.assertEqual(control.inspect_oci(layout, "sha256:" + manifest_sha),
+                             "sha256:" + manifest_sha)
+            with self.assertRaisesRegex(ValueError, "The base digest changed"):
+                control.inspect_oci(layout, "sha256:" + config_sha)
             (blobs / config_sha).write_bytes(config + b"changed")
             with self.assertRaisesRegex(ValueError, "OCI content digest mismatch"):
                 control.inspect_oci(layout, "sha256:" + manifest_sha)

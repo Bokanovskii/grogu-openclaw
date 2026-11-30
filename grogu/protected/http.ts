@@ -5,6 +5,8 @@ import { isDeepStrictEqual } from "node:util";
 import {
   isProtectedAgentSelection,
   isProtectedAutomationPatchRequest,
+  PROTECTED_AUTOMATION_INTRADAY_CAPABILITY,
+  protectedAutomationIntradayLimits,
   protectedAutomationPacingLimits,
   isProtectedCreateChat,
   isProtectedFirstTurnRequest,
@@ -19,14 +21,17 @@ import {
   isProtectedTurnRequest,
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
+  isProtectedPersonalConnectionsStatus,
   PROTECTED_FILES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
   type ProtectedAutomationCatalog,
   type ProtectedAutomationCatalogV1,
   type ProtectedAutomationDeletePreview,
+  type ProtectedAutomationDraft,
   type ProtectedAutomationListResponse,
   type ProtectedAutomationRecord,
   type ProtectedAutomationResponse,
@@ -37,6 +42,7 @@ import {
   type ProtectedDeleteChatResponse,
   type ProtectedFirstTurnRequest,
   type ProtectedMessage,
+  type ProtectedPersonalConnectionsStatus,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
   type ProtectedSpecialistRetryRequest,
@@ -186,7 +192,9 @@ import {
 } from "./automations-store.js";
 import {
   createProtectedAutomationCatalog,
+  isProtectedIntradaySchedule,
   validateProtectedAutomationDraft,
+  type AutomationValidationCatalog,
 } from "./automations.js";
 import {
   createStorageAdmission,
@@ -269,6 +277,7 @@ import {
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
+import type { createPersonalMcpBroker } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
 import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
 import { createProtectedResearchStorage, readProtectedResearchTopics } from "./research-storage.js";
@@ -290,8 +299,15 @@ import {
   storageLimitView,
 } from "./storage-limit-route.js";
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
-import { createWidgetChain, widgetIdPattern, type Widget } from "./tool-events.js";
+import {
+  activityDurations,
+  activityTimingCapability,
+  createWidgetChain,
+  widgetIdPattern,
+  type Widget,
+} from "./tool-events.js";
 import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
+import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
@@ -566,6 +582,11 @@ export function createProtectedHttp(options: {
   agentExtensions?: readonly ProtectedAgentExtension[];
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
+  personalMcp?: ReturnType<typeof createPersonalMcpBroker>;
+  readPersonalConnectionsStatus?: (
+    profileId: string,
+    signal: AbortSignal,
+  ) => Promise<ReadonlyArray<ProtectedPersonalConnectionsStatus["connections"][number]>>;
   memoryReview?: ReturnType<typeof createProtectedMemoryReview>;
   managedResearchOwnerFactory?: typeof createManagedResearchOwner;
   maxChatsPerUser: number;
@@ -716,15 +737,36 @@ export function createProtectedHttp(options: {
     ...baseAutomationCatalog,
     schedule: { ...baseAutomationCatalog.schedule, pacing: protectedAutomationPacingLimits },
   };
-  const catalogFor = (request: Request) =>
-    hasClientCapability(request.headers, automationPacingCapability) &&
-    automationSchedulerStarted &&
-    !automationStorageRecovery.status().admissionClosed
-      ? pacingCatalog
-      : baseAutomationCatalog;
-  const assertDraftPacingAvailable = (
-    catalog: ProtectedAutomationCatalog | undefined,
-    draft: { pacing?: unknown } | undefined,
+  const catalogFor = (request: Request): AutomationValidationCatalog | undefined => {
+    const catalog =
+      hasClientCapability(request.headers, automationPacingCapability) &&
+      automationSchedulerStarted &&
+      !automationStorageRecovery.status().admissionClosed
+        ? pacingCatalog
+        : baseAutomationCatalog;
+    return catalog?.schedule.cron &&
+      hasClientCapability(request.headers, PROTECTED_AUTOMATION_INTRADAY_CAPABILITY)
+      ? {
+          ...catalog,
+          schedule: { ...catalog.schedule, intraday: protectedAutomationIntradayLimits },
+        }
+      : catalog;
+  };
+  const assertDraftIntradayAvailable = (
+    catalog: AutomationValidationCatalog | undefined,
+    draft: Pick<ProtectedAutomationDraft, "schedule"> | undefined,
+  ) => {
+    if (draft && !catalog?.schedule.intraday && isProtectedIntradaySchedule(draft.schedule)) {
+      throw new ProtectedError(
+        409,
+        "intraday_unavailable",
+        "Update Alcove to edit this intraday schedule.",
+      );
+    }
+  };
+  const assertDraftFeaturesAvailable = (
+    catalog: AutomationValidationCatalog | undefined,
+    draft: Pick<ProtectedAutomationDraft, "pacing" | "schedule"> | undefined,
   ) => {
     if (draft?.pacing && !catalog?.schedule.pacing) {
       throw new ProtectedError(
@@ -733,6 +775,7 @@ export function createProtectedHttp(options: {
         "Update Alcove before editing a model-chosen schedule.",
       );
     }
+    assertDraftIntradayAvailable(catalog, draft);
   };
   const bindSavedAutomation = (
     authority: ProtectedChatAuthority,
@@ -740,7 +783,9 @@ export function createProtectedHttp(options: {
     automation: StoredAutomationRecord,
   ) =>
     chats.bindAutomation(authority, chatId, automation.id, (draft) => {
-      const validated = pacingCatalog && validateProtectedAutomationDraft(draft, pacingCatalog);
+      const validated =
+        pacingCatalog &&
+        validateProtectedAutomationDraft(draft, pacingCatalog, undefined, { intraday: true });
       return (
         !automation.enabled && validated?.valid === true && savesDraft(automation, validated.draft)
       );
@@ -1582,6 +1627,7 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
+    personalMcpEligible?: boolean;
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
     assertCurrent: () => void;
@@ -1831,7 +1877,7 @@ export function createProtectedHttp(options: {
         );
       }
       const automationId = entry.protectedAutomationId;
-      assertDraftPacingAvailable(automationCatalog, authoringInput.draft);
+      assertDraftFeaturesAvailable(automationCatalog, authoringInput.draft);
       if (automationId === undefined) {
         if (authoringInput.automationVersion !== undefined) {
           invalid();
@@ -1864,7 +1910,7 @@ export function createProtectedHttp(options: {
           "Pause this automation before editing it in chat.",
         );
       }
-      assertDraftPacingAvailable(automationCatalog, saved);
+      assertDraftFeaturesAvailable(automationCatalog, saved);
       if (saved.version !== authoringInput.automationVersion) {
         throw new ProtectedError(
           412,
@@ -2643,7 +2689,8 @@ export function createProtectedHttp(options: {
             published &&
             event.type !== "start" &&
             event.type !== "done" &&
-            event.type !== "error"
+            event.type !== "error" &&
+            event.type !== "progress"
           ) {
             timing.mark("firstClientVisibleOutputMs");
           }
@@ -2684,6 +2731,7 @@ export function createProtectedHttp(options: {
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: TerminalModelRequestMetadata[] = [];
+          const timedActivity: { id: string; durationMs: number }[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           try {
             assertRun();
@@ -2798,6 +2846,25 @@ export function createProtectedHttp(options: {
                     await createTask(agent.id, taskText);
                   }
                 }
+                const personalMcpScope =
+                  options.personalMcp &&
+                  context.personalMcpEligible &&
+                  !originalTask &&
+                  !context.automationId &&
+                  !sessionEntry.protectedAuthoringKind &&
+                  !sessionEntry.protectedAutomationId &&
+                  !sessionEntry.protectedAutomationRunId &&
+                  !sessionEntry.protectedSideParentId
+                    ? new AbortController()
+                    : undefined;
+                const personalMcp = personalMcpScope
+                  ? options.personalMcp?.bindRun({
+                      profileId: profile.id,
+                      signal: AbortSignal.any([signal, personalMcpScope.signal]),
+                      assertCurrent: assertRun,
+                      revalidate: checkRun,
+                    })
+                  : undefined;
                 const execute = () =>
                   options.turns.run({
                     id,
@@ -2829,6 +2896,7 @@ export function createProtectedHttp(options: {
                     input,
                     userTurnTranscriptRecorder: firstRecorder,
                     availableAttachments,
+                    ...(personalMcp ? { personalMcp } : {}),
                     ...(automationChat ? { automationChat } : {}),
                     ...(researchTopics ? { researchTopics } : {}),
                     ...(replyContextText ? { replyContextText } : {}),
@@ -3003,14 +3071,21 @@ export function createProtectedHttp(options: {
                       send({ type: "reasoning", text: value });
                     },
                     activity: async (item) => {
-                      const { script, ...legacy } = item;
+                      const { script, durationMs, ...legacy } = item;
                       send({
                         type: "activity",
                         ...legacy,
                         ...(hasClientCapability(request.headers, "member-scripts-v1") && script
                           ? { script }
                           : {}),
+                        ...(durationMs !== undefined &&
+                        hasClientCapability(request.headers, activityTimingCapability)
+                          ? { durationMs }
+                          : {}),
                       });
+                    },
+                    activityTimed: (activityId, durationMs) => {
+                      timedActivity.push({ id: activityId, durationMs });
                     },
                     sources: async (sources) => {
                       send({ type: "sources", sources });
@@ -3023,10 +3098,18 @@ export function createProtectedHttp(options: {
                     widgetDraft: async (draft) => {
                       send(draft);
                     },
+                    ...(hasClientCapability(request.headers, turnProgressCapability)
+                      ? { progress: send }
+                      : {}),
                   });
-                const result = await (storage
-                  ? withTranscriptWriteBudget(storage.charge, execute)
-                  : execute());
+                let result: Awaited<ReturnType<ProtectedTurns["run"]>>;
+                try {
+                  result = await (storage
+                    ? withTranscriptWriteBudget(storage.charge, execute)
+                    : execute());
+                } finally {
+                  personalMcpScope?.abort();
+                }
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
                 producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
                   .filter((file) => !beforeIds.has(file.id))
@@ -3072,6 +3155,7 @@ export function createProtectedHttp(options: {
                   responseId: completedResponseId,
                   parentLifecycleRevision,
                   requests: modelRequests,
+                  activityDurations: activityDurations(timedActivity),
                 });
               await (storage ? withTranscriptWriteBudget(storage.charge, saveUsage) : saveUsage());
               ({ chat, usage } = await chats.readWithUsage(runAuthority, id));
@@ -5403,6 +5487,13 @@ export function createProtectedHttp(options: {
             }
           }
         }
+        if (!hasClientCapability(request.headers, activityTimingCapability)) {
+          for (const message of chat.messages) {
+            for (const activity of message.activity ?? []) {
+              delete activity.durationMs;
+            }
+          }
+        }
         if (
           !hasClientCapability(request.headers, protectedConversationsCapability) ||
           owner.profileId !== authority.profileId
@@ -5699,6 +5790,11 @@ export function createProtectedHttp(options: {
       };
       const profileCapability = hasClientCapability(request.headers, "profile-v1");
       const memoryV2 = hasClientCapability(request.headers, "memory-v2");
+      const readPersonalConnectionsStatus =
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY)
+          ? options.readPersonalConnectionsStatus
+          : undefined;
       // Setup completes only through a saved canonical name, never a rendered fallback.
       const accountUser = (displayName: string | null, icon: unknown) => {
         const name = displayName?.trim() ?? "";
@@ -5752,6 +5848,7 @@ export function createProtectedHttp(options: {
             ...(hasClientCapability(request.headers, "specialist-retry-v1")
               ? { specialistRetry: true }
               : {}),
+            ...(readPersonalConnectionsStatus ? { personalConnectionsStatus: true } : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),
@@ -6034,6 +6131,36 @@ export function createProtectedHttp(options: {
           }
         }
         return json(reply);
+      }
+      if (pathname === "/personal-connections/status" && method === "GET") {
+        if (!readPersonalConnectionsStatus) {
+          return notFound();
+        }
+        requireProfile("Reload before viewing the current account's personal connections.");
+        await revalidate();
+        let status: ProtectedPersonalConnectionsStatus;
+        try {
+          const rows = await readPersonalConnectionsStatus(profile.id, request.signal);
+          status = { connections: rows.map(({ id, kind, state }) => ({ id, kind, state })) };
+        } catch {
+          // Reader failures may contain connector diagnostics; they are not public HTTP errors.
+          throw new ProtectedError(
+            503,
+            "unavailable",
+            "Personal connection status is unavailable.",
+          );
+        } finally {
+          await revalidate();
+        }
+        assertCurrent();
+        if (!isProtectedPersonalConnectionsStatus(status)) {
+          throw new ProtectedError(
+            503,
+            "unavailable",
+            "Personal connection status is unavailable.",
+          );
+        }
+        return profileJson(status);
       }
       const memoryReference = pathname.match(/^\/memory\/([A-Za-z0-9_-]{43})$/u);
       if (
@@ -6846,7 +6973,7 @@ export function createProtectedHttp(options: {
           if (!isProtectedAuthoringCreate(input)) {
             return invalid();
           }
-          assertDraftPacingAvailable(automationCatalog, input.draft);
+          assertDraftFeaturesAvailable(automationCatalog, input.draft);
           snapshot = { draft: input.draft, draftRevision: "1" };
         }
         if (creating.has(profile.id)) {
@@ -6874,6 +7001,7 @@ export function createProtectedHttp(options: {
                 "Pause this automation before editing it in chat.",
               );
             }
+            assertDraftIntradayAvailable(automationCatalog, automation);
             const owned = await chats.list(authority);
             let bound = owned.find((chat) => chat.authoring?.automationId === automationId);
             // A first save that stopped before binding left its record under the chat's own id.
@@ -7550,6 +7678,7 @@ export function createProtectedHttp(options: {
           id,
           first,
           profile,
+          personalMcpEligible: identity.kind === "human",
           sessionHash: session.sessionHash,
           authority,
           assertCurrent,
@@ -8034,8 +8163,8 @@ export function createProtectedHttp(options: {
         if (!isProtectedAuthoringCheckpoint(input)) {
           return invalid();
         }
-        assertDraftPacingAvailable(automationCatalog, input.draft);
-        assertDraftPacingAvailable(automationCatalog, readAuthoringDraft(chatEntry)?.draft);
+        assertDraftFeaturesAvailable(automationCatalog, input.draft);
+        assertDraftFeaturesAvailable(automationCatalog, readAuthoringDraft(chatEntry)?.draft);
         if (runs.has(id) || mutations.has(id)) {
           throw new ProtectedError(
             409,
@@ -8090,6 +8219,7 @@ export function createProtectedHttp(options: {
           supportsDraftRecovery(request) && chat.authoring && !chat.authoring.automationId
             ? readAuthoringDraft(entry)
             : undefined;
+        assertDraftIntradayAvailable(automationCatalog, recoveredDraft?.draft);
         if (
           recoveredDraft?.draft.pacing &&
           !hasClientCapability(request.headers, automationPacingCapability)

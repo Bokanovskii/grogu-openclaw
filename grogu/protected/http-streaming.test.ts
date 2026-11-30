@@ -5,14 +5,20 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import {
+  ProtectedActivitySchema,
   ProtectedFileMutationResponseSchema,
   ProtectedTurnEventSchema,
+  type ProtectedActivity,
   type ProtectedFileReference,
   type ProtectedSpecialistTask,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadTranscriptEvents,
+} from "../../src/config/sessions/session-accessor.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { ProtectedError } from "./errors.js";
@@ -344,6 +350,240 @@ void test("protected chunks publish without remote access work and stop at local
       chunks: 48,
       remoteFixtureMs: 100,
     }),
+  );
+  await t.test("provider-load progress reaches only clients that negotiate it", async () => {
+    const member = await setup("load-progress");
+    const offered: boolean[] = [];
+    run = async (turn) => {
+      offered.push(turn.progress !== undefined);
+      turn.progress?.({
+        type: "progress",
+        phase: "retrying",
+        reason: "busy",
+        attempt: 2,
+        maxAttempts: 10,
+        retryInMs: 15_000,
+      });
+      turn.progress?.({ type: "progress", phase: "responding" });
+      for (const message of [
+        { role: "user", content: turn.input.text },
+        { role: "assistant", content: "Synthetic reply", stopReason: "stop" },
+      ]) {
+        await appendTranscriptMessage(
+          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+          { message },
+        );
+      }
+    };
+    for (const capabilities of [undefined, "files-v1,turn-progress-v1"]) {
+      const turnResponse = await call("load-progress", `${member.route}/turns`, {
+        method: "POST",
+        headers: {
+          "x-grogu-profile": member.profileId,
+          ...(capabilities ? { "x-alcove-capabilities": capabilities } : {}),
+        },
+        body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
+      });
+      const events = (await turnResponse.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(events.at(-1)?.type, "done");
+      const progress = events.filter((event) => event.type === "progress");
+      assert.deepEqual(
+        progress,
+        capabilities
+          ? [
+              {
+                type: "progress",
+                phase: "retrying",
+                reason: "busy",
+                attempt: 2,
+                maxAttempts: 10,
+                retryInMs: 15_000,
+              },
+              { type: "progress", phase: "responding" },
+            ]
+          : [],
+      );
+      assert.ok(progress.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+    }
+    assert.deepEqual(offered, [false, true]);
+  });
+  await t.test(
+    "measured step durations reach only activity-timing clients, live and saved",
+    async () => {
+      const member = await setup("activity-timing");
+      const legacyActivity = Type.Object(
+        Object.fromEntries(
+          Object.entries(ProtectedActivitySchema.properties).filter(
+            ([key]) => key !== "durationMs",
+          ),
+        ),
+        { additionalProperties: false },
+      );
+      let target: (ProtectedTurn["target"] & { sessionId: string }) | undefined;
+      let turnCount = 0;
+      run = async (turn) => {
+        turnCount++;
+        target = { ...turn.target, sessionId: turn.id };
+        const callId = `call_${turnCount}`;
+        const childRunId = randomUUID();
+        const append = (message: object) =>
+          appendTranscriptMessage(
+            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+            { message },
+          );
+        await append({ role: "user", content: turn.input.text, timestamp: Date.now() });
+        await turn.activity({
+          id: callId,
+          kind: "search",
+          label: "Searching the web",
+          status: "running",
+        });
+        await turn.activity({
+          id: callId,
+          kind: "search",
+          label: "Searching the web",
+          status: "done",
+          durationMs: 1840,
+        });
+        turn.activityTimed(callId, 1840);
+        await append({
+          role: "assistant",
+          provider: "sparky",
+          model: "synthetic",
+          api: "openai-completions",
+          content: [{ type: "toolCall", id: callId, name: "web_search", arguments: {} }],
+          usage: { input: 10, output: 2 },
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+        });
+        await append({
+          role: "toolResult",
+          toolCallId: callId,
+          toolName: "web_search",
+          content: [],
+          details: {},
+          isError: false,
+          timestamp: Date.now(),
+        });
+        await turn.saveChildResult({
+          runId: childRunId,
+          agentId: "travel",
+          text: "Specialist answer",
+          timestamp: Date.now(),
+          activity: [
+            {
+              id: `${childRunId}:call_s`,
+              kind: "tool",
+              label: "Queuing a script",
+              status: "done",
+              durationMs: 75,
+            },
+          ],
+        });
+        turn.modelRequest({
+          requestId: randomUUID(),
+          provider: "sparky",
+          model: "synthetic",
+          workClass: null,
+          outcome: "completed",
+          usageSource: "native_terminal",
+          wallDurationMs: null,
+          queueWaitMs: null,
+          timeToHeadersMs: null,
+          timeToFirstByteMs: null,
+          timeToFirstOutputMs: null,
+          timeToFirstTextMs: null,
+          timeToFirstReasoningMs: null,
+          inputTokens: 10,
+          outputTokens: 2,
+          cacheReadTokens: null,
+          cacheWriteTokens: null,
+          reasoningTokens: null,
+        });
+        await append({
+          role: "assistant",
+          provider: "sparky",
+          model: "synthetic",
+          api: "openai-completions",
+          content: "Synthetic reply",
+          usage: { input: 12, output: 3 },
+          stopReason: "stop",
+          timestamp: Date.now(),
+        });
+      };
+      const capabilities = "specialist-stream-v1,activity-timing-v1";
+      for (const negotiated of [false, true]) {
+        const turnResponse = await call("activity-timing", `${member.route}/turns`, {
+          method: "POST",
+          headers: {
+            "x-grogu-profile": member.profileId,
+            ...(negotiated ? { "x-alcove-capabilities": capabilities } : {}),
+          },
+          body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
+        });
+        const events = (await turnResponse.text())
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line));
+        assert.equal(events.at(-1)?.type, "done");
+        const activity = events.filter((event) => event.type === "activity");
+        assert.deepEqual(
+          activity.map((event) => event.durationMs),
+          negotiated ? [undefined, 1840] : [undefined, undefined],
+        );
+        assert.ok(events.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+        if (!negotiated) {
+          assert.ok(activity.every((event) => !("durationMs" in event)));
+        }
+      }
+      const read = async (headers: Record<string, string>) =>
+        (
+          await (
+            await call("activity-timing", member.route, {
+              headers: { "x-grogu-profile": member.profileId, ...headers },
+            })
+          ).json()
+        ).chat.messages.flatMap(
+          (message: { activity?: ProtectedActivity[] }) => message.activity ?? [],
+        ) as ProtectedActivity[];
+      const timed = await read({ "x-alcove-capabilities": capabilities });
+      for (const id of ["call_1", "call_2"]) {
+        assert.ok(timed.some((item) => item.id === id && item.durationMs === 1840));
+      }
+      assert.equal(timed.filter((item) => item.durationMs === 75).length, 2);
+      const legacy = await read({ "x-alcove-capabilities": "specialist-stream-v1" });
+      assert.ok(legacy.length >= 4 && legacy.every((item) => !("durationMs" in item)));
+      assert.ok(legacy.every((item) => Value.Check(legacyActivity, item)));
+      // An older runtime reads only token counters from the run receipt and strictly validates
+      // saved specialist activity, so every stored row stays readable after a rollback.
+      assert.ok(target);
+      const stored = (
+        await loadTranscriptEvents({ ...target, env: { OPENCLAW_STATE_DIR: stateDir } })
+      ).flatMap((event) => (isRecord(event) && isRecord(event.message) ? [event.message] : []));
+      const receipts = stored.flatMap((message) =>
+        isRecord(message.protectedRunUsage) ? [message.protectedRunUsage] : [],
+      );
+      assert.equal(receipts.length, 2);
+      for (const receipt of receipts) {
+        assert.equal(typeof receipt.inputTokens, "number");
+        assert.ok(isRecord(receipt.activityDurations));
+        assert.deepEqual(Object.values(receipt.activityDurations), [1840]);
+      }
+      const childRows = stored.filter((message) => Array.isArray(message.protectedChildActivity));
+      assert.equal(childRows.length, 2);
+      for (const row of childRows) {
+        assert.ok(
+          (row.protectedChildActivity as unknown[]).every((item) =>
+            Value.Check(legacyActivity, item),
+          ),
+        );
+        assert.ok(isRecord(row.protectedChildActivityDurations));
+        assert.deepEqual(Object.values(row.protectedChildActivityDurations), [75]);
+      }
+    },
   );
   await t.test(
     "last query totals include steering and specialists in both stream and saved chat",

@@ -13,6 +13,7 @@ import {
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
 } from "../../src/config/sessions/session-accessor.js";
+import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
 import { readSessionEntryReadOnlyInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
 import {
@@ -882,6 +883,31 @@ void test("latest run tokens sum model requests without counting tools, receipts
   });
 });
 
+void test("hidden retry prompts stay out of the member's turn and its reply", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  const hidden = (text: string) => ({
+    ...user(text),
+    provenance: { kind: "internal_system" },
+    display: false,
+  });
+  const continuation = "Continue the current task from the existing transcript.";
+  const firstRetry = `[Earlier unanswered user message.]\nNot just overnight\n\n${continuation}`;
+  await append(parent.id, [
+    user("Not just overnight"),
+    hidden(firstRetry),
+    hidden(`[Queued user message from a previous active turn.]\n${firstRetry}\n\n${continuation}`),
+    { ...assistant("Updated the draft."), usage: { input: 40, output: 7 } },
+  ]);
+  const { chat } = await chats.readWithUsage(authority, parent.id);
+  assert.deepEqual(
+    chat.messages.map(({ role, text }) => ({ role, text })),
+    [
+      { role: "user", text: "Not just overnight" },
+      { role: "assistant", text: "Updated the draft." },
+    ],
+  );
+});
+
 void test("Copilot tool calls without reasoning keep distinct live and saved activities", async (t) => {
   const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
   // Responses pairs the call ID with an opaque item ID, including on the tool result.
@@ -991,6 +1017,39 @@ void test("a side chat forks the parent's completed prefix and projects only its
       { id: parent.id, parentId: undefined },
       { id: side.id, parentId: parent.id },
     ].toSorted((a, b) => a.id.localeCompare(b.id)),
+  );
+});
+
+void test("a side chat forked over hidden retry prompts keeps its own messages", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  await append(parent.id, [
+    user("Not just overnight"),
+    {
+      ...user("Continue the current task."),
+      provenance: { kind: "internal_system" },
+      display: false,
+    },
+    assistant("Updated the draft."),
+  ]);
+  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
+  assert.equal(side.side?.forkedAt.messageCount, 2);
+  // Forks saved before hidden prompts were filtered counted the hidden row as a message.
+  const scope = { ...chats.scope(authority, side.id), sessionId: side.id };
+  const current = await readSessionEntryReadOnlyInWorker({ ...scope, projection: "full" });
+  assert.ok(current?.protectedSideForkedAt);
+  await applySessionEntryOperation(
+    scope,
+    {
+      kind: "fields",
+      expected: { sessionId: side.id, updatedAt: current.updatedAt },
+      patch: { protectedSideForkedAt: { ...current.protectedSideForkedAt, messageCount: 3 } },
+    },
+    { requireWriteSuccess: true },
+  );
+  await append(side.id, [user("A side question"), assistant("A side answer")]);
+  assert.deepEqual(
+    (await chats.read(authority, side.id)).messages.map(({ text }) => text),
+    ["A side question", "A side answer"],
   );
 });
 

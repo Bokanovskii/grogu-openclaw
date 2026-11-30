@@ -36,6 +36,7 @@ export const protectedMeCapabilities = node({
 });
 
 export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY = "personal-connections-status-v1";
+export const PROTECTED_CHAT_TITLE_WORK_CAPABILITY = "chat-title-work-v1";
 
 export const ProtectedPersonalConnectionsStatusSchema = node({
   connections: Type.Array(

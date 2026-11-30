@@ -1,9 +1,15 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
 import type { AssistantMessage } from "../llm/types.js";
 import { isTerminalAssistantError } from "../llm/utils/retry.js";
+import { estimateAggregateUsageCost } from "../utils/usage-format.js";
 import {
   buildAssistantFailoverSignal,
   classifyAssistantFailoverReason,
 } from "./embedded-agent-helpers/assistant-message-failures.js";
+import type { IsolatedCompletionResult } from "./isolated-completion.js";
+import type { IsolatedCompletionPurpose } from "./run-trigger.js";
+import { hasObservedModelUsage, normalizeUsage, toDiagnosticUsage } from "./usage.js";
 
 type IsolatedCompletionErrorCode =
   | "unsupported"
@@ -77,4 +83,36 @@ export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): bo
     (reason === "rate_limit" || reason === "billing") &&
     assistant.content.every((block) => block.type === "text" || block.type === "thinking")
   );
+}
+
+/** Plugin completions finalize their own usage. Core completions report it here. */
+export function emitIsolatedCompletionUsage(params: {
+  config: OpenClawConfig;
+  agentId: string;
+  agentDir: string;
+  purpose?: IsolatedCompletionPurpose;
+  result: IsolatedCompletionResult;
+}): void {
+  const { config, result } = params;
+  if (params.purpose === "plugin-completion" || !isDiagnosticsEnabled(config)) {
+    return;
+  }
+  const usage = normalizeUsage(result.diagnosticUsage ?? result.usage);
+  if (!hasObservedModelUsage(usage)) {
+    return;
+  }
+  emitTrustedDiagnosticEvent({
+    type: "model.usage",
+    agentId: params.agentId,
+    provider: result.provider,
+    model: result.model,
+    usage: toDiagnosticUsage(usage),
+    costUsd: estimateAggregateUsageCost({
+      usage,
+      provider: result.provider,
+      model: result.model,
+      config,
+      agentDir: params.agentDir,
+    }),
+  });
 }

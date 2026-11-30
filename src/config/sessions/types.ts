@@ -500,6 +500,8 @@ type SessionEntryCore = SessionRestartRecoveryState &
     agentRuntimeOverride?: string;
     /** Protected Family app agent selection; does not change the OpenClaw agent identity. */
     protectedAgentId?: string;
+    /** A starter title can be replaced once; manual titles and older chats have no pending flag. */
+    protectedTitlePending?: boolean;
     /** Protected Family authoring chat kind; fixed when the chat is created. */
     protectedAuthoringKind?: "automation";
     /** Saved protected automation bound to an authoring chat; set at most once, never changed. */

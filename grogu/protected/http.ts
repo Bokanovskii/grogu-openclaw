@@ -91,6 +91,11 @@ import { coerceToFailoverError } from "../../src/agents/failover-error.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import { buildSandboxHostDocument } from "../../src/agents/sandbox-host.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
+import {
+  boundConversationTitleSource,
+  CONVERSATION_TITLE_MAX_CHARS,
+  retryConversationTitleAfterReply,
+} from "../../src/auto-reply/reply/conversation-title.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
 import {
@@ -99,6 +104,7 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
+import { createDeferredCore } from "../../src/shared/deferred.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationRunError } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
@@ -231,6 +237,7 @@ import {
   createProtectedChats,
   firstTurnChatId,
   draftMismatch,
+  hasPendingProtectedChatTitle,
   readAuthoringDraft,
   type ProtectedChatAuthority,
 } from "./chats.js";
@@ -592,7 +599,8 @@ export function createProtectedHttp(options: {
   answerAccessProof?: (request: Request) => Promise<Response>;
   usersRoot: Parameters<typeof measureProtectedStorage>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
-  turns: ProtectedTurns;
+  turns: Omit<ProtectedTurns, "generateChatTitle"> &
+    Partial<Pick<ProtectedTurns, "generateChatTitle">>;
   agentExtensions?: readonly ProtectedAgentExtension[];
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
@@ -934,6 +942,7 @@ export function createProtectedHttp(options: {
       );
     });
   const runs = new Map<string, Run>();
+  const namingChats = new Map<string, Pick<Run, "profileId" | "sessionHash" | "controller">>();
   const pending = new Set<Promise<unknown>>();
   const revokedSessions = new Set<string>();
   const deniedProfiles = new Set<string>();
@@ -943,6 +952,15 @@ export function createProtectedHttp(options: {
   const mutations = new Set<string>();
   const shutdown = new AbortController();
   const releaseMaintenance = createProtectedMaintenance();
+  const abortMemberWork = (
+    matches: (work: { profileId: string; sessionHash?: string }) => boolean,
+  ) => {
+    for (const work of [...runs.values(), ...namingChats.values()]) {
+      if (matches(work)) {
+        work.controller.abort();
+      }
+    }
+  };
   const conversations = createProtectedAutomationConversations({
     chats,
     creation: {
@@ -1355,11 +1373,7 @@ export function createProtectedHttp(options: {
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
     options.providerRelay?.invalidate({ profileId });
-    for (const run of runs.values()) {
-      if (run.profileId === profileId) {
-        run.controller.abort();
-      }
-    }
+    abortMemberWork((work) => work.profileId === profileId);
     if (options.memberMemory) {
       void track(options.memberMemory.retire(profileId)).catch(() => {});
     }
@@ -2499,6 +2513,107 @@ export function createProtectedHttp(options: {
       assertRun();
     };
     const runAuthority = { profileId: profile.id, assertCurrent: assertRun };
+    const generateChatTitle = options.turns.generateChatTitle;
+    const titleSource =
+      generateChatTitle &&
+      !originalTask &&
+      !context.automationId &&
+      !context.researchLane &&
+      hasPendingProtectedChatTitle(sessionEntry)
+        ? boundConversationTitleSource(input.text)
+        : "";
+    const settleTitle = createDeferredCore<boolean>();
+    const titleFailure = new AbortController();
+    let titleStarted = false;
+    const startTitle = (overlap: boolean) => {
+      if (
+        !generateChatTitle ||
+        !titleSource ||
+        titleSource.startsWith("/") ||
+        titleStarted ||
+        namingChats.has(id)
+      ) {
+        return;
+      }
+      titleStarted = true;
+      namingChats.set(id, {
+        profileId: profile.id,
+        ...(sessionHash === undefined ? {} : { sessionHash }),
+        controller: titleFailure,
+      });
+      const titleSignal = AbortSignal.any([signal, titleFailure.signal]);
+      const assertCurrent = () => {
+        assertGrant();
+        serverAccount?.assertCurrent();
+        profileAuthority.assertCurrent();
+        titleSignal.throwIfAborted();
+        const credentialExpiry = input.credential?.expiresAt;
+        if (credentialExpiry !== undefined && Date.now() >= credentialExpiry) {
+          unauthorized();
+        }
+      };
+      const titleAuthority = { profileId: profile.id, assertCurrent };
+      const revalidateTitle = async () => {
+        if (serverAccount) {
+          // Use the grant for the title's selected account, never the reply's mutable fallback.
+          assertCurrent();
+          await serverAccount.revalidate();
+          assertCurrent();
+        } else {
+          await checkGrant(assertCurrent);
+        }
+      };
+      void track(
+        (async () => {
+          let eligible = true;
+          const generate = async () => {
+            await revalidateTitle();
+            const current = await chats.readEntry(titleAuthority, id);
+            if (
+              current.lifecycleRevision !== sessionEntry.lifecycleRevision ||
+              !hasPendingProtectedChatTitle(current)
+            ) {
+              eligible = false;
+              return null;
+            }
+            try {
+              return await generateChatTitle(input, titleSource, {
+                signal: titleSignal,
+                assertCurrent,
+                revalidate: revalidateTitle,
+              });
+            } catch {
+              assertCurrent();
+              return null;
+            }
+          };
+          const title = await retryConversationTitleAfterReply(
+            generate,
+            overlap && input.provider === "sparky"
+              ? settleTitle.promise.then(() => undefined)
+              : undefined,
+          );
+          if (!(await settleTitle.promise) || !eligible) {
+            return;
+          }
+          if (title) {
+            await revalidateTitle();
+            await chats.saveAutomaticTitle(titleAuthority, sessionEntry, title, titleSignal);
+          } else {
+            process.stderr.write("Protected chat title unavailable. A later message can retry.\n");
+          }
+        })()
+          .catch((error: unknown) => {
+            if (!titleSignal.aborted) {
+              const { code, status } = publicError(error);
+              if (status !== 401 && status !== 404) {
+                process.stderr.write(`Protected chat title could not be saved (${code}).\n`);
+              }
+            }
+          })
+          .finally(() => namingChats.delete(id)),
+      );
+    };
     // Assigned when the stream starts; authoring tools run only inside that stream.
     let publishAuthoring: ((event: ProtectedAuthoringTurnEvent) => Promise<void>) | undefined;
     let publishCreation:
@@ -3350,6 +3465,9 @@ export function createProtectedHttp(options: {
                     },
                     delta: async (value) => {
                       send({ type: "delta", text: value });
+                      if (value) {
+                        startTitle(true);
+                      }
                     },
                     reasoning: async (value) => {
                       send({ type: "reasoning", text: value });
@@ -3497,6 +3615,8 @@ export function createProtectedHttp(options: {
                 : {}),
             });
             outcome = "complete";
+            settleTitle.resolve(true);
+            startTitle(false);
           } catch (error) {
             outcome = signal.aborted ? "interrupted" : "failed";
             let failure = error;
@@ -3576,6 +3696,10 @@ export function createProtectedHttp(options: {
             errorCode = issue.code;
             send({ type: "error", code: issue.code, message: issue.message });
           } finally {
+            if (outcome !== "complete") {
+              titleFailure.abort();
+              settleTitle.resolve(false);
+            }
             for (const task of taskAttempts.filter((attempt) => attempt.state === "running")) {
               task.state = "failed";
               try {
@@ -5594,11 +5718,7 @@ export function createProtectedHttp(options: {
         retiringAdmissions.add(admission.id);
         if (targetProfileId) {
           retiringProfiles.add(targetProfileId);
-          for (const run of runs.values()) {
-            if (run.profileId === targetProfileId) {
-              run.controller.abort();
-            }
-          }
+          abortMemberWork((work) => work.profileId === targetProfileId);
         }
         let uncertain = false;
         let revokeAccess: Promise<unknown> | undefined;
@@ -7988,11 +8108,7 @@ export function createProtectedHttp(options: {
       if (pathname === "/logout" && method === "POST") {
         revokedSessions.add(identity.sessionId);
         options.providerRelay?.invalidate({ sessionHash: identity.sessionId });
-        for (const run of runs.values()) {
-          if (run.sessionHash === identity.sessionId) {
-            run.controller.abort();
-          }
-        }
+        abortMemberWork((work) => work.sessionHash === identity.sessionId);
         if (!(await touch("logout", identity.assertCurrent))) {
           return unauthorized();
         }
@@ -8372,13 +8488,18 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
           }
           await revalidate();
-          const title = selection.title === undefined ? "New chat" : text(selection.title, 160);
+          const title = selection.title === undefined ? undefined : text(selection.title, 160);
           if (firstInput) {
             const id = firstTurnChatId(
               authorizedUserFilesDirectory(profile.id),
               firstInput.requestId,
             );
-            const entry = await chats.prepareNewEntry(authority, id, title, selectedAgentId, true);
+            // Alcove sends the first text prefix as a starter, not as a manual rename.
+            const starter = firstInput.text.slice(0, CONVERSATION_TITLE_MAX_CHARS).trim();
+            const entry = await chats.prepareNewEntry(authority, id, title, selectedAgentId, {
+              firstTurn: true,
+              autoTitle: title === undefined || (starter !== "" && title.trim() === starter),
+            });
             return await postTurn(id, { input: firstInput, entry });
           }
           storage = await admitStorage?.(

@@ -1122,6 +1122,54 @@ export function createCanonicalProtectedTurns(options: {
         )?.input,
       ),
     })),
+    async generateChatTitle(
+      input: Pick<TurnInput, "provider" | "model" | "credential" | "copilotModel">,
+      source: string,
+      authority: Pick<ProtectedTurn, "signal" | "assertCurrent" | "revalidate">,
+    ): Promise<string | null> {
+      const [{ generateConversationLabel }, title] = await Promise.all([
+        import("../../src/auto-reply/reply/conversation-label-generator.js"),
+        import("../../src/auto-reply/reply/conversation-title.js"),
+      ]);
+      const { provider, model } = input;
+      const accessToken =
+        provider === "sparky" ? await options.resolveSparkyKey() : input.credential?.accessToken;
+      await authority.revalidate();
+      if (!accessToken) {
+        throw new ProtectedError(
+          401,
+          "provider_credential_required",
+          "Connect this provider first.",
+        );
+      }
+      const credential = createRequestModelCredential({
+        provider,
+        model,
+        accessToken,
+        expiresAt: input.credential?.expiresAt,
+        accountModel: input.copilotModel && {
+          baseUrl: input.copilotModel.baseUrl,
+          definition: input.copilotModel.definition,
+        },
+        assertCurrent: authority.assertCurrent,
+      });
+      try {
+        return await generateConversationLabel({
+          cfg: options.config,
+          agentId: "protected",
+          agentDir: options.agentDir,
+          userMessage: source,
+          prompt: title.CONVERSATION_TITLE_PROMPT,
+          maxLength: title.CONVERSATION_TITLE_MAX_CHARS,
+          normalizeLabel: title.normalizeConversationTitle,
+          requestModel: { provider, modelId: model, credential: credential.handle },
+          assertCurrent: authority.assertCurrent,
+          abortSignal: authority.signal,
+        });
+      } finally {
+        credential.close();
+      }
+    },
     async run(turn: ProtectedTurn) {
       let { provider, model } = turn.input;
       let replaySafe = true;

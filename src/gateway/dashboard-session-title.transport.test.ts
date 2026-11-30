@@ -1,8 +1,14 @@
 import { text as readText } from "node:stream/consumers";
 import { describe, expect, it } from "vitest";
 import { runIsolatedCompletion } from "../agents/isolated-completion.js";
+import { createRequestModelCredential } from "../agents/request-model-credential.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
 import { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
+import {
+  CONVERSATION_TITLE_MAX_CHARS,
+  CONVERSATION_TITLE_PROMPT,
+  normalizeConversationTitle,
+} from "../auto-reply/reply/conversation-title.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -108,6 +114,45 @@ async function withTitleProvider(
 }
 
 describe("generated titles over the real OpenAI-compatible transport", () => {
+  it("uses the request credential, not configured auth, for a zero-tool title", async () => {
+    await withTitleProvider(
+      '<think>not title text</think>Title: "Alpine train trip"',
+      async ({ cfg, agentDir, requests }) => {
+        const request = createRequestModelCredential({
+          provider,
+          model,
+          accessToken: "synthetic-request-key",
+          assertCurrent() {},
+        });
+        const source = "Choose a train route through the Alps.";
+        try {
+          await expect(
+            generateConversationLabel({
+              cfg,
+              agentDir,
+              userMessage: source,
+              prompt: CONVERSATION_TITLE_PROMPT,
+              maxLength: CONVERSATION_TITLE_MAX_CHARS,
+              normalizeLabel: normalizeConversationTitle,
+              requestModel: { provider, modelId: model, credential: request.handle },
+            }),
+          ).resolves.toBe("Alpine train trip");
+        } finally {
+          request.close();
+        }
+        expect(requests).toHaveLength(1);
+        const [captured] = requests;
+        expect(captured?.authorization).toBe("Bearer synthetic-request-key");
+        expect(captured?.body.model).toBe(model);
+        expect(captured?.body.tools ?? []).toEqual([]);
+        expect(captured?.body.messages).toEqual([
+          expect.objectContaining({ role: "system", content: expect.stringContaining("as data") }),
+          { role: "user", content: JSON.stringify({ conversationLabelSource: source }) },
+        ]);
+      },
+    );
+  });
+
   it.each([
     {
       name: "model aliases overriding global defaults",

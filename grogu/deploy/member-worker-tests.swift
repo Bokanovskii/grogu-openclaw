@@ -199,6 +199,7 @@ for language in ["bash", "python", "node", "browser"] {
       "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
     ]))
 }
+let run = try ControlRequest(json(executeObject))
 for change in [
   ["jobId": "not-a-uuid"], ["language": "/bin/sh"], ["language": "Browser"],
   ["language": "browser", "profile": "browser"],
@@ -515,3 +516,26 @@ precondition(!startup.admitted)
 let rebooted = WorkerStartup(now: 0)
 precondition(rebooted.bootId != startup.bootId)
 print("Live clock binding, measured skew, cold/ready/deadline and stale boot proofs passed.")
+
+let sharingNames: [gid_t: String] = [701: "com.apple.sharepoint.group.1", 80: "admin"]
+let noDirectMembers: (gid_t) -> [String] = { _ in [] }
+try admitWorkerGroups(
+  [498, 12, 61, 701, 100], primary: 498, groupName: { sharingNames[$0] },
+  directMembers: noDirectMembers)
+try admitWorkerGroups([498], primary: 498, groupName: { _ in nil }, directMembers: noDirectMembers)
+expectRefusal {
+  try admitWorkerGroups([498, 12], primary: 550, groupName: { _ in nil }, directMembers: noDirectMembers)
+}
+for extra: gid_t in [0, 20, 80, 550] {
+  expectRefusal {
+    try admitWorkerGroups(
+      [498, 12, extra], primary: 498, groupName: { sharingNames[$0] },
+      directMembers: noDirectMembers)
+  }
+}
+expectRefusal {
+  try admitWorkerGroups(
+    [498, 701], primary: 498, groupName: { sharingNames[$0] },
+    directMembers: { $0 == 701 ? ["groguMemberWorker"] : [] })
+}
+print("Worker group admission accepts implicit macOS groups and refuses granted groups.")

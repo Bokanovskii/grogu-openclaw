@@ -166,6 +166,51 @@ func activatedListener(identity: PeerIdentity) throws -> Int32 {
   }
 }
 
+// launchd initgroups places every local account in these computed macOS groups:
+// everyone (12), localaccounts (61), _lpoperator (100), which nests both, and
+// File Sharing groups that nest everyone. None grants account-specific access.
+let implicitAccountGroups: Set<gid_t> = [12, 61, 100]
+let implicitSharingGroupPrefix = "com.apple.sharepoint.group."
+
+func admitWorkerGroups(
+  _ groups: [gid_t], primary: gid_t, groupName: (gid_t) -> String?,
+  directMembers: (gid_t) -> [String]
+) throws {
+  try require(
+    primary == workerUID && groups.contains(workerUID),
+    "The worker requires its fixed primary group.")
+  for group in groups where group != workerUID && !implicitAccountGroups.contains(group) {
+    try require(
+      groupName(group)?.hasPrefix(implicitSharingGroupPrefix) == true
+        && !directMembers(group).contains("groguMemberWorker"),
+      "The worker cannot acquire supplemental groups.")
+  }
+}
+
+func currentWorkerGroups() throws -> [gid_t] {
+  let count = getgroups(0, nil)
+  try require(count > 0 && count <= 64, "The worker cannot inspect its groups.")
+  var groups = [gid_t](repeating: 0, count: Int(count))
+  let actual = getgroups(count, &groups)
+  try require(actual > 0 && actual <= count, "The worker cannot inspect its groups.")
+  return Array(groups.prefix(Int(actual)))
+}
+
+func nativeGroupName(_ group: gid_t) -> String? {
+  guard let record = getgrgid(group), let name = record.pointee.gr_name else { return nil }
+  return String(cString: name)
+}
+
+func nativeDirectMembers(_ group: gid_t) -> [String] {
+  guard let record = getgrgid(group), var member = record.pointee.gr_mem else { return [] }
+  var names: [String] = []
+  while let name = member.pointee {
+    names.append(String(cString: name))
+    member += 1
+  }
+  return names
+}
+
 struct ControlRequest {
   let object: [String: Any]
   let op: String
@@ -643,10 +688,9 @@ final class WorkerService: VMOwner {
             && getuid() == workerUID && geteuid() == workerUID && getgid() == workerUID
             && getegid() == workerUID && VZVirtualMachine.isSupported,
           "The worker requires its fixed unprivileged arm64 service identity.")
-        var group: gid_t = 0
-        try require(
-          getgroups(1, &group) == 1 && group == workerUID,
-          "The worker cannot acquire supplemental groups.")
+        try admitWorkerGroups(
+          currentWorkerGroups(), primary: getegid(), groupName: nativeGroupName,
+          directMembers: nativeDirectMembers)
         let base = try openCustodyDirectory(workerBase)
         defer { close(base) }
         try inspectResource(base, owner: 0, group: workerUID, mode: 0o750, directory: true)

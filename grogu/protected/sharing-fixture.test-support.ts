@@ -8,7 +8,7 @@ import { appendTranscriptMessage } from "../../src/config/sessions/session-acces
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
-import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
+import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { addProtectedSubject, migrateProtectedSubjects } from "./admission-store.js";
@@ -159,7 +159,9 @@ export async function createSharingFixture(
     encryption.dispose();
     await closeSessionTranscriptReconcileWorkerPool();
     await closeOpenClawAgentDatabasesAsync(stateDir);
-    await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    // Whole-runtime close also retires session workers, whose environment snapshot can
+    // name this state directory after a case points OPENCLAW_STATE_DIR here.
+    await closeOpenClawStateDatabaseAsync();
     await rm(stateDir, { recursive: true, force: true });
   });
 

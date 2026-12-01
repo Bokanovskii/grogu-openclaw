@@ -6967,7 +6967,7 @@ export function createProtectedHttp(options: {
                   model.provider === wanted.provider &&
                   model.id === wanted.id &&
                   model.accountGrantId === wanted.accountGrantId &&
-                  (!thinking || !!model.thinking?.levels.includes(thinking)),
+                  (!thinking || model.thinking?.levels.includes(thinking) === true),
               )
             ) {
               throw new ProtectedError(

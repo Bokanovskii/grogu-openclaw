@@ -8,6 +8,14 @@ import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
+import {
+  boundConversationTitleSource,
+  CONVERSATION_TITLE_MAX_CHARS,
+  CONVERSATION_TITLE_PROMPT,
+  CONVERSATION_TITLE_SOURCE_MAX_CHARS,
+  normalizeConversationTitle,
+  retryConversationTitleAfterReply,
+} from "../auto-reply/reply/conversation-title.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import {
@@ -42,11 +50,7 @@ type DashboardSessionTitleModelEntry = Pick<
   | "providerOverride"
 >;
 
-const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
-const DASHBOARD_SESSION_TITLE_SOURCE_MAX_CHARS = 1_000;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
-const DASHBOARD_SESSION_TITLE_PROMPT =
-  "Generate a concise session title (3-6 words, max 60 characters) in the source language. Use sentence case. No emoji.";
 
 function decodeTextAttachmentPrefix(attachment: ChatAttachment, maxChars: number): string | null {
   const mimeType = attachment.mimeType?.trim().toLowerCase();
@@ -83,7 +87,7 @@ export function buildDashboardSessionTitleSource(params: {
   let source = slashCommand ? "" : visibleMessage;
   for (const attachment of params.attachments ?? []) {
     const separatorLength = source ? 1 : 0;
-    const remaining = DASHBOARD_SESSION_TITLE_SOURCE_MAX_CHARS - source.length - separatorLength;
+    const remaining = CONVERSATION_TITLE_SOURCE_MAX_CHARS - source.length - separatorLength;
     if (remaining <= 0) {
       break;
     }
@@ -93,10 +97,7 @@ export function buildDashboardSessionTitleSource(params: {
     }
     source += `${source ? "\n" : ""}${truncateUtf16Safe(text, remaining)}`;
   }
-  if (!source && slashCommand) {
-    return truncateUtf16Safe(visibleMessage, DASHBOARD_SESSION_TITLE_SOURCE_MAX_CHARS);
-  }
-  return truncateUtf16Safe(source.trim(), DASHBOARD_SESSION_TITLE_SOURCE_MAX_CHARS);
+  return boundConversationTitleSource(!source && slashCommand ? visibleMessage : source);
 }
 
 type SessionTitleParams = {
@@ -153,78 +154,6 @@ function resolveDashboardTitleAuthProfile(params: {
   return configuredModel.provider === params.regularProvider ? configuredProfile : undefined;
 }
 
-function normalizeDashboardSessionTitle(raw: string): string | null {
-  const firstLine = raw
-    .replace(/\r/g, "")
-    .split("\n")
-    .map((line) => line.trim())
-    .find((line) => line && !line.startsWith("```"));
-  if (!firstLine) {
-    return null;
-  }
-  const title = truncateUtf16Safe(
-    firstLine
-      .replace(/^title\s*:\s*/i, "")
-      .replace(/\s+/g, " ")
-      .trim(),
-    DASHBOARD_SESSION_TITLE_MAX_CHARS,
-  );
-  const quotes = /["'`„“”«»‘’]/gu;
-  const quotePairs: Record<string, string> = {
-    '"': '"',
-    "'": "'",
-    "`": "`",
-    "„": "“",
-    "“": "”",
-    "«": "»",
-    "»": "«",
-    "‘": "’",
-  };
-  const pending: Array<{ index: number; close: string }> = [];
-  const removed = new Set<number>();
-  // Pair after truncation so a cut-off span cannot leave a dangling delimiter.
-  for (const match of title.matchAll(quotes)) {
-    const character = match[0];
-    const index = match.index;
-    const opening = pending.at(-1);
-    const before = title.slice(0, index);
-    const after = title.slice(index + 1);
-    if (/['’]/u.test(character) && /[\p{L}\p{M}\p{N}]$/u.test(before)) {
-      if (/^[\p{L}\p{M}\p{N}]/u.test(after)) {
-        continue;
-      }
-      if (after || /s$/iu.test(before)) {
-        // Look past contractions before treating a possessive as a wrapper's closer.
-        const nextDelimiter = /‘|(?<![\p{L}\p{M}\p{N}])['’]|['’](?![\p{L}\p{M}\p{N}])/u.exec(after);
-        if (
-          opening?.close !== character ||
-          (nextDelimiter?.[0] === character &&
-            !/^[\p{L}\p{M}\p{N}]/u.test(after.slice(nextDelimiter.index + 1)))
-        ) {
-          continue;
-        }
-      }
-    }
-    if (opening?.close === character) {
-      pending.pop();
-      removed.delete(opening.index);
-      if (/^[\s"'`„“”«»‘’]*$/u.test(title.slice(0, opening.index) + title.slice(index + 1))) {
-        removed.add(opening.index);
-        removed.add(index);
-      }
-    } else if (quotePairs[character]) {
-      pending.push({ index, close: quotePairs[character] });
-      removed.add(index);
-    } else if (/[”’]/u.test(character)) {
-      removed.add(index);
-    }
-  }
-  const normalized = title
-    .replace(quotes, (quote, index) => (removed.has(index) ? "" : quote))
-    .trim();
-  return /[^\s"'`„“”«»‘’]/u.test(normalized) ? normalized : null;
-}
-
 async function generateDashboardSessionTitle(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -264,6 +193,8 @@ async function generateDashboardSessionTitle(params: {
     primaryModelRef: regularModelRef,
   });
   const generateLabel = async (): Promise<string | null> => {
+    params.assertCurrent?.();
+    params.abortSignal?.throwIfAborted();
     try {
       const { generateConversationLabelWithFallback } =
         await import("../auto-reply/reply/conversation-label-generator.js");
@@ -271,15 +202,15 @@ async function generateDashboardSessionTitle(params: {
       params.abortSignal?.throwIfAborted();
       return await generateConversationLabelWithFallback({
         userMessage: sourceText,
-        prompt: DASHBOARD_SESSION_TITLE_PROMPT,
+        prompt: CONVERSATION_TITLE_PROMPT,
         cfg: params.cfg,
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
         ...(utilityModelRef ? { utilityModelRef } : {}),
         regularModelRef,
         ...(preferredProfile ? { preferredProfile } : {}),
-        normalizeLabel: normalizeDashboardSessionTitle,
-        maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
+        normalizeLabel: normalizeConversationTitle,
+        maxLength: CONVERSATION_TITLE_MAX_CHARS,
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
         operatorAuthority: params.operatorAuthority,
@@ -291,15 +222,7 @@ async function generateDashboardSessionTitle(params: {
     }
     return null;
   };
-  let title = await generateLabel();
-  // A model that serves one request at a time queues this label behind the reply it
-  // overlapped, so the label can time out before that slot frees. Retry once after it.
-  if (!title && params.retryAfter) {
-    await params.retryAfter;
-    params.assertCurrent?.();
-    params.abortSignal?.throwIfAborted();
-    title = await generateLabel();
-  }
+  const title = await retryConversationTitleAfterReply(generateLabel, params.retryAfter);
   if (title) {
     return title;
   }

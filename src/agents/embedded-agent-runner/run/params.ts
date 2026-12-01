@@ -167,6 +167,8 @@ export type RunEmbeddedAgentParams = {
   modelFallbacksOverride?: string[];
   /** Prepared fallback availability fact shared by selection and failure reporting. */
   modelFallbackAvailability?: ModelFallbackAvailability;
+  /** A request-credential caller settles provider failures before choosing its next candidate. */
+  providerFailureRecovery?: "caller";
   /** Session-pinned embedded harness id. Prevents runtime hot-switching. */
   agentHarnessId?: string;
   /** Locks the selected model against hooks and fallbacks; does not imply native model ownership. */

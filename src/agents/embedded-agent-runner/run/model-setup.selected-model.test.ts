@@ -7,6 +7,8 @@ import { withPluginRuntimeGenerationScope } from "../../../plugins/runtime/gener
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { writePersistedAuthProfileStoreRaw } from "../../auth-profiles/sqlite.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
+import { createRequestModelCredential } from "../../request-model-credential.js";
+import { createModelGenerationFixture } from "../model.generation-scope.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
 import { createPreparedConfiguredRuntimeModelLookup } from "../model.static-id.js";
 import { prepareEmbeddedRunAuthPlan } from "./auth-plan.js";
@@ -52,6 +54,84 @@ const cases = [
 ] as const;
 
 describe("initial model setup", () => {
+  it("uses the request's OAuth mode instead of a stored OpenAI API-key profile", async () => {
+    await withOpenClawTestState(
+      { label: "request-openai-model", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+      async (state) => {
+        const requestProvider = "openai";
+        const model = "fixture-model";
+        const config: OpenClawConfig = {};
+        const agentDir = state.agentDir();
+        const { workspaceDir } = state;
+        const generation = createModelGenerationFixture({
+          label: "request-openai",
+          provider: requestProvider,
+          requestProvider,
+          modelId: model,
+          agentDir,
+          workspaceDir,
+          config,
+        });
+        const authProfileId = "openai:host-fixture";
+        writePersistedAuthProfileStoreRaw(
+          {
+            version: 1,
+            profiles: {
+              [authProfileId]: {
+                type: "api_key",
+                provider: requestProvider,
+                key: "synthetic-host-key",
+              },
+            },
+          },
+          agentDir,
+        );
+        const credential = createRequestModelCredential({
+          provider: requestProvider,
+          model,
+          accessToken: "synthetic-request-token",
+          assertCurrent: () => {},
+        });
+        try {
+          await withPluginRuntimeGenerationScope(generation.preparedModelRuntime, async () => {
+            const resolved = await resolveEmbeddedRunModelSetup({
+              assertCurrent: () => {},
+              runParams: {
+                config,
+                sessionId: "request-openai",
+                runId: "request-openai",
+                workspaceDir,
+                prompt: "Synthetic request",
+                timeoutMs: 1000,
+                agentHarnessId: "openclaw",
+                authProfileId,
+                requestModelCredential: credential.handle,
+              },
+              agentDir,
+              workspaceDir,
+              provider: requestProvider,
+              modelId: model,
+              globalLane: "test",
+              hookRunner: undefined,
+              hookContext: { sessionId: "request-openai", workspaceDir },
+              onHooksResolved: () => {},
+              preparedModelRuntime: generation.preparedModelRuntime,
+            });
+            expect(resolved.model.id).toBe(model);
+            expect(generation.resolveDynamicModel).toHaveBeenCalledWith(
+              expect.objectContaining({ authProfileMode: "oauth" }),
+            );
+            expect(generation.resolveDynamicModel).not.toHaveBeenCalledWith(
+              expect.objectContaining({ authProfileId }),
+            );
+          });
+        } finally {
+          credential.close();
+        }
+      },
+    );
+  });
+
   it.each(cases)("preserves $name through $tier materialization", async (scenario) => {
     const { tier } = scenario;
     await withOpenClawTestState(

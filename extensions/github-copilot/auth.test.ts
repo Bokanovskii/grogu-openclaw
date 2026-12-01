@@ -8,20 +8,12 @@ const coerceSecretRefMock = vi.hoisted(() => vi.fn());
 const resolveConfiguredSecretInputWithFallbackMock = vi.hoisted(() => vi.fn());
 const resolveRequiredConfiguredSecretRefInputStringMock = vi.hoisted(() => vi.fn());
 
-vi.mock("openclaw/plugin-sdk/provider-auth", async (importOriginal) => {
-  const { findNormalizedProviderValue, parseGithubCopilotBoundToken, resolveAuthProfileOrder } =
-    await importOriginal<typeof import("openclaw/plugin-sdk/provider-auth")>();
-  const { normalizeOptionalString } = await import("openclaw/plugin-sdk/string-coerce-runtime");
-  return {
-    coerceSecretRef: coerceSecretRefMock,
-    ensureAuthProfileStore: ensureAuthProfileStoreMock,
-    findNormalizedProviderValue,
-    listProfilesForProvider: listProfilesForProviderMock,
-    normalizeOptionalSecretInput: normalizeOptionalString,
-    parseGithubCopilotBoundToken,
-    resolveAuthProfileOrder,
-  };
-});
+vi.mock("openclaw/plugin-sdk/provider-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-auth")>()),
+  coerceSecretRef: coerceSecretRefMock,
+  ensureAuthProfileStore: ensureAuthProfileStoreMock,
+  listProfilesForProvider: listProfilesForProviderMock,
+}));
 
 vi.mock("openclaw/plugin-sdk/secret-input-runtime", () => ({
   resolveConfiguredSecretInputWithFallback: resolveConfiguredSecretInputWithFallbackMock,

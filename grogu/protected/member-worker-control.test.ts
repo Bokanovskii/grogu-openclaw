@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as timers from "node:timers/promises";
-import { MEMBER_WORKER_VERSION, type MemberWorkerRequest } from "./member-worker-contract.js";
+import {
+  MEMBER_WORKER_VERSION,
+  MemberWorkerAdmissionFailure,
+  type MemberWorkerRequest,
+} from "./member-worker-contract.js";
 
 test("fixed native adapter bounds AF_UNIX frames and denies changed custody or revoked writes", async (t) => {
   const root = await fs.mkdtemp(join(tmpdir(), "member-control-"));
@@ -259,7 +263,13 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       const broker = createProtectedScriptBroker({ control, enabled: false, onCleanupError() {} });
       failure.after(() => broker.shutdown());
       const owner = { signal: new AbortController().signal, assertCurrent };
-      await assert.rejects(broker.admitTest(owner), error);
+      await assert.rejects(broker.admitTest(owner), (admissionError: unknown) => {
+        assert.ok(admissionError instanceof MemberWorkerAdmissionFailure);
+        assert.equal(admissionError.phase, "native-readiness");
+        assert.ok(admissionError.cause instanceof Error);
+        assert.match(admissionError.cause.message, error);
+        return true;
+      });
       await assert.rejects(broker.admitTest(owner), /unavailable/u);
       assert.deepEqual(
         requests.map((request) => request.op),
@@ -285,10 +295,15 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
         stop.after(() => broker.shutdown());
         const abort = new AbortController();
         const observed = broker.admitTest({ signal: abort.signal, assertCurrent });
-        const rejected = assert.rejects(
-          observed,
-          reason === "authority" ? /Revoked invocation/u : /aborted|not-ready/u,
-        );
+        const rejected = assert.rejects(observed, (failure: unknown) => {
+          assert.ok(failure instanceof MemberWorkerAdmissionFailure);
+          assert.ok(failure.cause instanceof Error);
+          assert.match(
+            failure.cause.message,
+            reason === "authority" ? /Revoked invocation/u : /aborted|not-ready/u,
+          );
+          return true;
+        });
         await paused.promise;
         if (reason === "abort") {
           abort.abort();

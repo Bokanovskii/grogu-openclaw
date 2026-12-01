@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, symlink, watch, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, symlink, watch, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect as connectSocket } from "node:net";
 import path from "node:path";
@@ -40,6 +40,7 @@ import {
   ProtectedDraftRecoveryChatSchema,
   ProtectedIntradayAutomationCatalogSchema,
   type ProtectedAuthoringTurnEvent,
+  type ProtectedAuthoringTurnRequest,
 } from "../../packages/gateway-protocol/src/protected-authoring.js";
 import {
   ProtectedAutomationInboxResponseSchema,
@@ -6430,9 +6431,49 @@ void test("Family final widgets complete with or without a closing note", async 
   await exerciseCanonicalTurns(t, "final-widgets");
 });
 
+void test("automation setup uses common chat tools and keeps its draft tools scoped", async (t) => {
+  await assert.doesNotReject(
+    access(new URL("../plugins/research-topics/dist/index.mjs", import.meta.url)),
+    "Build Research Topics first: npm run build --prefix grogu/plugins/research-topics",
+  );
+  await exerciseCanonicalTurns(t, "automation-setup-tools");
+});
+
 void test("Family Copilot specialist completes with the selected account model", async (t) => {
   await exerciseCanonicalTurns(t, "copilot-specialist");
 });
+
+void test(
+  "Family server accounts serve two clients and scheduled explicit fallback without replay",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "server-accounts");
+  },
+);
+
+void test(
+  "Family delegated server models retain recipient authority and exact source across clients and scheduled fallback",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "server-account-delegation");
+  },
+);
+
+void test(
+  "Family server-account fallback vetoes preserve terminal history",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "server-account-veto");
+  },
+);
+
+void test(
+  "Family server-account provider rejection requires reconnect",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "server-account-auth");
+  },
+);
 
 void test("Family specialist streams before completion and saves its result after disconnect", async (t) => {
   await exerciseCanonicalTurns(t, "detached-specialist");
@@ -6450,11 +6491,35 @@ async function exerciseCanonicalTurns(
   t: TestContext,
   scenario:
     | "conversation"
+    | "automation-setup-tools"
     | "final-widgets"
     | "copilot-specialist"
     | "detached-specialist"
+    | "server-accounts"
+    | "server-account-delegation"
+    | "server-account-veto"
+    | "server-account-auth"
     | "turn-concurrency",
 ) {
+  const serverAccountScenario =
+    scenario === "server-accounts" ||
+    scenario === "server-account-delegation" ||
+    scenario === "server-account-veto" ||
+    scenario === "server-account-auth";
+  const primarySubject =
+    scenario === "server-account-delegation"
+      ? "11111111-1111-1111-1111-111111111111"
+      : "synthetic-sparky";
+  const otherSubject =
+    scenario === "server-account-delegation"
+      ? "22222222-2222-2222-2222-222222222222"
+      : "synthetic-other";
+  if (serverAccountScenario) {
+    t.after(() => t.mock.timers.reset());
+    process.stderr.write(
+      "Server-account fixture: preparing isolated state and canonical runtime.\n",
+    );
+  }
   const stateRoot = process.env.OPENCLAW_STATE_DIR;
   assert.ok(
     stateRoot &&
@@ -6522,6 +6587,24 @@ async function exerciseCanonicalTurns(
   const closingWidgetPrompt = "Rebuild the dashboard here with a closing note.";
   const closingNote = "Allow an extra hour for the tram on Sunday.";
   const rejectedKeyPrompt = "Use a revoked service key";
+  const fallbackPrompt = "Fallback before work";
+  const heldDelegatedPrompt = "Hold delegated request until access changes";
+  const delegatedPublicationPrompt = "Stage a delegated update while Main is busy.";
+  const delegatedPublicationMessage = "Deliver this already queued delegated update.";
+  const failedDelegatedSpecialistPrompt = "Fail a delegated specialist request.";
+  let delegatedSpecialistFails = true;
+  const delegatedDispatched = Promise.withResolvers<void>();
+  const delegatedRelease = Promise.withResolvers<void>();
+  const publicationPrepared = Promise.withResolvers<void>();
+  const publicationRelease = Promise.withResolvers<void>();
+  t.after(() => delegatedRelease.resolve());
+  t.after(() => publicationRelease.resolve());
+  const reverseFallbackPrompt = "Fallback from Sparky before work";
+  const authFailurePrompt = "Do not fallback after denied authorization";
+  const noFallbackPrompt = "No configured fallback for an invalid provider request";
+  const toolFailurePrompt = "Do not fallback after a widget tool";
+  const outputFailurePrompt = "Do not fallback after visible output";
+  let githubExchange = Promise.withResolvers<void>();
   const suffix = randomUUID();
   const rawGithubToken = `gho_family_${suffix}`;
   // Clients hold the relay producer's github.com-bound credential.
@@ -6601,6 +6684,17 @@ async function exerciseCanonicalTurns(
           key: headers.get("x-api-key"),
         });
         switch (endpoint) {
+          case "https://github.com/login/device/code":
+            return Response.json({
+              device_code: "synthetic-server-device",
+              user_code: "SERV-1234",
+              verification_uri: "https://github.com/login/device",
+              expires_in: 60,
+              interval: 1,
+            });
+          case "https://github.com/login/oauth/access_token":
+            githubExchange.resolve();
+            return Response.json({ access_token: rawGithubToken, token_type: "bearer" });
           case `https://api.${hostTenant}/copilot_internal/user`:
             return new Response(null, { status: 401 });
           case "https://api.github.com/copilot_internal/user":
@@ -6665,6 +6759,85 @@ async function exerciseCanonicalTurns(
           case "https://api.business.githubcopilot.com/responses": {
             const body = await new Request(input, init).json();
             copilotBodies.push(body);
+            if (
+              JSON.stringify(body.input).includes(delegatedPublicationPrompt) &&
+              !JSON.stringify(body.input).includes('"type":"function_call_output"')
+            ) {
+              assert.ok(
+                body.tools.some((tool: { name?: string }) => tool.name === "sessions_send"),
+                "The real delegated turn must admit host-owned result posting.",
+              );
+              const item = {
+                type: "function_call",
+                id: "fc_delegated_publication",
+                call_id: "call_delegated_publication",
+                name: "sessions_send",
+                arguments: JSON.stringify({
+                  sessionKey: "main",
+                  mode: "post",
+                  operationId: "delegated-publication-before-revocation",
+                  message: delegatedPublicationMessage,
+                }),
+              };
+              return providerSse([
+                {
+                  type: "response.output_item.added",
+                  output_index: 0,
+                  item: { ...item, arguments: "" },
+                },
+                {
+                  type: "response.function_call_arguments.delta",
+                  output_index: 0,
+                  item_id: item.id,
+                  delta: item.arguments,
+                },
+                { type: "response.output_item.done", output_index: 0, item },
+                {
+                  type: "response.completed",
+                  response: {
+                    id: "resp_delegated_publication",
+                    status: "completed",
+                    output: [item],
+                    usage: copilotUsage,
+                  },
+                },
+              ]);
+            }
+            if (
+              delegatedSpecialistFails &&
+              JSON.stringify(body.input).includes(failedDelegatedSpecialistPrompt)
+            ) {
+              return Response.json(
+                { error: { message: "Invalid specialist request", code: "invalid_request" } },
+                { status: 400 },
+              );
+            }
+            if (JSON.stringify(body.input).includes(heldDelegatedPrompt)) {
+              delegatedDispatched.resolve();
+              await delegatedRelease.promise;
+            }
+            if (JSON.stringify(body.input).includes(delegatedPublicationPrompt)) {
+              publicationPrepared.resolve();
+              await publicationRelease.promise;
+            }
+            if (JSON.stringify(body.input).includes(fallbackPrompt)) {
+              return Response.json(
+                { error: { message: "Rate limit exceeded", code: "rate_limit_exceeded" } },
+                { status: 429 },
+              );
+            }
+            if (JSON.stringify(body.input).includes(authFailurePrompt)) {
+              return Response.json(
+                { error: { message: "Invalid API key", code: "invalid_api_key" } },
+                { status: 401 },
+              );
+            }
+            if (JSON.stringify(body.input).includes(noFallbackPrompt)) {
+              return Response.json(
+                { error: { message: "Invalid request", code: "invalid_request" } },
+                { status: 400 },
+              );
+            }
             if (
               !copilotOverflow &&
               JSON.stringify(body.input).includes("Trigger Copilot overflow")
@@ -6747,6 +6920,44 @@ async function exerciseCanonicalTurns(
         chunks.push(Buffer.from(chunk));
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const bodyText = JSON.stringify(body.messages);
+      const hasCompletedTool = body.messages.some(
+        (message: { role?: string }) => message.role === "tool",
+      );
+      if (bodyText.includes(reverseFallbackPrompt)) {
+        response
+          .writeHead(429, { "content-type": "application/json" })
+          .end('{"error":{"message":"Rate limit exceeded","code":"rate_limit_exceeded"}}');
+        return;
+      }
+      if (bodyText.includes(toolFailurePrompt) && hasCompletedTool) {
+        response
+          .writeHead(429, { "content-type": "application/json" })
+          .end('{"error":{"message":"Rate limit exceeded","code":"rate_limit_exceeded"}}');
+        return;
+      }
+      if (bodyText.includes(outputFailurePrompt)) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(
+          `data: ${JSON.stringify({
+            id: "synthetic",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "synthetic",
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "Already visible." },
+                finish_reason: null,
+              },
+            ],
+          })}\n\n`,
+        );
+        response.end(
+          'data: {"error":{"message":"Rate limit exceeded","code":"rate_limit_exceeded"}}\n\n',
+        );
+        return;
+      }
       if (JSON.stringify(body.messages).includes(failedOfflinePrompt)) {
         rejectedProviderAttempts += 1;
         failedOfflineProvider.resolve();
@@ -6840,6 +7051,38 @@ async function exerciseCanonicalTurns(
       const automationChatTurn = JSON.stringify(body.messages).includes(
         "Use private automation chat tools.",
       );
+      const setupToolsTurn = scenario === "automation-setup-tools";
+      const setupDraftTurn = setupToolsTurn && bodyText.includes("Inspect my current setup draft.");
+      const setupFrames = setupToolsTurn
+        ? setupDraftTurn && !hasToolResponse
+          ? [
+              [
+                {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_setup_list",
+                      type: "function",
+                      function: { name: "automations_list", arguments: '{"limit":10}' },
+                    },
+                    {
+                      index: 1,
+                      id: "call_setup_read",
+                      type: "function",
+                      function: { name: "automation_draft_read", arguments: "{}" },
+                    },
+                  ],
+                },
+                null,
+              ],
+              [{}, "tool_calls"],
+            ]
+          : [
+              [{ role: "assistant", content: "Finished the tool check." }, null],
+              [{}, "stop"],
+            ]
+        : undefined;
       const frames =
         groguTurn && routeArguments && !hasToolResponse
           ? [
@@ -6954,7 +7197,11 @@ async function exerciseCanonicalTurns(
                 ],
                 [{}, "tool_calls"],
               ]
-            : (cleanupTurn || finalWidgetTurn || routedTravelTurn) && !hasToolResponse
+            : (cleanupTurn ||
+                  finalWidgetTurn ||
+                  routedTravelTurn ||
+                  bodyText.includes(toolFailurePrompt)) &&
+                !hasToolResponse
               ? [
                   ...(closingWidgetTurn
                     ? [[{ role: "assistant", content: "Rebuilding the dashboard here." }, null]]
@@ -7093,7 +7340,7 @@ async function exerciseCanonicalTurns(
                         ],
                         [{}, "stop"],
                       ];
-      for (const [delta, finish_reason] of frames) {
+      for (const [delta, finish_reason] of setupFrames ?? frames) {
         response.write(
           `data: ${JSON.stringify({
             id: "synthetic",
@@ -7186,16 +7433,29 @@ async function exerciseCanonicalTurns(
   const options = {
     origin,
     accessIssuer: "https://synthetic.example",
-    ownerSubject: "synthetic-sparky",
+    ownerSubject: primarySubject,
     stateDir,
     usersRoot: await root(usersDir),
     encryption,
+    ...(serverAccountScenario ? { providerRelay: createProviderRelay() } : {}),
     agentExtensions: [protectedResearchAgent, protectedCleanupAgent],
-    maxChatsPerUser: scenario === "turn-concurrency" ? concurrentProviderCount + 3 : 3,
+    maxChatsPerUser:
+      scenario === "turn-concurrency" ? concurrentProviderCount + 3 : serverAccountScenario ? 6 : 3,
     maxFileBytes: 64_000,
     storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
-    directory: { issuer: "https://synthetic.example", allowedSubjects: ["synthetic-sparky"] },
-    verifyIdentity: identityFor("synthetic-sparky", "synthetic-session"),
+    directory: {
+      issuer: "https://synthetic.example",
+      allowedSubjects: [primarySubject, ...(serverAccountScenario ? [otherSubject] : [])],
+    },
+    verifyIdentity: serverAccountScenario
+      ? (request: Request) =>
+          identityFor(
+            request.headers.get("x-synthetic-member") === "synthetic-other"
+              ? otherSubject
+              : (request.headers.get("x-synthetic-member") ?? primarySubject),
+            request.headers.get("x-synthetic-client") ?? "synthetic-session",
+          )(request)
+      : identityFor("synthetic-sparky", "synthetic-session"),
     turns: createCanonicalProtectedTurns({
       config: protectedConfig,
       workspaceDir,
@@ -7251,10 +7511,19 @@ async function exerciseCanonicalTurns(
   assert.equal(
     await addProtectedSubject(stateDir, {
       issuer: "https://synthetic.example",
-      subject: "synthetic-sparky",
+      subject: primarySubject,
     }),
     "added",
   );
+  if (serverAccountScenario) {
+    assert.equal(
+      await addProtectedSubject(stateDir, {
+        issuer: "https://synthetic.example",
+        subject: otherSubject,
+      }),
+      "added",
+    );
+  }
   const open = async () => {
     await publishConfiguredModelRuntimeSnapshots({ cfg: protectedConfig, workspaceDir });
     const app = createProtectedHttp(options);
@@ -7277,13 +7546,848 @@ async function exerciseCanonicalTurns(
       headers.set("content-type", headers.get("content-type") ?? "application/json");
       return fetch(`${url}/api/protected/v1${route}`, { ...init, headers });
     };
-    return { call, shutdown };
+    return { call, shutdown, app };
   };
-  const { call, shutdown } = await open();
+  const { call, shutdown, app } = await open();
   const me = await call("/me");
   assert.equal(me.status, 200, await me.clone().text());
   const meBody = await me.json();
   const { user, models: fixedModels } = meBody;
+  if (scenario === "automation-setup-tools") {
+    const headers = {
+      "x-grogu-profile": user.id,
+      "x-alcove-capabilities":
+        "automations-chat-v1, automations-authoring-v1, automation-conversations-v1",
+    };
+    const created = await call("/automations/authoring", { method: "POST", headers });
+    assert.equal(created.status, 201, await created.clone().text());
+    const { chat: setup } = await created.json();
+    const ordinary = await call("/chats", { method: "POST", headers, body: "{}" });
+    assert.equal(ordinary.status, 200, await ordinary.clone().text());
+    const { chat } = await ordinary.json();
+    const send = async (
+      id: string,
+      text: string,
+      authoring?: ProtectedAuthoringTurnRequest["authoring"],
+    ) => {
+      const from = seen.length;
+      const result = await call(`/chats/${id}/turns`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ provider: "sparky", text, ...(authoring ? { authoring } : {}) }),
+      });
+      const stream = await result.text();
+      assert.equal(result.status, 200, stream);
+      assert.match(stream, /"type":"done"/u);
+      const requests = seen.slice(from);
+      const tools = requests[0]?.body.tools?.map((tool) => tool.function.name) ?? [];
+      return { requests, tools };
+    };
+    const ordinaryTurn = await send(chat.id, "Answer in my ordinary chat.");
+    assert.ok(ordinaryTurn.tools.includes("research_topics"));
+    assert.ok(ordinaryTurn.tools.includes("automations_start"));
+    assert.ok(!ordinaryTurn.tools.includes("automation_draft_read"));
+
+    const result = await send(setup.id, "Inspect my current setup draft.", {
+      draftRevision: "1",
+      draft: {
+        name: "Synthetic setup draft",
+        instructions: "Summarize public project updates.",
+        whenToNotify: "Only when there is a meaningful update.",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 60_000 },
+      },
+    });
+    assert.ok(result.tools.includes("sessions_history"));
+    assert.ok(result.tools.includes("research_topics"));
+    assert.ok(result.tools.includes("automations_propose_patch"));
+    assert.ok(!result.tools.includes("automations_start"));
+    const toolResults = (result.requests.at(-1)?.body.messages ?? []).flatMap((message) => {
+      if (!isRecord(message) || message.role !== "tool" || typeof message.content !== "string") {
+        return [];
+      }
+      const receipt: unknown = JSON.parse(message.content);
+      assert.ok(isRecord(receipt) && receipt.status === "ok" && receipt.writeApplied === false);
+      return [receipt];
+    });
+    assert.equal(toolResults.length, 2);
+    assert.ok(
+      toolResults.some(({ draft }) => isRecord(draft) && draft.name === "Synthetic setup draft"),
+    );
+    assert.ok(toolResults.some(({ total }) => total === 0));
+    await shutdown();
+    fixtureCompleted = true;
+    return;
+  }
+  if (serverAccountScenario) {
+    const capabilities =
+      "model-accounts-server-v1, model-account-delegation-v1, automations-models-v1, automation-runs-v1, automation-results-v1";
+    const headers = { "x-grogu-profile": user.id, "x-alcove-capabilities": capabilities };
+    const memberCall = (route: string, init?: RequestInit) =>
+      call(route, {
+        ...init,
+        signal: init?.signal ?? t.signal,
+        headers: { ...headers, ...init?.headers },
+      });
+    process.stderr.write("Server-account fixture: connecting the member's server account.\n");
+    assert.equal(
+      (
+        await memberCall("/model-accounts/github-copilot/connect", {
+          method: "POST",
+          body: "{}",
+        })
+      ).status,
+      400,
+      "server storage requires explicit consent",
+    );
+    const connected = await memberCall("/model-accounts/github-copilot/connect", {
+      method: "POST",
+      body: JSON.stringify({ storage: "server", consent: true, allowUse: true }),
+    });
+    assert.equal(connected.status, 200, await connected.clone().text());
+    const challenge = await connected.json();
+    assert.equal(
+      (
+        await memberCall(`/providers/github-copilot/connect/${challenge.id}/poll`, {
+          method: "POST",
+        })
+      ).status,
+      404,
+      "device polling cannot expose a server-flow credential",
+    );
+    await githubExchange.promise;
+    const account = await (
+      await memberCall(`/model-accounts/github-copilot/connect/${challenge.id}`)
+    ).json();
+    assert.equal(account.status, "authorized", JSON.stringify(account));
+    assert.equal(JSON.stringify(account).includes(rawGithubToken), false);
+    const otherHeaders = {
+      "x-synthetic-member": "synthetic-other",
+      "x-synthetic-client": "other-session",
+      "x-alcove-capabilities": capabilities,
+    };
+    const otherMe = await (await call("/me", { headers: otherHeaders })).json();
+    const otherAccounts = await (
+      await call("/model-accounts", {
+        headers: { ...otherHeaders, "x-grogu-profile": otherMe.user.id },
+      })
+    ).json();
+    assert.deepEqual(otherAccounts.accounts, [
+      {
+        provider: "github-copilot",
+        storage: "server",
+        connected: false,
+        permitted: false,
+        status: "not-connected",
+      },
+    ]);
+    const storedFiles = await storedFilePaths(stateDir);
+    for (const filename of storedFiles) {
+      assert.equal(
+        (await readFile(filename)).includes(Buffer.from(rawGithubToken)),
+        false,
+        "server credentials remain encrypted at rest",
+      );
+    }
+    const waitForRun = async (
+      automationId: string,
+      status: "succeeded" | "failed",
+      caller = memberCall,
+    ) => {
+      for await (const event of watch(stateDir, { recursive: true, signal: t.signal })) {
+        void event;
+        const response = await caller(`/automations/${automationId}/run-history`);
+        assert.equal(response.status, 200, await response.clone().text());
+        const runs = (await response.json()).runs;
+        const run = runs.find((item: { status: string }) =>
+          ["succeeded", "failed", "interrupted", "skipped"].includes(item.status),
+        );
+        if (run) {
+          assert.equal(
+            run.status,
+            status,
+            JSON.stringify({ status: run.status, errorCode: run.errorCode }),
+          );
+          return run;
+        }
+      }
+      throw new Error("Automation writer stopped before the expected terminal state.");
+    };
+    const draft = {
+      name: "Server account fallback",
+      instructions: fallbackPrompt,
+      whenToNotify: "After each briefing.",
+      agentId: "grogu",
+      model: { provider: "github-copilot", id: accountModel },
+      fallbackModel: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 60_000 },
+    };
+    await app.startAutomations(() => {});
+    const { chat } = await (await memberCall("/chats", { method: "POST", body: "{}" })).json();
+    if (scenario === "server-account-delegation") {
+      const recipientCall = (route: string, init?: RequestInit) =>
+        call(route, {
+          ...init,
+          signal: init?.signal ?? t.signal,
+          headers: { ...otherHeaders, "x-grogu-profile": otherMe.user.id, ...init?.headers },
+        });
+      const directory = await (await memberCall("/people")).json();
+      assert.ok(
+        directory.people.some((person: { id: string }) => person.id === otherMe.user.id),
+        "grant recipients come from the existing admitted-member directory",
+      );
+      const grantResponse = await memberCall("/model-accounts/grants", {
+        method: "POST",
+        body: JSON.stringify({
+          recipientPersonId: otherMe.user.id,
+          provider: "github-copilot",
+          modelId: accountModel,
+        }),
+      });
+      assert.equal(grantResponse.status, 200, await grantResponse.clone().text());
+      const { grant } = await grantResponse.json();
+      assert.equal(grant.grantor.personId, user.id);
+      assert.equal(grant.recipient.personId, otherMe.user.id);
+      assert.equal(JSON.stringify(grant).includes(rawGithubToken), false);
+      const recipientGrants = await (await recipientCall("/model-accounts/grants")).json();
+      assert.deepEqual(recipientGrants.grants, [grant]);
+      const catalogResponse = await recipientCall("/providers/github-copilot/models", {
+        method: "POST",
+        body: '{"account":"server"}',
+      });
+      assert.equal(catalogResponse.status, 200, await catalogResponse.clone().text());
+      const catalog = await catalogResponse.json();
+      assert.deepEqual(
+        catalog.models.map((model: { id: string; accountGrantId: string }) => ({
+          id: model.id,
+          accountGrantId: model.accountGrantId,
+        })),
+        [{ id: accountModel, accountGrantId: grant.id }],
+      );
+      const recipientChatResponse = await recipientCall("/chats", { method: "POST", body: "{}" });
+      const recipientChat = (await recipientChatResponse.json()).chat;
+      const request = {
+        provider: "github-copilot",
+        model: accountModel,
+        account: "server",
+        accountGrantId: grant.id,
+        text: "Reply from the delegated second client",
+      };
+      const rejected = await memberCall(`/chats/${chat.id}/turns`, {
+        method: "POST",
+        body: JSON.stringify(request),
+      });
+      assert.equal(rejected.status, 403, await rejected.clone().text());
+      assert.equal((await rejected.json()).error.code, "model_account_grant_unavailable");
+      const mismatch = await recipientCall(`/chats/${recipientChat.id}/turns`, {
+        method: "POST",
+        body: JSON.stringify({ ...request, model: "another-model" }),
+      });
+      assert.equal(mismatch.status, 403, await mismatch.clone().text());
+      const reply = await recipientCall(`/chats/${recipientChat.id}/turns`, {
+        method: "POST",
+        headers: { "x-synthetic-client": "recipient-second-client" },
+        body: JSON.stringify(request),
+      });
+      const trace = await reply.text();
+      assert.match(trace, /Canonical Copilot reply/u);
+      assert.deepEqual(JSON.parse(trace.trim().split("\n").at(-1)!).answeringModel, {
+        provider: "github-copilot",
+        id: accountModel,
+        accountGrantId: grant.id,
+      });
+      const history = await recipientCall(`/chats/${recipientChat.id}`);
+      assert.equal(history.status, 200);
+      assert.deepEqual((await history.json()).chat.messages.at(-1).answeringModel, {
+        provider: "github-copilot",
+        id: accountModel,
+        accountGrantId: grant.id,
+      });
+      assert.equal(
+        (await memberCall(`/chats/${recipientChat.id}`)).status,
+        404,
+        "supplying a model account does not grant access to the recipient's chat",
+      );
+      const oldHeaders = {
+        "x-alcove-capabilities":
+          "model-accounts-server-v1, automations-models-v1, automation-runs-v1",
+      };
+      const legacy = await (
+        await recipientCall(`/chats/${recipientChat.id}`, { headers: oldHeaders })
+      ).json();
+      assert.deepEqual(legacy.chat.messages.at(-1).answeringModel, {
+        provider: "github-copilot",
+        id: accountModel,
+      });
+      const specialistHeaders = {
+        "x-alcove-capabilities": `${capabilities}, specialist-stream-v1, specialist-retry-v1`,
+      };
+      const failDelegatedSpecialist = async () => {
+        delegatedSpecialistFails = true;
+        const failed = await recipientCall(`/chats/${recipientChat.id}/turns`, {
+          method: "POST",
+          headers: specialistHeaders,
+          body: JSON.stringify({
+            ...request,
+            text: failedDelegatedSpecialistPrompt,
+            mentions: [{ agentId: "travel" }],
+          }),
+        });
+        assert.equal(failed.status, 200, await failed.clone().text());
+        assert.doesNotMatch(await failed.text(), /Canonical Copilot reply/u);
+        const saved = await (
+          await recipientCall(`/chats/${recipientChat.id}`, { headers: specialistHeaders })
+        ).json();
+        const task = saved.chat.specialistTasks.at(-1);
+        assert.equal(task.state, "failed");
+        assert.equal(task.account, "server");
+        assert.equal(task.accountGrantId, grant.id);
+        return task;
+      };
+      const failedTask = await failDelegatedSpecialist();
+      delegatedSpecialistFails = false;
+      const retried = await recipientCall(
+        `/chats/${recipientChat.id}/tasks/${failedTask.taskId}/retry`,
+        {
+          method: "POST",
+          headers: specialistHeaders,
+          body: JSON.stringify({
+            attemptId: failedTask.attemptId,
+            requestId: randomUUID(),
+            account: "server",
+            accountGrantId: grant.id,
+          }),
+        },
+      );
+      assert.equal(retried.status, 200, await retried.clone().text());
+      assert.match(await retried.text(), /Canonical Copilot reply/u);
+      const revokedTask = await failDelegatedSpecialist();
+      delegatedSpecialistFails = false;
+      const createdResponse = await recipientCall("/automations", {
+        method: "POST",
+        body: JSON.stringify({
+          ...draft,
+          name: "Delegated fallback",
+          instructions: reverseFallbackPrompt,
+          model: { provider: "sparky", id: "synthetic" },
+          fallbackModel: { provider: "github-copilot", id: accountModel, accountGrantId: grant.id },
+        }),
+      });
+      assert.equal(createdResponse.status, 201, await createdResponse.clone().text());
+      const automation = (await createdResponse.json()).automation;
+      assert.equal(automation.fallbackModel.accountGrantId, grant.id);
+      const oldList = await (await recipientCall("/automations", { headers: oldHeaders })).json();
+      assert.equal(
+        oldList.automations.some((item: { id: string }) => item.id === automation.id),
+        false,
+      );
+      assert.equal(
+        (await recipientCall(`/automations/${automation.id}`, { headers: oldHeaders })).status,
+        409,
+      );
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+      const enabled = await recipientCall(`/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": automation.version },
+        body: '{"enabled":true}',
+      });
+      assert.equal(enabled.status, 200, await enabled.clone().text());
+      const enabledAutomation = (await enabled.json()).automation;
+      const scheduled = waitForRun(automation.id, "succeeded", recipientCall);
+      t.mock.timers.tick(60_000);
+      const scheduledNow = Date.now();
+      t.mock.timers.reset();
+      t.mock.timers.enable({ apis: ["Date"], now: scheduledNow });
+      const run = await scheduled;
+      assert.equal(
+        (
+          await recipientCall(`/automations/${automation.id}`, {
+            method: "PATCH",
+            headers: { "if-match": enabledAutomation.version },
+            body: '{"enabled":false}',
+          })
+        ).status,
+        200,
+      );
+      t.mock.timers.reset();
+      const runChat = await (await recipientCall(`/chats/${run.runChatId}`)).json();
+      const answer = runChat.chat.messages.at(-1);
+      assert.equal(answer.status, "complete");
+      assert.equal(answer.fallbackReason, "rate_limit");
+      assert.deepEqual(answer.answeringModel, {
+        provider: "github-copilot",
+        id: accountModel,
+        accountGrantId: grant.id,
+      });
+      assert.equal(
+        runChat.chat.messages.filter((message: { role: string }) => message.role === "assistant")
+          .length,
+        1,
+      );
+      const captureDir = process.env.OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR;
+      if (captureDir) {
+        await mkdir(captureDir, { recursive: true, mode: 0o700 });
+        const capture = JSON.stringify(
+          {
+            me: otherMe,
+            accounts: otherAccounts,
+            grant,
+            grantList: recipientGrants,
+            modelCatalog: catalog,
+            automationCatalog: await (await recipientCall("/automations/catalog")).json(),
+            secondClientTrace: trace,
+            automation,
+            scheduledRun: run,
+            runChat,
+          },
+          null,
+          2,
+        );
+        assert.equal(capture.includes(rawGithubToken), false);
+        await writeFile(path.join(captureDir, "model-account-delegation-runtime.json"), capture, {
+          mode: 0o600,
+        });
+      }
+      assert.equal(
+        (await recipientCall(`/model-accounts/grants/${grant.id}`, { method: "DELETE" })).status,
+        404,
+      );
+      const sourceChatResponse = await recipientCall("/chats", { method: "POST", body: "{}" });
+      const sourceChat = (await sourceChatResponse.json()).chat;
+      const publicationResponse = await recipientCall(`/chats/${sourceChat.id}/turns`, {
+        method: "POST",
+        body: JSON.stringify({ ...request, text: delegatedPublicationPrompt }),
+      });
+      const publicationDone = publicationResponse.text();
+      await publicationPrepared.promise;
+      const mainResponse = await recipientCall("/conversations/main", {
+        headers: { "x-alcove-capabilities": `${capabilities}, automation-conversations-v1` },
+      });
+      assert.equal(mainResponse.status, 200, await mainResponse.clone().text());
+      const main = await mainResponse.json();
+      const heldReply = await recipientCall(`/chats/${main.chatId}/turns`, {
+        method: "POST",
+        body: JSON.stringify({ ...request, text: heldDelegatedPrompt }),
+      });
+      const heldTrace = heldReply.text();
+      publicationRelease.resolve();
+      const publicationTrace = await publicationDone;
+      assert.match(publicationTrace, /Canonical Copilot reply/u);
+      assert.ok(
+        copilotBodies.some((body) => JSON.stringify(body.input).includes("pending-source-commit")),
+        "The native sessions_send tool must stage the deferred publication.",
+      );
+      await delegatedDispatched.promise;
+      assert.equal(
+        JSON.stringify(await (await recipientCall(`/chats/${main.chatId}`)).json()).includes(
+          delegatedPublicationMessage,
+        ),
+        false,
+        "Busy Main must defer the staged update.",
+      );
+      const dispatches = copilotBodies.length;
+      assert.equal(
+        (await memberCall(`/model-accounts/grants/${grant.id}`, { method: "DELETE" })).status,
+        204,
+      );
+      delegatedRelease.resolve();
+      const refusedTrace = await heldTrace;
+      assert.match(refusedTrace, /model_account_grant_unavailable/u);
+      assert.doesNotMatch(refusedTrace, /Canonical Copilot reply/u);
+      assert.equal(
+        copilotBodies.length,
+        dispatches,
+        "revocation never replays a dispatched request",
+      );
+      const recoveredInbox = await recipientCall("/automations/inbox");
+      assert.equal(recoveredInbox.status, 200, await recoveredInbox.clone().text());
+      assert.equal(
+        JSON.stringify(await (await recipientCall(`/chats/${main.chatId}`)).json()).includes(
+          delegatedPublicationMessage,
+        ),
+        true,
+        "A reply durably queued before revocation can still be delivered.",
+      );
+      const revoked = await recipientCall(`/chats/${recipientChat.id}/turns`, {
+        method: "POST",
+        body: JSON.stringify(request),
+      });
+      assert.equal(revoked.status, 403, await revoked.clone().text());
+      assert.equal((await revoked.json()).error.code, "model_account_grant_unavailable");
+      assert.deepEqual((await (await recipientCall("/model-accounts/grants")).json()).grants, []);
+      githubExchange = Promise.withResolvers<void>();
+      const reconnect = await recipientCall("/model-accounts/github-copilot/connect", {
+        method: "POST",
+        body: JSON.stringify({ storage: "server", consent: true, allowUse: true }),
+      });
+      assert.equal(reconnect.status, 200, await reconnect.clone().text());
+      const recipientChallenge = await reconnect.json();
+      await githubExchange.promise;
+      const recipientAccount = await (
+        await recipientCall(`/model-accounts/github-copilot/connect/${recipientChallenge.id}`)
+      ).json();
+      assert.equal(recipientAccount.status, "authorized", JSON.stringify(recipientAccount));
+      const beforeRevokedRetry = copilotBodies.length;
+      for (const [accountGrantId, status, code] of [
+        [grant.id, 403, "model_account_grant_unavailable"],
+        [undefined, 409, "model_account_source_changed"],
+      ] as const) {
+        const retry = await recipientCall(
+          `/chats/${recipientChat.id}/tasks/${revokedTask.taskId}/retry`,
+          {
+            method: "POST",
+            headers: specialistHeaders,
+            body: JSON.stringify({
+              attemptId: revokedTask.attemptId,
+              requestId: randomUUID(),
+              account: "server",
+              accountGrantId,
+            }),
+          },
+        );
+        assert.equal(retry.status, status, await retry.clone().text());
+        assert.equal((await retry.json()).error.code, code);
+      }
+      assert.equal(
+        copilotBodies.length,
+        beforeRevokedRetry,
+        "a revoked specialist source never substitutes the recipient's own account",
+      );
+      const outgoing = await recipientCall("/model-accounts/grants", {
+        method: "POST",
+        body: JSON.stringify({
+          recipientPersonId: user.id,
+          provider: "github-copilot",
+          modelId: accountModel,
+        }),
+      });
+      assert.equal(outgoing.status, 200, await outgoing.clone().text());
+      const restored = await memberCall("/model-accounts/grants", {
+        method: "POST",
+        body: JSON.stringify({
+          recipientPersonId: otherMe.user.id,
+          provider: "github-copilot",
+          modelId: accountModel,
+        }),
+      });
+      assert.equal(restored.status, 200, await restored.clone().text());
+      const restoredGrant = (await restored.json()).grant;
+      assert.notEqual(restoredGrant.id, grant.id);
+      const sources = await (
+        await recipientCall("/providers/github-copilot/models", {
+          method: "POST",
+          body: '{"account":"server"}',
+        })
+      ).json();
+      assert.equal(
+        sources.models.filter((model: { id: string }) => model.id === accountModel).length,
+        2,
+      );
+      assert.ok(
+        sources.models.some(
+          (model: { id: string; accountGrantId?: string }) =>
+            model.id === accountModel && !model.accountGrantId,
+        ),
+      );
+      assert.ok(
+        sources.models.some(
+          (model: { accountGrantId?: string }) => model.accountGrantId === restoredGrant.id,
+        ),
+      );
+      const people = (await (await memberCall("/admin/people")).json()).people;
+      const admittedRecipient = people.find(
+        (person: { subject?: string }) => person.subject === otherSubject,
+      );
+      assert.ok(admittedRecipient);
+      const removed = await memberCall(`/admin/people/${admittedRecipient.id}/remove`, {
+        method: "POST",
+      });
+      assert.equal(removed.status, 200, await removed.clone().text());
+      assert.deepEqual(
+        (await (await memberCall("/model-accounts/grants")).json()).grants,
+        [],
+        "member removal deletes incoming and outgoing grants",
+      );
+      fixtureCompleted = true;
+      await shutdown();
+      return;
+    }
+    if (scenario === "server-accounts") {
+      process.stderr.write("Server-account fixture: second-client catalog and send.\n");
+      const catalogResponse = await memberCall("/providers/github-copilot/models", {
+        method: "POST",
+        body: '{"account":"server"}',
+        headers: { "x-synthetic-client": "second" },
+      });
+      assert.equal(catalogResponse.status, 200, await catalogResponse.clone().text());
+      const catalog = await catalogResponse.json();
+      const secondTurn = await memberCall(`/chats/${chat.id}/turns`, {
+        method: "POST",
+        headers: { "x-synthetic-client": "second" },
+        body: JSON.stringify({
+          provider: "github-copilot",
+          model: accountModel,
+          account: "server",
+          text: "Reply from the second client",
+        }),
+      });
+      const trace = await secondTurn.text();
+      assert.match(trace, /"type":"done"/u);
+      assert.match(trace, /Canonical Copilot reply/u);
+      assert.deepEqual(JSON.parse(trace.trim().split("\n").at(-1)!).answeringModel, {
+        provider: "github-copilot",
+        id: accountModel,
+      });
+      const created = await memberCall("/automations", {
+        method: "POST",
+        body: JSON.stringify(draft),
+      });
+      assert.equal(created.status, 201, await created.clone().text());
+      const automation = (await created.json()).automation;
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+      const enabled = await memberCall(`/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": automation.version },
+        body: '{"enabled":true}',
+      });
+      assert.equal(enabled.status, 200, await enabled.clone().text());
+      const enabledAutomation = (await enabled.json()).automation;
+      process.stderr.write(
+        "Server-account fixture: scheduled wake with real provider/broker timers.\n",
+      );
+      const scheduled = waitForRun(automation.id, "succeeded");
+      t.mock.timers.tick(60_000);
+      const scheduledNow = Date.now();
+      t.mock.timers.reset();
+      t.mock.timers.enable({ apis: ["Date"], now: scheduledNow });
+      const run = await scheduled;
+      assert.equal(
+        (
+          await memberCall(`/automations/${automation.id}`, {
+            method: "PATCH",
+            headers: { "if-match": enabledAutomation.version },
+            body: '{"enabled":false}',
+          })
+        ).status,
+        200,
+      );
+      t.mock.timers.reset();
+      process.stderr.write("Server-account fixture: transcript attribution and replay vetoes.\n");
+      assert.equal(run.trigger, "scheduled");
+      const runChatResponse = await memberCall(`/chats/${run.runChatId}`);
+      const runChat = await runChatResponse.json();
+      assert.equal(
+        runChat.chat.messages.filter((message: { role: string }) => message.role === "user").length,
+        1,
+      );
+      const answer = runChat.chat.messages.at(-1);
+      assert.deepEqual(answer.answeringModel, { provider: "sparky", id: "synthetic" });
+      assert.equal(answer.fallbackReason, "rate_limit");
+      assert.equal(answer.status, "complete");
+      assert.equal(
+        runChat.chat.messages.some((message: { status: string }) => message.status === "failed"),
+        false,
+      );
+      assert.equal(
+        runChat.chat.messages.filter((message: { role: string }) => message.role === "assistant")
+          .length,
+        1,
+        "the discarded primary does not create a second terminal reply",
+      );
+      const inference = providerRequests.filter((request) =>
+        request.endpoint.endsWith("/responses"),
+      );
+      assert.ok(inference.length >= 2);
+      assert.ok(inference.every((request) => request.authorization === `Bearer ${rawGithubToken}`));
+      assert.ok(seen.every((request) => request.auth === "Bearer synthetic-request-only-key"));
+      const captureDir = process.env.OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR;
+      if (captureDir) {
+        await mkdir(captureDir, { recursive: true, mode: 0o700 });
+        await writeFile(
+          path.join(captureDir, "model-accounts-runtime.json"),
+          JSON.stringify(
+            {
+              me: await (await memberCall("/me")).json(),
+              accounts: account,
+              modelCatalog: catalog,
+              automationCatalog: await (await memberCall("/automations/catalog")).json(),
+              automation,
+              scheduledRun: run,
+              runChat,
+              secondClientTrace: trace,
+            },
+            null,
+            2,
+          ),
+          { mode: 0o600 },
+        );
+      }
+      fixtureCompleted = true;
+      await shutdown();
+      return;
+    }
+    if (scenario === "server-account-veto") {
+      for (const prompt of [toolFailurePrompt, outputFailurePrompt]) {
+        process.stderr.write(`Server-account veto fixture: ${prompt}.\n`);
+        const response = await memberCall("/automations", {
+          method: "POST",
+          body: JSON.stringify({
+            ...draft,
+            instructions: prompt,
+            model: { provider: "sparky", id: "synthetic" },
+            fallbackModel: { provider: "github-copilot", id: accountModel },
+          }),
+        });
+        assert.equal(response.status, 201, await response.clone().text());
+        const definition = (await response.json()).automation;
+        const failed = waitForRun(definition.id, "failed");
+        const before = copilotBodies.length;
+        assert.equal(
+          (await memberCall(`/automations/${definition.id}/run`, { method: "POST" })).status,
+          202,
+        );
+        await failed;
+        assert.equal(
+          copilotBodies.length,
+          before,
+          "tools and visible output forbid another model attempt",
+        );
+      }
+      const widgetFallbackResponse = await memberCall("/automations", {
+        method: "POST",
+        body: JSON.stringify({
+          ...draft,
+          instructions: `${fallbackPrompt}\nFinish this answer with only a widget.`,
+        }),
+      });
+      assert.equal(widgetFallbackResponse.status, 201, await widgetFallbackResponse.clone().text());
+      const widgetFallback = (await widgetFallbackResponse.json()).automation;
+      const widgetFinished = waitForRun(widgetFallback.id, "succeeded");
+      assert.equal(
+        (await memberCall(`/automations/${widgetFallback.id}/run`, { method: "POST" })).status,
+        202,
+      );
+      const widgetRun = await widgetFinished;
+      const widgetChat = await (await memberCall(`/chats/${widgetRun.runChatId}`)).json();
+      const widgetAnswer = widgetChat.chat.messages.at(-1);
+      assert.equal(widgetAnswer.status, "complete");
+      assert.equal(widgetAnswer.widgets.length, 1);
+      assert.equal(widgetAnswer.fallbackReason, "rate_limit");
+      assert.deepEqual(widgetAnswer.answeringModel, { provider: "sparky", id: "synthetic" });
+      const beforeNoFallback = seen.length;
+      const unavailable = await memberCall(`/chats/${chat.id}/turns`, {
+        method: "POST",
+        body: JSON.stringify({
+          provider: "github-copilot",
+          model: accountModel,
+          account: "server",
+          text: noFallbackPrompt,
+        }),
+      });
+      assert.doesNotMatch(await unavailable.text(), /"type":"done"/u);
+      assert.equal(
+        seen.length,
+        beforeNoFallback,
+        "unconfigured requests never substitute another model",
+      );
+      const fallbackCatalog = await (
+        await memberCall("/providers/github-copilot/models", {
+          method: "POST",
+          body: '{"account":"server"}',
+        })
+      ).json();
+      assert.equal(
+        fallbackCatalog.models.find((item: { id: string }) => item.id === accountModel).thinking
+          .default,
+        "off",
+        "this account catalog defaults unsupported medium reasoning to off",
+      );
+      const reverse = await memberCall("/automations", {
+        method: "POST",
+        body: JSON.stringify({
+          ...draft,
+          instructions: reverseFallbackPrompt,
+          model: { provider: "sparky", id: "synthetic" },
+          thinking: "medium",
+          fallbackModel: { provider: "github-copilot", id: accountModel },
+        }),
+      });
+      assert.equal(reverse.status, 201, await reverse.clone().text());
+      const reverseDefinition = (await reverse.json()).automation;
+      const reverseFinished = waitForRun(reverseDefinition.id, "succeeded");
+      const beforeReverse = copilotBodies.length;
+      assert.equal(
+        (await memberCall(`/automations/${reverseDefinition.id}/run`, { method: "POST" })).status,
+        202,
+      );
+      const reverseRun = await reverseFinished;
+      const reverseChat = await (await memberCall(`/chats/${reverseRun.runChatId}`)).json();
+      assert.deepEqual(reverseChat.chat.messages.at(-1).answeringModel, {
+        provider: "github-copilot",
+        id: accountModel,
+      });
+      assert.equal(reverseChat.chat.messages.at(-1).fallbackReason, "rate_limit");
+      assert.ok(copilotBodies.length > beforeReverse);
+      assert.ok(
+        copilotBodies.slice(beforeReverse).every((body) => body.reasoning === undefined),
+        "fallback uses its own supported default, not the primary's medium effort",
+      );
+      fixtureCompleted = true;
+      await shutdown();
+      return;
+    }
+    const denied = await memberCall("/automations", {
+      method: "POST",
+      body: JSON.stringify({ ...draft, instructions: authFailurePrompt }),
+    });
+    assert.equal(denied.status, 201, await denied.clone().text());
+    const deniedDefinition = (await denied.json()).automation;
+    const deniedFinished = waitForRun(deniedDefinition.id, "failed");
+    const beforeDenied = seen.length;
+    assert.equal(
+      (await memberCall(`/automations/${deniedDefinition.id}/run`, { method: "POST" })).status,
+      202,
+    );
+    await deniedFinished;
+    assert.equal(seen.length, beforeDenied, "authorization rejection never selects a fallback");
+    const rejectedAccounts = await (await memberCall("/model-accounts")).json();
+    assert.equal(rejectedAccounts.accounts[0].status, "reconnect-required");
+    const retainedHistory = await memberCall(`/automations/${deniedDefinition.id}/run-history`);
+    assert.equal(retainedHistory.status, 200, await retainedHistory.clone().text());
+    assert.equal((await retainedHistory.json()).runs[0].status, "failed");
+    const unavailableDraft = await memberCall("/automations", {
+      method: "POST",
+      body: JSON.stringify(draft),
+    });
+    assert.equal(
+      unavailableDraft.status,
+      422,
+      "expired provider access does not admit another Copilot automation",
+    );
+    const rejectedCatalog = await memberCall("/providers/github-copilot/models", {
+      method: "POST",
+      body: '{"account":"server"}',
+    });
+    assert.equal(rejectedCatalog.status, 401);
+    assert.equal((await rejectedCatalog.json()).error.code, "model_account_reconnect_required");
+    assert.equal(
+      (await memberCall("/model-accounts/github-copilot", { method: "DELETE" })).status,
+      204,
+    );
+    const revoked = await memberCall("/providers/github-copilot/models", {
+      method: "POST",
+      body: '{"account":"server"}',
+    });
+    assert.equal(revoked.status, 401);
+    assert.equal(
+      (await (await memberCall("/model-accounts")).json()).accounts[0].status,
+      "not-permitted",
+    );
+    fixtureCompleted = true;
+    await shutdown();
+    return;
+  }
   if (scenario === "turn-concurrency") {
     const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
     setDiagnosticsEnabledForProcess(true);
@@ -10106,6 +11210,183 @@ void test("the owner sets member storage limits and is exempt from them", async 
   assert.match(blockedError.message, /shared storage/u);
 });
 
+void test("automation setup uses an eligible chat model without changing the saved run model", async (t) => {
+  const stateDir = path.resolve(".artifacts", `automation-setup-model-${randomUUID()}`);
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+
+  const origin = "https://authoring.example";
+  const issuer = "https://identity.example";
+  const subject = randomUUID();
+  const expiresAt = Date.now() + 120_000;
+  assert.equal(await addProtectedSubject(stateDir, { issuer, subject }), "added");
+  const setupModel = { provider: "openai", id: "synthetic-openai" } as const;
+  const scheduledModel = { provider: "sparky", id: "synthetic-sparky" } as const;
+  const usedModels: Pick<ProtectedModel, "provider" | "id">[] = [];
+  const app = createProtectedHttp({
+    origin,
+    stateDir,
+    accessIssuer: issuer,
+    directory: { issuer, allowedSubjects: [subject] },
+    usersRoot: await root(usersDir),
+    verifyIdentity: async (request) => {
+      assert.equal(request.headers.get("cookie"), `synthetic=${subject}`);
+      return {
+        issuer,
+        subject,
+        kind: "human",
+        sessionId: subject,
+        expiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      };
+    },
+    maxChatsPerUser: 5,
+    maxFileBytes: 64_000,
+    storageLimits: { globalBytes: 4_000_000, userBytes: 2_000_000, freeFloorBytes: 1 },
+    turns: {
+      models: [
+        {
+          ...scheduledModel,
+          label: "Synthetic Sparky",
+          thinking: { levels: ["low"], default: "low" },
+        },
+        { ...setupModel, label: "Synthetic OpenAI" },
+      ],
+      async run(turn) {
+        const { provider, model } = turn.input;
+        usedModels.push({ provider, id: model });
+        const tools = turn.automationDraft;
+        assert.ok(tools);
+        assert.equal((await tools.save({ draftRevision: "1" })).status, "saved");
+        const reply = "Saved for review.";
+        await turn.delta(reply);
+        await appendTranscriptMessages(
+          { ...turn.target, sessionId: turn.id },
+          {
+            messages: [
+              { message: { role: "user", content: turn.input.text, timestamp: Date.now() } },
+              {
+                message: {
+                  role: "assistant",
+                  content: [{ type: "text", text: reply }],
+                  api: "openai-completions",
+                  provider,
+                  model,
+                  usage: makeZeroUsageSnapshot(),
+                  stopReason: "stop",
+                  timestamp: Date.now(),
+                },
+              },
+            ],
+          },
+        );
+      },
+      async steer() {
+        assert.fail("This setup proof does not steer a turn.");
+      },
+    },
+  });
+  t.after(() => app.shutdown());
+  const legacy = "automations-chat-v1, automations-authoring-v1";
+  const negotiated = `${legacy}, automation-authoring-models-v1`;
+  let profileId: string | undefined;
+  const call = (route: string, init?: RequestInit, capabilities = negotiated) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        ...init,
+        headers: {
+          origin,
+          cookie: `synthetic=${subject}`,
+          "content-type": "application/json",
+          "x-alcove-capabilities": capabilities,
+          ...(profileId ? { "x-grogu-profile": profileId } : {}),
+        },
+      }),
+    );
+  const me = await call("/me");
+  assert.equal(me.status, 200, await me.clone().text());
+  profileId = (await me.json()).user.id;
+  const draft = {
+    name: "Synthetic project updates",
+    instructions: "Summarize public project updates.",
+    whenToNotify: "Only when there is a meaningful update.",
+    agentId: "grogu",
+    model: scheduledModel,
+    schedule: { kind: "every", everyMs: 60_000 },
+  } satisfies ProtectedAutomationDraft;
+  const created = await call("/automations", { method: "POST", body: JSON.stringify(draft) });
+  assert.equal(created.status, 201, await created.clone().text());
+  const { automation } = await created.json();
+  const opened = await call(`/automations/${automation.id}/authoring`, { method: "POST" });
+  assert.equal(opened.status, 201, await opened.clone().text());
+  const { chat } = await opened.json();
+  const turn = (
+    selection: Pick<ProtectedAuthoringTurnRequest, "provider" | "model" | "credential">,
+    capabilities = negotiated,
+  ) =>
+    call(
+      `/chats/${chat.id}/turns`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...selection,
+          text: "Save this draft with the revised name.",
+          authoring: {
+            draft: { ...draft, name: "Revised project updates" },
+            draftRevision: "1",
+            automationVersion: automation.version,
+          },
+        }),
+      },
+      capabilities,
+    );
+  const unconnected = await turn({ provider: "github-copilot", model: "synthetic-copilot" });
+  assert.equal(unconnected.status, 401);
+  assert.equal((await unconnected.json()).error.code, "provider_credential_required");
+  const selection = {
+    provider: setupModel.provider,
+    model: setupModel.id,
+    credential: { accessToken: "synthetic-openai-credential" },
+  };
+  const notNegotiated = await turn(selection, legacy);
+  assert.equal(notNegotiated.status, 409);
+  assert.equal((await notNegotiated.json()).error.code, "authoring_required");
+  const streamed = await turn(selection);
+  const streamBody = await streamed.text();
+  assert.equal(streamed.status, 200, streamBody);
+  const events = streamBody
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as ProtectedAuthoringTurnEvent);
+  assert.equal(events.at(-1)?.type, "done", streamBody);
+  assert.ok(events.some((event) => event.type === "automation-saved"));
+  assert.deepEqual(usedModels, [setupModel]);
+  const saved = await call(`/automations/${automation.id}`);
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const savedRecord: unknown = await saved.json();
+  assert.ok(Value.Check(ProtectedAutomationResponseSchema, savedRecord));
+  assert.equal(savedRecord.automation.name, "Revised project updates");
+  assert.equal(savedRecord.automation.enabled, false);
+  assert.deepEqual(savedRecord.automation.model, scheduledModel);
+
+  const catalog = async (capabilities: string) => {
+    const response = await call("/automations/catalog", {}, capabilities);
+    assert.equal(response.status, 200, await response.clone().text());
+    const data: unknown = await response.json();
+    assert.ok(Value.Check(ProtectedAutomationCatalogSchema, data));
+    return data.capabilities.automations.chat;
+  };
+  assert.equal((await catalog(negotiated))?.authoringModels, true);
+  assert.equal((await catalog(legacy))?.authoringModels, undefined);
+  assert.equal(
+    (await catalog("automations-chat-v1, automation-authoring-models-v1"))?.authoringModels,
+    undefined,
+  );
+});
+
 void test("automation authoring chats hold a server binding and save only the sent draft", async (t) => {
   const stateDir = path.resolve(".artifacts", `automation-authoring-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
@@ -10153,8 +11434,8 @@ void test("automation authoring chats hold a server binding and save only the se
       ],
       async run(turn) {
         routed.push(turn.routing !== undefined);
-        const tools = turn.automationChat;
-        if (tools && "authoring" in tools) {
+        const tools = turn.automationDraft;
+        if (tools) {
           const current = turn.input.text.includes("update") ? await tools.read() : undefined;
           if (turn.input.text === "update while away") {
             away.resolve();

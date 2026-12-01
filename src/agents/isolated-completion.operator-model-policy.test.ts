@@ -12,6 +12,7 @@ import {
   resetIsolatedCompletionTestState,
   runIsolatedCompletion,
 } from "./isolated-completion.test-support.js";
+import { createRequestModelCredential } from "./request-model-credential.js";
 
 const cli = vi.hoisted(() => ({
   prepare: vi.fn<(params: RunCliAgentParams) => Promise<PreparedCliRunContext>>(),
@@ -84,6 +85,30 @@ beforeEach(() => {
     logicalRef: { provider: "test-provider", model: "blocked" },
     model: { provider: "test-provider", id: "blocked", api: "openai-completions" },
   });
+});
+
+it("does not pass request credentials or source text to a non-built-in harness", async () => {
+  const completion = vi.fn();
+  registerIsolatedHarness({ runIsolatedCompletionV2: completion });
+  const credential = createRequestModelCredential({
+    provider: "openai",
+    model: "gpt-test",
+    accessToken: "synthetic-request-key",
+    assertCurrent() {},
+  });
+  try {
+    await expect(
+      runIsolatedCompletion({ ...isolatedRequest(), requestModelCredential: credential.handle }),
+    ).rejects.toMatchObject({ code: "unsupported" });
+    expect(mocks.resolveAgentHarnessSelectionDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ agentHarnessRuntimeOverride: "openclaw" }),
+    );
+    expect(completion).not.toHaveBeenCalled();
+    expect(mocks.prepareSimpleCompletionModel).not.toHaveBeenCalled();
+    expect(mocks.runCliAgent).not.toHaveBeenCalled();
+  } finally {
+    credential.close();
+  }
 });
 
 describe("isolated completion requester model policy", () => {

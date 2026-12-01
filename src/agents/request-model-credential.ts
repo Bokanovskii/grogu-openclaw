@@ -92,7 +92,7 @@ export function resolveRequestModelCredential(
   handle: RequestModelCredential,
   provider: string,
   model: string,
-): ResolvedProviderAuth {
+): ResolvedProviderAuth & { mode: "api-key" | "oauth" | "token" } {
   const credential = readCurrentCredential(handle, provider, model);
   return {
     apiKey: credential.sentinel,

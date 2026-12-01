@@ -18,6 +18,7 @@ import {
   sealSecretStoreValue,
 } from "../secrets/store/secret-store-encryption.js";
 import { SECRET_STORE_VALUE_MAX_BYTES } from "../secrets/store/secret-store-validation-error.js";
+import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
 import {
   executeExistingOpenClawStateRead,
   withExistingOpenClawStateDatabaseReadOnly,
@@ -32,12 +33,14 @@ import {
 import { captureOpenClawStateReadWorkerContext } from "./openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 import { isUserModelAuthProfileId, parseUserModelAuthProfileId } from "./user-model-account-id.js";
-import { transferUserModelAccountRecords } from "./user-model-account-merge.js";
+import {
+  resolveUserModelAccountOwner as resolveOwner,
+  transferUserModelAccountRecords,
+} from "./user-model-account-merge.js";
 import { publishUserProfileModelAccountLinksChange } from "./user-profile-events.js";
 import {
   selectResolvedUserProfile,
   selectResolvedUserProfileMetadataById,
-  userProfilesDb,
 } from "./user-profiles-internal.js";
 import type { UserProfilesDatabase } from "./user-profiles.types.js";
 
@@ -85,23 +88,16 @@ function parseRecord<T>(value: string, schema: z.ZodType<T>): T {
   return result.data;
 }
 
-function resolveOwner(db: DatabaseSync, profileId: string): string | undefined {
-  if (!tableExists(db, "user_profiles")) {
-    return undefined;
+function requireOwner(db: DatabaseSync, profileId: string, protectedStorage = false): string {
+  if (protectedStorage && !isSqliteStorageValueEncryptionStrict(db)) {
+    throw new Error("Server model accounts require protected encrypted storage.");
   }
-  const profile = selectResolvedUserProfile(
-    db,
-    profileId,
-    userProfilesDb(db).selectFrom("user_profiles").select(["id", "merged_into"]),
-  );
-  // Profile display reads may return a stranded tombstone; it cannot own secrets.
-  return profile && !profile.merged_into ? profile.id : undefined;
-}
-
-function requireOwner(db: DatabaseSync, profileId: string): string {
   const owner = resolveOwner(db, profileId);
   if (!owner) {
     throw new Error("Personal model account owner is unavailable; refresh Profile and try again.");
+  }
+  if (protectedStorage && owner !== profileId) {
+    throw new Error("Server model account owner changed; sign in again.");
   }
   return owner;
 }
@@ -276,12 +272,12 @@ function accountSummary(authProfileId: string, value: string, links: UserModelLi
 
 /** Owner-only control-plane inventory; runtime selection never enumerates private accounts. */
 export function listUserModelAccounts(
-  params: { profileId: string; cursor?: string },
+  params: { profileId: string; cursor?: string; requireProtectedStorage?: boolean },
   options: OpenClawStateDatabaseOptions = {},
 ): { accounts: UserModelAccount[]; nextCursor?: string } {
   return (
     withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
-      const owner = requireOwner(db, params.profileId);
+      const owner = requireOwner(db, params.profileId, params.requireProtectedStorage);
       if (!tableExists(db, "secret_store_entries")) {
         return { accounts: [] };
       }
@@ -448,13 +444,25 @@ export function updateUserModelAuthProfile(
   update: (profile: UserModelAuthProfile) => boolean,
   options: OpenClawStateDatabaseOptions = {},
   admit?: (stage: "transaction" | "commit") => void,
+  selection?: { profileId: string; credential: AuthProfileCredential },
 ): boolean {
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       admit?.("transaction");
       const owner = credentialOwner(db, authProfileId);
+      if (selection && owner !== requireOwner(db, selection.profileId, true)) {
+        return false;
+      }
       const current = owner ? readProfile(db, owner, authProfileId) : undefined;
       if (!owner || !current) {
+        return false;
+      }
+      if (
+        selection &&
+        (readLinks(db, owner).links[selection.credential.provider]?.authProfileId !==
+          authProfileId ||
+          JSON.stringify(current.credential) !== JSON.stringify(selection.credential))
+      ) {
         return false;
       }
       const provider = current.credential.provider;
@@ -480,6 +488,7 @@ export function connectUserModelAccount(
     credential: AuthProfileCredential;
     assertCurrent: (stage: "transaction" | "commit") => void;
     replacement?: { id: string; credential: AuthProfileCredential };
+    requireProtectedStorage?: boolean;
   },
   options: OpenClawStateDatabaseOptions = {},
 ): { authProfileId: string; links: UserProfileAuthLink[] } {
@@ -487,7 +496,7 @@ export function connectUserModelAccount(
   const replacement = params.replacement;
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      const owner = requireOwner(db, params.ownerProfileId);
+      const owner = requireOwner(db, params.ownerProfileId, params.requireProtectedStorage);
       if (owner !== params.ownerProfileId) {
         throw new Error("Personal model account owner changed; refresh Profile and try again.");
       }
@@ -515,16 +524,27 @@ export function readSelectedUserModelAccount(
   profileId: string,
   provider: string,
   options: OpenClawStateDatabaseOptions = {},
+  requireProtectedStorage = false,
 ): { id: string; credential: AuthProfileCredential } | undefined {
-  return withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
-    const owner = requireOwner(db, profileId);
-    const id = readLinks(db, owner).links[provider]?.authProfileId;
-    const profile =
-      id && credentialOwner(db, id) === owner ? readProfile(db, owner, id) : undefined;
-    return id && profile?.credential.provider === provider
-      ? { id, credential: profile.credential }
-      : undefined;
-  }, options);
+  return withExistingOpenClawStateDatabaseReadOnly(
+    ({ db }) =>
+      readSelectedUserModelAccountInDatabase(db, profileId, provider, requireProtectedStorage),
+    options,
+  );
+}
+
+export function readSelectedUserModelAccountInDatabase(
+  db: DatabaseSync,
+  profileId: string,
+  provider: string,
+  requireProtectedStorage = false,
+): { id: string; credential: AuthProfileCredential } | undefined {
+  const owner = requireOwner(db, profileId, requireProtectedStorage);
+  const id = readLinks(db, owner).links[provider]?.authProfileId;
+  const profile = id && credentialOwner(db, id) === owner ? readProfile(db, owner, id) : undefined;
+  return id && profile?.credential.provider === provider
+    ? { id, credential: profile.credential }
+    : undefined;
 }
 
 export function listUserProfileAuthLinks(

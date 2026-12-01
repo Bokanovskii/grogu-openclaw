@@ -25,6 +25,7 @@ import { removeProtectedMemberFeedbackRows } from "./protected-feedback-reports.
 import type { ProtectedStoredDataRetirement } from "./protected-feedback.js";
 import { retireProtectedGmailMember } from "./protected-gmail-credentials.js";
 import { removeProtectedMemberSharingRows } from "./protected-sharing.js";
+import { removeUserModelAccountGrantsForProfile } from "./user-model-account-grants.js";
 
 export type ProtectedAccessRequest = {
   id: string;
@@ -589,6 +590,7 @@ export function removeProtectedAdmission(
             ...removeProtectedMemberFeedbackRows(db, profileId, input.storageOverheadBytes),
             ...[
               ...removeProtectedMemberSharingRows(db, profileId, input.storageOverheadBytes),
+              ...removeUserModelAccountGrantsForProfile(db, profileId),
               ...removeProtectedMemberAutomationSharingRows(
                 db,
                 profileId,

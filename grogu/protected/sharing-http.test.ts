@@ -47,7 +47,7 @@ import { getPluginRuntimeGenerationRegistry } from "../../src/plugins/runtime/ge
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import researchPlugin from "../plugins/research-topics/index.js";
-import { parseRequest } from "../plugins/research-topics/schema.js";
+import { parseRequest, type ResearchPublication } from "../plugins/research-topics/schema.js";
 import {
   addProtectedSubject,
   listProtectedAdmissions,
@@ -2354,6 +2354,46 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     storageLimits,
     nativeChats,
   } = await pendingLinkedResearch(t);
+  // The tool echoes the model's operationId; delivery uses the ledger's source-bound
+  // identity. Read it before completion retires the topic and its operations.
+  const ledgerAuthority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  const ledgerReader = createProtectedResearchStorage({
+    stateDir,
+    assertCurrent() {},
+    admit: async () => assert.fail("Reading staged operations admits no storage."),
+    retireStoredData: () => assert.fail("Reading staged operations retires no data."),
+    enrollPublication: recovery.enrollPublication,
+    retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+  });
+  const staged: ResearchPublication[] = [];
+  try {
+    for (const lane of ["member", "isolated"] as const) {
+      const page = await ledgerReader.ledger(ledgerAuthority, lane).run(
+        (scope) =>
+          scope.execute({
+            type: "memberPublications",
+            input: { limit: 10, includeConfirmed: true },
+          }),
+        ledgerAuthority.assertCurrent,
+        false,
+      );
+      staged.push(...page.operations);
+    }
+  } finally {
+    await ledgerReader.close();
+  }
+  const operationFor = (kind: "main" | "session") => {
+    const operations = staged.filter(
+      (operation) => operation.kind === kind && operation.topicId === "scheduled-ready",
+    );
+    assert.equal(operations.length, 1);
+    const [operation] = operations;
+    assert.ok(operation);
+    return operation.operationId;
+  };
+  const mainOperationId = operationFor("main");
+  const linkedOperationId = operationFor("session");
   const originalUserLimit = storageLimits.userBytes;
   storageLimits.userBytes = 0;
   try {
@@ -2520,7 +2560,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     { profileId: id("owner"), assertCurrent() {} },
     main.id,
     {
-      operationId: `protected-research-publication:${canonical.stagedOperations[0]}`,
+      operationId: `protected-research-publication:${mainOperationId}`,
       text: card.text,
       alert: card.automationAlert,
     },
@@ -2535,7 +2575,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     { profileId: id("owner"), assertCurrent() {} },
     linked.id,
     {
-      operationId: `protected-research-publication:${canonical.stagedOperations[1]}`,
+      operationId: `protected-research-publication:${linkedOperationId}`,
       text: updates[0].text,
     },
   );
@@ -3928,12 +3968,18 @@ void test("deleting a published automation unpublishes it and removes its follow
   );
   const db = new DatabaseSync(databasePath, { readOnly: true });
   try {
+    // Started automations provision each human's managed Research, so count only this definition.
     assert.deepEqual(
       [
-        "SELECT count(*) AS count FROM protected_automation_publications",
-        "SELECT count(*) AS count FROM protected_automation_subscriptions",
-        "SELECT count(*) AS count FROM protected_automation_members",
-      ].map((query) => db.prepare(query).get()?.count),
+        "protected_automation_publications",
+        "protected_automation_subscriptions",
+        "protected_automation_members",
+      ].map(
+        (table) =>
+          db
+            .prepare(`SELECT count(*) AS count FROM ${table} WHERE automation_id = ?`)
+            .get(automation.id)?.count,
+      ),
       [0, 0, 0],
     );
   } finally {

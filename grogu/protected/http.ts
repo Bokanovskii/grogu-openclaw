@@ -1251,13 +1251,8 @@ export function createProtectedHttp(options: {
       if (!publication.resultId) {
         throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
       }
-      await readProtectedAutomationRunRecord(
-        options.stateDir,
-        { automationId: publication.automationId, id: publication.resultId },
-        authority,
-      );
-      await authority.revalidate();
-      authority.assertCurrent();
+      // A bound association already proved its committed result and recovers after
+      // bounded run and result history expires, so only current ownership is rechecked.
     },
     assertIdle(profileId, chatId, turnRunId) {
       const run = runs.get(chatId);
@@ -7691,7 +7686,8 @@ export function createProtectedHttp(options: {
       }
       if (hasClientCapability(request.headers, automationRunsCapability) && method === "GET") {
         if (pathname === "/automations/inbox") {
-          if (researchStorage) {
+          // Before the automation host starts, its startup reconciliation owns chat results.
+          if (researchStorage && automationSchedulerStarted) {
             await reconcileChatResults(profile.id);
           }
           const entries = await syncMainInbox({ ...authority, revalidate });

@@ -19,7 +19,10 @@ import { migrateProtectedSubjects } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { resolveProtectedProfile, type VerifiedProtectedIdentity } from "./identity.js";
-import { createPersonalMcpBroker } from "./personal-mcp.js";
+import {
+  composeProtectedPersonalConnection,
+  type ProtectedPersonalConnectionSource,
+} from "./personal-mcp.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
 const originalStateDir = process.env.OPENCLAW_STATE_DIR;
@@ -69,7 +72,9 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   ] as const;
   const started = Promise.withResolvers<void>();
   const lateRead = Promise.withResolvers<typeof rows>();
-  let reader: "ready" | "held" | "failed" = "ready";
+  let reader: "ready" | "held" | "failed" | "revoking" = "ready";
+  const revokedObservation = new AbortController();
+  let revokeOnRevalidation = false;
   let memberProfile = "";
   const options = {
     origin,
@@ -96,7 +101,12 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
         sessionId: `session-${subject}`,
         expiresAt,
         assertCurrent() {},
-        async revalidate() {},
+        async revalidate() {
+          if (revokeOnRevalidation) {
+            revokeOnRevalidation = false;
+            revokedObservation.abort();
+          }
+        },
       };
     },
     maxChatsPerUser: 3,
@@ -124,6 +134,10 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       }
       if (reader === "failed") {
         throw new ProtectedError(502, "private_diagnostic", "Synthetic connector diagnostic.");
+      }
+      if (reader === "revoking") {
+        revokeOnRevalidation = true;
+        return [{ ...rows[0], revoked: revokedObservation.signal }];
       }
       return rows.map((row) => ({ ...row, privateMetadata: "must not reach the wire" }));
     },
@@ -271,6 +285,10 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   assert.deepEqual(unavailable.body, {
     error: { code: "unavailable", message: "Personal connection status is unavailable." },
   });
+  reader = "revoking";
+  const revoked = await capture(await call(member, statusPath, { profileId: memberProfile }));
+  assert.equal(revoked.status, 200);
+  assert.deepEqual(revoked.body, { connections: [] });
 
   const directory: { people: { id: string; subject: string }[] } = await (
     await call(owner, "/admin/people")
@@ -350,9 +368,13 @@ for (const saveDrafts of [false, true]) {
     const allowed = new Set([ownerSubject, memberSubject]);
     const expiresAt = Date.now() + 60_000;
     const started = Promise.withResolvers<void>();
+    const foreignHandle = Promise.withResolvers<boolean>();
     const transportStarted = Promise.withResolvers<AbortSignal>();
     const lateRead = Promise.withResolvers<{ content: [{ type: "text"; text: string }] }>();
+    const statusStarted = Promise.withResolvers<void>();
+    const lateStatus = Promise.withResolvers<"connected">();
     let pendingRead: Promise<string> | undefined;
+    let observations = 0;
     const identity = (subject: string): VerifiedProtectedIdentity => ({
       issuer,
       subject,
@@ -363,33 +385,44 @@ for (const saveDrafts of [false, true]) {
       async revalidate() {},
     });
     await migrateProtectedSubjects(stateDir, { issuer, subjects: [...allowed] });
-    const personalMcp = saveDrafts
-      ? undefined
-      : createPersonalMcpBroker([
-          {
-            id: "synthetic",
-            profileId: (
-              await resolveProtectedProfile(identity(memberSubject), {
-                env: {
-                  OPENCLAW_STATE_DIR: stateDir,
-                  OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
-                },
-                assertCurrent() {},
-              })
-            ).id,
-            client: {
-              async callTool(_request, _schema, options) {
-                assert.ok(options?.signal);
-                transportStarted.resolve(options.signal);
-                return lateRead.promise;
-              },
-            },
-            revoked: new AbortController().signal,
-            readTools: [
-              { name: "read_record", arguments: Type.Object({}, { additionalProperties: false }) },
-            ],
-          },
-        ]);
+    const profile = (subject: string) =>
+      resolveProtectedProfile(identity(subject), {
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
+        },
+        assertCurrent() {},
+      });
+    const profileId = (await profile(memberSubject)).id;
+    const source = {
+      id: "synthetic",
+      profileId,
+      kind: "gmail",
+      client: {
+        async callTool(_request, _schema, options) {
+          assert.ok(options?.signal);
+          transportStarted.resolve(options.signal);
+          return lateRead.promise;
+        },
+      },
+      revoked: new AbortController().signal,
+      readTools: [
+        { name: "read_record", arguments: Type.Object({}, { additionalProperties: false }) },
+      ],
+      async observeStatus() {
+        switch (++observations) {
+          case 1:
+            return "reauthorization_required";
+          case 2:
+            return "connected";
+          default:
+            statusStarted.resolve();
+            return lateStatus.promise;
+        }
+      },
+    } satisfies ProtectedPersonalConnectionSource;
+    const personalConnection = composeProtectedPersonalConnection(saveDrafts ? undefined : source);
+    source.profileId = (await profile(ownerSubject)).id;
     const app = createProtectedHttp({
       origin: "https://alcove.example",
       accessIssuer: issuer,
@@ -403,7 +436,7 @@ for (const saveDrafts of [false, true]) {
       onRemoveSubject: (subject) => allowed.delete(subject),
       stateDir,
       usersRoot: await root(usersDir),
-      personalMcp,
+      ...personalConnection,
       verifyIdentity: async (request) => {
         const subject = request.headers.get("x-test-subject") ?? "";
         if (!allowed.has(subject)) {
@@ -426,6 +459,10 @@ for (const saveDrafts of [false, true]) {
           },
         ],
         async run(turn) {
+          if (turn.profileId !== profileId) {
+            foreignHandle.resolve(turn.personalMcp !== undefined);
+            return;
+          }
           pendingRead = turn.personalMcp?.read("synthetic", "read_record", {});
           started.resolve();
           if (pendingRead) {
@@ -443,6 +480,8 @@ for (const saveDrafts of [false, true]) {
       },
     });
     t.after(async () => {
+      lateStatus.resolve("connected");
+      lateRead.resolve({ content: [{ type: "text", text: "late synthetic read" }] });
       await app.shutdown();
       await closeSessionTranscriptReconcileWorkerPool();
       await closeOpenClawAgentDatabasesAsync(stateDir);
@@ -464,6 +503,7 @@ for (const saveDrafts of [false, true]) {
           headers: {
             origin: "https://alcove.example",
             "x-test-subject": subject,
+            "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
             ...(profileId ? { "x-grogu-profile": profileId } : {}),
             ...(data ? { "content-type": "application/json" } : {}),
           },
@@ -472,6 +512,45 @@ for (const saveDrafts of [false, true]) {
       );
     const activeSince = Date.now();
     const me = await (await call("/me", "GET", memberSubject)).json();
+    const statusPath = "/personal-connections/status";
+    if (saveDrafts) {
+      assert.equal(
+        (await call(statusPath, "GET", memberSubject, undefined, profileId)).status,
+        404,
+      );
+    } else {
+      const ownerId = source.profileId;
+      const foreign = await call(statusPath, "GET", ownerSubject, undefined, ownerId);
+      assert.equal(foreign.status, 200);
+      assert.deepEqual(await foreign.json(), { connections: [] });
+      for (const state of ["reauthorization_required", "connected"]) {
+        const status = await call(statusPath, "GET", memberSubject, undefined, profileId);
+        assert.equal(status.status, 200);
+        assert.deepEqual(await status.json(), {
+          connections: [{ id: "synthetic", kind: "gmail", state }],
+        });
+      }
+      const foreignChat = await call("/chats", "POST", ownerSubject, {});
+      assert.equal(foreignChat.status, 200);
+      const { chat } = await foreignChat.json();
+      const foreignTurn = await call(
+        `/chats/${chat.id}/turns`,
+        "POST",
+        ownerSubject,
+        { text: "Synthetic foreign turn", provider: "sparky", model: "synthetic" },
+        ownerId,
+      );
+      assert.equal(foreignTurn.status, 200);
+      const completed = foreignTurn.text();
+      assert.equal(
+        await Promise.race([
+          foreignHandle.promise,
+          completed.then(() => assert.fail("Foreign turn did not reach the runner.")),
+        ]),
+        false,
+      );
+      await completed;
+    }
     const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
     const retainedIds: string[] = [];
     const retiredIds: string[] = [];
@@ -544,9 +623,24 @@ for (const saveDrafts of [false, true]) {
         legacy.close();
       }
     }
+    const pendingStatus = saveDrafts
+      ? undefined
+      : call(statusPath, "GET", memberSubject, undefined, profileId);
+    if (pendingStatus) {
+      await Promise.race([
+        statusStarted.promise,
+        pendingStatus.then(() => assert.fail("Status returned before the deferred observation.")),
+      ]);
+    }
     const removal = await call(`/admin/people/${member.id}/remove`, "POST", ownerSubject, {});
     assert.equal(removal.status, 200, await removal.clone().text());
     assert.equal((await removal.json()).policy, "identity_unavailable");
+    if (pendingStatus) {
+      lateStatus.resolve("connected");
+      const response = await pendingStatus;
+      assert.equal(response.status, 401);
+      assert.doesNotMatch(await response.text(), /connected|synthetic/u);
+    }
     if (mcpAborted) {
       await mcpAborted;
       assert.equal(mcpSignal?.aborted, true);

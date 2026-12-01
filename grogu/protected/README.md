@@ -2740,9 +2740,12 @@ any model tools. There is no credential flow or worker network access.
 Development identities, automation authoring
 and run chats, side chats, and specialist retries do not receive a handle.
 
-A future operator integration must supply an already-connected client bound
-to one member account, a revocation signal, and fixed read tool names with
-closed argument schemas. The broker never discovers or trusts upstream tool
+The private `startProtectedRuntime(configPath, source)` entrypoint accepts one
+reviewed, operator-supplied source. Direct CLI startup omits that argument.
+The source supplies a canonical protected profile ID, an opaque connection ID,
+an already-connected client bound to that member, and a revocation signal.
+It also supplies fixed read tool names with closed argument schemas and a status
+probe for the same account. The broker never discovers or trusts upstream tool
 metadata. It checks live run authority before calls and before accepting
 results, stops waiting on revocation or after ten seconds, and accepts only
 up to 32 KiB of untrusted text. Timeouts and revocation suppress results;
@@ -3092,6 +3095,11 @@ with no rows gets `{ connections: [] }`. Missing negotiation or a missing
 reader returns `404`; an admitted profile mismatch returns `403`, a lost
 admission returns `401`, and a reader failure returns a generic `503`.
 Production does not install a status reader yet.
+The private runtime entrypoint uses the same fixed member binding for the
+broker and the status reader. The source must observe the current state of
+that connection. Configuration, another account's health, and a successful
+tool call are not status evidence. If the source revokes the connection before
+HTTP sends the status, the response omits its row.
 
 To export fixture responses from the isolated HTTP harness, set
 `OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE` to a new absolute file path and run

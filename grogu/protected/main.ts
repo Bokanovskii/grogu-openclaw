@@ -12,6 +12,7 @@ import { loadGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
+import type { ProtectedPersonalConnectionSource } from "./personal-mcp.js";
 import {
   prepareProtectedRuntimeDistribution,
   ProtectedWorkerBuildError,
@@ -47,8 +48,10 @@ let releaseStateOwner = () => {};
 
 class ProtectedStartupError extends Error {}
 
-async function main() {
-  const configPath = process.argv[2];
+export async function startProtectedRuntime(
+  configPath: string | undefined,
+  personalConnectionSource?: ProtectedPersonalConnectionSource,
+) {
   if (!configPath || !path.isAbsolute(configPath)) {
     throw new Error("Missing absolute runtime configuration path");
   }
@@ -233,6 +236,11 @@ async function main() {
           },
         })
       : undefined;
+  const personalConnection = personalConnectionSource
+    ? (await import("./personal-mcp.js")).composeProtectedPersonalConnection(
+        personalConnectionSource,
+      )
+    : undefined;
   const app = createProtectedHttp({
     origin,
     stateDir,
@@ -263,6 +271,7 @@ async function main() {
     providerRelay: createProviderRelay(),
     memberMemory,
     memoryReview: createProtectedMemoryReview(),
+    ...personalConnection,
     turns: createCanonicalProtectedTurns({
       config,
       workspaceDir,
@@ -355,7 +364,7 @@ async function main() {
   );
 }
 
-void main().catch((error: unknown) => {
+function failProtectedStartup(error: unknown): never {
   const storageFailure =
     error instanceof Error &&
     /Protected storage key|Protected storage encryption|is encrypted but its key is unavailable|could not be opened with the configured storage key|invalid encryption key check/iu.test(
@@ -375,4 +384,8 @@ void main().catch((error: unknown) => {
   process.stderr.write(`${detail}\n`);
   // A failed startup can already own database workers. Keep the lease until process death.
   process.exit(1);
-});
+}
+
+if (import.meta.main) {
+  void startProtectedRuntime(process.argv[2]).catch(failProtectedStartup);
+}

@@ -308,7 +308,7 @@ import {
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
-import type { createPersonalMcpBroker } from "./personal-mcp.js";
+import type { createPersonalMcpBroker, ObservedPersonalConnection } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
 import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
 import { createProtectedResearchStorage, readProtectedResearchTopics } from "./research-storage.js";
@@ -634,7 +634,7 @@ export function createProtectedHttp(options: {
   readPersonalConnectionsStatus?: (
     profileId: string,
     signal: AbortSignal,
-  ) => Promise<ReadonlyArray<ProtectedPersonalConnectionsStatus["connections"][number]>>;
+  ) => Promise<readonly ObservedPersonalConnection[]>;
   memoryReview?: ReturnType<typeof createProtectedMemoryReview>;
   managedResearchOwnerFactory?: typeof createManagedResearchOwner;
   maxChatsPerUser: number;
@@ -6914,10 +6914,11 @@ export function createProtectedHttp(options: {
         }
         requireProfile("Reload before viewing the current account's personal connections.");
         await revalidate();
-        let status: ProtectedPersonalConnectionsStatus;
+        let rows: readonly ObservedPersonalConnection[];
         try {
-          const rows = await readPersonalConnectionsStatus(profile.id, request.signal);
-          status = { connections: rows.map(({ id, kind, state }) => ({ id, kind, state })) };
+          rows = (await readPersonalConnectionsStatus(profile.id, request.signal)).map(
+            ({ id, kind, state, revoked }) => ({ id, kind, state, revoked }),
+          );
         } catch {
           // Reader failures may contain connector diagnostics; they are not public HTTP errors.
           throw new ProtectedError(
@@ -6929,6 +6930,12 @@ export function createProtectedHttp(options: {
           await revalidate();
         }
         assertCurrent();
+        // The connection can be revoked while HTTP revalidates the member.
+        const status: ProtectedPersonalConnectionsStatus = {
+          connections: rows.flatMap(({ id, kind, state, revoked }) =>
+            revoked?.aborted ? [] : [{ id, kind, state }],
+          ),
+        };
         if (!isProtectedPersonalConnectionsStatus(status)) {
           throw new ProtectedError(
             503,

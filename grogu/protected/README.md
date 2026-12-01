@@ -2825,6 +2825,80 @@ must also prove actual access controls, native permissions for both accounts,
 an authenticated call from the protected runtime, and cleanup under the installed
 identities. This source does not install or start a LaunchAgent, provider, or pilot.
 
+#### macOS handoff for one synthetic run
+
+The LaunchAgent definition is a property list, or plist. Its only label is
+`ai.openclaw.personal-mcp-pilot`. Use the reviewed `user/<SERVICE_UID>` domain,
+the macOS job scope for the non-root service account. Do not use the system or
+GUI domain. The plist does not select the account. Record the full domain and
+the target `<DOMAIN>/ai.openclaw.personal-mcp-pilot` with the artifact.
+
+Pin the Node binary and an immutable source snapshot of helper revision
+`8c6fb411dbfa6282c6491209611b67e339027ff2`. This revision includes both
+one-time admission and Apple Calendar mode. Include its reviewed loader and
+dependencies. Record the source revision, exact argument array, operator file
+digest, and fixed local `admissionDir`. Keep those records with the reviewed
+artifact. Do not use a moving checkout, symlinks, or paths that either runtime
+account can replace. Do not put credentials in the handoff.
+
+Use the reviewed, root-owned operator file as input. Render the plist to a
+review location outside any `LaunchAgents` directory:
+
+```sh
+python3 -B -I -S grogu/deploy/personal-mcp-launch-agent.py \
+  --domain "$REVIEWED_DOMAIN" --node "$PINNED_NODE" --source "$SOURCE" \
+  --config "$OPERATOR_FILE" --admission-dir "$REVIEWED_ADMISSION_DIR" > "$REVIEW_PLIST"
+plutil -lint -- "$REVIEW_PLIST"
+```
+
+The renderer compares the operator file's `serviceUid` and `admissionDir` to
+the handoff. It does not admit a run, inspect ownership, or pass calendar IDs
+in the job arguments. In Calendar mode, the helper reads the exact
+`provider.selectedCalendarIds` from the reviewed operator file. It uses that
+same list for provider arguments and the read policy. Review the selection in
+that file, not in the plist, and bind it to the handoff with the file digest.
+The output uses no shell and has no automatic start or rerun triggers. Do not
+use the output if rendering fails.
+
+Before any separately approved activation:
+
+1. Run the [host preflight](#personal-connections-pilot-host-preflight) under an approved observer.
+2. Make sure that the fixed local admission directory and the role permissions match the [helper requirements](#source-only-personal-mcp-service).
+3. Make sure that the operator file still matches the reviewed digest and that the Node and source paths remain immutable.
+4. Inspect the actual target domain with `launchctl print "$REVIEWED_DOMAIN"`.
+5. Make sure that neither the user nor GUI scope already contains the fixed label for that account.
+6. Make sure that the job will inherit no Node, dynamic loader, or TLS overrides.
+   Examples include `NODE_OPTIONS`, `NODE_PATH`, `NODE_V8_COVERAGE`, `DYLD_*`,
+   `NODE_EXTRA_CA_CERTS`, and `NODE_TLS_REJECT_UNAUTHORIZED`. The plist alone
+   does not prove a clean environment.
+
+If the domain is unavailable or any check fails, leave the pilot stopped.
+Keep the protected runtime and
+service keys separate. Do not give the service account access to the runtime
+key. Use only a synthetic provider, identity, and run for this proof.
+
+The host lifecycle owner can load the reviewed plist once with
+`launchctl bootstrap "$REVIEWED_DOMAIN" "$REVIEW_PLIST"`. With separate
+authorization to run the pilot, start the exact target once:
+`launchctl kickstart "$REVIEWED_TARGET"`. Do not use `kickstart -k`. It kills
+and restarts a job. Do not run the helper by hand before or after this attempt.
+If load or start has an uncertain result, inspect the target before any further action.
+
+Make sure that the expected process owns the listener. Prove one authorized
+synthetic operation with the protected runtime account's own credential. Make
+sure that a peer without that credential cannot reach the operation. Plist
+syntax, successful loading, and the helper's ready line do not prove this.
+
+Let the admission expire, or request `SIGTERM` for the exact target. Observe
+the job result and independently make sure that the child and listener stopped.
+After settlement, remove the loaded definition with
+`launchctl bootout "$REVIEWED_TARGET"`. If the result is exit `74`, `active`
+remains, or settlement is uncertain, block further launches. Do not treat
+unloading or a dead helper as proof of child or listener settlement. Follow
+the helper recovery procedure above. Keep every `used-*` marker and the same
+admission directory. Retire the operator file and generation even after a
+clean exit. A new run ID does not renew either one.
+
 ### Gmail sign-in admission (source only)
 
 `gmail-oauth-admission.ts` binds one Google OAuth attempt per member to an

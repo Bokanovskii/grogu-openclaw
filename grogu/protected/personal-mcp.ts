@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type {
+  ProtectedForegroundCalendarListApproval,
+  ProtectedForegroundCalendarListInput,
   ProtectedPersonalConnectionRead,
   ProtectedPersonalConnectionReadAnswer,
   ProtectedPersonalConnectionReadApproval,
@@ -11,6 +13,10 @@ import { Memory } from "typebox/system";
 import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { isPlainObject } from "../../src/infra/plain-object.js";
+import {
+  appleCalendarEventListTool,
+  createAppleCalendarReadPolicy,
+} from "./personal-mcp-calendar-policy.js";
 
 type ObjectArguments = Omit<TObject, "required"> & { required: TObject["required"] | undefined };
 export type PersonalMcpReadTool = { name: string; arguments: ObjectArguments };
@@ -45,6 +51,48 @@ type ReadDelivery = {
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
 };
+
+export type SyntheticForegroundCalendarList = Readonly<
+  Pick<Connector, "id" | "profileId" | "client" | "revoked"> & {
+    selectedCalendarIds: readonly string[];
+  }
+>;
+
+export function createSyntheticForegroundCalendarList(source: SyntheticForegroundCalendarList) {
+  const { id, profileId, client, revoked, selectedCalendarIds } = source;
+  const broker = createPersonalMcpBroker([
+    {
+      id,
+      profileId,
+      client,
+      revoked,
+      readTools: createAppleCalendarReadPolicy(selectedCalendarIds).filter(
+        ({ name }) => name === appleCalendarEventListTool,
+      ),
+      syntheticForeground: "calendar",
+    },
+  ]);
+  return {
+    available: (member: string) => member === profileId && !revoked.aborted,
+    prepare(authority: RunAuthority, input: ProtectedForegroundCalendarListInput) {
+      const read = broker.bindPrivateRead(authority);
+      if (!read) {
+        throw unavailable();
+      }
+      const { approval, signal } = read.prepare({
+        connectionId: id,
+        tool: appleCalendarEventListTool,
+        arguments: input,
+      });
+      const disclosure: ProtectedForegroundCalendarListApproval = {
+        id: approval.id,
+        expiresAt: approval.expiresAt,
+        operation: { kind: "calendar_events", ...input },
+      };
+      return { disclosure, signal, complete: read.complete };
+    },
+  };
+}
 
 const operationMs = 10_000;
 const approvalMs = 60_000;
@@ -216,9 +264,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
         pending = undefined;
       };
       return {
-        prepare(
-          operation: ProtectedPersonalConnectionRead,
-        ): ProtectedPersonalConnectionReadApproval {
+        prepare(operation: ProtectedPersonalConnectionRead) {
           assertRun(authority);
           const connection = connections.get(operation.connectionId);
           if (used || !connection?.syntheticForeground) {
@@ -241,7 +287,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
             call,
           };
           signal.addEventListener("abort", clear, { once: true });
-          return {
+          const approval: ProtectedPersonalConnectionReadApproval = {
             id,
             expiresAt: Date.now() + approvalMs,
             provider: connection.syntheticForeground,
@@ -251,6 +297,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
               arguments: structuredClone(call.arguments),
             },
           };
+          return { approval, signal };
         },
         async complete<T>(
           answer: ProtectedPersonalConnectionReadAnswer,

@@ -37,3 +37,35 @@ export const isProtectedPersonalConnectionReadAnswer = (
   value: unknown,
 ): value is ProtectedPersonalConnectionReadAnswer =>
   Value.Check(ProtectedPersonalConnectionReadAnswerSchema, value);
+
+const calendarInstant = Type.String({
+  pattern:
+    "^[0-9]{4}-(0[1-9]|1[0-2])-([0-2][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,3})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
+});
+export const ProtectedCalendarEventListFields = {
+  start: calendarInstant,
+  end: calendarInstant,
+  limit: Type.Integer({ minimum: 1, maximum: 100, default: 50 }),
+};
+export const ProtectedForegroundCalendarListInputSchema = node({
+  calendarId: id,
+  ...ProtectedCalendarEventListFields,
+});
+export type ProtectedForegroundCalendarListInput = Static<
+  typeof ProtectedForegroundCalendarListInputSchema
+>;
+export const ProtectedForegroundCalendarListApprovalSchema = node({
+  id,
+  expiresAt: ProtectedPersonalConnectionReadApprovalSchema.properties.expiresAt,
+  operation: node({
+    kind: Type.Literal("calendar_events"),
+    ...ProtectedForegroundCalendarListInputSchema.properties,
+  }),
+});
+export type ProtectedForegroundCalendarListApproval = Static<
+  typeof ProtectedForegroundCalendarListApprovalSchema
+>;
+export const isProtectedForegroundCalendarListInput = (
+  value: unknown,
+): value is ProtectedForegroundCalendarListInput =>
+  Value.Check(ProtectedForegroundCalendarListInputSchema, value);

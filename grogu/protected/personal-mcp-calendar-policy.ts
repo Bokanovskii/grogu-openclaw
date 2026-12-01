@@ -1,14 +1,13 @@
 import { toUSVString } from "node:util";
+import { ProtectedCalendarEventListFields } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
+import { Memory } from "typebox/system";
 import type { PersonalMcpReadTool } from "./personal-mcp.js";
 
 const secondsPerDay = 86_400;
 const maxWindowSeconds = 31 * secondsPerDay;
 const nativeReferenceSeconds = Date.UTC(2001, 0, 1) / 1000;
-const instant = Type.String({
-  pattern:
-    "^[0-9]{4}-(0[1-9]|1[0-2])-([0-2][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,3})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
-});
+export const appleCalendarEventListTool = "calendar_list_events";
 
 function nativeInstantSeconds(text: string): number {
   const date = text.slice(0, 10);
@@ -63,13 +62,18 @@ export function createAppleCalendarReadPolicy(
   }
 
   const empty = Type.Object({}, { additionalProperties: false });
+  const {
+    start: startSchema,
+    end: endSchema,
+    limit,
+  } = Memory.Clone(ProtectedCalendarEventListFields);
   const events = Type.Refine(
     Type.Object(
       {
         calendarId: Type.Enum(ids),
-        start: instant,
-        end: instant,
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, default: 50 })),
+        start: startSchema,
+        end: endSchema,
+        limit: Type.Optional(limit),
       },
       { additionalProperties: false },
     ),
@@ -81,6 +85,6 @@ export function createAppleCalendarReadPolicy(
   return freezePolicy([
     { name: "calendar_status", arguments: empty },
     { name: "calendar_list_calendars", arguments: empty },
-    { name: "calendar_list_events", arguments: events },
+    { name: appleCalendarEventListTool, arguments: events },
   ]);
 }

@@ -2078,15 +2078,18 @@ export function createProtectedHttp(options: {
     ) {
       return invalid();
     }
+    // Admission checks the request separately; an admitted run and its title outlive it.
+    const accountAuthority = {
+      profileId: authority.profileId,
+      assertCurrent: assertGrant,
+      revalidate: () => checkGrant(assertGrant),
+    };
     const serverAccount =
       data.account === "server"
-        ? await modelAccounts.prepare(
-            { ...authority, revalidate },
-            {
-              accountGrantId: data.accountGrantId,
-              modelId: data.model,
-            },
-          )
+        ? await modelAccounts.prepare(accountAuthority, {
+            accountGrantId: data.accountGrantId,
+            modelId: data.model,
+          })
         : undefined;
     let fallbackServerAccount: Awaited<ReturnType<typeof modelAccounts.prepare>> | undefined;
     const credential = serverAccount?.credential ?? data.credential;
@@ -2184,13 +2187,10 @@ export function createProtectedHttp(options: {
       }
       const fallbackAccount =
         selection.provider === "github-copilot"
-          ? await modelAccounts.prepare(
-              { ...authority, revalidate },
-              {
-                accountGrantId: selection.accountGrantId,
-                modelId: selection.id,
-              },
-            )
+          ? await modelAccounts.prepare(accountAuthority, {
+              accountGrantId: selection.accountGrantId,
+              modelId: selection.id,
+            })
           : undefined;
       fallbackServerAccount = fallbackAccount;
       const fallbackCopilot = fallbackAccount

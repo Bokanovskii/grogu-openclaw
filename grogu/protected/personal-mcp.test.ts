@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -24,24 +23,6 @@ function run(profileId: string) {
     signal: new AbortController().signal,
     assertCurrent() {},
     async revalidate() {},
-  };
-}
-
-const approval = async () => ({
-  action: "accept" as const,
-  content: { approval_choice: "ALLOW_ONCE" },
-});
-
-function readRequest(connectionId: string, tool: string, input: unknown) {
-  const { signal, assertCurrent, revalidate } = run("delivery");
-  return {
-    connectionId,
-    tool,
-    input,
-    signal,
-    assertCurrent,
-    revalidate,
-    release: (text: string) => text,
   };
 }
 
@@ -180,52 +161,55 @@ void test("loss of live authority during a successful read blocks delivery", asy
   await assert.rejects(tools.read("calendar", "read_events", { limit: 1 }), /has ended/u);
 });
 
-void test("a declined or disconnected foreground approval cannot be reused", async () => {
-  const pending = Promise.withResolvers<Awaited<ReturnType<typeof approval>>>();
+void test("a denied approval or a disconnect during revalidation never dispatches", async () => {
+  const pending = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
   const disconnected = new AbortController();
-  let approvalCalls = 0;
-  let providerCalls = 0;
   const broker = createPersonalMcpBroker([
     {
       id: "calendar",
       profileId: "member-a",
       client: {
         async callTool() {
-          providerCalls++;
-          return { content: [{ type: "text", text: "unauthorized fake result" }] };
+          return assert.fail("Unapproved read reached the provider");
         },
       },
       revoked: new AbortController().signal,
       readTools: [readTool],
-      foreground: {
-        kind: "calendar",
-        async approveRead() {
-          if (++approvalCalls === 1) {
-            return { action: "decline" };
-          }
-          entered.resolve();
-          return pending.promise;
-        },
-      },
+      syntheticForeground: "calendar",
     },
   ]);
-  const request = readRequest("calendar", "read_events", { limit: 1 });
-  const admitted = { ...run("member-a"), sessionHash: "session-a", runId: randomUUID() };
+  const operation = { connectionId: "calendar", tool: "read_events", arguments: { limit: 1 } };
+  const admitted = run("member-a");
+  const delivery = { ...run("delivery"), release: (text: string | null) => text };
   const local = broker.bindRun(admitted);
   assert.ok(local);
   await assert.rejects(local.read("calendar", "read_events", { limit: 1 }), /unavailable/u);
   const denied = broker.bindPrivateRead(admitted);
-  const read = broker.bindPrivateRead({ ...admitted, runId: randomUUID() });
+  const read = broker.bindPrivateRead(run("member-a"));
   assert.ok(denied && read);
-  await assert.rejects(denied(request), /approval was not granted/u);
-  await assert.rejects(denied(request), /unavailable/u);
-  const canceled = assert.rejects(read({ ...request, signal: disconnected.signal }), /has ended/u);
+  assert.throws(() => denied.prepare({ ...operation, tool: "unknown" }), /unavailable/u);
+  const deniedId = denied.prepare(operation).id;
+  assert.equal(await denied.complete({ id: deniedId, decision: "deny" }, delivery), null);
+  await assert.rejects(
+    denied.complete({ id: deniedId, decision: "allow_once" }, delivery),
+    /unavailable/u,
+  );
+  const answer = { id: read.prepare(operation).id, decision: "allow_once" } as const;
+  const canceled = assert.rejects(
+    read.complete(answer, {
+      ...delivery,
+      signal: disconnected.signal,
+      async revalidate() {
+        entered.resolve();
+        await pending.promise;
+      },
+    }),
+    /has ended/u,
+  );
   await Promise.race([entered.promise, canceled]);
+  await assert.rejects(read.complete(answer, delivery), /unavailable/u);
   disconnected.abort();
   await canceled;
-  pending.resolve(await approval());
-  await assert.rejects(read(request), /unavailable/u);
-  assert.equal(approvalCalls, 2);
-  assert.equal(providerCalls, 0);
+  pending.resolve();
 });

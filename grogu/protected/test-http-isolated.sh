@@ -91,6 +91,9 @@ node --input-type=module -e '
     ProtectedFileActionSchema: "object",
     ProtectedFileMutationResponseSchema: "object",
     isProtectedPersonalConnectionsStatus: "function",
+    isProtectedPersonalConnectionRead: "function",
+    isProtectedPersonalConnectionReadAnswer: "function",
+    ProtectedPersonalConnectionReadApprovalSchema: "object",
     ProtectedScriptActivitySchema: "object",
     isProtectedScriptActivity: "function",
   };

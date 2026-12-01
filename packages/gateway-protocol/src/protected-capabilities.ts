@@ -26,6 +26,7 @@ export const protectedMeCapabilities = node({
   artifactRetention: Type.Optional(Type.Boolean()),
   specialistRetry: Type.Optional(Type.Boolean()),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
+  personalConnectionReadApproval: Type.Optional(Type.Literal(true)),
   conversations: Type.Optional(ProtectedConversationCapabilitiesSchema),
   attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   scripts: Type.Optional(
@@ -41,6 +42,8 @@ export const protectedMeCapabilities = node({
 });
 
 export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY = "personal-connections-status-v1";
+export const PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY =
+  "personal-connection-read-approval-v1";
 export const PROTECTED_CHAT_TITLE_WORK_CAPABILITY = "chat-title-work-v1";
 
 export const ProtectedPersonalConnectionsStatusSchema = node({
@@ -63,3 +66,36 @@ export const isProtectedPersonalConnectionsStatus = (
   value: unknown,
 ): value is ProtectedPersonalConnectionsStatus =>
   Value.Check(ProtectedPersonalConnectionsStatusSchema, value);
+
+export const ProtectedPersonalConnectionReadSchema = node({
+  connectionId: id,
+  tool: id,
+  arguments: Type.Record(Type.String(), Type.Unknown()),
+});
+export type ProtectedPersonalConnectionRead = Static<typeof ProtectedPersonalConnectionReadSchema>;
+
+export const ProtectedPersonalConnectionReadApprovalSchema = node({
+  id,
+  expiresAt: Type.Integer({ minimum: 0 }),
+  provider: Type.Union([Type.Literal("seaglass"), Type.Literal("calendar")]),
+  operation: ProtectedPersonalConnectionReadSchema,
+});
+export type ProtectedPersonalConnectionReadApproval = Static<
+  typeof ProtectedPersonalConnectionReadApprovalSchema
+>;
+
+export const ProtectedPersonalConnectionReadAnswerSchema = node({
+  id,
+  decision: Type.Union([Type.Literal("allow_once"), Type.Literal("deny")]),
+});
+export type ProtectedPersonalConnectionReadAnswer = Static<
+  typeof ProtectedPersonalConnectionReadAnswerSchema
+>;
+export const isProtectedPersonalConnectionRead = (
+  value: unknown,
+): value is ProtectedPersonalConnectionRead =>
+  Value.Check(ProtectedPersonalConnectionReadSchema, value);
+export const isProtectedPersonalConnectionReadAnswer = (
+  value: unknown,
+): value is ProtectedPersonalConnectionReadAnswer =>
+  Value.Check(ProtectedPersonalConnectionReadAnswerSchema, value);

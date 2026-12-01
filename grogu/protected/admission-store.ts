@@ -81,7 +81,9 @@ function ownerMutationAdmission(
   onNativeRemovalCommitted?: () => void,
   removalFacts?: ProtectedAdmissionAutomationRetirementFacts,
 ) {
-  let gmailRetirement: { profileId: string; settle?: (committed: boolean) => void } | undefined;
+  let gmailRetirement:
+    | { profileId: string; settle?: (committed: boolean, head?: string | null) => void }
+    | undefined;
   const admission = createSqliteWorkerOperationAdmission((request, grant) => {
     assertCurrent();
     const gmailCommit =
@@ -150,11 +152,14 @@ function ownerMutationAdmission(
     if (gmailRetirement) {
       if (
         facts.retiredGmailProfileId !== gmailRetirement.profileId ||
-        facts.profileId !== gmailRetirement.profileId
+        facts.profileId !== gmailRetirement.profileId ||
+        (facts.retiredGmailHead !== undefined &&
+          facts.retiredGmailHead !== null &&
+          typeof facts.retiredGmailHead !== "string")
       ) {
         throw new Error("Access removal committed with invalid Gmail retirement facts.");
       }
-      gmailRetirement.settle?.(true);
+      gmailRetirement.settle?.(true, facts.retiredGmailHead);
     }
     if (onNativeRemovalCommitted) {
       onNativeRemovalCommitted();

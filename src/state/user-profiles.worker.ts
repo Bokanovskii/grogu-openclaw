@@ -390,8 +390,8 @@ export const userProfileOperations = {
   ) => bindProtectedProfile(open(), input),
   "protectedAccess.removeAdmission": (
     input: Parameters<typeof removeProtectedAdmission>[1],
-    { open },
-  ) => removeProtectedAdmission(open(), input),
+    { open, stateOptions },
+  ) => removeProtectedAdmission(open(), input, stateOptions().env),
   "protectedAccess.listPendingPolicy": (_input: undefined, { open }) =>
     listPendingProtectedPolicy(open()),
   "protectedAccess.beginPolicy": (

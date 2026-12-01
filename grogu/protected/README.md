@@ -2689,13 +2689,35 @@ authority closed pending reconciliation. Member removal replaces each grant
 with a new token-free fence in the same transaction. Re-admission does not
 restore the grant; ordinary restarts and deployments retain valid grants.
 
-The binding remains unregistered. There is no provider identity verifier, OAuth
-attempt wiring, refresh, or revoke transport. Before activation, prove exact
-member admission, Google's account binding and grant-level revocation under
-concurrent reconnect, and a fail-closed restore fence independent of an older
-state copy. Restoring one can otherwise undo a disconnect. After older-state
-recovery the member must sign in again; routine restart or deploy must not
-force sign-in. A local tombstone is not forensic erasure or proof that Google
+The [accepted recovery design](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7299187755)
+keeps a private authority next to the protected storage key, outside shared
+state. Never copy or restore that authority with SQLite. The witness hashes the
+encrypted Gmail rows as seen by SQLite, including WAL changes. The worker makes
+the new external witness durable before committing credential changes. A
+missing, invalid, unsettled, or mismatched witness denies Gmail rather than
+accepting an older grant, even if the SQLite inode did not change.
+Protected member removal still commits if the optional Gmail authority cannot
+be updated. That failed publication closes Gmail in the running listener and
+requires explicit stopped-listener recovery. Do not repair it by reinstating an
+old authority or database copy.
+
+The source recovery entry takes the native exclusive state-owner lock with the
+listener stopped. It marks a new generation unsettled before a verified
+publisher can replace state and settles only after verifying the published
+database with the worker. Records from earlier generations cannot authorize
+access; members must sign in again. Ordinary restart, deployment, and
+compatible code-only rollback leave the generation alone.
+
+The binding remains unregistered. The protected runtime has no installed
+publisher for replacing shared state. Archive staging is not publication.
+Before activation, wire and qualify the supported publisher and mechanically
+exclude raw replacement outside it, or add a stronger independent detection
+boundary: a same-inode raw copy with the same Gmail rows is indistinguishable
+to this fence. This includes a raw rollback across a membership removal whose
+external witness could not be updated. Also prove exact member admission,
+Google's account binding, grant-level revocation under concurrent reconnect, and exact release
+compatibility. An older runtime that cannot enforce this fence must leave
+Gmail disabled. A local tombstone is not forensic erasure or proof that Google
 revoked the grant. Gmail results are not persisted or sent to model requests.
 
 ### Personal connection status

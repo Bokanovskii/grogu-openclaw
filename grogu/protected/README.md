@@ -1749,17 +1749,21 @@ activity items can then include:
   no time.
 - `detail`: reviewed facts about the call, from one rule per tool:
 
-  | Tool                               | Fields                                                                   |
-  | ---------------------------------- | ------------------------------------------------------------------------ |
-  | `web_search`                       | `query` (up to 200 characters, redacted in the `tools` mode) and `count` |
-  | `sessions_search`, `memory_search` | `query` and `count`                                                      |
-  | `web_fetch`                        | `target` (the host only) and `httpStatus`                                |
-  | `browser_open`                     | `target`                                                                 |
-  | `skills_read`                      | `skill`                                                                  |
-  | `file`                             | `action`                                                                 |
+  | Tool                               | Fields                                                                                |
+  | ---------------------------------- | ------------------------------------------------------------------------------------- |
+  | `web_search`                       | `query` (up to 200 characters, redacted in the `tools` mode) and `count`              |
+  | `sessions_search`, `memory_search` | `query` and `count`                                                                   |
+  | `web_fetch`                        | `target` (the host only) and `httpStatus`                                             |
+  | `browser_open`                     | `target`                                                                              |
+  | `skills_read`                      | `skill`                                                                               |
+  | `file`                             | `action`, and `file` (the base name) after a create, update, rename, attach or detach |
 
   Any tool that never finished gets `failure: "interrupted"`. `count` is the exact
-  number of results the tool returned and is left out above 1,000.
+  number of results the tool returned and is left out above 1,000. A saved step
+  names its file only while the owner still has it: owner reads check each named
+  file and drop `file` once it is deleted. The file's id never reaches clients.
+  `file` also needs `activity-files-v1`, because clients that negotiated only
+  `activity-details-v1` validate `detail` strictly.
 
 Every field comes from the run's tool events or its existing transcript, so older
 chats get them too and no new data is stored. Specialist script steps get no
@@ -1774,8 +1778,8 @@ The projection never includes these:
 
 - raw arguments, results or error text;
 - paths, query strings or fragments;
-- file names, widget titles, memory text or attachment names. Their own owners
-  filter those for deletion and retention.
+- widget titles, memory text or attachment names. Their own owners filter those
+  for deletion and retention.
 
 ### Public automations
 

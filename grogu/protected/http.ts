@@ -325,10 +325,14 @@ import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage
 import {
   activityDetailsCapability,
   activityDurations,
+  activityFileId,
+  activityFilesCapability,
   activityTimingCapability,
   createWidgetChain,
+  detailWithoutFileName,
   widgetIdPattern,
   withoutActivityDetails,
+  withoutActivityFileName,
   withoutOwnerActivityDetails,
   type Widget,
 } from "./tool-events.js";
@@ -3502,12 +3506,18 @@ export function createProtectedHttp(options: {
                         request.headers,
                         activityDetailsCapability,
                       );
+                      const shownDetail = hasClientCapability(
+                        request.headers,
+                        activityFilesCapability,
+                      )
+                        ? detail
+                        : detailWithoutFileName(detail);
                       send({
                         type: "activity",
                         ...legacy,
                         ...(details && tool ? { tool } : {}),
                         ...(details && finishedAt !== undefined ? { finishedAt } : {}),
-                        ...(details && detail ? { detail } : {}),
+                        ...(details && shownDetail ? { detail: shownDetail } : {}),
                         ...(hasClientCapability(request.headers, "member-scripts-v1") && script
                           ? { script }
                           : {}),
@@ -6118,6 +6128,49 @@ export function createProtectedHttp(options: {
                 withoutActivityDetails(activity);
               }
             }
+          }
+        } else if (!hasClientCapability(request.headers, activityFilesCapability)) {
+          for (const message of chat.messages) {
+            for (const activity of message.activity ?? []) {
+              withoutActivityFileName(activity);
+            }
+          }
+        } else {
+          // A step names a file only while the owner still has it.
+          const named = chat.messages.flatMap((message) =>
+            (message.activity ?? []).flatMap((activity) => {
+              const fileId = activityFileId(activity);
+              return fileId ? [{ activity, fileId }] : [];
+            }),
+          );
+          if (named.length) {
+            await files(
+              async (owned) => {
+                const present = new Map<string, boolean>();
+                for (const { activity, fileId } of named) {
+                  if (!present.has(fileId)) {
+                    try {
+                      await memberArtifacts.resolve(artifactScope(owned, id, owner), fileId);
+                      present.set(fileId, true);
+                    } catch (error) {
+                      if (!(error instanceof ProtectedError && error.status === 404)) {
+                        throw error;
+                      }
+                      present.set(fileId, false);
+                    }
+                  }
+                  if (!present.get(fileId) && activity.detail) {
+                    delete activity.detail.file;
+                    if (!Object.keys(activity.detail).length) {
+                      delete activity.detail;
+                    }
+                  }
+                }
+              },
+              owner.assertCurrent,
+              request.signal,
+              owner.profileId,
+            );
           }
         }
         if (

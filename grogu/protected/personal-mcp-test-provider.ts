@@ -8,12 +8,12 @@ import {
   type CallToolResult,
 } from "@modelcontextprotocol/sdk/types.js";
 
-export async function connectSyntheticCalendarProvider(
+export async function connectSyntheticPersonalProvider(
   t: TestContext,
   read: (params: CallToolRequest["params"]) => CallToolResult | Promise<CallToolResult>,
 ) {
   const server = new Server(
-    { name: "synthetic-calendar", version: "1" },
+    { name: "synthetic-personal-provider", version: "1" },
     { capabilities: { tools: {} } },
   );
   const client = new Client({ name: "synthetic-protected-runner", version: "1" });

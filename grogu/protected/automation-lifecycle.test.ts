@@ -5,7 +5,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { Type } from "typebox";
-import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
+import {
+  protectedAutomationIntradayLimits,
+  type ProtectedAutomationDraft,
+} from "../../packages/gateway-protocol/src/protected.js";
+import { computeNextRunAtMs } from "../../src/cron/schedule.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
@@ -59,7 +63,10 @@ import {
   readOwnedProtectedAutomationStorageRecord,
   saveProtectedAutomationPatch,
 } from "./automations-store.js";
-import { createProtectedAutomationCatalog } from "./automations.js";
+import {
+  createProtectedAutomationCatalog,
+  validateProtectedAutomationDraft,
+} from "./automations.js";
 import { createStorageAdmission, storageEntryOverheadBytes } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import {
@@ -67,11 +74,14 @@ import {
   listProtectedTelemetry,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
+import { personalAutomationMirrors } from "./personal-automation-mirrors.fixture.js";
+import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import {
   createSyntheticScheduledPersonalRead,
   type SyntheticScheduledPersonalRead,
 } from "./personal-mcp-scheduled-grant.js";
-import { connectSyntheticCalendarProvider } from "./personal-mcp-test-provider.js";
+import { seaglassMessagesOnlyPolicy } from "./personal-mcp-seaglass-policy.js";
+import { connectSyntheticPersonalProvider } from "./personal-mcp-test-provider.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import {
   captureProtectedStateWorkerContext,
@@ -95,10 +105,7 @@ function queuedAdmission(definitionRevision: number, contextAccess: "member" | "
   return { status: "committed", admission: { definitionRevision, contextAccess } };
 }
 
-async function fixture(
-  t: { after(fn: () => Promise<void>): void },
-  options: Pick<ProtectedAutomationDraft, "contextAccess" | "pacing"> = {},
-) {
+async function memberFixture(t: { after(fn: () => Promise<void>): void }) {
   const home = path.resolve(".artifacts", `automation-lifecycle-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   const keyPath = path.join(home, "key");
@@ -138,8 +145,22 @@ async function fixture(
   };
   const ownerMember = await member();
   const otherMember = await member();
-  const ownerId = ownerMember.id;
-  const otherId = otherMember.id;
+  return {
+    member,
+    stateDir,
+    ownerId: ownerMember.id,
+    otherId: otherMember.id,
+    ownerSubject: ownerMember.subject,
+    operatorSubject: otherMember.subject,
+  };
+}
+
+async function fixture(
+  t: { after(fn: () => Promise<void>): void },
+  options: Pick<ProtectedAutomationDraft, "contextAccess" | "pacing"> = {},
+) {
+  const members = await memberFixture(t);
+  const { stateDir, ownerId } = members;
   const definition: ProtectedAutomationDraft = {
     name: "Synthetic lifecycle",
     instructions: "Summarize synthetic material.",
@@ -179,14 +200,9 @@ async function fixture(
     throw new Error("Synthetic automation was not enabled.");
   }
   return {
-    member,
-    stateDir,
-    ownerId,
-    otherId,
+    ...members,
     automationId,
     revision: enabled.automation.definitionRevision,
-    ownerSubject: ownerMember.subject,
-    operatorSubject: otherMember.subject,
     definition,
   };
 }
@@ -580,6 +596,213 @@ void test("isolated automation edits wait until the active run settles", async (
   assert.equal((await patch()).status, "updated");
 });
 
+void test("personal mirror fixtures stay paused unless explicitly enabled in isolated state", async (t) => {
+  const f = await memberFixture(t);
+  const owner = authority(f.ownerId).admission;
+  const profile = (await listProtectedAdmissions(f.stateDir)).find(
+    (entry) => entry.profileId === f.ownerId,
+  );
+  assert.ok(profile?.subject);
+  const member = {
+    id: profile.id,
+    profileId: f.ownerId,
+    issuer,
+    subject: profile.subject,
+    revision: profile.revision,
+  };
+  const context = captureProtectedStateWorkerContext(f.stateDir);
+  const model = { provider: "sparky", id: "00000000-0000-4000-8000-000000000001" } as const;
+  const baseCatalog = createProtectedAutomationCatalog({
+    agents: {
+      defaultAgentId: "research",
+      agents: [{ id: "research", name: "Research", description: "Synthetic agent", tools: [] }],
+    },
+    models: [{ ...model, label: "Synthetic", thinking: { levels: ["medium"], default: "medium" } }],
+    calendarDraftValidationAvailable: true,
+  });
+  assert.ok(baseCatalog);
+  const catalog = {
+    ...baseCatalog,
+    schedule: { ...baseCatalog.schedule, intraday: protectedAutomationIntradayLimits },
+  };
+  const after = Date.parse("2030-01-15T17:07:00Z");
+  const lifetime = new AbortController().signal;
+  const calls: unknown[] = [];
+  const client = await connectSyntheticPersonalProvider(t, (params) => {
+    calls.push(params);
+    return { content: [{ type: "text", text: "synthetic result" }] };
+  });
+  for (const [kind, mirror] of Object.entries(personalAutomationMirrors)) {
+    const definition = {
+      name: mirror.name,
+      instructions: "Read synthetic material only.",
+      whenToNotify: "Never notify.",
+      agentId: "research",
+      model,
+      thinking: "medium",
+      contextAccess: "isolated",
+      schedule: { kind: "cron", expr: mirror.expr, tz: "America/Los_Angeles" },
+    } satisfies ProtectedAutomationDraft;
+    const result = validateProtectedAutomationDraft(definition, catalog);
+    assert.ok(result.valid, JSON.stringify(result));
+    assert.deepEqual(result.draft.schedule, definition.schedule);
+    assert.equal(computeNextRunAtMs(result.draft.schedule, after), Date.parse(mirror.next));
+    for (const rejected of [
+      validateProtectedAutomationDraft(definition, baseCatalog),
+      validateProtectedAutomationDraft(
+        { ...definition, schedule: { ...definition.schedule, expr: mirror.rejectedExpr } },
+        catalog,
+      ),
+    ]) {
+      assert.ok(!rejected.valid && rejected.errors.some(({ field }) => field === "schedule"));
+    }
+
+    const created = await createProtectedAutomationWithAdmission(
+      context,
+      { profileId: f.ownerId, definition: result.draft, now: after },
+      { ...owner, admitStorage: () => {} },
+    );
+    assert.ok(created.status === "created");
+    const { id: automationId, definitionRevision } = created.automation;
+    assert.equal(created.automation.enabled, false);
+    assert.equal(created.automation.relation, "owner");
+    const stored = await readOwnedProtectedAutomationStorageRecord(f.stateDir, automationId, owner);
+    assert.equal(stored?.definition.contextAccess, "isolated");
+    assert.deepEqual(stored?.definition.schedule, definition.schedule);
+
+    const write = (
+      command: WithoutOwner<ProtectedAutomationLifecycleCommand>,
+      scheduledRead?: ReturnType<typeof createSyntheticScheduledPersonalRead>,
+    ) =>
+      writeProtectedAutomationLifecycle(
+        f.stateDir,
+        { ...command, profileId: f.ownerId, automationId },
+        owner,
+        scheduledRead
+          ? {
+              scheduledRead: {
+                owner: scheduledRead,
+                member,
+                signal: lifetime,
+                assertCurrent: owner.assertCurrent,
+              },
+            }
+          : undefined,
+      );
+    const at = Date.parse(mirror.next);
+    const queue = (revision: number, runId: string) =>
+      write({
+        kind: "queue",
+        trigger: "scheduled",
+        contextAccess: "isolated",
+        definitionRevision: revision,
+        scheduledAtMs: at,
+        now: at,
+        runId,
+      });
+    assert.equal((await write({ kind: "provision" })).status, "committed");
+    assert.deepEqual(await queue(definitionRevision, randomUUID()), { status: "disabled" });
+
+    // Gmail has no scheduled connector binding. Its existing adapter test covers the challenge.
+    if (kind === "gmail") {
+      continue;
+    }
+    const { messages, dailyPrep } = personalAutomationMirrors;
+    const operation = kind === "messages" ? messages.operations.recent : dailyPrep.operation;
+    const readTools =
+      kind === "messages"
+        ? seaglassMessagesOnlyPolicy.readTools
+        : createAppleCalendarReadPolicy([dailyPrep.operation.arguments.calendarId]);
+    const releases: string[] = [];
+    const completions: Promise<"released" | "discarded">[] = [];
+    const scheduledRead = createSyntheticScheduledPersonalRead(f.stateDir, {
+      member,
+      operation,
+      grant: {
+        profileId: f.ownerId,
+        automationId,
+        definitionRevision,
+        operation,
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        revoked: lifetime,
+      },
+      executionForTest: {
+        connector: {
+          id: operation.connectionId,
+          profileId: f.ownerId,
+          client,
+          readTools,
+          revoked: lifetime,
+        },
+        releaseForTest(text) {
+          releases.push(text);
+          return undefined;
+        },
+      },
+      onOccurrence(_, completion) {
+        assert.ok(completion);
+        completions.push(completion);
+      },
+    });
+    const patch = (expectedVersion: string, enabled: boolean) =>
+      saveProtectedAutomationPatch(
+        f.stateDir,
+        {
+          automationId,
+          expectedVersion,
+          patch: { enabled },
+          catalog,
+          retainedAgent: (id) => ({ id }),
+        },
+        owner,
+        {
+          revalidate: owner.revalidate,
+          scheduledRead,
+          schedulerAvailable: true,
+          admitStorage: async () => ({
+            chargeAutomationPatch() {},
+            settleAutomationPatch() {},
+            assertResult() {},
+            release() {},
+          }),
+          provision: async () => {
+            assert.equal((await write({ kind: "provision" })).status, "unchanged");
+          },
+        },
+      );
+    const enabled = await patch(String(definitionRevision), true);
+    assert.ok(enabled.status === "updated");
+    const runId = randomUUID();
+    const revision = Number(enabled.automation.version);
+    assert.deepEqual(await queue(revision, runId), queuedAdmission(revision, "isolated"));
+    assert.equal(
+      (await write({ kind: "start", runId, chatId: randomUUID(), now: at + 1 }, scheduledRead))
+        .status,
+      "committed",
+    );
+    assert.deepEqual(await Promise.all(completions), ["released"]);
+    assert.deepEqual(calls.splice(0), [{ name: operation.tool, arguments: operation.arguments }]);
+    assert.deepEqual(releases, ["synthetic result"]);
+    assert.equal(
+      (
+        await write({
+          kind: "finish",
+          runId,
+          now: at + 2,
+          outcome: { status: "failed", errorCode: "turn_failed" },
+        })
+      ).status,
+      "committed",
+    );
+    const paused = await patch(enabled.automation.version, false);
+    assert.ok(paused.status === "updated");
+    assert.equal(paused.automation.state, "paused");
+    assert.deepEqual(await queue(Number(paused.automation.version), randomUUID()), {
+      status: "disabled",
+    });
+  }
+});
+
 void test("scheduled personal reads dispatch and release only for a live worker occurrence", async (t) => {
   const f = await fixture(t);
   const owner = authority(f.ownerId).admission;
@@ -609,7 +832,7 @@ void test("scheduled personal reads dispatch and release only for a live worker 
     response: Promise.withResolvers<typeof reply>(),
   });
   let held: ReturnType<typeof hold> | undefined;
-  const client = await connectSyntheticCalendarProvider(t, (params) => {
+  const client = await connectSyntheticPersonalProvider(t, (params) => {
     calls.push(params);
     const pending = held;
     held = undefined;

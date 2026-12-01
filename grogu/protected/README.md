@@ -2846,6 +2846,21 @@ receives only the broker's text projection, up to 32 KiB. No production
 connector, model input, transcript, notification, or result store receives it.
 This fixture does not admit unattended Gmail reads.
 
+The [personal automation fixtures](personal-automation-mirrors.fixture.ts)
+use placeholder schedules and synthetic inputs. They create paused records
+owned by test members with isolated context. They are not seeds for live jobs.
+All three use the existing intraday schedule contract, with no intake trigger.
+
+| Fixture        | Native schedule           | Local proof and live gaps                                                                                                                                                                                                                                                    |
+| -------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gmail Inbox    | Hourly at minute 7        | The adapter accepts `search_threads`, `get_message`, and `get_thread`. An unattended Google approval challenge stops after the first request. Live use still needs account restore or sign-in and a scheduled binding. Interactive approval cannot resume an unattended run. |
+| Messages Inbox | Minutes 0, 15, 30, and 45 | The Messages-only policy allows `recent_messages` and `get_conversation`, not search. The test dispatches one `recent_messages` call. Live use still needs Seaglass launcher permission and a scheduled binding.                                                             |
+| Daily Prep     | Hourly at minute 22       | The test dispatches one `calendar_list_events` call with a fixed window and calendar ID. Live use still needs EventKit access and a scheduled binding. Full parity also needs proof of the existing weather and web reads, Research producer, and Main summary.              |
+
+Only the Messages and Calendar records are enabled briefly in temporary test
+state. The tests pause them again. The tests do not register live jobs, request
+model work, store personal data, or deliver output.
+
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed
 absolute executable, fixed arguments, an exact environment, a private state

@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  readlink,
   realpath,
   rm,
   symlink,
@@ -438,6 +439,11 @@ void test("legacy1668 failure without a journal quarantines exact staging and pr
   await rm(failed.generationFile);
   const { home, release, sourceCommit, sha256 } = failed;
   await symlink("code", path.join(failed.releases, "previous/internal-code"));
+  const workspaceLink = "packages/memory-host-sdk/node_modules/openclaw";
+  await mkdir(path.dirname(path.join(failed.releases, "previous", workspaceLink)), {
+    recursive: true,
+  });
+  await symlink("../../..", path.join(failed.releases, "previous", workspaceLink));
   for (const name of ["state", "secrets", "client"]) {
     await mkdir(path.join(home, name), { mode: 0o700 });
     await writeFile(path.join(home, name, "untouched"), `synthetic ${name}`);
@@ -489,6 +495,7 @@ void test("legacy1668 failure without a journal quarantines exact staging and pr
   assert.equal((await lstat(quarantine)).mode & 0o777, 0o700);
   assert.deepEqual(await readFile(path.join(quarantine, "candidate.tar")), failed.bytes);
   assert.equal(await readFile(path.join(quarantine, "previous/code"), "utf8"), "previous code");
+  assert.equal(await readlink(path.join(quarantine, "previous", workspaceLink)), "../../..");
   const receipt = JSON.parse(await readFile(path.join(quarantine, "receipt.json"), "utf8"));
   assert.equal(receipt.operation, "legacy1668-forward-recovery-v1");
   assert.equal(receipt.transportSha256, sha256);
@@ -559,9 +566,11 @@ void test("legacy recovery rejects unrelated pins, journals, links, staging, soc
   await assert.rejects(inspect(), /service-owned/u);
   await chmod(failed.releases, 0o700);
   const previous = path.join(failed.releases, "previous");
-  await symlink(home, path.join(previous, "escape"));
-  await assert.rejects(inspect(), /escaping link/u);
-  await rm(path.join(previous, "escape"));
+  for (const target of ["../..", path.join(previous, "code")]) {
+    await symlink(target, path.join(previous, "escape"));
+    await assert.rejects(inspect(), /escaping link/u);
+    await rm(path.join(previous, "escape"));
+  }
   await rm(failed.archive);
   await symlink(path.join(home, "backend.tar"), failed.archive);
   await assert.rejects(inspect(), /unlinked paths/u);

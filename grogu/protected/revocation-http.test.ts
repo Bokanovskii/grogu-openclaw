@@ -211,6 +211,16 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   assert.equal(otherMe.status, 200);
   assert.equal(ownerMe.capabilities.personalConnectionsStatus, true);
   assert.equal(ownerMe.user.setupRequired, false);
+  assert.equal("ownerUsageV2" in ownerMe.capabilities, false);
+  const usageMe = await capture(await call(owner, "/me", { usage: true }));
+  assert.equal(usageMe.status, 200);
+  const usageProfile = usageMe.body as ProtectedMe;
+  assert.equal(usageProfile.capabilities.ownerUsageV2, true);
+  assert.equal(usageProfile.capabilities.reportRecordRetention, "no_expiry");
+  assert.equal(usageProfile.capabilities.reportEvidenceRetentionDays, 90);
+  assert.match(usageProfile.disclosure, /Daily message counts.*do not expire/u);
+  assert.match(usageProfile.disclosure, /Report evidence expires after 90 days/u);
+  assert.match(usageProfile.disclosure, /With your explicit Model accounts consent/u);
   const status = await capture(await call(member, statusPath, { profileId: memberProfile }));
   assert.equal(status.status, 200, JSON.stringify(status.body));
   assert.equal(status.headers.vary, "X-Alcove-Capabilities");

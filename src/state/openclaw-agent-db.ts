@@ -14,7 +14,6 @@ import {
   isTerminalSqliteIntegrityError,
   type SqliteIntegrityDiagnostics,
   type SqliteIntegrityOperation,
-  type SqliteIntegrityConfirmation,
 } from "../infra/sqlite-integrity.js";
 import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
 import { isSqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
@@ -141,6 +140,7 @@ export {
   type OpenClawAgentDatabaseOptions,
 } from "./openclaw-agent-db-contract.js";
 export { deferOpenClawAgentPostCommitPublication } from "./openclaw-agent-db-lifecycle.js";
+export { confirmOpenClawAgentDatabaseIntegrity } from "./openclaw-agent-db-maintenance.js";
 export { ensureOpenClawAgentDatabasePermissions } from "./openclaw-agent-db-permissions.js";
 export {
   listOpenClawRegisteredAgentDatabases,
@@ -152,23 +152,6 @@ export {
   resolveIncognitoOpenClawAgentSqlitePath,
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.paths.js";
-
-/** Drain the live owner before reconfirming an advisory failure in a native child. */
-export async function confirmOpenClawAgentDatabaseIntegrity(
-  pathname: string,
-  lifetime?: import("./openclaw-database-verify.impl.js").DatabaseVerifyWorkerLifetime,
-): Promise<SqliteIntegrityConfirmation> {
-  const resolvedPath = path.resolve(pathname);
-  await closeOpenClawAgentDatabaseByPathAsync(resolvedPath);
-  // Closing breaks process ownership of the pathname. A replacement must
-  // revalidate and claim its schema before the path can become trusted again.
-  invalidateOpenClawAgentDatabaseValidation(resolvedPath);
-  const { confirmDatabaseVerifyWorker } = await import("./openclaw-database-verify.impl.js");
-  return confirmDatabaseVerifyWorker(
-    { path: resolvedPath, kind: "agent", label: resolvedPath },
-    lifetime,
-  );
-}
 
 /**
  * Clear a terminal open failure after doctor rewrites the database file.
@@ -762,4 +745,3 @@ export {
   settleOpenClawAgentDatabaseWorkerClose,
   type OpenClawAgentDatabaseWorkerCloseResult,
 } from "./openclaw-agent-db-lifecycle.js";
-/* oxlint-disable max-lines -- Physical admission must precede schema convergence in this owner. */

@@ -6,6 +6,8 @@ import {
   type ProtectedForegroundCalendarChoices,
   type ProtectedForegroundCalendarListApproval,
   type ProtectedForegroundCalendarListInput,
+  type ProtectedForegroundRecentMessagesApproval,
+  type ProtectedForegroundRecentMessagesInput,
   type ProtectedPersonalConnectionRead,
   type ProtectedPersonalConnectionReadAnswer,
   type ProtectedPersonalConnectionReadApproval,
@@ -21,6 +23,10 @@ import {
   createAppleCalendarReadPolicy,
   projectAppleCalendarEvents,
 } from "./personal-mcp-calendar-policy.js";
+import {
+  projectSeaglassRecentMessages,
+  seaglassRecentMessagesTool,
+} from "./personal-mcp-seaglass-policy.js";
 
 type ObjectArguments = Omit<TObject, "required"> & { required: TObject["required"] | undefined };
 export type PersonalMcpReadTool = { name: string; arguments: ObjectArguments };
@@ -61,6 +67,54 @@ export type SyntheticForegroundCalendarList = Readonly<
     selectedCalendars: readonly Readonly<{ calendarId: string; label: string }>[];
   }
 >;
+
+export type SyntheticForegroundRecentMessages = Readonly<
+  Pick<Connector, "id" | "profileId" | "client" | "revoked">
+>;
+
+export function createSyntheticForegroundRecentMessages(source: SyntheticForegroundRecentMessages) {
+  const { id, profileId, client, revoked } = source;
+  const broker = createPersonalMcpBroker([
+    {
+      id,
+      profileId,
+      client,
+      revoked,
+      readTools: [seaglassRecentMessagesTool],
+      syntheticForeground: "seaglass",
+    },
+  ]);
+  return {
+    available: (member: string) => member === profileId && !revoked.aborted,
+    prepare(authority: RunAuthority, input: ProtectedForegroundRecentMessagesInput) {
+      const read = broker.bindPrivateRead(authority);
+      if (!read) {
+        throw unavailable();
+      }
+      const { sinceTs, beforeTs, limit } = input;
+      const { approval, signal } = read.prepare(
+        {
+          connectionId: id,
+          tool: seaglassRecentMessagesTool.name,
+          arguments: {
+            since_ts: sinceTs,
+            before_ts: beforeTs,
+            limit,
+            offset: 0,
+            include_text: false,
+          },
+        },
+        (text) => JSON.stringify(projectSeaglassRecentMessages(text, { sinceTs, beforeTs, limit })),
+      );
+      const disclosure: ProtectedForegroundRecentMessagesApproval = {
+        id: approval.id,
+        expiresAt: approval.expiresAt,
+        operation: { kind: "recent_messages", sinceTs, beforeTs, limit },
+      };
+      return { disclosure, signal, complete: read.complete };
+    },
+  };
+}
 
 const calendarChoiceMs = 120_000;
 const maxCalendarChoiceSessions = 8;
@@ -531,7 +585,7 @@ async function readText(
   if (reply.isError || !Array.isArray(reply.content) || !reply.content.length) {
     throw new Error("The personal connection read failed.");
   }
-  // CalendarMCP puts the JSON in one text item. Its structured copy is never released.
+  // Projected reads use one JSON text item and never release its structured copy.
   if (projectText && reply.content.length !== 1) {
     throw new Error("The personal connection returned unsupported content.");
   }

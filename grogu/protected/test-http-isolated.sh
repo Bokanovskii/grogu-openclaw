@@ -102,6 +102,11 @@ node --input-type=module -e '
     isProtectedForegroundGmailSearchInput: "function",
     isProtectedForegroundGmailSearchAnswer: "function",
     isProtectedForegroundGmailSearchFrame: "function",
+    PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY: "string",
+    PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS: "number",
+    isProtectedForegroundRecentMessagesInput: "function",
+    ProtectedForegroundRecentMessagesApprovalSchema: "object",
+    isProtectedForegroundRecentMessagesResult: "function",
     ProtectedScriptActivitySchema: "object",
     isProtectedScriptActivity: "function",
   };
@@ -143,6 +148,7 @@ exec_command=(
   OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE="${OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE:-}"
   OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE="${OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE:-}"
   OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE="${OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE:-}"
+  OPENCLAW_FOREGROUND_RECENT_MESSAGES_CAPTURE_FILE="${OPENCLAW_FOREGROUND_RECENT_MESSAGES_CAPTURE_FILE:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
   ${node_args[@]+"${node_args[@]}"}
   "${run_files[@]}"

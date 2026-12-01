@@ -27,6 +27,7 @@ import {
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
   isProtectedForegroundCalendarListInput,
+  isProtectedForegroundRecentMessagesInput,
   isProtectedPersonalConnectionRead,
   isProtectedPersonalConnectionReadAnswer,
   isProtectedPersonalConnectionsStatus,
@@ -35,6 +36,7 @@ import {
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
+  PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
@@ -325,10 +327,12 @@ import {
 } from "./personal-mcp-scheduled-grant.js";
 import {
   createSyntheticForegroundCalendarList,
+  createSyntheticForegroundRecentMessages,
   type createPersonalMcpBroker,
   type ObservedPersonalConnection,
   type PrivatePersonalRead,
   type SyntheticForegroundCalendarList,
+  type SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
 import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
@@ -670,6 +674,7 @@ export function createProtectedHttp(options: {
   bindPrivatePersonalRead?: ReturnType<typeof createPersonalMcpBroker>["bindPrivateRead"];
   canApprovePrivatePersonalRead?: (profileId: string) => boolean;
   syntheticForegroundCalendarList?: SyntheticForegroundCalendarList;
+  syntheticForegroundRecentMessages?: SyntheticForegroundRecentMessages;
   syntheticForegroundGmailSearch?: SyntheticForegroundGmailSearch;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   readPersonalConnectionsStatus?: (
@@ -1024,17 +1029,21 @@ export function createProtectedHttp(options: {
   const foregroundGmail = options.syntheticForegroundGmailSearch
     ? createSyntheticForegroundGmailSearch(options.syntheticForegroundGmailSearch)
     : undefined;
-  // There is one synthetic connection, so one slot bounds both pending and in-flight work.
-  let calendarAction:
-    | {
-        profileId: string;
-        sessionHash: string;
-        controller: AbortController;
-        id: string;
-        answered: boolean;
-        complete: PrivatePersonalRead["complete"];
-      }
-    | undefined;
+  const foregroundMessages = options.syntheticForegroundRecentMessages
+    ? createSyntheticForegroundRecentMessages(options.syntheticForegroundRecentMessages)
+    : undefined;
+  // One slot per standalone read bounds both pending and in-flight work.
+  const foregroundReadActions = new Map<
+    "calendar" | "messages",
+    {
+      profileId: string;
+      sessionHash: string;
+      controller: AbortController;
+      id: string;
+      answered: boolean;
+      complete: PrivatePersonalRead["complete"];
+    }
+  >();
   const scheduledPersonalRead = createSyntheticScheduledPersonalRead(
     options.stateDir,
     options.syntheticScheduledPersonalRead,
@@ -1045,8 +1054,10 @@ export function createProtectedHttp(options: {
   ) => {
     foregroundCalendar?.forgetChoices(matches);
     foregroundGmail?.abort(matches);
-    if (calendarAction && matches(calendarAction)) {
-      calendarAction.controller.abort();
+    for (const action of foregroundReadActions.values()) {
+      if (matches(action)) {
+        action.controller.abort();
+      }
     }
     for (const work of [...runs.values(), ...namingChats.values()]) {
       if (matches(work)) {
@@ -5344,6 +5355,9 @@ export function createProtectedHttp(options: {
         /^\/personal-connections\/calendar-events(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
       const calendarChoices =
         method === "GET" && pathname === "/personal-connections/calendar-events/choices";
+      const messagesRoute =
+        (method === "POST" || method === "DELETE") &&
+        /^\/personal-connections\/recent-messages(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
       const gmailRoute =
         (method === "POST" || method === "DELETE") &&
         /^\/personal-connections\/gmail-search(?:\/([a-f0-9-]{36})(\/approval)?)?$/u.exec(pathname);
@@ -5355,7 +5369,7 @@ export function createProtectedHttp(options: {
         // These routes either read data or hold a storage reservation through their writes.
         const meteredOrReadOnly =
           (connection !== null && (method === "POST" || method === "DELETE")) ||
-          Boolean(calendarRoute || gmailRoute) ||
+          Boolean(calendarRoute || gmailRoute || messagesRoute) ||
           (method === "POST" &&
             (pathname === "/chats" ||
               pathname === "/first-turns" ||
@@ -6292,81 +6306,93 @@ export function createProtectedHttp(options: {
         foregroundCalendar?.available(profile.id)
           ? foregroundCalendar
           : undefined;
-      if (calendarRoute || calendarChoices) {
-        const calendar = negotiatedForegroundCalendar();
-        if (!calendar) {
+      const negotiatedRecentMessages = () =>
+        isOwner &&
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY) &&
+        foregroundMessages?.available(profile.id)
+          ? foregroundMessages
+          : undefined;
+      if (calendarRoute || calendarChoices || messagesRoute) {
+        const calendar = messagesRoute ? undefined : negotiatedForegroundCalendar();
+        const messages = messagesRoute ? negotiatedRecentMessages() : undefined;
+        if (!calendar && !messages) {
           return notFound();
         }
+        const slot = messagesRoute ? "messages" : "calendar";
         requireProfile("Reload before using a personal connection.");
-        const assertCalendarGrant = () => {
+        const assertReadGrant = () => {
           assertGrant();
           if (retiringProfiles.has(profile.id)) {
             unauthorized();
           }
         };
-        const revalidateCalendar = async () => {
+        const revalidateRead = async () => {
           await checkGrant(() => {
-            assertCalendarGrant();
+            assertReadGrant();
             request.signal.throwIfAborted();
           });
         };
-        const suffix = calendarRoute ? calendarRoute[1] : undefined;
+        const suffix = (calendarRoute || messagesRoute || undefined)?.[1];
         try {
-          if (calendarChoices) {
-            await revalidateCalendar();
-            assertCalendarGrant();
+          if (calendarChoices && calendar) {
+            await revalidateRead();
+            assertReadGrant();
             request.signal.throwIfAborted();
             return json(calendar.choices(profile.id, identity.sessionId));
           }
           if (method === "POST" && !suffix) {
             const input = await body(request, false, 1024);
-            if (!isProtectedForegroundCalendarListInput(input)) {
+            const controller = new AbortController();
+            const authority = {
+              profileId: profile.id,
+              signal: AbortSignal.any([controller.signal, shutdown.signal]),
+              assertCurrent: assertReadGrant,
+              revalidate: () => checkGrant(assertReadGrant),
+            };
+            const prepare = messages
+              ? isProtectedForegroundRecentMessagesInput(input) &&
+                (() => messages.prepare(authority, input))
+              : calendar &&
+                isProtectedForegroundCalendarListInput(input) &&
+                (() => calendar.prepare(authority, identity.sessionId, input));
+            if (!prepare) {
               return invalid();
             }
-            await revalidateCalendar();
-            if (calendarAction) {
+            await revalidateRead();
+            if (foregroundReadActions.has(slot)) {
               throw new ProtectedError(
                 409,
                 "read_busy",
                 "Finish or cancel the pending read first.",
               );
             }
-            const controller = new AbortController();
             // The prepare response ends this request, not the action it disclosed.
-            const { disclosure, signal, complete } = calendar.prepare(
-              {
-                profileId: profile.id,
-                signal: AbortSignal.any([controller.signal, shutdown.signal]),
-                assertCurrent: assertCalendarGrant,
-                revalidate: () => checkGrant(assertCalendarGrant),
-              },
-              identity.sessionId,
-              input,
-            );
-            calendarAction = {
+            const { disclosure, signal, complete } = prepare();
+            foregroundReadActions.set(slot, {
               profileId: profile.id,
               sessionHash: identity.sessionId,
               id: disclosure.id,
               answered: false,
               controller,
               complete,
-            };
+            });
             signal.addEventListener(
               "abort",
               () => {
-                calendarAction = undefined;
+                foregroundReadActions.delete(slot);
               },
               { once: true },
             );
             return json(disclosure, 201);
           }
-          const action = calendarAction;
+          const action = foregroundReadActions.get(slot);
           if (action?.profileId !== profile.id || action.sessionHash !== identity.sessionId) {
             return notFound();
           }
           if (method === "DELETE" && suffix === action.id) {
-            await revalidateCalendar();
-            if (calendarAction !== action) {
+            await revalidateRead();
+            if (foregroundReadActions.get(slot) !== action) {
               return notFound();
             }
             action.controller.abort();
@@ -6379,7 +6405,11 @@ export function createProtectedHttp(options: {
           if (!isProtectedPersonalConnectionReadAnswer(answer)) {
             return invalid();
           }
-          if (calendarAction !== action || answer.id !== action.id || action.answered) {
+          if (
+            foregroundReadActions.get(slot) !== action ||
+            answer.id !== action.id ||
+            action.answered
+          ) {
             throw new ProtectedError(
               403,
               "read_unavailable",
@@ -6392,7 +6422,7 @@ export function createProtectedHttp(options: {
               action.complete(answer, {
                 signal: request.signal,
                 assertCurrent,
-                revalidate: revalidateCalendar,
+                revalidate: revalidateRead,
                 release: privatePersonalReadResponse,
               }),
             );
@@ -6951,6 +6981,7 @@ export function createProtectedHttp(options: {
             ...(personalConnectionReadApproval ? { personalConnectionReadApproval: true } : {}),
             ...(negotiatedForegroundCalendar() ? { foregroundCalendarList: true } : {}),
             ...(negotiatedForegroundGmail() ? { foregroundGmailSearch: true } : {}),
+            ...(negotiatedRecentMessages() ? { foregroundRecentMessages: true } : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),

@@ -29,6 +29,7 @@ export const protectedMeCapabilities = node({
   personalConnectionReadApproval: Type.Optional(Type.Literal(true)),
   foregroundCalendarList: Type.Optional(Type.Literal(true)),
   foregroundGmailSearch: Type.Optional(Type.Literal(true)),
+  foregroundRecentMessages: Type.Optional(Type.Literal(true)),
   conversations: Type.Optional(ProtectedConversationCapabilitiesSchema),
   attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   scripts: Type.Optional(

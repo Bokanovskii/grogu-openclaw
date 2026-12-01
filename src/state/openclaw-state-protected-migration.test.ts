@@ -28,7 +28,12 @@ import { inspectStateDatabaseSchema } from "./openclaw-state-schema-preflight.js
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { ensureProtectedFeedbackSchema } from "./protected-feedback.js";
 
-it("admits existing encrypted feedback storage and installs chat evidence on first use", async () => {
+it.each([
+  undefined,
+  "idx_protected_feedback_reports_created",
+  "idx_protected_feedback_reports_run",
+  "idx_protected_feedback_runs_evidence",
+])("admits prior encrypted feedback storage without accepting drift (%s)", async (driftedIndex) => {
   await withTempDir("protected-feedback-upgrade-", async (directory) => {
     const stateDir = path.join(directory, "state");
     const pathname = path.join(stateDir, "state", "openclaw.sqlite");
@@ -40,6 +45,11 @@ it("admits existing encrypted feedback storage and installs chat evidence on fir
       previous,
       createStorageValueEncryption(Buffer.alloc(32, 7)),
     );
+    let feedbackRows: unknown;
+    const readFeedback = (db: DatabaseSync) =>
+      ["protected_feedback_runs", "protected_feedback_reports", "protected_feedback_requests"].map(
+        (table) => db.prepare(`SELECT * FROM ${table} ORDER BY id`).all(),
+      );
     try {
       previous.exec(OPENCLAW_STATE_SCHEMA_SQL);
       previous.exec(`
@@ -48,12 +58,37 @@ it("admits existing encrypted feedback storage and installs chat evidence on fir
         PRAGMA user_version = 20;
         INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
           VALUES ('primary', 'global', 20, 1, 1);
+        INSERT INTO protected_feedback_runs
+          (id, profile_id, member_label, created_at, feature, status, chat_id,
+           response_id, completion_ms, files_json)
+          VALUES ('run', 'member', 'Synthetic member', 10, 'chat', 'complete',
+                  'chat', 'response', 20, '[]');
+        INSERT INTO protected_feedback_requests (id, run_id, input_tokens)
+          VALUES ('request', 'run', 5);
+        INSERT INTO protected_feedback_reports
+          (id, submission_id, profile_id, chat_id, response_id, run_id, category,
+           description, status, evidence_state, created_at)
+          VALUES ('report', 'submission', 'member', 'chat', 'response', 'run', 'wrong',
+                  'Synthetic feedback', 'open', 'available', 30);
         BEGIN IMMEDIATE;
       `);
       migrateProtectedSharedStateInTransaction(previous);
       previous.exec("COMMIT");
       cleanupProtectedSharedStateAfterMigration(previous, () => {});
       previous.exec("DROP TABLE protected_report_chat_evidence");
+      previous.exec(`
+        DROP INDEX idx_protected_feedback_reports_created;
+        DROP INDEX idx_protected_feedback_reports_run;
+        DROP INDEX idx_protected_feedback_runs_evidence;
+        ALTER TABLE protected_feedback_runs DROP COLUMN origin;
+      `);
+      if (driftedIndex) {
+        const table = driftedIndex.endsWith("evidence")
+          ? "protected_feedback_runs"
+          : "protected_feedback_reports";
+        previous.exec(`CREATE INDEX ${driftedIndex} ON ${table}(id)`);
+      }
+      feedbackRows = readFeedback(previous);
     } finally {
       disposeSqliteStorageValueEncryption(previous);
       previous.close();
@@ -61,17 +96,75 @@ it("admits existing encrypted feedback storage and installs chat evidence on fir
 
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     vi.stubEnv("OPENCLAW_PROTECTED_STORAGE_KEY_FILE", keyPath);
+    const runStartup = () =>
+      spawnSync(
+        process.execPath,
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "--input-type=module",
+          "--eval",
+          `import { prepareProtectedSharedState } from "./grogu/protected/state-worker-context.ts";
+           await prepareProtectedSharedState(process.env.OPENCLAW_STATE_DIR, () => {});`,
+        ],
+        { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+      );
     try {
+      if (driftedIndex) {
+        const before = new DatabaseSync(pathname, { readOnly: true });
+        const schema = before.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all();
+        before.close();
+        const refused = runStartup();
+        expect(refused.status).not.toBe(0);
+        expect(refused.stderr).toContain(driftedIndex);
+        const after = new DatabaseSync(pathname, { readOnly: true });
+        try {
+          expect(after.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all()).toEqual(
+            schema,
+          );
+        } finally {
+          after.close();
+        }
+        return;
+      }
+      const first = runStartup();
+      expect(first.status, first.stderr).toBe(0);
       const opened = openOpenClawStateDatabase({ env: process.env, path: pathname });
       expect(isSqliteStorageValueEncryptionStrict(opened.db)).toBe(true);
-      const evidenceTable = () =>
+      expect(readFeedback(opened.db)).toEqual(feedbackRows);
+      expect(
         opened.db
+          .prepare("PRAGMA index_info(idx_protected_feedback_reports_created)")
+          .all()
+          .map((row) => row.name),
+      ).toEqual(["created_at", "id"]);
+      expect(
+        opened.db
+          .prepare("PRAGMA index_info(idx_protected_feedback_reports_run)")
+          .all()
+          .map((row) => row.name),
+      ).toEqual(["run_id"]);
+      expect(
+        opened.db
+          .prepare("PRAGMA index_info(idx_protected_feedback_runs_evidence)")
+          .all()
+          .map((row) => row.name),
+      ).toEqual(["created_at", "id"]);
+      const schemaCookie = opened.db.prepare("PRAGMA schema_version").get();
+      await closeOpenClawStateDatabaseByPathAsync(pathname);
+      const second = runStartup();
+      expect(second.status, second.stderr).toBe(0);
+      const reopened = openOpenClawStateDatabase({ env: process.env, path: pathname });
+      expect(reopened.db.prepare("PRAGMA schema_version").get()).toEqual(schemaCookie);
+      expect(readFeedback(reopened.db)).toEqual(feedbackRows);
+      const evidenceTable = () =>
+        reopened.db
           .prepare("SELECT name FROM sqlite_schema WHERE name = 'protected_report_chat_evidence'")
           .get();
       expect(evidenceTable()).toBeUndefined();
-      ensureProtectedFeedbackSchema(opened);
+      ensureProtectedFeedbackSchema(reopened);
       expect(evidenceTable()).toEqual({ name: "protected_report_chat_evidence" });
-      expect(opened.db.prepare("PRAGMA user_version").get()?.user_version).toBe(
+      expect(reopened.db.prepare("PRAGMA user_version").get()?.user_version).toBe(
         PROTECTED_SHARED_STATE_SCHEMA_VERSION,
       );
     } finally {

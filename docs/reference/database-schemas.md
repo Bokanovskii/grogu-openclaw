@@ -40,6 +40,13 @@ for ordering, rollback, and the writer families that still retain native guards.
 
 Schema-version, integrity, canonical-index, and table-existence checks belong to open/admission and the migration owner after migrations; runtime paths must carry admitted schema facts with the handle, never re-query them, and use fresh `PRAGMA data_version` checks to observe foreign commits on the next unpinned read while preserving active SQLite snapshots. Existing per-call checks are legacy and must be migrated when touched.
 
+Protected startup installs three additive feedback indexes before strict admission:
+`idx_protected_feedback_reports_created`, `idx_protected_feedback_reports_run`, and
+`idx_protected_feedback_runs_evidence`. The migration creates only absent indexes
+on existing tables and validates the schema in the same transaction. Incompatible
+definitions still refuse startup and roll back the additions. Existing feedback
+rows and schema versions remain unchanged.
+
 Shared-state and agent read-only connections reuse bounded prepared statements under their native connection lifecycle. Prepared-statement reuse alone does not retain query results. Read admission shares one freshness check within its synchronous operation; schema-fact lookups reuse the admitted handle without checking again. Write transactions refresh after acquiring `BEGIN`, before consuming those facts. Explicit fresh checks always execute, even inside another read operation. A foreign commit compares the schema and user versions before retaining or replacing schema facts, preserving active SQLite snapshots. Closing or replacing the connection clears retained statements and facts.
 
 Shared-state content-version checks reuse their value at the admitted connection

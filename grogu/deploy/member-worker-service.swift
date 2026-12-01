@@ -146,11 +146,7 @@ func activatedListener(identity: PeerIdentity) throws -> Int32 {
     let bound = withUnsafeMutablePointer(to: &address) {
       $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
     }
-    let path = withUnsafePointer(to: &address.sun_path) {
-      $0.withMemoryRebound(to: CChar.self, capacity: 104) { String(cString: $0) }
-    }
     var kind: Int32 = 0
-    var listening: Int32 = 0
     var kindLength = socklen_t(MemoryLayout<Int32>.size)
     var directory = stat()
     try require(
@@ -160,9 +156,11 @@ func activatedListener(identity: PeerIdentity) throws -> Int32 {
       "The activated endpoint directory differs from fixed custody.")
     var info = stat()
     try require(
-      bound == 0 && address.sun_family == AF_UNIX && path == workerSocket
+      // launchd binds in a private temporary directory and renames the socket into place,
+      // so the bound name never equals the fixed path; the root-owned plist defines it.
+      // Darwin has no SO_ACCEPTCONN getsockopt; SockPassive makes launchd pass a listener.
+      bound == 0 && address.sun_family == AF_UNIX
         && getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &kindLength) == 0 && kind == SOCK_STREAM
-        && getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &kindLength) == 0 && listening == 1
         && lstat(workerSocket, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
         && info.st_uid == identity.uid && info.st_gid == identity.gid
         && info.st_mode & 0o777 == 0o600,

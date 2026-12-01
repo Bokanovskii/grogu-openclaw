@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Type } from "typebox";
-import { connectSyntheticCalendarProvider } from "./personal-mcp-test-provider.js";
+import { connectSyntheticPersonalProvider } from "./personal-mcp-test-provider.js";
 import { createPersonalMcpBroker } from "./personal-mcp.js";
 
 const readTool = {
@@ -26,7 +26,7 @@ function run(profileId: string) {
 
 void test("only admitted, schema-valid reads reach the member's fixed MCP client", async (t) => {
   const calls: unknown[] = [];
-  const client = await connectSyntheticCalendarProvider(t, (params) => {
+  const client = await connectSyntheticPersonalProvider(t, (params) => {
     calls.push(params);
     if (params.arguments?.limit === 2) {
       return { isError: true, content: [{ type: "text", text: "private details" }] };

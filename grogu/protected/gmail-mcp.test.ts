@@ -4,6 +4,7 @@ import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { prepareGmailForegroundRead } from "./gmail-foreground-read.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
+import { personalAutomationMirrors } from "./personal-automation-mirrors.fixture.js";
 
 type Rpc = {
   id: number;
@@ -29,7 +30,11 @@ const { executeGmailMcpOperation } = await import("./gmail-mcp.js");
 const syntheticToken = "synthetic-token";
 const syntheticBody = "synthetic-private-mail";
 const requestState = '{"elicitationId":"synthetic-challenge","requestBinding":"synthetic-binding"}';
-const getMessage = { tool: "get_message", messageId: "message-7" } as const;
+const {
+  search: searchInbox,
+  message: getMessage,
+  thread: getThread,
+} = personalAutomationMirrors.gmail.operations;
 const message = { id: "message-7", plaintextBody: syntheticBody, htmlBody: "<p>Drop</p>" };
 const challenge = {
   resultType: "input_required",
@@ -104,12 +109,8 @@ test("sends only the three read operations to the fixed, nonredirecting endpoint
         );
     }
   };
-  const page = await executeGmailMcpOperation(
-    admitted({ tool: "search_threads", query: "in:inbox", pageSize: 1, pageToken: "page-1" }),
-  );
-  const thread = await executeGmailMcpOperation(
-    admitted({ tool: "get_thread", threadId: "thread-4" }),
-  );
+  const page = await executeGmailMcpOperation(admitted({ ...searchInbox, pageToken: "page-1" }));
+  const thread = await executeGmailMcpOperation(admitted(getThread));
   const single = await executeGmailMcpOperation(admitted());
   assert.deepEqual(page, {
     kind: "search_page",
@@ -130,7 +131,7 @@ test("sends only the three read operations to the fixed, nonredirecting endpoint
         "tools/call",
         "search_threads",
         {
-          query: "in:inbox",
+          query: "in:inbox subject:fixture",
           pageSize: 1,
           pageToken: "page-1",
           view: "THREAD_VIEW_MINIMAL",

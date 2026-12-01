@@ -14,7 +14,8 @@ import {
 test("fixed native adapter bounds AF_UNIX frames and denies changed custody or revoked writes", async (t) => {
   const root = await fs.mkdtemp(join(tmpdir(), "member-control-"));
   const path = join(root, "control.sock");
-  const endpoint = "/private/var/db/ai.grogu.member-worker.sock";
+  const endpoint = "/private/var/db/ai.grogu.member-worker-socket/control.sock";
+  const endpointDirectory = "/private/var/db/ai.grogu.member-worker-socket";
   const sockets = new Set<net.Socket>();
   let response = Buffer.from('{"ready":true}');
   let claimedSize: number | undefined;
@@ -29,6 +30,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   let reply: ((request: MemberWorkerRequest) => object) | undefined;
   const requests: MemberWorkerRequest[] = [];
   let databaseMode = 0o40755;
+  let socketDirectoryMode = 0o40731;
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
@@ -88,16 +90,18 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
         const stat = await originalLstat(requested === endpoint ? path : root);
         Object.defineProperties(stat, {
           uid: { value: requested === endpoint ? 501 : 0 },
-          gid: { value: 20 },
+          gid: { value: requested === endpointDirectory ? 498 : 20 },
           mode: {
             value:
               requested === endpoint
                 ? 0o140600
-                : requested === "/private/var/run"
-                  ? 0o40775
-                  : requested === "/private/var/db"
-                    ? databaseMode
-                    : 0o40755,
+                : requested === endpointDirectory
+                  ? socketDirectoryMode
+                  : requested === "/private/var/run"
+                    ? 0o40775
+                    : requested === "/private/var/db"
+                      ? databaseMode
+                      : 0o40755,
           },
           ino: { value: stat.ino + inodeOffset },
         });
@@ -139,6 +143,11 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   await assert.rejects(control.exchange(warmRequest, assertCurrent), /directory custody/u);
   assert.equal(writes, beforeWritableParent);
   databaseMode = 0o40755;
+  socketDirectoryMode = 0o40733;
+  const beforeOpenSocketDirectory = writes;
+  await assert.rejects(control.exchange(warmRequest, assertCurrent), /directory custody/u);
+  assert.equal(writes, beforeOpenSocketDirectory);
+  socketDirectoryMode = 0o40731;
   for (const [bytes, length, error] of [
     [Buffer.from('{"ready":true,"\\u0072eady":false}'), undefined, /duplicate keys/u],
     [Buffer.from([0xff]), undefined, /encoded data/u],

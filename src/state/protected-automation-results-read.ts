@@ -106,7 +106,11 @@ export function readProtectedAutomationResultStorageUsage(
     topicOutcomeDatabase(database.db)
       .selectFrom("protected_topic_outcomes")
       .select(["id", "profile_id as profileId", "charged_bytes as bytes"]),
-  ).rows.map((entry) => ({ ...entry, id: `protected-topic-outcome:${entry.id}` }));
+  ).rows.map(({ id, profileId, bytes }) => ({
+    id: `protected-topic-outcome:${id}`,
+    profileId,
+    bytes,
+  }));
   const runs = executeSqliteQuerySync(
     database.db,
     typedDatabase(database.db)

@@ -321,10 +321,13 @@ import {
 } from "./storage-limit-route.js";
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
 import {
+  activityDetailsCapability,
   activityDurations,
   activityTimingCapability,
   createWidgetChain,
   widgetIdPattern,
+  withoutActivityDetails,
+  withoutOwnerActivityDetails,
   type Widget,
 } from "./tool-events.js";
 import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
@@ -3478,10 +3481,18 @@ export function createProtectedHttp(options: {
                       send({ type: "reasoning", text: value });
                     },
                     activity: async (item) => {
-                      const { script, durationMs, ...legacy } = item;
+                      const { script, durationMs, tool, finishedAt, detail, ...legacy } = item;
+                      // The turn stream reaches only the member who owns this chat's run.
+                      const details = hasClientCapability(
+                        request.headers,
+                        activityDetailsCapability,
+                      );
                       send({
                         type: "activity",
                         ...legacy,
+                        ...(details && tool ? { tool } : {}),
+                        ...(details && finishedAt !== undefined ? { finishedAt } : {}),
+                        ...(details && detail ? { detail } : {}),
                         ...(hasClientCapability(request.headers, "member-scripts-v1") && script
                           ? { script }
                           : {}),
@@ -6003,6 +6014,18 @@ export function createProtectedHttp(options: {
           for (const message of chat.messages) {
             for (const activity of message.activity ?? []) {
               delete activity.durationMs;
+            }
+          }
+        }
+        const activityDetails = hasClientCapability(request.headers, activityDetailsCapability);
+        if (!activityDetails || owner.profileId !== authority.profileId) {
+          for (const message of chat.messages) {
+            for (const activity of message.activity ?? []) {
+              if (activityDetails) {
+                withoutOwnerActivityDetails(activity);
+              } else {
+                withoutActivityDetails(activity);
+              }
             }
           }
         }

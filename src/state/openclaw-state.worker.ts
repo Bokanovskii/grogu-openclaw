@@ -297,7 +297,7 @@ function createSharedStateWorkerBackend(
           open,
           write,
         });
-        return;
+        return undefined;
       }
       if (commandRegistry.has(command)) {
         return commandRegistry.execute(command, {

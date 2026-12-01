@@ -22,6 +22,9 @@ struct HostClockSample {
   }
 }
 
+/// Bounded guest clock drift: 100 ppm of the elapsed host monotonic interval.
+func guestDrift(_ elapsed: UInt64) -> Int { Int(min(elapsed, UInt64(Int.max)) / 10_000) }
+
 struct BootClock {
   let sample: HostClockSample
   let acknowledgedAt: UInt64
@@ -96,7 +99,7 @@ struct BootExchange {
       anchor = clock.sample
       earliest = clock.acknowledgedAt
       try require(sent.monotonicNs >= earliest, "Readiness preceded clock acknowledgement.")
-      let wallMinimum = max(0, sent.unixNs - clock.wallRoundTrip)
+      let wallMinimum = max(0, sent.unixNs - clock.wallRoundTrip - guestDrift(sent.monotonicNs - clock.acknowledgedAt))
       try require(
         readback >= wallMinimum,
         "Guest clock is stale relative to the measured live host wall clock.")
@@ -111,9 +114,12 @@ struct BootExchange {
     let minimumElapsed = sent.monotonicNs > earliest ? sent.monotonicNs - earliest : 0
     let maximumElapsed = received.monotonicNs - anchor.monotonicNs
     try require(maximumElapsed <= UInt64(Int.max - epoch), "Boot clock interval overflow.")
+    // The networkless guest clock free-runs while the host wall clock is disciplined.
+    let drift = guestDrift(maximumElapsed)
     try require(
-      readback >= epoch + Int(minimumElapsed) && readback <= epoch + Int(maximumElapsed)
-        && readback <= received.unixNs && received.unixNs >= sent.unixNs,
+      readback >= epoch + Int(minimumElapsed) - drift
+        && readback <= epoch + Int(maximumElapsed) + drift
+        && readback <= received.unixNs + drift && received.unixNs >= sent.unixNs,
       "Guest clock readback is outside the measured boot interval.")
     try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
     if op == "clock" {

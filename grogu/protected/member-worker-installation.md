@@ -21,6 +21,9 @@ The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
+The `worker` pin now binds the supplemental-group and socket-directory repairs below. It was built with
+`member-worker-build.sh --service` from this source on the arm64 target host (Swift 6.4.2).
+The other five pins and guest artifacts are unchanged.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.
@@ -31,7 +34,7 @@ Installed acceptance and member enablement remain separate gates.
 It reuses the configuration constructor and `VMOwner` stop owner in the [native foundation](../deploy/member-worker.swift).
 The current prototype reserves and deletes `run/disk.img` for each bounded invocation.
 The production producer borrows the installer-owned disk through an exclusive descriptor.
-It checks ownership, exact capacity, complete allocation, and an exclusive advisory lock.
+It checks ownership, exact capacity, host space backing the disk, and an exclusive advisory lock.
 The VM attachment opens that descriptor through `/dev/fd`, not a guest-selected path.
 Production never calls prototype reservation or deletion.
 Production pins bind this borrowed-disk cutover, not the prototype.
@@ -55,14 +58,14 @@ enablement, or the still-unapproved synthetic acceptance caller.
 
 The service must use only these resources:
 
-| Resource               | Fixed contract                                                                                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| Native process         | `/private/var/db/ai.grogu.member-worker/payload/worker`, without arguments                           |
-| Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                            |
-| Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB with complete host allocation |
-| Host control directory | Private `state/control`, without host mounts or a guest-selected host operation                      |
-| VM hardware            | Two CPUs, 2 GiB memory, zero NICs, zero shared directories                                           |
-| Shutdown               | Existing single VM stop owner handles SIGTERM and SIGINT, with bounded settlement                    |
+| Resource               | Fixed contract                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------------------- |
+| Native process         | `/private/var/db/ai.grogu.member-worker/payload/worker`, without arguments                   |
+| Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                    |
+| Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB, backed by host space |
+| Host control directory | Private `state/control`, without host mounts or a guest-selected host operation              |
+| VM hardware            | Two CPUs, 2 GiB memory, zero NICs, zero shared directories                                   |
+| Shutdown               | Existing single VM stop owner handles SIGTERM and SIGINT, with bounded settlement            |
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.
@@ -74,8 +77,17 @@ Installed boot and shutdown acceptance follows stopped installation, before memb
 ## Private host connection
 
 The installer adds one launchd socket named `Control`.
-Its fixed path is `/private/var/db/ai.grogu.member-worker.sock`.
-Launchd creates the socket under a root-owned parent with mode `0600`.
+Its fixed path is `/private/var/db/ai.grogu.member-worker-socket/control.sock`.
+launchd creates the socket only when the job calls `launch_activate_socket`, and only
+if the job's own account could create files in the socket's parent directory.
+In root-only `/private/var/db` it refuses with `159: Sandbox restriction`. The parent is
+therefore a dedicated directory owned by `root:groguMemberWorker` with mode `0731`.
+The worker group can create entries in it, and the protected client can only traverse it.
+The socket itself has mode `0600`. launchd binds it in a private temporary directory
+and then renames it into place, so the worker does not compare the descriptor's bound
+name with the fixed path. It checks the descriptor type and the fixed path's custody.
+`replace-worker` creates this directory and rewrites a legacy definition that used
+`/private/var/db/ai.grogu.member-worker.sock`. `stop` accepts either definition.
 Only the existing `groguProtected` account owns socket access.
 The installer reads that account's actual UID, GID, and DirectoryService UUID.
 It refuses missing, root, worker, or duplicate-UID identities.
@@ -176,8 +188,15 @@ Native wall time must also progress within the existing five-second exchange
 bound. For readiness, let `W` be actual host wall time at request sampling and
 `D` the measured wall-time span of the original clock exchange. Guest readback
 must be at least `W - D`. This rejects stale guest time when host wall time
-advances independently of uptime (sleep or clock correction), without adding
-an arbitrary skew allowance or attempting an in-place clock reset.
+advances independently of uptime (sleep or clock correction), without attempting
+an in-place clock reset.
+
+The networkless guest clock free-runs, while the host wall clock is disciplined.
+Every control request repeats the readiness proof, so exact bounds failed live
+after about eight minutes and destroyed the VM. Each bound above therefore widens
+by a drift allowance of 100 ppm of the elapsed host monotonic interval since the
+clock anchor: about 60 ms after ten minutes and 8.6 seconds after one day. A sleep
+or wall-clock step larger than that still fails closed.
 
 For startup polling, `control: false` ends the connection after the proof.
 For admitted controls, `control: true` requires a fresh ready proof followed by
@@ -531,12 +550,30 @@ sudo /Library/PrivilegedHelperTools/ai.grogu.member-worker-control stop
 
 Each command still requires its native gate.
 The helper is not setuid and receives no passwordless grant from this installer.
-`verify` and `start` check immutable inputs, exact daemon bytes, identities, group membership, helper digests, and full disk allocation.
+`verify` and `start` check immutable inputs, exact daemon bytes, identities, group membership, helper digests, and the disk's host backing.
+Bootstrap still reserves the whole disk. Guest filesystem discards later return unused
+blocks to the host volume, so the worker and installer require the exact 8 GiB size and
+enough free volume space, above a 1 GiB floor, to back every unallocated byte. They do
+not require a permanently full allocation.
 The worker must not acquire supplemental group permissions.
+launchd's `initgroups` still adds every local account to the computed macOS groups
+`everyone` (12), `localaccounts` (61), `_lpoperator` (100), and File Sharing
+`com.apple.sharepoint.group.*` groups that nest them. The native worker admits only
+its primary group `498` and these implicit groups. It refuses any other group and any
+sharing group that names the worker directly.
 `start` loads only the fixed launchd label and does not claim guest or member readiness.
 `status` reports only whether that label is loaded.
 `stop` remains available if payload admission fails, but requires the exact fixed daemon definition.
 It waits for unload and retains all disk custody if settlement is unknown.
+
+`replace-worker` replaces only the native worker in an existing installation.
+Stage the pinned `worker` in the root-owned payload input directory and adopt the
+reviewed installer source at its root-owned path first. Before stopping anything, it
+checks the staged worker pin, signature, entitlement, receipt, identities, and peer.
+It refuses when any other installed pin differs. It then stops the fixed service,
+atomically replaces `payload/worker`, updates the installed installer helper and the
+receipt, and runs the normal `start` admission. The disk, guest media, identities,
+daemon definition, and socket ownership stay unchanged.
 
 There is no update, restart, arbitrary command, reset, uninstall, or caller-selected target.
 Use `stop` and a separately authorized `start` for a deliberate lifecycle transition.

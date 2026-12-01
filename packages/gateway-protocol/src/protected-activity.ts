@@ -1,0 +1,50 @@
+import { Type, type Static } from "typebox";
+import { id, node } from "./protected-fields.js";
+import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
+
+/** The `file` tool actions, in the same words as `ProtectedFileActionSchema`. */
+export const ProtectedActivityFileActionSchema = Type.Union([
+  Type.Literal("list"),
+  Type.Literal("read"),
+  Type.Literal("create"),
+  Type.Literal("update"),
+  Type.Literal("rename"),
+  Type.Literal("delete"),
+  Type.Literal("attach"),
+  Type.Literal("detach"),
+]);
+
+// Owner-only facts about one tool call; every field is optional and bounded.
+export const ProtectedActivityDetailSchema = node({
+  query: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+  // The host only, never a path or query.
+  target: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })),
+  skill: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  action: Type.Optional(ProtectedActivityFileActionSchema),
+  // The exact number of results the tool returned; absent rather than capped.
+  count: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000 })),
+  httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
+  failure: Type.Optional(Type.Literal("interrupted")),
+});
+
+export const ProtectedActivitySchema = node({
+  id,
+  kind: Type.Union([
+    Type.Literal("search"),
+    Type.Literal("fetch"),
+    Type.Literal("widget"),
+    Type.Literal("tool"),
+  ]),
+  label: Type.String({ maxLength: 200 }),
+  status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
+  script: Type.Optional(ProtectedScriptActivitySchema),
+  // Only for activity-timing-v1 clients; set only when the runtime timed start and result.
+  durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  // The remaining fields are only for activity-details-v1 clients.
+  tool: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  // Owner reads only: when the tool's result was recorded.
+  finishedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+  detail: Type.Optional(ProtectedActivityDetailSchema),
+});
+export type ProtectedActivity = Static<typeof ProtectedActivitySchema>;
+export type ProtectedActivityDetail = Static<typeof ProtectedActivityDetailSchema>;

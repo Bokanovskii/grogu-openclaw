@@ -189,8 +189,7 @@ export function setProtectedRequestStatus(
           .where("id", "=", input.id),
       );
       if (input.status === "approved") {
-        const email = String(row.email);
-        const revision = existing ? Number(existing.revision) + 1 : 1;
+        const revision = existing ? existing.revision + 1 : 1;
         const admissionId = existing?.id ?? randomUUID();
         executeSqliteQuerySync(
           db,
@@ -198,7 +197,7 @@ export function setProtectedRequestStatus(
             .insertInto("protected_admissions")
             .values({
               id: admissionId,
-              email,
+              email: row.email,
               issuer: input.issuer,
               subject: null,
               profile_id: null,
@@ -228,12 +227,12 @@ export function setProtectedRequestStatus(
         );
       }
       const result = {
-        id: String(row.id),
-        email: String(row.email),
-        name: String(row.name),
-        note: String(row.note),
+        id: row.id,
+        email: row.email,
+        name: row.name,
+        note: row.note,
         status: input.status,
-        createdAt: Number(row.created_at),
+        createdAt: row.created_at,
         updatedAt: input.now,
       };
       requestSqliteWorkerOperationAdmission({ stage: "commit", facts: input.status });
@@ -471,14 +470,14 @@ export function listProtectedAdmissions(database: OpenClawStateDatabase): Protec
       .orderBy("admission.updated_at", "desc"),
   ).rows;
   return rows.map((row) => ({
-    id: String(row.id),
+    id: row.id,
     email: row.email,
-    issuer: String(row.issuer),
-    subject: row.subject === null ? undefined : String(row.subject),
-    profileId: row.profile_id === null ? undefined : String(row.profile_id),
+    issuer: row.issuer,
+    subject: row.subject ?? undefined,
+    profileId: row.profile_id ?? undefined,
     lastActiveAt: row.last_active_at ?? undefined,
     status: row.status,
-    revision: Number(row.revision),
+    revision: row.revision,
     policyState: row.policy_state ?? undefined,
   }));
 }

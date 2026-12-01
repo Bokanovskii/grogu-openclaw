@@ -549,6 +549,58 @@ Keep its hashed asset names. The publisher refuses a retained asset name with
 different bytes and replaces entry HTML last. Old hashed assets remain available
 for already open tabs. Frontend publication never drains or restarts either backend.
 
+### Forward-only personal-automation release decision
+
+On November 30, 2026, the repository owner approved temporary downtime and a
+forward-only release of the personal-automation model changes. The owner was told
+that the previous live backend cannot read the new automation settings.
+The owner's directions, forwarded by the coordinating project, were:
+
+> also no need to blcok on rollback issues or undo the release issues. it's okay to take the service down rn and fix things if it makes it faster
+
+When asked about a one-time database copy as a last-resort restore point, the
+owner explicitly replied:
+
+> No copies. make it happen!
+
+This decision removes the proposed release-admission bridge (D-N) and proof of
+rollback to the previous backend as prerequisites for this release. It does not
+authorize database copies, exports, snapshots or backups. Preserve the canonical
+member data and repair forward if the new backend cannot start. Do not weaken
+member authorization, native permission checks or the required forward build and
+behavior checks.
+
+The initial packaging input is commit
+`062034ca73239faaba53498d3a087002ed367b15`, tree
+`8310493f6ac8b0b9555666f5da0315c7fbc8d2bb`. This records a source selection,
+not a completed package, deployment or live acceptance. Keep the separate
+exact-generation resume work and the paused bridge out of that artifact.
+
+Use the existing backend manifest with its exact `sourceCommit`, and omit
+`rollbackCompatibleWith` because compatibility with the predecessor is not
+certified. Do not invent a `forwardOnly` manifest field or add a false
+compatibility declaration to pass a guard. Keep the existing recovery checks.
+
+The current installed wrapper can perform the healthy forward deployment without
+an installer or native permission change. If native start or readiness fails
+after activation, the wrapper stops the runtime when loaded and attempts recovery.
+The omitted compatibility declaration refuses recovery before predecessor
+preparation, checks or a code swap. With native stop confirmed, the candidate stays
+installed and stopped, and entry maintenance stays active. If native stop fails,
+report the runtime state as uncertain rather than claiming that it is stopped.
+
+Preparation failure can leave the unchanged old backend running. An activation
+check or rename failure can restart the unchanged old installation before the
+candidate starts. These are preactivation outcomes, not permission to restore
+old code over data written by the new backend.
+
+A failed startup can retain the candidate archive. Ordinary preparation and ready
+refuse that residue, and begin still needs the runtime drain socket. There is no
+complete already-stopped fix-forward continuation in the installed caller.
+That limitation does not block the approved healthy release. If it occurs, keep
+the exact outcome and owned residue for the deployment owner. Do not retry
+blindly, fabricate a receipt, remove files arbitrarily or mutate databases.
+
 ### Adopt the stable entry once
 
 First deploy the runtime maintenance and scheduler-readiness changes through the
@@ -1381,6 +1433,111 @@ Do not remove a member while the older release runs. The older release does not
 retire the member's parked rows. Storage accounting stays exact through the
 restore and the roll-forward, and the roll-forward charges no item twice.
 
+### Resume an already promoted backend
+
+A backend release can stop after promotion and before its runtime is ready.
+In that state, `service/` holds the new code, `releases/previous/` holds the
+older code, and `releases/candidate.tar` is the exact transport archive. The
+runtime is stopped and maintenance stays active. If recovery refuses the
+predecessor, the ordinary `ready` command also refuses because the archive remains.
+
+A backend `prepare` writes a generation record after all of its checks pass.
+The generation record is the custody file for one prepared backend generation.
+It is `releases/generation.json` with mode `0600`. It names the full source
+commit, the SHA256 of the transport archive, and the predecessor. The
+predecessor is the source commit of the installed release that promotion moves
+to `releases/previous/`. It is `null` when that release has no manifest.
+`prepare` refuses while a record exists, and it never replaces one. A failed
+preparation and a frontend preparation write no record. The `ready` command
+removes the record after the archive and the candidate directory. So a normal
+release, or a rerun of `ready`, settles the record.
+
+The record has one of three phases:
+
+- `prepared`: preparation admitted the generation.
+- `checked`: `resume-check` bound the promoted generation while the runtime was stopped.
+- `retiring`: `resume` saw a ready runtime and can remove the archive.
+
+The prepared release owner has three actions that resume the same generation.
+The generation is the full source commit and the SHA256 of the transport
+archive. Each action takes only these two values. The release wrapper runs them
+as the `groguProtected` service account, with `HOME` set to the service home:
+
+```sh
+"$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" \
+  resume-check <full backend commit> <archive SHA256>
+"$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" \
+  resume <full backend commit> <archive SHA256>
+"$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" \
+  resume-settle <full backend commit> <archive SHA256>
+```
+
+The actions accept only the record that preparation wrote, and they never
+create one. A generation that an earlier owner prepared has no record, so the
+actions refuse it. They do not take custody from `rollback-preparation.json` or
+from an archive alone. Each action first makes sure that the layout still
+matches the record:
+
+- The record names the two values and a known phase.
+- `releases/` contains only `previous`, `candidate.tar`, `rollback-preparation.json`, and `generation.json`.
+- The `service/` manifest names the same backend commit.
+- The `releases/previous/` manifest names the recorded predecessor.
+- The archive digest matches. The archive can be absent only in the `retiring` phase.
+
+`resume-check` runs while the runtime is stopped. It refuses unless the release
+entry reports active maintenance and a runtime that is not ready. Then the
+installed code must pass `release-check`. The action changes the phase
+`prepared` to `checked`. A rerun keeps the phase.
+
+The caller then starts the runtime with the native control helper. The native
+start also runs `release-check`. `resume` refuses the phase `prepared` and
+refuses when maintenance is not active. It waits up to 10 minutes for the
+release entry to report a ready runtime while maintenance stays active. It
+records the phase `retiring`, removes only `releases/candidate.tar`, and clears
+maintenance. Then it removes the record. It never changes `releases/previous/`,
+a candidate directory, or the rollback preparation receipt.
+
+`resume-settle` runs while the runtime is ready. It accepts only the phase
+`retiring` with the archive already removed. The release entry must report
+cleared maintenance and a ready runtime. Then the action removes the record. It
+does not stop the runtime or run `release-check`. This state occurs when
+`resume` cleared maintenance and stopped before it removed the record.
+
+A caller that holds the deployment lock selects the action from the state:
+
+```sh
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
+  resume <full backend commit> <archive SHA256>
+```
+
+The wrapper takes the existing deployment lock and refuses a pending entry
+upgrade. If native control reports a loaded runtime, the wrapper runs only
+`resume-settle`. It never stops a loaded runtime. If control returns `113`
+for an unloaded runtime, the wrapper runs `resume-check` before native start.
+Then it runs `resume`. Any other control status refuses without a start.
+The prepared actions use the entry's `probe` to check maintenance and readiness.
+
+A failure is not a general retry instruction:
+
+- A refusal changes nothing. Examples are a wrong commit or digest, a missing or different record, a different predecessor, unrelated staging, changed archive bytes, and a failed `release-check`. Inspect the release. Do not create or edit a record.
+- If `resume` times out before the runtime is ready, maintenance and the record stay. Read the runtime log. A start that fails each time is not a retry case. Run the stopped sequence again only after you find and remove a transient cause and stop the runtime.
+- If the caller stops while the runtime is stopped and the phase is `checked` or `retiring`, run the stopped sequence again with the same values. The `retiring` phase lets a rerun continue after the archive is gone.
+- If `resume` stops after it cleared maintenance, run only `resume-settle` with the same values.
+- If an ordinary `ready` stops after removing its staging files, rerun
+  `protected-release ready` to settle the remaining record. If staging remains
+  after maintenance clears, do not remove it by hand. The deployment owner must
+  inspect that generation.
+
+The release entry action `probe` reports maintenance and runtime readiness. It
+does not clear maintenance. The release entry and the prepared release owner
+must come from the same reviewed source.
+
+Install the resume wrapper and both entry modules from one reviewed source.
+Upgrade only when no backend candidate or generation record remains.
+An earlier release owner does not write a generation record. A failed
+deployment it prepared cannot use `resume`. The command does not create missing
+records, certify a predecessor, or move saved state.
+
 ### Member memory
 
 Grogu and Travel chats can save and search the signed-in member's memory. Notes
@@ -1576,6 +1733,47 @@ saved as `protectedChildActivityDurations` beside `protectedChildActivity`, neve
 inside it. Older runtimes read only the token counters from the receipt and validate
 saved specialist activity strictly, so after a rollback every activity row stays
 readable and only the durations disappear. Each record holds at most 256 durations.
+
+### Step details
+
+Clients opt in with `x-alcove-capabilities: activity-details-v1`. Main-run
+activity items can then include:
+
+- `tool`: a reviewed display name such as "Web search" or "Memory search". It
+  appears on running and finished steps. Tools without a reviewed name have none.
+- `finishedAt`: epoch milliseconds when the tool's result was recorded. Live
+  events use the runtime clock at the result. Saved reads use the transcript's
+  tool result timestamp. A placeholder result for a tool that never finished has
+  no time.
+- `detail`: reviewed facts about the call, from one rule per tool:
+
+  | Tool                               | Fields                                                                   |
+  | ---------------------------------- | ------------------------------------------------------------------------ |
+  | `web_search`                       | `query` (up to 200 characters, redacted in the `tools` mode) and `count` |
+  | `sessions_search`, `memory_search` | `query` and `count`                                                      |
+  | `web_fetch`                        | `target` (the host only) and `httpStatus`                                |
+  | `browser_open`                     | `target`                                                                 |
+  | `skills_read`                      | `skill`                                                                  |
+  | `file`                             | `action`                                                                 |
+
+  Any tool that never finished gets `failure: "interrupted"`. `count` is the exact
+  number of results the tool returned and is left out above 1,000.
+
+Every field comes from the run's tool events or its existing transcript, so older
+chats get them too and no new data is stored. Specialist script steps get no
+details.
+
+The live turn stream reaches only the member who runs the turn. Saved reads keep
+`finishedAt` and `detail` only for that chat's owner. Shared recipients see
+`tool` and the restricted row. Without the capability all three fields are
+removed.
+
+The projection never includes these:
+
+- raw arguments, results or error text;
+- paths, query strings or fragments;
+- file names, widget titles, memory text or attachment names. Their own owners
+  filter those for deletion and retention.
 
 ### Public automations
 

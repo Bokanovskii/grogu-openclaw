@@ -25,14 +25,17 @@ BASE = "/private/var/db/" + LABEL
 INPUT = "/private/var/db/" + LABEL + "-payload"
 HELPER = "/Library/PrivilegedHelperTools/" + LABEL + "-control"
 PLIST = "/Library/LaunchDaemons/" + LABEL + ".plist"
-SOCKET = "/private/var/db/" + LABEL + ".sock"
+# launchd creates the socket only where the job account may create files.
+SOCKET_DIR = "/private/var/db/" + LABEL + "-socket"
+SOCKET = SOCKET_DIR + "/control.sock"
+LEGACY_SOCKET = "/private/var/db/" + LABEL + ".sock"
 PROTECTED_ACCOUNT = "groguProtected"
 DISK_BYTES = 8 * 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "a15031a8389a2d3fd9fec6e467a22920c0e7c2259a3a0fc54bc91082321338f4",
+    "worker": "57ab3e3825f3bd3ca2baa993e1cd5d0d570385149ef4172db0e62f85a6d0f1a8",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
     "seed.iso": "3c9ef26aedac9b9ccfc93b628adc7bcb11ef7230a427e65eff7390d082225355",
@@ -182,13 +185,28 @@ def write_new(parent, name, contents, mode=0o600):
     os.fsync(parent)
 
 
-def copy_payload(source, destination, name, pin, mode):
+def discard(parent, name):
+    child_name(name)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=parent)
+
+
+def write_replacement(parent, name, contents, mode):
+    # Readers see either the previous or the complete new file, never a partial write.
+    temporary = "." + name + ".next"
+    discard(parent, temporary)
+    write_new(parent, temporary, contents, mode)
+    os.rename(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+    os.fsync(parent)
+
+
+def copy_payload(source, destination, name, pin, mode, target=None):
     source_fd = open_file(source, name, ROOT, 0o600)
     output = None
     try:
         require(digest(source_fd, LIMITS[name]) == pin, "Payload does not match its source pin.")
         os.lseek(source_fd, 0, os.SEEK_SET)
-        output = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        output = os.open(target or name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=destination)
         total = 0
         while chunk := os.read(source_fd, 1024 * 1024):
@@ -317,7 +335,7 @@ def protected_identity():
     return {"uid": uid, "gid": gid, "uuid": values["GeneratedUID"]}
 
 
-def daemon(peer=None):
+def daemon(peer=None, socket=SOCKET):
     if peer is None:
         peer = protected_identity()
     return plistlib.dumps({
@@ -330,7 +348,7 @@ def daemon(peer=None):
         "ExitTimeOut": 120, "Umask": 0o077,
         "Sockets": {"Control": {
             "SockFamily": "Unix", "SockType": "stream", "SockPassive": True,
-            "SockPathName": SOCKET, "SockPathMode": 0o600,
+            "SockPathName": socket, "SockPathMode": 0o600,
             "SockPathOwner": peer["uid"], "SockPathGroup": peer["gid"],
         }},
     }, sort_keys=True)
@@ -351,6 +369,24 @@ def verify_native_worker(parent, mode):
     ])
     require(plistlib.loads(entitlements) == {"com.apple.security.virtualization": True},
             "The native worker requires only the public virtualization entitlement.")
+
+
+def socket_directory(create=False):
+    # Root-owned, worker-group writable for launchd's bind, traversable by the protected client.
+    name = os.path.basename(SOCKET_DIR)
+    with directory("/private/var/db") as db:
+        if create and name not in os.listdir(db):
+            os.mkdir(name, 0o700, dir_fd=db)
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=db)
+        try:
+            if create:
+                os.fchown(fd, ROOT, GROUP_ID)
+                os.fchmod(fd, 0o731)
+                os.fsync(db)
+            info = inspect(fd, ROOT, 0o731, True)
+            require(info.st_gid == GROUP_ID, "The worker socket directory requires the worker group.")
+        finally:
+            os.close(fd)
 
 
 def installer_source():
@@ -409,10 +445,17 @@ def reserve_disk(state, source, pin):
             os.close(disk)
 
 
+DISK_FREE_FLOOR = 1024**3
+
+
 def verify_disk(fd):
+    # Guest discards release host blocks; require host space to back every missing byte.
     info = inspect(fd, IDENTITY, 0o600)
-    require(info.st_size == DISK_BYTES and info.st_blocks * 512 >= DISK_BYTES,
-            "The worker disk lost its fixed 8 GiB capacity or complete host reservation.")
+    volume = os.fstatvfs(fd)
+    available = volume.f_bavail * volume.f_frsize
+    require(info.st_size == DISK_BYTES
+            and available - DISK_FREE_FLOOR >= max(0, DISK_BYTES - info.st_blocks * 512),
+            "The worker disk lost its fixed 8 GiB capacity or host space to back it.")
 
 
 @contextlib.contextmanager
@@ -433,7 +476,8 @@ def bootstrap():
     code = installer_source()
     peer = protected_identity()
     with directory("/private/var/db") as db:
-        require(os.path.basename(SOCKET) not in os.listdir(db),
+        require(os.path.basename(LEGACY_SOCKET) not in os.listdir(db)
+                and os.path.basename(SOCKET_DIR) not in os.listdir(db),
                 "Existing worker socket custody requires its owner.")
     with directory(INPUT) as source:
         inspect(source, ROOT, 0o700, True)
@@ -483,6 +527,7 @@ def bootstrap():
                 write_new(helpers, LABEL + "-control", wrapper, 0o755)
                 require(protected_identity() == peer,
                         "Protected identity changed during installation. Retain partial custody.")
+                socket_directory(create=True)
                 write_new(daemons, LABEL + ".plist", daemon(peer), 0o644)
                 write_new(base, "protected-peer.plist", plistlib.dumps(peer, sort_keys=True), 0o440)
                 os.chown("protected-peer.plist", ROOT, GROUP_ID, dir_fd=base,
@@ -514,7 +559,8 @@ def verify_stop_definition(contents):
     require(type(uid) is int and type(gid) is int and 0 < uid < 2**32
             and uid != IDENTITY and 0 <= gid < 2**32,
             "Cannot stop a service with an unrelated peer definition.")
-    require(contents == daemon({"uid": uid, "gid": gid}),
+    require(contents in (daemon({"uid": uid, "gid": gid}),
+                         daemon({"uid": uid, "gid": gid}, LEGACY_SOCKET)),
             "Cannot stop a service with an unrelated definition.")
 
 
@@ -549,6 +595,7 @@ def admission():
                 verify_disk(fd)
             finally:
                 os.close(fd)
+        socket_directory()
         with directory("/Library/LaunchDaemons") as daemons, \
                 directory("/Library/PrivilegedHelperTools") as helpers:
             require(read_small(daemons, LABEL + ".plist", 0o644) == daemon(peer),
@@ -558,6 +605,62 @@ def admission():
                 require(hashlib.sha256(read_small(helpers, name, mode)).hexdigest() == receipt[key],
                         "Installed helper differs from its custody receipt.")
     return receipt
+
+
+def replace_worker():
+    # Replace only the reviewed native worker in existing custody and move a legacy
+    # socket definition into the worker-writable socket directory. Identities, disk,
+    # guest media, and socket ownership stay unchanged.
+    pins = production_pins()
+    code = installer_source()
+
+    def installed_receipt(base):
+        inspect(base, ROOT, 0o750, True)
+        receipt = plistlib.loads(read_small(base, "receipt.plist", 0o600))
+        require(receipt["contract"] == CONTRACT
+                and set(receipt["pins"]) == set(pins)
+                and all(receipt["pins"][name] == pin
+                        for name, pin in pins.items() if name != "worker"),
+                "Only the reviewed worker may change in installed custody.")
+        verify_identities(receipt)
+        peer = protected_identity()
+        require(receipt["protectedPeer"] == peer
+                and plistlib.loads(read_small(base, "protected-peer.plist", 0o440)) == peer,
+                "Protected peer identity differs from installed custody.")
+        return receipt
+
+    # Refuse before stopping the running service.
+    with directory(INPUT) as source, directory(BASE) as base:
+        inspect(source, ROOT, 0o700, True)
+        fd = open_file(source, "worker", ROOT, 0o600)
+        try:
+            require(digest(fd, LIMITS["worker"]) == pins["worker"],
+                    "Payload does not match its source pin.")
+        finally:
+            os.close(fd)
+        verify_native_worker(source, 0o600)
+        installed_receipt(base)
+    with directory("/Library/LaunchDaemons") as daemons:
+        verify_stop_definition(read_small(daemons, LABEL + ".plist", 0o644))
+    lifecycle("stop")
+    with directory(INPUT) as source, directory(BASE) as base:
+        receipt = installed_receipt(base)
+        with directory(BASE + "/payload") as payload:
+            inspect(payload, ROOT, 0o750, True)
+            discard(payload, ".worker.next")
+            copy_payload(source, payload, "worker", pins["worker"], 0o550, ".worker.next")
+            os.rename(".worker.next", "worker", src_dir_fd=payload, dst_dir_fd=payload)
+            os.fsync(payload)
+            verify_native_worker(payload, 0o550)
+        with directory("/Library/PrivilegedHelperTools") as helpers:
+            write_replacement(helpers, LABEL + "-install.py", code, 0o644)
+        socket_directory(create=True)
+        with directory("/Library/LaunchDaemons") as daemons:
+            write_replacement(daemons, LABEL + ".plist", daemon(receipt["protectedPeer"]), 0o644)
+        receipt["pins"] = pins
+        receipt["installerSHA256"] = hashlib.sha256(code).hexdigest()
+        write_replacement(base, "receipt.plist", plistlib.dumps(receipt, sort_keys=True), 0o600)
+    lifecycle("start")
 
 
 def loaded():
@@ -593,14 +696,15 @@ def lifecycle(action):
     elif action == "status":
         print("Worker service is loaded." if loaded() else "Worker service is unloaded.")
     else:
-        raise Refused("Only bootstrap, verify, start, stop, and status are supported.")
+        raise Refused("Only bootstrap, verify, start, stop, status, and replace-worker are supported.")
 
 
 def main(arguments):
-    require(len(arguments) == 1 and arguments[0] in ("bootstrap", "verify", "start", "stop", "status"),
-            "Usage: member-worker-install.py bootstrap|verify|start|stop|status")
+    require(len(arguments) == 1 and arguments[0] in (
+        "bootstrap", "verify", "start", "stop", "status", "replace-worker"),
+            "Usage: member-worker-install.py bootstrap|verify|start|stop|status|replace-worker")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
-    if arguments[0] in ("bootstrap", "verify", "start"):
+    if arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
         production_pins()
     require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
             "This fixed owner requires a native administrator grant on arm64 macOS.")
@@ -608,6 +712,8 @@ def main(arguments):
     with locked():
         if arguments[0] == "bootstrap":
             bootstrap()
+        elif arguments[0] == "replace-worker":
+            replace_worker()
         else:
             lifecycle(arguments[0])
 

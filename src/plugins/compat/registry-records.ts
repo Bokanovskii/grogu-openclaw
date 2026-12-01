@@ -376,12 +376,11 @@ export const PLUGIN_COMPAT_RECORDS = [
   },
   {
     code: "agent-harness-credential-prompt-string-argument",
-    status: "deprecated",
+    status: "removed",
     owner: "sdk",
     introduced: "2026-08-08",
     deprecated: "2026-09-09",
     warningStarts: "2026-09-09",
-    removeAfter: "2026-11-30",
     replacement: "options object `{ controlToolsAvailable }`",
     docsPath: "/plugins/sdk-migration/removed-surfaces#credential-prompt-builder",
     surfaces: [
@@ -390,7 +389,7 @@ export const PLUGIN_COMPAT_RECORDS = [
     diagnostics: ["JSDoc parameter deprecation", "plugin compatibility registry"],
     tests: ["src/agents/credential-safety-prompt.test.ts"],
     releaseNote:
-      "The credential prompt helper remains available with private login-code handoff and capability-aware terminal setup guidance; its ignored legacy string argument is supported through 2026-11-30.",
+      "The ignored legacy string argument to `buildCredentialSafetyPrompt` was removed after its 2026-11-30 window; pass `{ controlToolsAvailable }`. The helper itself remains available.",
   },
   {
     code: "removed-session-transcript-file-api",

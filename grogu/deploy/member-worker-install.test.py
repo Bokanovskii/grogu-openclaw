@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import plistlib
 import subprocess
 import struct
@@ -162,6 +163,22 @@ class WorkerCustodyTest(unittest.TestCase):
             disk.chmod(0o600)
             handle = worker.open_file(fd, "disk.img", os.getuid(), 0o600)
             self.addCleanup(os.close, handle)
+            worker.verify_disk(handle)
+
+            def volume(available):
+                return os.statvfs_result((4096, 4096, 0, 0, available // 4096, 0, 0, 0, 0, 255))
+
+            # A discarded (partially allocated) disk stays admitted only with backing host space.
+            sparse = SimpleNamespace(st_size=1024 * 1024, st_blocks=0)
+            with patch.object(worker, "inspect", return_value=sparse), \
+                        patch.object(worker.os, "fstatvfs",
+                                 return_value=volume(1024**3 + 1024 * 1024)):
+                worker.verify_disk(handle)
+            with patch.object(worker, "inspect", return_value=sparse), \
+                    patch.object(worker.os, "fstatvfs",
+                                 return_value=volume(1024**3 + 1024 * 1024 - 4096)):
+                with self.assertRaisesRegex(worker.Refused, "lost its fixed"):
+                    worker.verify_disk(handle)
             os.truncate(disk, 128)
             with self.assertRaisesRegex(worker.Refused, "lost its fixed"):
                 worker.verify_disk(handle)
@@ -339,6 +356,7 @@ class WorkerCustodyTest(unittest.TestCase):
         records = {"Users": {}, "Groups": {}}
         calls = []
         extra_group = False
+        service_loaded = False
 
         @contextlib.contextmanager
         def synthetic_directory(path):
@@ -378,6 +396,13 @@ class WorkerCustodyTest(unittest.TestCase):
             elif args[0] == "/usr/bin/codesign":
                 if "--display" in args:
                     output = plistlib.dumps({"com.apple.security.virtualization": True})
+            elif args[0] == "/bin/launchctl":
+                nonlocal service_loaded
+                if args[1] == "print":
+                    if not service_loaded:
+                        return subprocess.CompletedProcess(args, 113, b"", b"Could not find service")
+                else:
+                    service_loaded = args[1] == "bootstrap"
             else:
                 self.fail("Bootstrap/admission cannot run another native program: " + repr(args))
             return subprocess.CompletedProcess(args, 0, output, b"")
@@ -409,7 +434,10 @@ class WorkerCustodyTest(unittest.TestCase):
                              ["/usr/bin/env", "-i", "HOME=/var/empty",
                               "PATH=/usr/bin:/bin", worker.BASE + "/payload/worker"])
             socket = plistlib.loads((roots["daemons"] / (worker.LABEL + ".plist")).read_bytes())["Sockets"]["Control"]
-            self.assertEqual(socket["SockPathName"], "/private/var/db/ai.grogu.member-worker.sock")
+            self.assertEqual(socket["SockPathName"],
+                             "/private/var/db/ai.grogu.member-worker-socket/control.sock")
+            socket_dir = roots["db"] / (worker.LABEL + "-socket")
+            self.assertEqual(oct(socket_dir.stat().st_mode & 0o7777), "0o731")
             self.assertEqual((socket["SockPathOwner"], socket["SockPathGroup"], socket["SockPathMode"]),
                              (900, 901, 0o600))
             self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))
@@ -423,6 +451,37 @@ class WorkerCustodyTest(unittest.TestCase):
                 worker.lifecycle("start")
             self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))
             self.assertEqual((installed / "state/disk.img").stat().st_size, 1024 * 1024)
+
+            extra_group = False
+            service_loaded = True
+            replacement = struct.pack("<II", 0xFEEDFACF, 0x0100000C) + b"repaired binary"
+            (roots["inputs"] / "worker").write_bytes(replacement)
+            disk_before = (installed / "state/disk.img").stat().st_ino
+            changed = {**pins, "kernel": "0" * 64,
+                       "worker": hashlib.sha256(replacement).hexdigest()}
+            with patch.object(worker, "PRODUCTION_PINS", changed):
+                with self.assertRaisesRegex(worker.Refused, "Only the reviewed worker"):
+                    worker.replace_worker()
+            self.assertTrue(service_loaded)
+            self.assertNotEqual((installed / "payload/worker").read_bytes(), replacement)
+            # Existing installations predate the socket directory.
+            definition = roots["daemons"] / (worker.LABEL + ".plist")
+            definition.write_bytes(worker.daemon(self.peer, worker.LEGACY_SOCKET))
+            socket_dir.rmdir()
+            repaired = {**pins, "worker": changed["worker"]}
+            with patch.object(worker, "PRODUCTION_PINS", repaired):
+                worker.replace_worker()
+                self.assertEqual(definition.read_bytes(), worker.daemon(self.peer))
+                self.assertEqual(oct(socket_dir.stat().st_mode & 0o7777), "0o731")
+                self.assertTrue(service_loaded)
+                self.assertEqual((installed / "payload/worker").read_bytes(), replacement)
+                self.assertEqual(oct((installed / "payload/worker").stat().st_mode & 0o777), "0o550")
+                self.assertEqual(worker.admission()["pins"], repaired)
+            self.assertEqual((installed / "state/disk.img").stat().st_ino, disk_before)
+            self.assertEqual((roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes(),
+                             SOURCE.read_bytes())
+            self.assertEqual(set((installed / "payload").iterdir()),
+                             {installed / "payload" / name for name in pins if name != "root.img"})
 
 
 if __name__ == "__main__":

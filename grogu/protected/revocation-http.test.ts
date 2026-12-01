@@ -10,6 +10,7 @@ import {
   type ProtectedMe,
 } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
+import { protectedConversationsCapability } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
@@ -493,6 +494,7 @@ for (const saveDrafts of [false, true]) {
       await rm(stateDir, { recursive: true, force: true });
     });
     const statusPath = "/personal-connections/status";
+    const mainPath = "/conversations/main";
     const call = (
       pathname: string,
       method: "GET" | "POST",
@@ -508,6 +510,9 @@ for (const saveDrafts of [false, true]) {
             "x-test-subject": subject,
             ...(pathname === statusPath
               ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY }
+              : {}),
+            ...(pathname === mainPath
+              ? { "x-alcove-capabilities": protectedConversationsCapability }
               : {}),
             ...(profileId ? { "x-grogu-profile": profileId } : {}),
             ...(data ? { "content-type": "application/json" } : {}),
@@ -582,9 +587,18 @@ for (const saveDrafts of [false, true]) {
     assert.ok(initialMember);
     assert.ok(initialMember.lastActiveAt >= activeSince);
     assert.ok(initialMember.lastActiveAt <= Date.now());
-    const created = await (await call("/chats", "POST", memberSubject, {})).json();
+    let chatId: string;
+    if (saveDrafts) {
+      // Storage-limited admission already creates Main.
+      const main = await call(mainPath, "GET", memberSubject, undefined, me.user.id);
+      assert.equal(main.status, 200);
+      ({ chatId } = await main.json());
+    } else {
+      const created = await (await call("/chats", "POST", memberSubject, {})).json();
+      chatId = created.chat.id;
+    }
     const stream = await call(
-      `/chats/${created.chat.id}/turns`,
+      `/chats/${chatId}/turns`,
       "POST",
       memberSubject,
       { text: "Synthetic turn", provider: "sparky", model: "synthetic" },

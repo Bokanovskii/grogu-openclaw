@@ -443,7 +443,28 @@ void test("standalone foreground Calendar read binds one private result to the e
     end: "2026-12-01T00:00:00Z",
     limit: 3,
   };
-  const result = { content: [{ type: "text" as const, text: marker }] };
+  const nativeEvent = {
+    calendarId: nativeId,
+    title: marker,
+    start: "2026-11-30T08:00:00.000Z",
+    end: "2026-12-01T08:00:00.000Z",
+    isAllDay: true,
+    startDate: "2026-11-30",
+    endDateExclusive: "2026-12-01",
+    timeZone: "America/Los_Angeles",
+    notes: "synthetic native-only notes",
+  };
+  const nativeReply = (data: Record<string, unknown>, text = JSON.stringify(data)) => ({
+    structuredContent: data,
+    content: [{ type: "text" as const, text }],
+    isError: false,
+  });
+  const result = nativeReply({
+    events: [nativeEvent],
+    truncated: false,
+    providerMetadata: "synthetic native-only metadata",
+  });
+  let nextResult = result;
   const options = {
     origin,
     accessIssuer: issuer,
@@ -494,7 +515,7 @@ void test("standalone foreground Calendar read binds one private result to the e
           held.entered.resolve(callOptions.signal);
           return await held.release.promise;
         }
-        return result;
+        return nextResult;
       },
     },
   } satisfies SyntheticForegroundCalendarList;
@@ -644,7 +665,14 @@ void test("standalone foreground Calendar read binds one private result to the e
         assert.fail(`Read settled before dispatch: ${response.status}`),
       ),
     ]);
-    return { completion, signal, release: () => current.release.resolve(result) };
+    return {
+      completion,
+      signal,
+      release: () => {
+        held = undefined;
+        current.release.resolve(result);
+      },
+    };
   };
 
   const readMe = async (response: Response, expected?: true) => {
@@ -730,7 +758,20 @@ void test("standalone foreground Calendar read binds one private result to the e
   assert.equal(allowed.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(allowed.headers.get("cache-control"), "no-store");
   const allowedText = await allowed.text();
-  assert.equal(allowedText, marker);
+  assert.deepEqual(JSON.parse(allowedText), {
+    events: [
+      {
+        title: marker,
+        start: "2026-11-30T08:00:00.000Z",
+        end: "2026-12-01T08:00:00.000Z",
+        isAllDay: true,
+        startDate: "2026-11-30",
+        endDateExclusive: "2026-12-01",
+        timeZone: "America/Los_Angeles",
+      },
+    ],
+    truncated: false,
+  });
   assert.equal(calls, 1);
   const replay = await answer(first);
   const replayError = await rejected(replay, 404, 1);
@@ -769,18 +810,148 @@ void test("standalone foreground Calendar read binds one private result to the e
   unauthorizedAtRelease.release();
   await rejected(await unauthorizedAtRelease.completion, 403, 3);
   grantCurrent = true;
+
+  const timedEvent = {
+    calendarId: nativeId,
+    title: "Synthetic timed event",
+    start: "2026-11-30T12:00:00.000Z",
+    end: "2026-11-30T13:00:00.000Z",
+    isAllDay: false,
+  };
+  const timedProjected = {
+    title: timedEvent.title,
+    start: timedEvent.start,
+    end: timedEvent.end,
+    isAllDay: false,
+  };
+  const atWindowStart = { start: window.start, end: window.start };
+  const full = {
+    events: [{ ...timedEvent, ...atWindowStart }, timedEvent, timedEvent],
+    truncated: true,
+  };
+  const fullWithMetadata = (providerMetadata: string) => ({ ...full, providerMetadata });
+  const padding = "x".repeat(32 * 1024 - Buffer.byteLength(JSON.stringify(fullWithMetadata(""))));
+  const exactBytes = nativeReply(fullWithMetadata(padding));
+  const overBytes = nativeReply(fullWithMetadata(`${padding.slice(1)}\u00e9`));
+  const empty = { events: [], truncated: false };
+  const zonedEvent = (title: string, start: string, end: string, timeZone: string) => ({
+    title,
+    start,
+    end,
+    timeZone,
+    isAllDay: true,
+    startDate: "2026-11-30",
+    endDateExclusive: "2026-12-01",
+  });
+  const zonedEvents = [
+    zonedEvent(
+      "Synthetic all-day event in a named zone",
+      "2026-11-29T11:00:00.000Z",
+      "2026-11-30T11:00:00.000Z",
+      "Pacific/Auckland",
+    ),
+    zonedEvent(
+      "Synthetic all-day event in a fixed offset",
+      "2026-11-29T18:15:00.000Z",
+      "2026-11-30T18:15:00.000Z",
+      "GMT+0545",
+    ),
+  ];
+  const allDay = { events: zonedEvents, truncated: false };
+  const boundedAnswer = async (reply: typeof result) => {
+    nextResult = reply;
+    return answer(await prepare());
+  };
+  for (const [reply, expected] of [
+    [nativeReply(empty), empty],
+    [
+      exactBytes,
+      {
+        events: [{ ...timedProjected, ...atWindowStart }, timedProjected, timedProjected],
+        truncated: true,
+      },
+    ],
+    [
+      nativeReply({
+        ...allDay,
+        events: zonedEvents.map((event) => Object.assign({ calendarId: nativeId }, event)),
+      }),
+      allDay,
+    ],
+  ] as const) {
+    const response = await boundedAnswer(reply);
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(await response.text()), expected);
+  }
+  let expectedCalls = 6;
+  const invalidReplies: Array<[string, typeof result]> = [
+    ["invalid JSON", nativeReply(full, "{")],
+    ["multiple items", { ...result, content: [...result.content, { type: "text", text: "" }] }],
+    ["one byte over", overBytes],
+    ["one event over", nativeReply({ events: [...full.events, timedEvent], truncated: true })],
+    ["truncated without reaching the limit", nativeReply({ events: [], truncated: true })],
+    [
+      "valid local dates that disagree with the event timestamps",
+      nativeReply({
+        events: [
+          nativeEvent,
+          { ...nativeEvent, startDate: "2026-12-10", endDateExclusive: "2026-12-11" },
+        ],
+        truncated: false,
+      }),
+    ],
+    [
+      "wrong selection",
+      nativeReply({
+        events: [nativeEvent, { ...timedEvent, calendarId: selectedCalendars[0]!.calendarId }],
+        truncated: false,
+      }),
+    ],
+    [
+      "outside the approved window",
+      nativeReply({
+        events: [
+          nativeEvent,
+          { ...timedEvent, start: window.end, end: "2026-12-01T01:00:00.000Z" },
+        ],
+        truncated: false,
+      }),
+    ],
+    [
+      "ID in title",
+      nativeReply({ events: [{ ...timedEvent, title: `Leaked ${nativeId}` }], truncated: false }),
+    ],
+    ["provider error", { ...result, isError: true }],
+  ];
+  for (const [name, reply] of invalidReplies) {
+    const response = await boundedAnswer(reply);
+    assert.equal(response.status, 403, name);
+    const error = await rejected(response, 403, ++expectedCalls);
+    assert.deepEqual(JSON.parse(error), {
+      error: { code: "read_unavailable", message: "The personal read was not released." },
+    });
+  }
+
   const loggedOut = await prepare();
   assert.equal((await fetch(request("/logout", "POST"))).status, 204);
-  await rejected(await answer(loggedOut), 401, 3);
+  await rejected(await answer(loggedOut), 401, expectedCalls);
 
   const revokedRead = await pendingAnswer(await prepare("second"), { login: "second" });
   connector.abort();
-  await rejected(await revokedRead.completion, 403, 4);
+  await rejected(await revokedRead.completion, 403, ++expectedCalls);
   assert.ok(revokedRead.signal.aborted);
   revokedRead.release();
   await readMe(await fetch(request("/me", "GET", undefined, { login: "second" })));
-  await rejected(await fetch(request(choicesRoute, "GET", undefined, { login: "second" })), 404, 4);
-  await rejected(await fetch(request(route, "POST", body, { login: "second" })), 404, 4);
+  await rejected(
+    await fetch(request(choicesRoute, "GET", undefined, { login: "second" })),
+    404,
+    expectedCalls,
+  );
+  await rejected(
+    await fetch(request(route, "POST", body, { login: "second" })),
+    404,
+    expectedCalls,
+  );
 
   const fixture = process.env.OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE;
   if (fixture) {

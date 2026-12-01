@@ -2,6 +2,12 @@ import { toUSVString } from "node:util";
 import { ProtectedCalendarEventListFields } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
 import { Memory } from "typebox/system";
+import { Value } from "typebox/value";
+import {
+  createTimeZoneDayKeyFormatter,
+  resolveTimezone,
+} from "../../src/infra/format-time/format-datetime.js";
+import { isPlainObject } from "../../src/infra/plain-object.js";
 import type { PersonalMcpReadTool } from "./personal-mcp.js";
 
 const secondsPerDay = 86_400;
@@ -32,6 +38,97 @@ function nativeInstantSeconds(text: string): number {
     ? Math.floor(completedYear / 100) - Math.floor(completedYear / 400) - 2 - Number(julianLeapDay)
     : 0;
   return (unixMs + correctionDays * secondsPerDay * 1000) / 1000 - nativeReferenceSeconds;
+}
+
+type CalendarEvent = { title: string; start: string; end: string } & (
+  | { isAllDay: false }
+  | { isAllDay: true; startDate: string; endDateExclusive: string; timeZone: string }
+);
+
+export function projectAppleCalendarEvents(
+  text: string,
+  operation: { calendarId: string; start: string; end: string; limit: number },
+  selectedIds: readonly string[],
+): string {
+  const { calendarId, limit } = operation;
+  const windowStart = nativeInstantSeconds(operation.start);
+  const windowEnd = nativeInstantSeconds(operation.end);
+  const invalid = () => new Error("The personal connection returned an invalid Calendar result.");
+  const reply: unknown = JSON.parse(text);
+  if (!isPlainObject(reply)) {
+    throw invalid();
+  }
+  const { events, truncated } = reply;
+  if (
+    !Array.isArray(events) ||
+    events.length > limit ||
+    typeof truncated !== "boolean" ||
+    (truncated && events.length !== limit)
+  ) {
+    throw invalid();
+  }
+  const projected = events.map((event: unknown): CalendarEvent => {
+    if (!isPlainObject(event) || event.calendarId !== calendarId) {
+      throw invalid();
+    }
+    const { title, start, end, isAllDay } = event;
+    if (
+      typeof title !== "string" ||
+      toUSVString(title) !== title ||
+      !Value.Check(ProtectedCalendarEventListFields.start, start) ||
+      !Value.Check(ProtectedCalendarEventListFields.end, end) ||
+      typeof isAllDay !== "boolean"
+    ) {
+      throw invalid();
+    }
+    const eventStart = nativeInstantSeconds(start);
+    const eventEnd = nativeInstantSeconds(end);
+    if (
+      !(
+        eventStart < windowEnd &&
+        eventEnd >= eventStart &&
+        (eventEnd > windowStart || (eventStart === windowStart && eventEnd === windowStart))
+      )
+    ) {
+      throw invalid();
+    }
+    const row = { title, start, end };
+    let projectedEvent: CalendarEvent;
+    if (isAllDay) {
+      const { timeZone } = event;
+      if (typeof timeZone !== "string" || timeZone.length > 128) {
+        throw invalid();
+      }
+      const zone = resolveTimezone(timeZone.replace(/^GMT(?=[+-])/u, ""));
+      if (!zone) {
+        throw invalid();
+      }
+      const dayKey = createTimeZoneDayKeyFormatter(zone);
+      const startDate = dayKey(new Date(Math.round((eventStart + nativeReferenceSeconds) * 1000)));
+      const endDateExclusive = dayKey(
+        new Date(Math.round((eventEnd + nativeReferenceSeconds) * 1000)),
+      );
+      if (
+        event.startDate !== startDate ||
+        event.endDateExclusive !== endDateExclusive ||
+        endDateExclusive <= startDate
+      ) {
+        throw invalid();
+      }
+      projectedEvent = { ...row, isAllDay, startDate, endDateExclusive, timeZone };
+    } else {
+      projectedEvent = { ...row, isAllDay };
+    }
+    if (
+      Object.values(projectedEvent).some(
+        (value) => typeof value === "string" && selectedIds.some((id) => value.includes(id)),
+      )
+    ) {
+      throw invalid();
+    }
+    return projectedEvent;
+  });
+  return JSON.stringify({ events: projected, truncated });
 }
 
 function freezePolicy<T>(value: T): T {

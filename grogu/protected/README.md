@@ -2803,6 +2803,14 @@ before resumption and result release. Synthetic answers cannot substitute for
 a Google form. Scheduled operations require separate grant admission and
 revocation; they must never reuse this foreground approval.
 
+`gmail-foreground-read.ts` is an unwired prerequisite, not a protected route
+or a model tool. A future protected owner must supply the deliberate typed
+read, its exact member, session, run, connection, and Google account, and a
+synchronous check of that binding. The one-use action releases mail only to
+its private synchronous consumer while custody still holds the same grant.
+Google's opaque continuation stays in the adapter. A direct response means
+Google did not request approval, not that the member approved a Google form.
+
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed
 absolute executable, fixed arguments, an exact environment, a private state

@@ -1,0 +1,85 @@
+import type { McpElicitationHandler } from "../../src/agents/mcp-client-elicitation.js";
+import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
+import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
+
+type Execute = ReturnType<typeof createGmailCredentialCustody>["execute"];
+type Connection = Parameters<Execute>[0]["connection"];
+type Binding = Readonly<Connection & { sessionHash: string; runId: string }>;
+type ProviderApproval = "not-requested" | "allowed-once";
+type Result = Parameters<NonNullable<Parameters<Execute>[2]>>[0];
+
+/** Unwired prerequisite: only a protected owner can supply a deliberate action and live authority. */
+export function prepareGmailForegroundRead({
+  custody,
+  action,
+  assertCurrent,
+  presentApproval,
+  releasePrivateResult,
+}: {
+  custody: Pick<ReturnType<typeof createGmailCredentialCustody>, "execute">;
+  action: Readonly<{
+    binding: Binding;
+    request: AdmittedGmailMcpOperation["request"];
+    signal: AbortSignal;
+  }>;
+  assertCurrent: (binding: Binding) => undefined;
+  presentApproval: (prompt: {
+    form: Parameters<McpElicitationHandler>[0];
+    // Resolve the binding from the protected owner, never from the form or client body.
+    respond: (serverBinding: Binding, choice: unknown) => void;
+  }) => undefined;
+  releasePrivateResult: (result: Result, approval: ProviderApproval) => undefined;
+}) {
+  const { profileId, connectionId, googleAccountId, sessionHash, runId } = action.binding;
+  const binding = Object.freeze({ profileId, connectionId, googleAccountId, sessionHash, runId });
+  const request = Object.freeze({ ...action.request });
+  const { signal } = action;
+  let started = false;
+  let prompted = false;
+  let approval: ProviderApproval = "not-requested";
+
+  const approveForm: McpElicitationHandler = (form) => {
+    if (prompted) {
+      throw new Error("Gmail read already requested approval.");
+    }
+    prompted = true;
+    const answer = Promise.withResolvers<Awaited<ReturnType<McpElicitationHandler>>>();
+    let answered = false;
+    presentApproval({
+      form,
+      respond: (owner, choice) => {
+        if (answered || form.signal.aborted) {
+          return;
+        }
+        answered = true;
+        if (
+          owner.profileId !== profileId ||
+          owner.connectionId !== connectionId ||
+          owner.googleAccountId !== googleAccountId ||
+          owner.sessionHash !== sessionHash ||
+          owner.runId !== runId ||
+          choice !== "ALLOW_ONCE"
+        ) {
+          answer.resolve({ action: "cancel" });
+          return;
+        }
+        approval = "allowed-once";
+        answer.resolve({ action: "accept", content: { approval_choice: choice } });
+      },
+    });
+    return answer.promise;
+  };
+
+  return async () => {
+    if (started) {
+      throw new Error("Gmail foreground action already used.");
+    }
+    started = true;
+    const outcome = await custody.execute(
+      { connection: binding, sessionHash, signal, assertCurrent: () => assertCurrent(binding) },
+      { mode: "foreground", request, approveForm },
+      (result) => releasePrivateResult(result, approval),
+    );
+    return outcome.kind;
+  };
+}

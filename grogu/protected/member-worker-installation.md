@@ -21,7 +21,7 @@ The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-The `worker` pin now binds the supplemental-group repair below. It was built with
+The `worker` pin now binds the supplemental-group and socket-directory repairs below. It was built with
 `member-worker-build.sh --service` from this source on the arm64 target host (Swift 6.4.2).
 The other five pins and guest artifacts are unchanged.
 The backend archive must separately include the admitted host browser module at
@@ -77,8 +77,15 @@ Installed boot and shutdown acceptance follows stopped installation, before memb
 ## Private host connection
 
 The installer adds one launchd socket named `Control`.
-Its fixed path is `/private/var/db/ai.grogu.member-worker.sock`.
-Launchd creates the socket under a root-owned parent with mode `0600`.
+Its fixed path is `/private/var/db/ai.grogu.member-worker-socket/control.sock`.
+launchd creates the socket only when the job calls `launch_activate_socket`, and only
+if the job's own account could create files in the socket's parent directory.
+In root-only `/private/var/db` it refuses with `159: Sandbox restriction`. The parent is
+therefore a dedicated directory owned by `root:groguMemberWorker` with mode `0731`.
+The worker group can create entries in it, and the protected client can only traverse it.
+The socket itself has mode `0600`.
+`replace-worker` creates this directory and rewrites a legacy definition that used
+`/private/var/db/ai.grogu.member-worker.sock`. `stop` accepts either definition.
 Only the existing `groguProtected` account owns socket access.
 The installer reads that account's actual UID, GID, and DirectoryService UUID.
 It refuses missing, root, worker, or duplicate-UID identities.

@@ -417,7 +417,10 @@ class WorkerCustodyTest(unittest.TestCase):
                              ["/usr/bin/env", "-i", "HOME=/var/empty",
                               "PATH=/usr/bin:/bin", worker.BASE + "/payload/worker"])
             socket = plistlib.loads((roots["daemons"] / (worker.LABEL + ".plist")).read_bytes())["Sockets"]["Control"]
-            self.assertEqual(socket["SockPathName"], "/private/var/db/ai.grogu.member-worker.sock")
+            self.assertEqual(socket["SockPathName"],
+                             "/private/var/db/ai.grogu.member-worker-socket/control.sock")
+            socket_dir = roots["db"] / (worker.LABEL + "-socket")
+            self.assertEqual(oct(socket_dir.stat().st_mode & 0o7777), "0o731")
             self.assertEqual((socket["SockPathOwner"], socket["SockPathGroup"], socket["SockPathMode"]),
                              (900, 901, 0o600))
             self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))
@@ -444,9 +447,15 @@ class WorkerCustodyTest(unittest.TestCase):
                     worker.replace_worker()
             self.assertTrue(service_loaded)
             self.assertNotEqual((installed / "payload/worker").read_bytes(), replacement)
+            # Existing installations predate the socket directory.
+            definition = roots["daemons"] / (worker.LABEL + ".plist")
+            definition.write_bytes(worker.daemon(self.peer, worker.LEGACY_SOCKET))
+            socket_dir.rmdir()
             repaired = {**pins, "worker": changed["worker"]}
             with patch.object(worker, "PRODUCTION_PINS", repaired):
                 worker.replace_worker()
+                self.assertEqual(definition.read_bytes(), worker.daemon(self.peer))
+                self.assertEqual(oct(socket_dir.stat().st_mode & 0o7777), "0o731")
                 self.assertTrue(service_loaded)
                 self.assertEqual((installed / "payload/worker").read_bytes(), replacement)
                 self.assertEqual(oct((installed / "payload/worker").stat().st_mode & 0o777), "0o550")

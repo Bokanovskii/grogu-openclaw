@@ -18,7 +18,8 @@ test("actual browser broker frames select the guest browser policy and immutable
   const module = validateGuestBrowserModule(await fs.readFile(modulePath));
   // openclaw-temp-dir: allow short path is required by the real guest AF_UNIX endpoint.
   const root = await fs.mkdtemp("/tmp/gb-");
-  const endpoint = "/private/var/db/ai.grogu.member-worker.sock";
+  const endpoint = "/private/var/db/ai.grogu.member-worker-socket/control.sock";
+  const endpointDirectory = "/private/var/db/ai.grogu.member-worker-socket";
   const path = join(root, "control.sock");
   const python = spawn(
     "python3",
@@ -73,7 +74,8 @@ test("actual browser broker frames select the guest browser policy and immutable
         const stat = await originalLstat(requested === endpoint ? path : root);
         Object.defineProperties(stat, {
           uid: { value: requested === endpoint ? uid : 0 },
-          gid: { value: gid },
+          gid: { value: requested === endpointDirectory ? 498 : gid },
+          ...(requested === endpointDirectory ? { mode: { value: 0o40731 } } : {}),
         });
         return stat;
       },

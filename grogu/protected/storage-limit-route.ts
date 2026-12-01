@@ -2,7 +2,7 @@ import type { ProtectedStorageLimit } from "../../src/state/protected-storage-li
 import { minimumUserLimitBytes, type StorageLimits } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
 
-export type ProtectedStorageLimitView = {
+type ProtectedStorageLimitView = {
   usedBytes: number | null;
   limitBytes: number | null;
   defaultLimitBytes: number;

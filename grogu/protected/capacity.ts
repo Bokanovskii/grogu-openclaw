@@ -42,7 +42,7 @@ const idleReceiptBatchSize = 256;
 export const storageEntryOverheadBytes = 4096;
 const memberMemoryDirectory = "member-memory";
 export type StorageLimits = { globalBytes: number; userBytes: number; freeFloorBytes: number };
-export const defaultUserLimitBytes = 512 * MiB;
+const defaultUserLimitBytes = 512 * MiB;
 export const minimumUserLimitBytes = 16 * MiB;
 
 export type StorageFiles = AuthorizedUserFiles & {

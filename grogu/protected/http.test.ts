@@ -65,10 +65,7 @@ import { bindGithubCopilotToken } from "../../src/plugin-sdk/github-copilot-doma
 import { getCommandLaneSnapshot } from "../../src/process/command-queue.js";
 import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "../../src/state/openclaw-agent-db-lease.js";
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
-import {
-  bindProtectedAutomationJobWithAdmission,
-  createProtectedAutomationWithAdmission,
-} from "../../src/state/protected-automation-operations.js";
+import { createProtectedAutomationWithAdmission } from "../../src/state/protected-automation-operations.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
@@ -90,6 +87,7 @@ import {
   type ProtectedAgentExtension,
 } from "./agents.js";
 import { ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
+import { bindProtectedAutomationJobWithAdmission } from "./automation-binding.test-support.js";
 import {
   listProtectedAutomationLifecycleRuns,
   readProtectedAutomationLifecycleStorageUsage,

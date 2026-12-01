@@ -149,31 +149,6 @@ export function createProtectedAutomationWithAdmission(
   );
 }
 
-export function bindProtectedAutomationJobWithAdmission(
-  context: OpenClawStateWorkerContext,
-  input: ProtectedAutomationWorkerOperations["protectedAutomations.bindJob"]["input"],
-  authority: ProtectedAutomationMutationAuthority,
-) {
-  const captured = structuredClone(input);
-  assertMutationProfile(captured.profileId, authority);
-  const facts = {
-    kind: "protected-automation",
-    action: "bind-job",
-    profileId: captured.profileId,
-    automationId: captured.automationId,
-    jobId: captured.jobId,
-    definitionRevision: captured.definitionRevision,
-  };
-  return runOpenClawStateWorkerOperation(
-    context,
-    (scope) => scope.execute({ type: "protectedAutomations.bindJob", input: captured }),
-    {
-      assertCurrent: () => authority.assertCurrent(),
-      createAdmission: createMutationAdmission(context, authority, facts),
-    },
-  );
-}
-
 export function patchProtectedAutomationWithAdmission(
   context: OpenClawStateWorkerContext,
   input: ProtectedAutomationWorkerOperations["protectedAutomations.patch"]["input"],

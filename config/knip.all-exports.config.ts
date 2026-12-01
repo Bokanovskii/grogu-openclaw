@@ -51,6 +51,10 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
   "scripts/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
   "test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
+  // The isolated Protected HTTP suite and its separate scheduler test use Node's test runner.
+  "grogu/protected/{automations-store,automation-scheduler,capacity,http,revocation-http,sharing-http}.test.ts!",
+  // The candidate reuse test spawns this CLI instead of importing it.
+  "scripts/full-release-candidate-reuse.mjs!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   "test/scripts/pr-review-artifacts.node.mjs!",
   // SHA-pinned dispatch tests load this admission transport by a generated file URL.

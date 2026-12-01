@@ -15,6 +15,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { protectedConversationsCapability } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { ProtectedAdminPeopleResponseSchema } from "../../packages/gateway-protocol/src/protected.js";
+import { readSessionEntrySummariesInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
@@ -565,7 +566,8 @@ for (const saveDrafts of [false, true]) {
           ...(pathname === statusPath
             ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY }
             : {}),
-          ...(pathname === mainPath
+          ...(pathname === mainPath ||
+          (profileId && method === "GET" && pathname.startsWith("/chats"))
             ? { "x-alcove-capabilities": protectedConversationsCapability }
             : {}),
           ...(negotiateApproval &&
@@ -639,15 +641,42 @@ for (const saveDrafts of [false, true]) {
     assert.ok(initialMember);
     assert.ok(initialMember.lastActiveAt >= activeSince);
     assert.ok(initialMember.lastActiveAt <= Date.now());
-    let chatId: string;
+    const createdResponse = await call("/chats", "POST", memberSubject, {});
+    assert.equal(createdResponse.status, 200);
+    const { chat: created } = await createdResponse.json();
+    const chatId: string = created.id;
+    const expectedRetainedChats = [{ profileId: me.user.id, id: chatId, main: false }];
     if (saveDrafts) {
-      // Storage-limited admission already creates Main.
-      const main = await call(mainPath, "GET", memberSubject, undefined, me.user.id);
-      assert.equal(main.status, 200);
-      ({ chatId } = await main.json());
-    } else {
-      const created = await (await call("/chats", "POST", memberSubject, {})).json();
-      chatId = created.chat.id;
+      const ownerMeResponse = await call("/me", "GET", ownerSubject);
+      assert.equal(ownerMeResponse.status, 200);
+      const ownerMe: ProtectedMe = await ownerMeResponse.json();
+      assert.notEqual(ownerMe.user.id, me.user.id);
+      const listResponse = await call("/chats", "GET", memberSubject, undefined, me.user.id);
+      assert.equal(listResponse.status, 200);
+      const owned: { chats: { id: string; main?: true }[] } = await listResponse.json();
+      const mains = owned.chats.filter((chat) => chat.main);
+      assert.equal(mains.length, 1, "/me must already have created the member's private Main");
+      const main = mains[0]!;
+      assert.notEqual(main.id, chatId);
+      assert.deepEqual(owned.chats.map((chat) => chat.id).toSorted(), [chatId, main.id].toSorted());
+      const mainResponse = await call(
+        `/chats/${main.id}`,
+        "GET",
+        memberSubject,
+        undefined,
+        me.user.id,
+      );
+      assert.equal(mainResponse.status, 200);
+      const { chat: mainChat } = await mainResponse.json();
+      assert.equal(mainChat.id, main.id);
+      assert.equal(mainChat.main, true);
+      assert.equal(mainChat.title, "Main");
+      assert.deepEqual(mainChat.messages, []);
+      assert.equal(
+        (await call(`/chats/${main.id}`, "GET", ownerSubject, undefined, ownerMe.user.id)).status,
+        404,
+      );
+      expectedRetainedChats.push({ profileId: me.user.id, id: main.id, main: true });
     }
     const startTurn = (sessionId?: string) =>
       call(
@@ -906,7 +935,35 @@ for (const saveDrafts of [false, true]) {
     const usageResponse = await call(`/admin/people/${member.id}/usage`, "GET", ownerSubject);
     assert.equal(usageResponse.status, 200);
     const usage = await usageResponse.json();
-    assert.equal(usage.chatCount, 1);
+    if (saveDrafts) {
+      const retained = await readSessionEntrySummariesInWorker({
+        agentId: "protected",
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
+        },
+        storePath: path.join(stateDir, "agents", "protected", "agent", "openclaw-agent.sqlite"),
+      });
+      const memberRows = retained
+        .filter(
+          ({ entry }) =>
+            entry.createdActor?.type === "human" &&
+            entry.createdActor.source === "profile" &&
+            entry.createdActor.id === me.user.id,
+        )
+        .map(({ sessionKey, entry }) => {
+          assert.equal(entry.createdVia, "plugin");
+          assert.equal(sessionKey, `agent:protected:family:${me.user.id}:${entry.sessionId}`);
+          return {
+            profileId: entry.createdActor?.id,
+            id: entry.sessionId,
+            main: entry.pluginExtensions?.["alcove-conversations"]?.kind === "main",
+          };
+        });
+      const byId = (left: { id: string }, right: { id: string }) => left.id.localeCompare(right.id);
+      assert.deepEqual(memberRows.toSorted(byId), expectedRetainedChats.toSorted(byId));
+    }
+    assert.equal(usage.chatCount, expectedRetainedChats.length);
     assert.equal(usage.lastActiveAt, lastActiveAt);
     const interruptedTurns = source ? 3 : 1;
     assert.equal(usage.daily[0]?.errors, interruptedTurns);

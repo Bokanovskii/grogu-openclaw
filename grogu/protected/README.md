@@ -3659,6 +3659,21 @@ before the fixture runs. It also checks the built protocol's required runtime
 exports before creating state. If that check reports stale artifacts, regenerate
 them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
 
+Storage-limited `/me` admission creates each member's private Main conversation.
+Keep that exact chat in storage rows, exports, and retained usage assertions.
+Use known chat IDs, not list order. Negotiated requests need the caller's own
+profile ID from `/me`, including foreign-chat requests that expect `404`.
+The quota fixture measures Main storage and the one-time `/artifacts`
+initialization charge through `/storage/chats`. It adds only those baselines
+to the original discretionary budgets and proves repeated initialization adds
+no charge. Do not remove Main or raise discretionary quotas to pass qualification.
+
+For protocol qualification, canonicalize the original TypeBox schemas with
+`Reflect.ownKeys` before removing explicitly allowed optional fields from the
+canonical result. Object spread loses nonenumerable `~kind` metadata and creates
+false differences. Compare every remaining field. Do not normalize the production
+schemas or expand the allowed differences to accommodate the comparator.
+
 Check those prerequisites before you queue a run. `--preflight` runs the same
 sandbox, build-artifact, and protocol-export checks, prints the selected files,
 and exits without creating state or starting tests. It needs no `heavy` slot:

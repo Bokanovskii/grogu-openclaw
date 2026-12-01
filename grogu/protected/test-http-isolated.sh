@@ -91,6 +91,9 @@ node --input-type=module -e '
     ProtectedFileActionSchema: "object",
     ProtectedFileMutationResponseSchema: "object",
     isProtectedPersonalConnectionsStatus: "function",
+    isProtectedPersonalConnectionRead: "function",
+    isProtectedPersonalConnectionReadAnswer: "function",
+    ProtectedPersonalConnectionReadApprovalSchema: "object",
     ProtectedScriptActivitySchema: "object",
     isProtectedScriptActivity: "function",
   };
@@ -125,6 +128,7 @@ exec_command=(
   OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR="${OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR:-}"
   OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR="${OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR:-}"
   OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE="${OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE:-}"
+  OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE="${OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
   ${node_args[@]+"${node_args[@]}"}
   "${run_files[@]}"

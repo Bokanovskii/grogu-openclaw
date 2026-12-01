@@ -6,7 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import {
   isProtectedPersonalConnectionsStatus,
+  PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  ProtectedPersonalConnectionReadApprovalSchema,
   type ProtectedMe,
 } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
@@ -26,6 +28,7 @@ import {
   composeProtectedPersonalConnection,
   type ProtectedPersonalConnectionSource,
 } from "./personal-mcp.js";
+import { createProtectedServer } from "./server.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
 const originalStateDir = process.env.OPENCLAW_STATE_DIR;
@@ -404,8 +407,6 @@ for (const saveDrafts of [false, true]) {
     const lateMarker = `synthetic-removed-${randomUUID()}`;
     const statusStarted = Promise.withResolvers<void>();
     const lateStatus = Promise.withResolvers<"connected">();
-    let expectedApprovalRun: string | undefined;
-    let approvalCalls = 0;
     let readCalls = 0;
     let observations = 0;
     const identity = (
@@ -436,7 +437,8 @@ for (const saveDrafts of [false, true]) {
         : ({
             id: "synthetic",
             profileId: boundProfileId,
-            kind: "gmail",
+            kind: "calendar",
+            foregroundApproval: "synthetic",
             client: {
               async callTool(request, _schema, options) {
                 assert.deepEqual(request, { name: "read_record", arguments: { id: "fake" } });
@@ -447,21 +449,6 @@ for (const saveDrafts of [false, true]) {
                 transportStarted.resolve(options.signal);
                 return lateRead.promise;
               },
-            },
-            async approveRead({ signal, ...operation }) {
-              signal.throwIfAborted();
-              approvalCalls++;
-              assert.deepEqual(operation, {
-                profileId: boundProfileId,
-                sessionHash: `session-${memberSubject}`,
-                runId: expectedApprovalRun,
-                connectionId: "synthetic",
-                provider: "gmail",
-                tool: "read_record",
-                arguments: { id: "fake" },
-              });
-              operation.arguments.id = "changed-by-approver";
-              return { action: "accept", content: { approval_choice: "ALLOW_ONCE" } };
             },
             revoked: new AbortController().signal,
             readTools: [
@@ -483,8 +470,9 @@ for (const saveDrafts of [false, true]) {
             },
           } satisfies ProtectedPersonalConnectionSource);
     const personalConnection = composeProtectedPersonalConnection(source);
+    const origin = "https://alcove.example";
     const app = createProtectedHttp({
-      origin: "https://alcove.example",
+      origin,
       accessIssuer: issuer,
       directory: {
         issuer,
@@ -535,10 +523,15 @@ for (const saveDrafts of [false, true]) {
         },
       },
     });
+    const server = createProtectedServer(origin, app.fetch);
     t.after(async () => {
       lateStatus.resolve("connected");
       lateRead.resolve({ content: [{ type: "text", text: "late synthetic read" }] });
       await app.shutdown();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
       await closeSessionTranscriptReconcileWorkerPool();
       await closeOpenClawAgentDatabasesAsync(stateDir);
       await closeOpenClawStateDatabaseByPathAsync(
@@ -546,6 +539,12 @@ for (const saveDrafts of [false, true]) {
       );
       await rm(stateDir, { recursive: true, force: true });
     });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
     const statusPath = "/personal-connections/status";
     const mainPath = "/conversations/main";
     const call = (
@@ -555,30 +554,36 @@ for (const saveDrafts of [false, true]) {
       data?: object,
       profileId?: string,
       sessionId?: string,
+      negotiateApproval = true,
     ) =>
-      app.fetch(
-        new Request(`https://alcove.example/api/protected/v1${pathname}`, {
-          method,
-          headers: {
-            origin: "https://alcove.example",
-            "x-test-subject": subject,
-            ...(sessionId ? { "x-test-session": sessionId } : {}),
-            ...(pathname === statusPath
-              ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY }
-              : {}),
-            ...(pathname === mainPath
-              ? { "x-alcove-capabilities": protectedConversationsCapability }
-              : {}),
-            ...(profileId ? { "x-grogu-profile": profileId } : {}),
-            ...(data ? { "content-type": "application/json" } : {}),
-          },
-          ...(data ? { body: JSON.stringify(data) } : {}),
-        }),
-      );
+      fetch(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
+        method,
+        headers: {
+          origin,
+          "x-test-subject": subject,
+          ...(sessionId ? { "x-test-session": sessionId } : {}),
+          ...(pathname === statusPath
+            ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY }
+            : {}),
+          ...(pathname === mainPath
+            ? { "x-alcove-capabilities": protectedConversationsCapability }
+            : {}),
+          ...(negotiateApproval &&
+          (pathname === "/me" || pathname.includes("/private-connection-read"))
+            ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY }
+            : {}),
+          ...(profileId ? { "x-grogu-profile": profileId } : {}),
+          ...(data ? { "content-type": "application/json" } : {}),
+        },
+        ...(data ? { body: JSON.stringify(data) } : {}),
+      });
     const activeSince = Date.now();
     const me: ProtectedMe = await (await call("/me", "GET", memberSubject)).json();
+    assert.equal(me.capabilities?.personalConnectionReadApproval, source ? true : undefined);
     if (source) {
       const ownerId = (await profile(ownerSubject)).id;
+      const ownerMe: ProtectedMe = await (await call("/me", "GET", ownerSubject)).json();
+      assert.equal(ownerMe.capabilities?.personalConnectionReadApproval, undefined);
       source.profileId = ownerId;
       const foreign = await call(statusPath, "GET", ownerSubject, undefined, ownerId);
       assert.equal(foreign.status, 200);
@@ -587,7 +592,7 @@ for (const saveDrafts of [false, true]) {
         const status = await call(statusPath, "GET", memberSubject, undefined, me.user.id);
         assert.equal(status.status, 200);
         assert.deepEqual(await status.json(), {
-          connections: [{ id: "synthetic", kind: "gmail", state }],
+          connections: [{ id: "synthetic", kind: "calendar", state }],
         });
       }
       const foreignChat = await call("/chats", "POST", ownerSubject, {});
@@ -644,27 +649,83 @@ for (const saveDrafts of [false, true]) {
       const created = await (await call("/chats", "POST", memberSubject, {})).json();
       chatId = created.chat.id;
     }
-    const startTurn = () =>
+    const startTurn = (sessionId?: string) =>
       call(
         `/chats/${chatId}/turns`,
         "POST",
         memberSubject,
         { text: "Synthetic turn", provider: "sparky", model: "synthetic" },
         me.user.id,
+        sessionId,
       );
     const privatePath = (runId: string) => `/chats/${chatId}/runs/${runId}/private-connection-read`;
     const readInput = { connectionId: "synthetic", tool: "read_record", arguments: { id: "fake" } };
+    const approvalCapture = source
+      ? process.env.OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE
+      : undefined;
+    let approvalFixture: object | undefined;
+    const captureResponse = (response: Response, body: unknown) => ({
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+      cacheControl: response.headers.get("cache-control"),
+      body,
+    });
+    const prepare = async (runId: string, sessionId?: string) => {
+      const response = await call(
+        privatePath(runId),
+        "POST",
+        memberSubject,
+        readInput,
+        me.user.id,
+        sessionId,
+      );
+      assert.equal(response.status, 201, await response.clone().text());
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const challenge: unknown = await response.json();
+      assert.ok(Value.Check(ProtectedPersonalConnectionReadApprovalSchema, challenge));
+      assert.deepEqual(challenge.operation, readInput);
+      assert.equal(challenge.provider, "calendar");
+      assert.ok(challenge.expiresAt > Date.now() && challenge.expiresAt <= Date.now() + 60_000);
+      return {
+        answer: { id: challenge.id, decision: "allow_once" },
+        prepared: captureResponse(response, challenge),
+      };
+    };
     if (source) {
       const foreground = await startTurn();
       assert.equal(foreground.status, 200);
-      expectedApprovalRun = await started.promise;
-      const route = privatePath(expectedApprovalRun);
-      const foreign = await call(route, "POST", ownerSubject, readInput, source.profileId);
-      const otherSession = await call(
+      assert.ok(foreground.body);
+      const reader = foreground.body.getReader();
+      const decoder = new TextDecoder();
+      let turnText = "";
+      while (!turnText.includes("\n")) {
+        const next = await reader.read();
+        assert.equal(next.done, false);
+        turnText += decoder.decode(next.value, { stream: true });
+      }
+      const start = JSON.parse(turnText.slice(0, turnText.indexOf("\n")));
+      assert.equal(start.type, "start");
+      assert.equal(typeof start.runId, "string");
+      const foregroundRun: string = start.runId;
+      const route = privatePath(foregroundRun);
+      const answerPath = `${route}/approval`;
+      const { answer, prepared } = await prepare(foregroundRun);
+      const legacy = await call(
         route,
         "POST",
         memberSubject,
         readInput,
+        me.user.id,
+        undefined,
+        false,
+      );
+      assert.equal(legacy.status, 404);
+      const foreign = await call(answerPath, "POST", ownerSubject, answer, source.profileId);
+      const otherSession = await call(
+        answerPath,
+        "POST",
+        memberSubject,
+        answer,
         me.user.id,
         "another-session",
       );
@@ -672,36 +733,92 @@ for (const saveDrafts of [false, true]) {
         assert.equal(denied.status, 404);
         assert.doesNotMatch(await denied.text(), /synthetic-(owner-only|removed)-/u);
       }
-      assert.equal(approvalCalls, 0);
-      const released = await call(route, "POST", memberSubject, readInput, me.user.id);
+      const changed = { ...readInput, arguments: { id: "changed" } };
+      assert.equal((await call(route, "POST", memberSubject, changed, me.user.id)).status, 403);
+      assert.equal(
+        (
+          await call(
+            answerPath,
+            "POST",
+            memberSubject,
+            { ...answer, arguments: changed.arguments },
+            me.user.id,
+          )
+        ).status,
+        400,
+      );
+      assert.equal(readCalls, 0);
+      const released = await call(answerPath, "POST", memberSubject, answer, me.user.id);
       assert.equal(released.status, 200, await released.clone().text());
       assert.equal(released.headers.get("cache-control"), "no-store");
       assert.equal(released.headers.get("content-type"), "text/plain; charset=utf-8");
-      assert.equal(await released.text(), privateMarker);
-      const replay = await call(route, "POST", memberSubject, readInput, me.user.id);
+      const result = await released.text();
+      assert.equal(result, privateMarker);
+      const replay = await call(answerPath, "POST", memberSubject, answer, me.user.id);
       assert.equal(replay.status, 403);
-      assert.doesNotMatch(await replay.text(), /synthetic-(owner-only|removed)-/u);
-      assert.equal(approvalCalls, 1);
+      const replayBody = await replay.text();
+      assert.doesNotMatch(replayBody, /synthetic-(owner-only|removed)-/u);
+      if (approvalCapture) {
+        approvalFixture = {
+          capabilities: {
+            personalConnectionReadApproval: me.capabilities?.personalConnectionReadApproval,
+          },
+          prepare: { request: readInput, response: prepared },
+          answer: { request: answer, response: captureResponse(released, result) },
+          replay: captureResponse(replay, JSON.parse(replayBody)),
+        };
+      }
       assert.equal(readCalls, 1);
       const stop = await call(
-        `/chats/${chatId}/runs/${expectedApprovalRun}/stop`,
+        `/chats/${chatId}/runs/${foregroundRun}/stop`,
         "POST",
         memberSubject,
         {},
         me.user.id,
       );
       assert.equal(stop.status, 200);
-      assert.doesNotMatch(await foreground.text(), /synthetic-(owner-only|removed)-/u);
+      for (let next = await reader.read(); !next.done; next = await reader.read()) {
+        turnText += decoder.decode(next.value, { stream: true });
+      }
+      assert.doesNotMatch(turnText + decoder.decode(), /synthetic-(owner-only|removed)-/u);
       const history = await call(`/chats/${chatId}`, "GET", memberSubject);
       assert.equal(history.status, 200);
       assert.doesNotMatch(await history.text(), /synthetic-(owner-only|removed)-/u);
+      started = Promise.withResolvers<string>();
+      const logoutSession = "synthetic-logout-session";
+      const logoutTurn = await startTurn(logoutSession);
+      assert.equal(logoutTurn.status, 200);
+      const logoutRun = await started.promise;
+      const { answer: logoutAnswer } = await prepare(logoutRun, logoutSession);
+      assert.equal(
+        (await call("/logout", "POST", memberSubject, {}, me.user.id, logoutSession)).status,
+        204,
+      );
+      const loggedOut = await call(
+        `${privatePath(logoutRun)}/approval`,
+        "POST",
+        memberSubject,
+        logoutAnswer,
+        me.user.id,
+        logoutSession,
+      );
+      assert.equal(loggedOut.status, 401);
+      assert.equal(readCalls, 1);
+      assert.match(await logoutTurn.text(), /"code":"interrupted"/u);
       started = Promise.withResolvers<string>();
     }
     const stream = await startTurn();
     assert.equal(stream.status, 200);
     const runId = await started.promise;
-    expectedApprovalRun = runId;
-    const pendingRead = call(privatePath(runId), "POST", memberSubject, readInput, me.user.id);
+    const pendingRead = source
+      ? call(
+          `${privatePath(runId)}/approval`,
+          "POST",
+          memberSubject,
+          (await prepare(runId)).answer,
+          me.user.id,
+        )
+      : call(privatePath(runId), "POST", memberSubject, readInput, me.user.id);
     let mcpSignal: AbortSignal | undefined;
     if (source) {
       mcpSignal = await Promise.race([
@@ -791,10 +908,16 @@ for (const saveDrafts of [false, true]) {
     const usage = await usageResponse.json();
     assert.equal(usage.chatCount, 1);
     assert.equal(usage.lastActiveAt, lastActiveAt);
-    const interruptedTurns = source ? 2 : 1;
+    const interruptedTurns = source ? 3 : 1;
     assert.equal(usage.daily[0]?.errors, interruptedTurns);
     assert.equal(usage.daily[0]?.missingUsage, interruptedTurns);
     assert.equal(usage.daily[0]?.missingMessages, interruptedTurns);
     assert.doesNotMatch(JSON.stringify(usage), /Synthetic turn/u);
+    if (approvalCapture && approvalFixture) {
+      await writeFile(approvalCapture, JSON.stringify(approvalFixture, null, 2) + "\n", {
+        flag: "wx",
+        mode: 0o600,
+      });
+    }
   });
 }

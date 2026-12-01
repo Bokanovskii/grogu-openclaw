@@ -73,6 +73,7 @@ export {
   isProtectedPersonalConnectionsStatus,
   type ProtectedPersonalConnectionsStatus,
 } from "./protected-capabilities.js";
+export * from "./protected-personal-connection-read.js";
 
 export {
   ProtectedMemoryNoteSchema,

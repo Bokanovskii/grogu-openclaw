@@ -1,9 +1,14 @@
+import { randomUUID } from "node:crypto";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import type { ProtectedPersonalConnectionsStatus } from "@openclaw/gateway-protocol/protected";
+import type {
+  ProtectedPersonalConnectionRead,
+  ProtectedPersonalConnectionReadAnswer,
+  ProtectedPersonalConnectionReadApproval,
+  ProtectedPersonalConnectionsStatus,
+} from "@openclaw/gateway-protocol/protected";
 import type { TObject } from "typebox";
 import { Memory } from "typebox/system";
 import { Value } from "typebox/value";
-import type { McpElicitationHandler } from "../../src/agents/mcp-client-elicitation.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { isPlainObject } from "../../src/infra/plain-object.js";
 
@@ -11,33 +16,20 @@ type ObjectArguments = Omit<TObject, "required"> & { required: TObject["required
 export type PersonalMcpReadTool = { name: string; arguments: ObjectArguments };
 
 type ConnectionStatus = ProtectedPersonalConnectionsStatus["connections"][number];
-type ApproveRead = (
-  operation: Readonly<{
-    profileId: string;
-    sessionHash: string;
-    runId: string;
-    connectionId: string;
-    provider: ConnectionStatus["kind"];
-    tool: string;
-    arguments: Record<string, unknown>;
-    signal: AbortSignal;
-  }>,
-) => ReturnType<McpElicitationHandler>;
-
 type Connector = {
   id: string;
   profileId: string;
   client: Pick<Client, "callTool">;
   revoked: AbortSignal;
   readTools: readonly PersonalMcpReadTool[];
-  foreground?: { kind: ConnectionStatus["kind"]; approveRead: ApproveRead };
+  syntheticForeground?: ProtectedPersonalConnectionReadApproval["provider"];
 };
 
 export type ObservedPersonalConnection = ConnectionStatus & { revoked?: AbortSignal };
 export type ProtectedPersonalConnectionSource = Readonly<
-  Omit<Connector, "foreground"> & {
+  Omit<Connector, "syntheticForeground"> & {
     kind: ConnectionStatus["kind"];
-    approveRead?: ApproveRead;
+    foregroundApproval?: "synthetic";
     observeStatus: (this: void, signal: AbortSignal) => Promise<ConnectionStatus["state"]>;
   }
 >;
@@ -48,19 +40,14 @@ type RunAuthority = {
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
 };
-type ForegroundRunAuthority = RunAuthority & { sessionHash: string; runId: string };
-
-export type PersonalMcpRead = <T>(request: {
-  connectionId: string;
-  tool: string;
-  input: unknown;
+type ReadDelivery = {
   signal: AbortSignal;
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
-  release: (text: string) => T;
-}) => Promise<T>;
+};
 
 const operationMs = 10_000;
+const approvalMs = 60_000;
 const replyBytes = 32 * 1024;
 const unavailable = () => new Error("Personal connection or read tool is unavailable.");
 const ended = () => new Error("The personal connection or chat run has ended.");
@@ -69,12 +56,15 @@ export function composeProtectedPersonalConnection(source?: ProtectedPersonalCon
   if (!source) {
     return {};
   }
-  const { id, profileId, kind, client, readTools, revoked, observeStatus, approveRead } = source;
+  const { id, profileId, kind, client, readTools, revoked, observeStatus, foregroundApproval } =
+    source;
   return {
-    ...(approveRead
+    ...(foregroundApproval === "synthetic" && kind !== "gmail"
       ? {
+          canApprovePrivatePersonalRead: (admittedProfileId: string) =>
+            admittedProfileId === profileId && !revoked.aborted,
           bindPrivatePersonalRead: createPersonalMcpBroker([
-            { id, profileId, client, readTools, revoked, foreground: { kind, approveRead } },
+            { id, profileId, client, readTools, revoked, syntheticForeground: kind },
           ]).bindPrivateRead,
         }
       : {}),
@@ -137,7 +127,6 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
     const { client } = connector;
     connections.set(connector.id, {
       ...connector,
-      ...(connector.foreground ? { foreground: { ...connector.foreground } } : {}),
       client: { callTool: client.callTool.bind(client) },
       readTools: snapshotPersonalMcpReadTools(connector.readTools),
     });
@@ -176,13 +165,15 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
             async () => {},
             () =>
               [...connections.values()]
-                .filter(({ foreground, revoked }) => !foreground && !revoked.aborted)
+                .filter(
+                  ({ syntheticForeground, revoked }) => !syntheticForeground && !revoked.aborted,
+                )
                 .map(({ id, readTools }) => ({ id, tools: [...readTools.keys()] })),
           ),
         async read(connectionId: string, name: string, input: unknown) {
           assertRun(authority);
           const connection = connections.get(connectionId);
-          if (!connection || connection.foreground) {
+          if (!connection || connection.syntheticForeground) {
             throw unavailable();
           }
           const call = prepareCall(connection, name, input);
@@ -195,67 +186,107 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
         },
       };
     },
-    bindPrivateRead(authority: ForegroundRunAuthority): PersonalMcpRead | undefined {
-      const { profileId, sessionHash, runId } = authority;
-      const connections = members.get(profileId);
-      if (!connections || ![...connections.values()].some(({ foreground }) => foreground)) {
+    bindPrivateRead(authority: RunAuthority) {
+      const connections = members.get(authority.profileId);
+      if (
+        !connections ||
+        ![...connections.values()].some(({ syntheticForeground }) => syntheticForeground)
+      ) {
         return undefined;
       }
       let used = false;
-      return async ({ connectionId, tool: name, input, ...delivery }) => {
-        const connection = connections.get(connectionId);
-        if (used || !connection?.foreground) {
-          throw unavailable();
-        }
-        const call = prepareCall(connection, name, input);
-        used = true;
-        const { kind, approveRead } = connection.foreground;
-        return withinRun(
-          {
-            ...authority,
-            assertCurrent() {
-              authority.assertCurrent();
-              delivery.assertCurrent();
+      let pending:
+        | {
+            id: string;
+            expires: number;
+            signal: AbortSignal;
+            client: BoundConnector["client"];
+            call: ReturnType<typeof prepareCall>;
+          }
+        | undefined;
+      const clear = () => {
+        pending?.signal.removeEventListener("abort", clear);
+        pending = undefined;
+      };
+      return {
+        prepare(
+          operation: ProtectedPersonalConnectionRead,
+        ): ProtectedPersonalConnectionReadApproval {
+          assertRun(authority);
+          const connection = connections.get(operation.connectionId);
+          if (used || !connection?.syntheticForeground) {
+            throw unavailable();
+          }
+          const call = prepareCall(connection, operation.tool, operation.arguments);
+          const id = randomUUID();
+          const signal = AbortSignal.any([
+            authority.signal,
+            connection.revoked,
+            AbortSignal.timeout(approvalMs),
+          ]);
+          signal.throwIfAborted();
+          used = true;
+          pending = {
+            id,
+            expires: performance.now() + approvalMs,
+            signal,
+            client: connection.client,
+            call,
+          };
+          signal.addEventListener("abort", clear, { once: true });
+          return {
+            id,
+            expiresAt: Date.now() + approvalMs,
+            provider: connection.syntheticForeground,
+            operation: {
+              connectionId: operation.connectionId,
+              tool: call.name,
+              arguments: structuredClone(call.arguments),
             },
-            async revalidate() {
-              await authority.revalidate();
-              await delivery.revalidate();
+          };
+        },
+        async complete<T>(
+          answer: ProtectedPersonalConnectionReadAnswer,
+          delivery: ReadDelivery & { release: (text: string | null) => T },
+        ): Promise<T> {
+          const approval = pending;
+          if (!approval || answer.id !== approval.id) {
+            throw unavailable();
+          }
+          // Take the operation before any await. The answer cannot replace its arguments.
+          clear();
+          const allowed = answer.decision === "allow_once";
+          return withinRun(
+            {
+              ...authority,
+              assertCurrent() {
+                authority.assertCurrent();
+                delivery.assertCurrent();
+                if (performance.now() >= approval.expires) {
+                  throw ended();
+                }
+              },
+              async revalidate() {
+                await authority.revalidate();
+                await delivery.revalidate();
+              },
             },
-          },
-          [delivery.signal, connection.revoked],
-          async (check, signal, deadline, verify) => {
-            check();
-            let approval: Awaited<ReturnType<ApproveRead>> | undefined;
-            try {
-              approval = await approveRead({
-                profileId,
-                sessionHash,
-                runId,
-                connectionId,
-                provider: kind,
-                tool: name,
-                arguments: structuredClone(call.arguments),
-                signal,
-              });
-            } catch {
-              check();
-              throw new Error("Personal connection approval did not complete.");
-            }
-            if (
-              approval?.action !== "accept" ||
-              approval.content?.approval_choice !== "ALLOW_ONCE"
-            ) {
-              throw new Error("Personal connection approval was not granted.");
-            }
-            await verify();
-            return readText(connection.client, call, signal, deadline, check);
-          },
-          delivery.release,
-        );
+            [delivery.signal, approval.signal],
+            (check, signal, deadline) =>
+              allowed
+                ? readText(approval.client, approval.call, signal, deadline, check)
+                : Promise.resolve(null),
+            delivery.release,
+          );
+        },
       };
     },
   };
 }
+
+export type PrivatePersonalRead = NonNullable<
+  ReturnType<ReturnType<typeof createPersonalMcpBroker>["bindPrivateRead"]>
+>;
 
 function assertRun(authority: RunAuthority) {
   try {
@@ -269,12 +300,7 @@ function assertRun(authority: RunAuthority) {
 async function withinRun<T, Released>(
   authority: RunAuthority,
   revocationSignals: AbortSignal[],
-  operation: (
-    check: () => void,
-    signal: AbortSignal,
-    deadline: number,
-    verify: () => Promise<void>,
-  ) => Promise<T>,
+  operation: (check: () => void, signal: AbortSignal, deadline: number) => Promise<T>,
   release: (result: T) => Released,
 ): Promise<Released> {
   const deadline = performance.now() + operationMs;
@@ -304,7 +330,7 @@ async function withinRun<T, Released>(
     const result = await racePromiseWithAbortSignal(
       async () => {
         await verify();
-        const value = await operation(check, signal, deadline, verify);
+        const value = await operation(check, signal, deadline);
         await verify();
         return value;
       },

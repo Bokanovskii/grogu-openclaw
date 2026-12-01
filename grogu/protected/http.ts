@@ -26,10 +26,13 @@ import {
   isProtectedTurnRequest,
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
+  isProtectedPersonalConnectionRead,
+  isProtectedPersonalConnectionReadAnswer,
   isProtectedPersonalConnectionsStatus,
   PROTECTED_FILES_CAPABILITY,
   PROTECTED_ACCESS_INVITES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
   type ProtectedAgentCatalogDto,
@@ -312,7 +315,7 @@ import {
 import type {
   createPersonalMcpBroker,
   ObservedPersonalConnection,
-  PersonalMcpRead,
+  PrivatePersonalRead,
 } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
 import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
@@ -400,7 +403,7 @@ type Run = {
   sessionHash?: string;
   controller: AbortController;
   steering: Map<string, AbortController>;
-  readPersonalConnection?: PersonalMcpRead;
+  privatePersonalRead?: PrivatePersonalRead;
   releaseUserDrain: () => void;
 };
 type ProtectedTurnCompletion = {
@@ -638,6 +641,7 @@ export function createProtectedHttp(options: {
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   bindPrivatePersonalRead?: ReturnType<typeof createPersonalMcpBroker>["bindPrivateRead"];
+  canApprovePrivatePersonalRead?: (profileId: string) => boolean;
   readPersonalConnectionsStatus?: (
     profileId: string,
     signal: AbortSignal,
@@ -3080,6 +3084,10 @@ export function createProtectedHttp(options: {
       !sessionEntry.protectedSideParentId
         ? new AbortController()
         : undefined;
+    const closePrivatePersonalRead = () => {
+      personalMcpScope?.abort();
+      delete run.privatePersonalRead;
+    };
     let attached = true;
     let completion!: Promise<ProtectedTurnCompletion>;
     const stream = new ReadableStream<Uint8Array>({
@@ -3157,6 +3165,17 @@ export function createProtectedHttp(options: {
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           try {
             assertRun();
+            if (personalMcpScope) {
+              const read = options.bindPrivatePersonalRead?.({
+                profileId: profile.id,
+                signal: AbortSignal.any([signal, request.signal, personalMcpScope.signal]),
+                assertCurrent: assertRun,
+                revalidate: checkRun,
+              });
+              if (read) {
+                run.privatePersonalRead = read;
+              }
+            }
             send({
               type: "start",
               runId: run.id,
@@ -3268,19 +3287,6 @@ export function createProtectedHttp(options: {
                   }
                   for (const agent of mentionedAgents) {
                     await createTask(agent.id, taskText);
-                  }
-                }
-                if (personalMcpScope && sessionHash) {
-                  const read = options.bindPrivatePersonalRead?.({
-                    profileId: profile.id,
-                    sessionHash,
-                    runId: run.id,
-                    signal: AbortSignal.any([signal, request.signal, personalMcpScope.signal]),
-                    assertCurrent: assertRun,
-                    revalidate: checkRun,
-                  });
-                  if (read) {
-                    run.readPersonalConnection = read;
                   }
                 }
                 const execute = () =>
@@ -3570,8 +3576,7 @@ export function createProtectedHttp(options: {
                     ? withTranscriptWriteBudget(storage.charge, execute)
                     : execute());
                 } finally {
-                  personalMcpScope?.abort();
-                  delete run.readPersonalConnection;
+                  closePrivatePersonalRead();
                 }
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
                 producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
@@ -3757,6 +3762,7 @@ export function createProtectedHttp(options: {
             errorCode = issue.code;
             send({ type: "error", code: issue.code, message: issue.message });
           } finally {
+            closePrivatePersonalRead();
             if (outcome !== "complete") {
               titleFailure.abort();
               settleTitle.resolve(false);
@@ -3939,7 +3945,7 @@ export function createProtectedHttp(options: {
       cancel() {
         // Stop is an explicit route. A closed connection only detaches the reader.
         // A private read, unlike a turn, cannot outlive its foreground reader.
-        personalMcpScope?.abort();
+        closePrivatePersonalRead();
         attached = false;
       },
     });
@@ -5245,7 +5251,7 @@ export function createProtectedHttp(options: {
               pathname === "/automations" ||
               pathname === "/automations/drafts/validate" ||
               pathname === "/providers/github-copilot/models" ||
-              /^\/(?:chats\/[^/]+\/(?:turns|runs\/[^/]+\/private-connection-read)|automations\/[^/]+\/run)$/u.test(
+              /^\/(?:chats\/[^/]+\/(?:turns|runs\/[^/]+\/private-connection-read(?:\/approval)?)|automations\/[^/]+\/run)$/u.test(
                 pathname,
               ))) ||
           (method === "PATCH" && /^\/automations\/[^/]+$/u.test(pathname));
@@ -6570,6 +6576,13 @@ export function createProtectedHttp(options: {
         hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY)
           ? options.readPersonalConnectionsStatus
           : undefined;
+      const personalConnectionReadApproval =
+        identity.kind === "human" &&
+        hasClientCapability(
+          request.headers,
+          PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
+        ) &&
+        options.canApprovePrivatePersonalRead?.(profile.id);
       // Setup completes only through a saved canonical name, never a rendered fallback.
       const accountUser = (displayName: string | null, icon: unknown) => {
         const name = displayName?.trim() ?? "";
@@ -6652,6 +6665,7 @@ export function createProtectedHttp(options: {
               ? { specialistRetry: true }
               : {}),
             ...(readPersonalConnectionsStatus ? { personalConnectionsStatus: true } : {}),
+            ...(personalConnectionReadApproval ? { personalConnectionReadApproval: true } : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),
@@ -10126,36 +10140,40 @@ export function createProtectedHttp(options: {
       ) {
         return notFound();
       }
-      if (control[2] === "private-connection-read" && !control[3] && method === "POST") {
-        const read = run.readPersonalConnection;
-        if (!read || identity.kind !== "human") {
+      if (control[2] === "private-connection-read" && method === "POST") {
+        const read = run.privatePersonalRead;
+        if (!read || !personalConnectionReadApproval || (control[3] && control[3] !== "approval")) {
           return notFound();
         }
         requireProfile("Reload before using a personal connection.");
-        const data = await body(request, false, 32 * 1024);
-        if (
-          Object.keys(data).length !== 3 ||
-          typeof data.connectionId !== "string" ||
-          typeof data.tool !== "string" ||
-          !isRecord(data.arguments)
-        ) {
-          return invalid();
-        }
-        await revalidate();
         try {
-          return await read({
-            connectionId: data.connectionId,
-            tool: data.tool,
-            input: data.arguments,
+          if (!control[3]) {
+            const data = await body(request, false, 32 * 1024);
+            if (!isProtectedPersonalConnectionRead(data)) {
+              return invalid();
+            }
+            await revalidate();
+            return json(read.prepare(data), 201);
+          }
+          const answer = await body(request, false, 1024);
+          if (!isProtectedPersonalConnectionReadAnswer(answer)) {
+            return invalid();
+          }
+          return await read.complete(answer, {
             signal: request.signal,
             assertCurrent,
             revalidate,
             release: (resultText) =>
-              new Response(resultText, {
-                headers: { ...commonHeaders, "content-type": "text/plain; charset=utf-8" },
-              }),
+              resultText === null
+                ? noContent()
+                : new Response(resultText, {
+                    headers: { ...commonHeaders, "content-type": "text/plain; charset=utf-8" },
+                  }),
           });
-        } catch {
+        } catch (error) {
+          if (error instanceof ProtectedError) {
+            throw error;
+          }
           // Approval and transport diagnostics can contain private connector data.
           throw new ProtectedError(403, "read_unavailable", "The personal read was not released.");
         }

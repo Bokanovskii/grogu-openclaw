@@ -2748,23 +2748,60 @@ It also supplies fixed read tool names with closed argument schemas and a status
 probe for the same account. The broker never discovers or trusts upstream tool
 metadata. A status source alone cannot enable private reads.
 
-The source-only `POST /api/protected/v1/chats/:chatId/runs/:runId/private-connection-read`
-route requires the same human sign-in session that started the active turn and
-the current `x-grogu-profile` header. The body contains `connectionId`, `tool`, and
-`arguments`. The source must supply a trusted foreground approver. The broker
-gives that approver the exact member, session, run, connection, provider, tool,
-and validated arguments. It consumes one attempt per run and proceeds only
-after `ALLOW_ONCE`. The broker rechecks both request and run authority before
-the provider call and before releasing up to 32 KiB as no-store plain text.
-Cancellation, disconnect, connection revocation, or the ten-second deadline
-blocks release. They cannot undo work that a remote server already accepted.
-The route does not write the result to chat, storage, notifications, or logs.
+### Exact-operation approval (synthetic only)
 
-There is no client contract, approval UI, or Gmail adapter binding for this
-route yet. Before enabling it, pair the protected client and backend to present
-the exact operation to the member and return a one-use foreground answer.
-Keep Gmail's `McpElicitationHandler` challenge bound to that same operation.
-Never forward connector text to chat, model inputs, or shared surfaces.
+An explicitly opted-in `foregroundApproval: "synthetic"` source can exercise
+this contract with synthetic Calendar or Seaglass data. Status-only sources
+and Gmail cannot enable the route. An admitted member sending
+`X-Alcove-Capabilities: personal-connection-read-approval-v1` sees
+`capabilities.personalConnectionReadApproval: true` on
+`GET /api/protected/v1/me` only for that member's available synthetic source.
+This capability does not mean a given run or tool is eligible.
+Only the injected fixture supplies the operation in this slice. Status and turn
+events do not advertise tools or arguments. Do not infer operations from model
+text or expose a general-purpose tool editor; a member-facing action needs its
+own typed, reviewed operation source.
+
+1. Use the `runId` from the originating turn stream's `start` event. While
+   that stream is open, send
+   `POST /api/protected/v1/chats/:chatId/runs/:runId/private-connection-read`
+   with `{ connectionId, tool, arguments }`. The `201` JSON response is
+   `{ id, expiresAt, provider, operation: { connectionId, tool, arguments } }`.
+   `expiresAt` is Unix milliseconds, at most 60 seconds from preparation.
+   Present the returned operation, not a local draft or provider-supplied text.
+2. Send `POST` to the same URL with `/approval` appended and the closed body
+   `{ id, decision: "allow_once" | "deny" }`. A denial returns `204`; an allowed
+   read returns up to 32 KiB as `200 text/plain`. Both responses are no-store.
+   Do not send arguments again or retry an answer. Missing negotiation or a
+   non-owning run is `404`; invalid bodies are `400`; an unavailable, expired
+   or consumed operation is denied without leaking provider details.
+
+Both requests need the negotiated header, the current `x-grogu-profile`
+header, and the same human sign-in session that started the active turn.
+The broker holds one immutable operation in memory per run. It consumes the
+answer before awaiting revalidation and rechecks authority before dispatch
+and release. Logout, cancellation, disconnect, connector revocation, or a
+deadline blocks release, but cannot undo work a provider already accepted.
+No provider result or provider form enters the approval, chat, model input,
+storage, sharing, notifications, or logs.
+
+Alcove must pair against the exact built protocol archive and isolated
+HTTP fixture before enabling a private approval UI. To capture the actual
+responses, set `OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE` to a new absolute
+file path and run:
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='removal denies and interrupts the person.*legacy store'
+```
+
+The synthetic contract does not authorize any Google operation. A Gmail
+integration must bind the account credential and live authority to the exact
+operation, preserve Google's
+original `McpElicitationHandler` choices and continuation state, and revalidate
+before resumption and result release. Synthetic answers cannot substitute for
+a Google form. Scheduled operations require separate grant admission and
+revocation; they must never reuse this foreground approval.
 
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed

@@ -2813,6 +2813,31 @@ before resumption and result release. Synthetic answers cannot substitute for
 a Google form. Scheduled operations require separate grant admission and
 revocation; they must never reuse this foreground approval.
 
+### Standalone Calendar event list (synthetic only)
+
+The protected HTTP fixture can inject `syntheticForegroundCalendarList` for one
+member and selected calendars. The installed runtime does not supply it. It
+does not advertise a new `/me` capability or register a connector or model tool.
+This path needs no chat, model, or turn stream.
+
+With the same approval negotiation header, exact `x-grogu-profile`, and
+configured `Origin`, send `POST /api/protected/v1/personal-connections/calendar-events`
+with `{ calendarId, start, end, limit }`. The calendar must be in the injected
+selection, the event window must be positive and no longer than 31 days, and the
+limit is required (1–100). The no-store `201` disclosure is
+`{ id, expiresAt, operation: { kind: "calendar_events", calendarId, start, end, limit } }`.
+Present that operation before asking for approval. There can be only one pending
+or in-flight action for the connection.
+
+The same human sign-in session sends `POST` to the route with `/approval`
+appended, using the existing `{ id, decision }` answer. Denial returns `204`;
+approval returns a no-store `200 text/plain` reply of at most 32 KiB. A
+`DELETE` against the route with `/:id` appended cancels pending or in-flight work.
+Approval is single-use and expires after 60 seconds. Logout, member revocation,
+connector revocation, shutdown, answer disconnect, and deadlines prevent dispatch
+or release as applicable; cancellation cannot undo an already dispatched read.
+Neither approval nor result is saved to a conversation or persisted by this action.
+
 `gmail-foreground-read.ts` is an unwired prerequisite, not a protected route
 or a model tool. A future protected owner must supply the deliberate typed
 read, its exact member, session, run, connection, and Google account, and a

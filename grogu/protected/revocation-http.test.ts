@@ -8,7 +8,9 @@ import {
   isProtectedPersonalConnectionsStatus,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  ProtectedForegroundCalendarListApprovalSchema,
   ProtectedPersonalConnectionReadApprovalSchema,
+  type ProtectedForegroundCalendarListApproval,
   type ProtectedMe,
 } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
@@ -388,6 +390,273 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       { flag: "wx", mode: 0o600 },
     );
   }
+});
+
+void test("standalone foreground Calendar read binds one private result to the exact login", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-foreground-test-${randomUUID()}`);
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  const issuer = "https://access.example";
+  const origin = "https://alcove.example";
+  const member = "00000000-0000-4000-8000-000000000001";
+  const other = "00000000-0000-4000-8000-000000000002";
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [member, other] });
+  const expiresAt = Date.now() + 120_000;
+  let grantCurrent = true;
+  const identity = (subject: string, login = "primary"): VerifiedProtectedIdentity => ({
+    issuer,
+    subject,
+    kind: "human",
+    sessionId: `${subject}:${login}`,
+    expiresAt,
+    assertCurrent() {},
+    async revalidate() {
+      if (!grantCurrent) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+    },
+  });
+  const profile = (subject: string) =>
+    resolveProtectedProfile(identity(subject), {
+      env: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
+      },
+      assertCurrent() {},
+    });
+  const memberProfile = await profile(member);
+  const otherProfile = await profile(other);
+  const connector = new AbortController();
+  const marker = "Synthetic private event";
+  const body = {
+    calendarId: "selected",
+    start: "2026-11-30T00:00:00Z",
+    end: "2026-12-01T00:00:00Z",
+    limit: 3,
+  };
+  const result = { content: [{ type: "text" as const, text: marker }] };
+  const options = {
+    origin,
+    accessIssuer: issuer,
+    directory: { issuer, allowedSubjects: [member, other] },
+    stateDir,
+    usersRoot: await root(usersDir),
+    verifyIdentity: async (request) => {
+      const subject = request.headers.get("x-test-subject");
+      if (subject !== member && subject !== other) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return identity(subject, request.headers.get("x-test-login") ?? undefined);
+    },
+    maxChatsPerUser: 3,
+    maxFileBytes: 1024,
+    turns: {
+      models: [],
+      async run() {
+        assert.fail("A foreground read cannot run a turn.");
+      },
+      async steer() {
+        assert.fail("A foreground read cannot steer a turn.");
+      },
+    },
+  } satisfies Parameters<typeof createProtectedHttp>[0];
+  const noAction = createProtectedHttp(options);
+  let calls = 0;
+  const holdResult = () => ({
+    entered: Promise.withResolvers<AbortSignal>(),
+    release: Promise.withResolvers<typeof result>(),
+  });
+  let held: ReturnType<typeof holdResult> | undefined;
+  const app = createProtectedHttp({
+    ...options,
+    syntheticForegroundCalendarList: {
+      id: "synthetic_calendar",
+      profileId: memberProfile.id,
+      selectedCalendarIds: [body.calendarId],
+      revoked: connector.signal,
+      client: {
+        async callTool(operation, _schema, callOptions) {
+          ++calls;
+          assert.deepEqual(operation, { name: "calendar_list_events", arguments: body });
+          assert.ok(callOptions?.signal);
+          if (held) {
+            held.entered.resolve(callOptions.signal);
+            return await held.release.promise;
+          }
+          return result;
+        },
+      },
+    },
+  });
+  const server = createProtectedServer(origin, app.fetch);
+  t.after(async () => {
+    held?.release.resolve(result);
+    await app.shutdown();
+    await noAction.shutdown();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    await closeOpenClawStateDatabaseByPathAsync(
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
+    );
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const route = "/personal-connections/calendar-events";
+  type CalendarFixtureCredentials = {
+    subject?: string;
+    profileId?: string;
+    login?: string;
+    originHeader?: string;
+    capability?: boolean;
+  };
+  const request = (
+    pathname: string,
+    method: "POST" | "GET" | "DELETE",
+    data?: object,
+    {
+      subject = member,
+      profileId = subject === member ? memberProfile.id : otherProfile.id,
+      login = "primary",
+      originHeader = origin,
+      capability = true,
+    }: CalendarFixtureCredentials = {},
+  ) =>
+    new Request(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
+      method,
+      headers: {
+        origin: originHeader,
+        "x-test-subject": subject,
+        "x-test-login": login,
+        "x-grogu-profile": profileId,
+        ...(capability
+          ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY }
+          : {}),
+        ...(data ? { "content-type": "application/json" } : {}),
+      },
+      ...(data ? { body: JSON.stringify(data) } : {}),
+    });
+  const rejected = async (response: Response, status: number, expectedCalls: number) => {
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const text = await response.text();
+    assert.equal(response.status, status, text);
+    assert.ok(!text.includes(marker));
+    assert.equal(calls, expectedCalls);
+  };
+  const prepare = async (login?: string) => {
+    const response = await fetch(request(route, "POST", body, { login }));
+    assert.equal(response.status, 201, await response.clone().text());
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const approval: ProtectedForegroundCalendarListApproval = await response.json();
+    assert.ok(Value.Check(ProtectedForegroundCalendarListApprovalSchema, approval));
+    assert.deepEqual(approval.operation, { kind: "calendar_events", ...body });
+    return approval.id;
+  };
+  const answer = (id: string, credentials?: CalendarFixtureCredentials, decision = "allow_once") =>
+    fetch(request(`${route}/approval`, "POST", { id, decision }, credentials));
+  const cancel = (id: string, credentials?: CalendarFixtureCredentials) =>
+    fetch(request(`${route}/${id}`, "DELETE", undefined, credentials));
+  const pendingAnswer = async (id: string, credentials?: CalendarFixtureCredentials) => {
+    const current = holdResult();
+    held = current;
+    const completion = answer(id, credentials);
+    const signal = await Promise.race([
+      current.entered.promise,
+      completion.then((response) =>
+        assert.fail(`Read settled before dispatch: ${response.status}`),
+      ),
+    ]);
+    return { completion, signal, release: () => current.release.resolve(result) };
+  };
+
+  await rejected(await noAction.fetch(request(route, "POST", body)), 404, 0);
+  const me: ProtectedMe = await (await fetch(request("/me", "GET"))).json();
+  assert.equal(me.capabilities?.personalConnectionReadApproval, undefined);
+  await rejected(await fetch(request(route, "POST", body, { capability: false })), 404, 0);
+  await rejected(await fetch(request(route, "POST", body, { subject: other })), 404, 0);
+  await rejected(await fetch(request(route, "POST", body, { profileId: otherProfile.id })), 403, 0);
+  await rejected(await fetch(request(route, "POST", body, { originHeader: issuer })), 403, 0);
+  await rejected(await fetch(request(route, "POST", { ...body, tool: "calendar_status" })), 400, 0);
+  await rejected(await fetch(request(route, "POST", { ...body, limit: 101 })), 400, 0);
+  await rejected(
+    await fetch(request(route, "POST", { ...body, calendarId: "unselected" })),
+    403,
+    0,
+  );
+  await rejected(
+    await fetch(request(route, "POST", { ...body, end: "2027-01-02T00:00:00Z" })),
+    403,
+    0,
+  );
+  const first = await prepare();
+  await rejected(await answer(first, { subject: other }), 404, 0);
+  await rejected(await answer(first, { login: "second" }), 404, 0);
+  await rejected(await cancel(first, { login: "second" }), 404, 0);
+  await rejected(await fetch(request(route, "POST", body, { login: "second" })), 409, 0);
+  await rejected(
+    await fetch(
+      request(`${route}/approval`, "POST", { id: first, decision: "allow_once", ...body }),
+    ),
+    400,
+    0,
+  );
+  const allowed = await answer(first);
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(allowed.headers.get("cache-control"), "no-store");
+  assert.equal(await allowed.text(), marker);
+  assert.equal(calls, 1);
+  await rejected(await answer(first), 404, 1);
+
+  const denied = await prepare();
+  await rejected(await answer(first), 403, 1);
+  await rejected(await answer(denied, undefined, "deny"), 204, 1);
+  await rejected(await answer(denied), 404, 1);
+  const expired = await prepare();
+  const now = performance.now.bind(performance);
+  const clock = t.mock.method(performance, "now", () => now() + 60_001);
+  try {
+    await rejected(await answer(expired), 403, 1);
+  } finally {
+    clock.mock.restore();
+  }
+  const canceled = await prepare();
+  assert.equal((await cancel(canceled)).status, 204);
+  await rejected(await answer(canceled), 404, 1);
+  const unauthorizedAtDispatch = await prepare();
+  grantCurrent = false;
+  await rejected(await answer(unauthorizedAtDispatch), 403, 1);
+  grantCurrent = true;
+
+  const canceledDuringRead = await prepare();
+  const canceledRead = await pendingAnswer(canceledDuringRead);
+  await rejected(await answer(canceledDuringRead), 403, 2);
+  assert.equal((await cancel(canceledDuringRead)).status, 204);
+  await rejected(await canceledRead.completion, 403, 2);
+  assert.ok(canceledRead.signal.aborted);
+  canceledRead.release();
+
+  const unauthorizedAtRelease = await pendingAnswer(await prepare());
+  grantCurrent = false;
+  unauthorizedAtRelease.release();
+  await rejected(await unauthorizedAtRelease.completion, 403, 3);
+  grantCurrent = true;
+  const loggedOut = await prepare();
+  assert.equal((await fetch(request("/logout", "POST"))).status, 204);
+  await rejected(await answer(loggedOut), 401, 3);
+
+  const revokedRead = await pendingAnswer(await prepare("second"), { login: "second" });
+  connector.abort();
+  await rejected(await revokedRead.completion, 403, 4);
+  assert.ok(revokedRead.signal.aborted);
+  revokedRead.release();
+  await rejected(await fetch(request(route, "POST", body, { login: "second" })), 404, 4);
 });
 
 for (const saveDrafts of [false, true]) {

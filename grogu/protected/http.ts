@@ -26,6 +26,7 @@ import {
   isProtectedTurnRequest,
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
+  isProtectedForegroundCalendarListInput,
   isProtectedPersonalConnectionRead,
   isProtectedPersonalConnectionReadAnswer,
   isProtectedPersonalConnectionsStatus,
@@ -316,10 +317,12 @@ import {
   createSyntheticScheduledPersonalRead,
   type SyntheticScheduledPersonalRead,
 } from "./personal-mcp-scheduled-grant.js";
-import type {
-  createPersonalMcpBroker,
-  ObservedPersonalConnection,
-  PrivatePersonalRead,
+import {
+  createSyntheticForegroundCalendarList,
+  type createPersonalMcpBroker,
+  type ObservedPersonalConnection,
+  type PrivatePersonalRead,
+  type SyntheticForegroundCalendarList,
 } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
 import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
@@ -436,6 +439,20 @@ function invalid(): never {
 }
 function noContent() {
   return new Response(null, { status: 204, headers: commonHeaders });
+}
+function privatePersonalReadResponse(resultText: string | null) {
+  return resultText === null
+    ? noContent()
+    : new Response(resultText, {
+        headers: { ...commonHeaders, "content-type": "text/plain; charset=utf-8" },
+      });
+}
+function privatePersonalReadError(error: unknown): never {
+  if (error instanceof ProtectedError) {
+    throw error;
+  }
+  // Approval and transport diagnostics can contain private connector data.
+  throw new ProtectedError(403, "read_unavailable", "The personal read was not released.");
 }
 async function listChatArtifactFiles(
   files: Awaited<ReturnType<typeof createAuthorizedUserFiles>>,
@@ -646,6 +663,7 @@ export function createProtectedHttp(options: {
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   bindPrivatePersonalRead?: ReturnType<typeof createPersonalMcpBroker>["bindPrivateRead"];
   canApprovePrivatePersonalRead?: (profileId: string) => boolean;
+  syntheticForegroundCalendarList?: SyntheticForegroundCalendarList;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   readPersonalConnectionsStatus?: (
     profileId: string,
@@ -993,6 +1011,20 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  const foregroundCalendar = options.syntheticForegroundCalendarList
+    ? createSyntheticForegroundCalendarList(options.syntheticForegroundCalendarList)
+    : undefined;
+  // There is one synthetic connection, so one slot bounds both pending and in-flight work.
+  let calendarAction:
+    | {
+        profileId: string;
+        sessionHash: string;
+        controller: AbortController;
+        id: string;
+        answered: boolean;
+        complete: PrivatePersonalRead["complete"];
+      }
+    | undefined;
   const scheduledPersonalRead = createSyntheticScheduledPersonalRead(
     options.stateDir,
     options.syntheticScheduledPersonalRead,
@@ -1001,6 +1033,9 @@ export function createProtectedHttp(options: {
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
+    if (calendarAction && matches(calendarAction)) {
+      calendarAction.controller.abort();
+    }
     for (const work of [...runs.values(), ...namingChats.values()]) {
       if (matches(work)) {
         work.controller.abort();
@@ -5287,6 +5322,9 @@ export function createProtectedHttp(options: {
         /^\/providers\/(github-copilot|openai)\/connect(?:\/([a-f0-9-]{36})(\/poll)?)?$/u.exec(
           pathname,
         );
+      const calendarRoute =
+        (method === "POST" || method === "DELETE") &&
+        /^\/personal-connections\/calendar-events(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
       if (
         admitStorage &&
         assertStorageHostCurrent &&
@@ -5295,6 +5333,7 @@ export function createProtectedHttp(options: {
         // These routes either read data or hold a storage reservation through their writes.
         const meteredOrReadOnly =
           (connection !== null && (method === "POST" || method === "DELETE")) ||
+          Boolean(calendarRoute) ||
           (method === "POST" &&
             (pathname === "/chats" ||
               pathname === "/first-turns" ||
@@ -6170,6 +6209,116 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(403, "profile_mismatch", message);
         }
       };
+      if (calendarRoute) {
+        if (
+          identity.kind !== "human" ||
+          !hasClientCapability(
+            request.headers,
+            PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
+          ) ||
+          !foregroundCalendar?.available(profile.id)
+        ) {
+          return notFound();
+        }
+        requireProfile("Reload before using a personal connection.");
+        const assertCalendarGrant = () => {
+          assertGrant();
+          if (retiringProfiles.has(profile.id)) {
+            unauthorized();
+          }
+        };
+        const revalidateCalendar = async () => {
+          await checkGrant(() => {
+            assertCalendarGrant();
+            request.signal.throwIfAborted();
+          });
+        };
+        const suffix = calendarRoute[1];
+        try {
+          if (method === "POST" && !suffix) {
+            const input = await body(request, false, 1024);
+            if (!isProtectedForegroundCalendarListInput(input)) {
+              return invalid();
+            }
+            await revalidateCalendar();
+            if (calendarAction) {
+              throw new ProtectedError(
+                409,
+                "read_busy",
+                "Finish or cancel the pending read first.",
+              );
+            }
+            const controller = new AbortController();
+            // The prepare response ends this request, not the action it disclosed.
+            const { disclosure, signal, complete } = foregroundCalendar.prepare(
+              {
+                profileId: profile.id,
+                signal: AbortSignal.any([controller.signal, shutdown.signal]),
+                assertCurrent: assertCalendarGrant,
+                revalidate: () => checkGrant(assertCalendarGrant),
+              },
+              input,
+            );
+            calendarAction = {
+              profileId: profile.id,
+              sessionHash: identity.sessionId,
+              id: disclosure.id,
+              answered: false,
+              controller,
+              complete,
+            };
+            signal.addEventListener(
+              "abort",
+              () => {
+                calendarAction = undefined;
+              },
+              { once: true },
+            );
+            return json(disclosure, 201);
+          }
+          const action = calendarAction;
+          if (action?.profileId !== profile.id || action.sessionHash !== identity.sessionId) {
+            return notFound();
+          }
+          if (method === "DELETE" && suffix === action.id) {
+            await revalidateCalendar();
+            if (calendarAction !== action) {
+              return notFound();
+            }
+            action.controller.abort();
+            return noContent();
+          }
+          if (method !== "POST" || suffix !== "approval") {
+            return notFound();
+          }
+          const answer = await body(request, false, 1024);
+          if (!isProtectedPersonalConnectionReadAnswer(answer)) {
+            return invalid();
+          }
+          if (calendarAction !== action || answer.id !== action.id || action.answered) {
+            throw new ProtectedError(
+              403,
+              "read_unavailable",
+              "The personal read was not released.",
+            );
+          }
+          action.answered = true;
+          try {
+            return await track(
+              action.complete(answer, {
+                signal: request.signal,
+                assertCurrent,
+                revalidate: revalidateCalendar,
+                release: privatePersonalReadResponse,
+              }),
+            );
+          } finally {
+            action.controller.abort();
+          }
+        } catch (error) {
+          return privatePersonalReadError(error);
+        }
+      }
       const authority = { profileId: profile.id, assertCurrent };
       const files = <T>(
         use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,
@@ -10204,7 +10353,7 @@ export function createProtectedHttp(options: {
               return invalid();
             }
             await revalidate();
-            return json(read.prepare(data), 201);
+            return json(read.prepare(data).approval, 201);
           }
           const answer = await body(request, false, 1024);
           if (!isProtectedPersonalConnectionReadAnswer(answer)) {
@@ -10214,19 +10363,10 @@ export function createProtectedHttp(options: {
             signal: request.signal,
             assertCurrent,
             revalidate,
-            release: (resultText) =>
-              resultText === null
-                ? noContent()
-                : new Response(resultText, {
-                    headers: { ...commonHeaders, "content-type": "text/plain; charset=utf-8" },
-                  }),
+            release: privatePersonalReadResponse,
           });
         } catch (error) {
-          if (error instanceof ProtectedError) {
-            throw error;
-          }
-          // Approval and transport diagnostics can contain private connector data.
-          throw new ProtectedError(403, "read_unavailable", "The personal read was not released.");
+          return privatePersonalReadError(error);
         }
       }
       if (control[2] === "stop" && !control[3] && method === "POST") {

@@ -175,13 +175,13 @@ void test("a denied approval or a disconnect during revalidation never dispatche
   const read = broker.bindPrivateRead(run("member-a"));
   assert.ok(denied && read);
   assert.throws(() => denied.prepare({ ...operation, tool: "unknown" }), /unavailable/u);
-  const deniedId = denied.prepare(operation).id;
+  const deniedId = denied.prepare(operation).approval.id;
   assert.equal(await denied.complete({ id: deniedId, decision: "deny" }, delivery), null);
   await assert.rejects(
     denied.complete({ id: deniedId, decision: "allow_once" }, delivery),
     /unavailable/u,
   );
-  const answer = { id: read.prepare(operation).id, decision: "allow_once" } as const;
+  const answer = { id: read.prepare(operation).approval.id, decision: "allow_once" } as const;
   const canceled = assert.rejects(
     read.complete(answer, {
       ...delivery,

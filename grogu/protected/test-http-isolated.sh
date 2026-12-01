@@ -94,6 +94,8 @@ node --input-type=module -e '
     isProtectedPersonalConnectionRead: "function",
     isProtectedPersonalConnectionReadAnswer: "function",
     ProtectedPersonalConnectionReadApprovalSchema: "object",
+    isProtectedForegroundCalendarListInput: "function",
+    ProtectedForegroundCalendarListApprovalSchema: "object",
     ProtectedScriptActivitySchema: "object",
     isProtectedScriptActivity: "function",
   };

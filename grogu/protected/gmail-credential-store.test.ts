@@ -223,6 +223,7 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
     () => {},
   );
   await assert.rejects(store.read(first), /no longer admitted/u);
+  assert.deepEqual(await store.read(second), { ...grant, version: secondVersion });
   store.assertCurrent(second, secondVersion);
   const retired = new DatabaseSync(database, { readOnly: true });
   try {

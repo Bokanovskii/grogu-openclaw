@@ -33,6 +33,7 @@ import {
   PROTECTED_FILES_CAPABILITY,
   PROTECTED_ACCESS_INVITES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
+  PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
@@ -6209,15 +6210,15 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(403, "profile_mismatch", message);
         }
       };
+      const negotiatedForegroundCalendar = () =>
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY) &&
+        foregroundCalendar?.available(profile.id)
+          ? foregroundCalendar
+          : undefined;
       if (calendarRoute) {
-        if (
-          identity.kind !== "human" ||
-          !hasClientCapability(
-            request.headers,
-            PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
-          ) ||
-          !foregroundCalendar?.available(profile.id)
-        ) {
+        const calendar = negotiatedForegroundCalendar();
+        if (!calendar) {
           return notFound();
         }
         requireProfile("Reload before using a personal connection.");
@@ -6250,7 +6251,7 @@ export function createProtectedHttp(options: {
             }
             const controller = new AbortController();
             // The prepare response ends this request, not the action it disclosed.
-            const { disclosure, signal, complete } = foregroundCalendar.prepare(
+            const { disclosure, signal, complete } = calendar.prepare(
               {
                 profileId: profile.id,
                 signal: AbortSignal.any([controller.signal, shutdown.signal]),
@@ -6865,6 +6866,7 @@ export function createProtectedHttp(options: {
               : {}),
             ...(readPersonalConnectionsStatus ? { personalConnectionsStatus: true } : {}),
             ...(personalConnectionReadApproval ? { personalConnectionReadApproval: true } : {}),
+            ...(negotiatedForegroundCalendar() ? { foregroundCalendarList: true } : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),

@@ -2816,11 +2816,18 @@ revocation; they must never reuse this foreground approval.
 ### Standalone Calendar event list (synthetic only)
 
 The protected HTTP fixture can inject `syntheticForegroundCalendarList` for one
-member and selected calendars. The installed runtime does not supply it. It
-does not advertise a new `/me` capability or register a connector or model tool.
-This path needs no chat, model, or turn stream.
+member and selected calendars. The installed runtime does not supply it or
+register a connector or model tool. This path needs no chat, model, or turn stream.
 
-With the same approval negotiation header, exact `x-grogu-profile`, and
+Send `X-Alcove-Capabilities: foreground-calendar-list-v1` on `GET /api/protected/v1/me`
+and every action request. `/me` returns `capabilities.foregroundCalendarList: true`
+only for the human member with the configured, unrevoked synthetic source. With
+no eligible source or no matching negotiation, `/me` omits the flag and the
+action is unavailable (`404` for an otherwise authorized request). Chat approval
+negotiation does not enable this action. The flag does not disclose calendar IDs
+or provide a member-facing way to select a calendar.
+
+With that capability, the exact `x-grogu-profile`, and
 configured `Origin`, send `POST /api/protected/v1/personal-connections/calendar-events`
 with `{ calendarId, start, end, limit }`. The calendar must be in the injected
 selection, the event window must be positive and no longer than 31 days, and the
@@ -2837,6 +2844,14 @@ Approval is single-use and expires after 60 seconds. Logout, member revocation,
 connector revocation, shutdown, answer disconnect, and deadlines prevent dispatch
 or release as applicable; cancellation cannot undo an already dispatched read.
 Neither approval nor result is saved to a conversation or persisted by this action.
+
+For paired synthetic fixtures, set `OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE` to
+a new absolute file path and run:
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='standalone foreground Calendar read'
+```
 
 `gmail-foreground-read.ts` is an unwired prerequisite, not a protected route
 or a model tool. A future protected owner must supply the deliberate typed

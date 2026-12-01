@@ -6392,10 +6392,19 @@ export function createProtectedHttp(options: {
                   conversations: {
                     main: Boolean(admitStorage),
                     replies: Boolean(admitStorage),
-                    research: Boolean(researchStorage && automationSchedulerStarted),
+                    // Development identities never receive managed Research (GET /research).
+                    research: Boolean(
+                      researchStorage &&
+                      automationSchedulerStarted &&
+                      identity.kind !== "development",
+                    ),
                     topics: Boolean(admitStorage),
                     outcomes: Boolean(admitStorage),
-                    close: Boolean(researchStorage && automationSchedulerStarted),
+                    close: Boolean(
+                      researchStorage &&
+                      automationSchedulerStarted &&
+                      identity.kind !== "development",
+                    ),
                     createAndStart: Boolean(admitStorage && pacingCatalog),
                   },
                 }

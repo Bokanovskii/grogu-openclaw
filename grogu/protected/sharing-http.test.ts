@@ -771,6 +771,13 @@ void test("protected topics and result posts bind ordinary and side turns to the
     "profile-v1, agents-v1, automation-conversations-v1, automation-runs-v1, side-chats-v1";
   const invoke = (member: Member, route: string, init: { method?: string; body?: object } = {}) =>
     call(member, route, init, capabilities);
+  const researchFlags = async (member: Member) => {
+    const { research, close } = (await ok(await invoke(member, "/me"))).capabilities.conversations;
+    return { research, close };
+  };
+  assert.deepEqual(await researchFlags("owner"), { research: true, close: true });
+  assert.deepEqual(await researchFlags("development"), { research: false, close: false });
+  assert.equal((await invoke("development", "/research")).status, 503);
   const { chat } = await ok(await invoke("owner", "/chats", { method: "POST", body: {} }));
   const send = async (member: Member, chatId: string, text: string, caps = capabilities) => {
     const response = await call(

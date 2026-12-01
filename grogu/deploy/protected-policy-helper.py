@@ -160,7 +160,18 @@ def synchronize(config, value, send):
     owner_email = normalize_email(config.get("ownerEmail"))
     if config["ownerEmail"] != owner_email:
         raise PolicyError()
-    revision, additions, removals = validate_request(value, owner_email)
+    if value == {"inviteProtocol": 1}:
+        return {"inviteProtocol": 1}
+    invite_add = isinstance(value, dict) and set(value) == {"inviteAdd"}
+    if isinstance(value, dict) and set(value) == {"inspect"}:
+        inspect = normalize_email(value["inspect"])
+        revision, additions, removals = 0, set(), set()
+    elif invite_add:
+        inspect = None
+        revision, additions, removals = 0, {normalize_email(value["inviteAdd"])}, set()
+    else:
+        inspect = None
+        revision, additions, removals = validate_request(value, owner_email)
     path = target_path(config)
     account_path = "/client/v4/accounts/{}/access/policies/{}".format(
         urllib.parse.quote(config["accountId"], safe=""),
@@ -177,12 +188,18 @@ def synchronize(config, value, send):
     ):
         raise PolicyError()
     payload, current, reusable = read_policy(send, path, account_path, token, config)
+    if inspect is not None:
+        return {"present": inspect in current}
     emails = sorted((set(current) | additions) - removals)
     payload["include"] = [{"email": {"email": email}} for email in emails]
     if current == emails:
+        if invite_add:
+            return {"invite": "borrowed"}
         return {"revision": revision, "status": "synced"}
+    write_confirmed = False
     try:
         send("PUT", account_path if reusable else path, token, payload)
+        write_confirmed = True
     except Exception:
         # A failed response can follow a committed remote write. Read before any retry.
         pass
@@ -190,6 +207,12 @@ def synchronize(config, value, send):
         _, observed, observed_reusable = read_policy(send, path, account_path, token, config)
     except Exception:
         return {"revision": revision, "status": "unknown"}
+    if invite_add:
+        return {
+            "invite": "owned"
+            if write_confirmed and observed == emails and observed_reusable == reusable
+            else "unknown"
+        }
     return {
         "revision": revision,
         "status": "synced" if observed == emails and observed_reusable == reusable else "unknown",

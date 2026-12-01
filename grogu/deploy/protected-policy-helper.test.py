@@ -115,6 +115,42 @@ class ProtectedPolicyHelperTest(unittest.TestCase):
             self.sync()
         self.assertEqual(self.cloudflare.writes, [])
 
+    def test_exact_email_inspection_does_not_change_the_policy(self):
+        self.assertEqual(
+            helper.synchronize(self.config, {"inspect": "Owner@example.invalid"}, self.cloudflare.send),
+            {"present": True},
+        )
+        self.assertEqual(
+            helper.synchronize(self.config, {"inspect": "new@example.invalid"}, self.cloudflare.send),
+            {"present": False},
+        )
+        self.assertEqual(self.cloudflare.writes, [])
+        with self.assertRaises(helper.PolicyError):
+            helper.synchronize(
+                self.config, {"inspect": "new@example.invalid", "add": ["new@example.invalid"]},
+                self.cloudflare.send,
+            )
+
+    def test_invite_add_only_claims_confirmed_new_policy_entries(self):
+        email = "invitee@example.invalid"
+        request = {"inviteAdd": email}
+        self.assertEqual(
+            helper.synchronize(self.config, request, self.cloudflare.send),
+            {"invite": "owned"},
+        )
+        self.assertEqual(
+            helper.synchronize(self.config, request, self.cloudflare.send),
+            {"invite": "borrowed"},
+        )
+        self.assertEqual(len(self.cloudflare.writes), 1)
+        self.cloudflare = FakeCloudflare()
+        self.cloudflare.failure = "after"
+        self.assertEqual(
+            helper.synchronize(self.config, request, self.cloudflare.send),
+            {"invite": "unknown"},
+        )
+        self.assertIn({"email": {"email": email}}, self.cloudflare.policy["include"])
+
     def test_reusable_policy_updates_only_account_policy_without_precedence(self):
         self.cloudflare.policy.update(reusable=True, app_count=1, uid="policy-id")
         self.assertEqual(self.sync(["member@example.invalid"]), {"revision": 7, "status": "synced"})

@@ -2755,6 +2755,21 @@ CREATE INDEX IF NOT EXISTS idx_protected_usage_daily_day ON protected_usage_dail
 CREATE INDEX IF NOT EXISTS idx_protected_usage_runs_day
   ON protected_usage_runs(day);
 
+CREATE TABLE IF NOT EXISTS protected_access_invites (
+  id TEXT NOT NULL PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  issuer TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  retention_until INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('active', 'claimed', 'revoked')),
+  setup_hash TEXT UNIQUE,
+  setup_email TEXT UNIQUE,
+  setup_deadline INTEGER,
+  setup_state TEXT CHECK (setup_state IN ('inspect', 'adding', 'add_in_flight', 'borrowed', 'owned', 'removing')),
+  claimed_subject TEXT
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS protected_automation_usage_daily (
   profile_id TEXT NOT NULL,
   day TEXT NOT NULL,

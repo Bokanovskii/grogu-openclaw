@@ -37,6 +37,7 @@ import {
   ProtectedWidgetDraftEventSchema,
 } from "./protected-turn-events.js";
 
+export * from "./protected-access-invites.js";
 export * from "./protected-activity.js";
 export * from "./protected-automation.js";
 export * from "./protected-conversations.js";

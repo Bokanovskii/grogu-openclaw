@@ -41,6 +41,9 @@ export type ProtectedAccessRequest = {
   policyState?: "pending" | "synced" | "failed" | "unknown";
 };
 
+// Membership revisions start at one. Zero fences a temporary invite policy change.
+export const protectedInvitePolicyRevision = 0;
+
 export type ProtectedAdmission = {
   id: string;
   email: string | null;
@@ -151,7 +154,7 @@ export function setProtectedRequestStatus(
     now: number;
     issuer: string;
   },
-): ProtectedAccessRequest | "admission_conflict" | undefined {
+): ProtectedAccessRequest | "admission_conflict" | "policy_busy" | undefined {
   ensureProtectedAdmissionSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -168,6 +171,19 @@ export function setProtectedRequestStatus(
       }
       if (row.status !== "open") {
         return undefined;
+      }
+      if (
+        input.status === "approved" &&
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely(db)
+            .selectFrom("protected_policy_barrier")
+            .select("id")
+            .where("revision", "=", protectedInvitePolicyRevision)
+            .where("email", "=", row.email),
+        ).rows[0]
+      ) {
+        return "policy_busy";
       }
       const existing =
         input.status === "approved"

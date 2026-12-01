@@ -10,6 +10,7 @@ export const protectedMeCapabilities = node({
   copilotConnect: Type.Boolean(),
   openaiConnect: Type.Boolean(),
   admin: Type.Boolean(),
+  accessInvites: Type.Optional(Type.Literal(true)),
   feedback: Type.Optional(Type.Boolean()),
   telemetry: Type.Optional(Type.Boolean()),
   ownerUsageV2: Type.Optional(Type.Literal(true)),

@@ -7,11 +7,17 @@ import {
   openSqliteStorageText,
   protectedStorageValueContext,
 } from "../storage/sqlite-encryption.js";
-import type {
-  FeedbackDatabase,
-  ProtectedProducedFile,
-  ProtectedReportChatReference,
-  ProtectedStoredDataEntry,
+import {
+  runOpenClawStateWriteTransaction,
+  type OpenClawStateDatabase,
+} from "./openclaw-state-db.js";
+import {
+  ensureProtectedFeedbackSchema,
+  protectedFeedbackRetentionMs,
+  type FeedbackDatabase,
+  type ProtectedProducedFile,
+  type ProtectedReportChatReference,
+  type ProtectedStoredDataEntry,
 } from "./protected-feedback.js";
 
 export function readProtectedReportChatStoredData(
@@ -120,5 +126,63 @@ export function clearReportChatReferences(
       .updateTable("protected_report_chat_evidence")
       .set({ reference: null })
       .where("report_id", "in", reports),
+  );
+}
+
+export function expireProtectedReportEvidence(database: OpenClawStateDatabase, now: number): void {
+  const schema = getAdmittedSqliteSchemaFacts(database.db);
+  if (!schema) {
+    throw new Error("Protected report cleanup requires an admitted database.");
+  }
+  if (!schema.tables.has("protected_feedback_runs")) {
+    return;
+  }
+  ensureProtectedFeedbackSchema(database);
+  runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
+      const cutoff = now - protectedFeedbackRetentionMs;
+      executeSqliteQuerySync(
+        db,
+        queries
+          .deleteFrom("protected_report_chat_evidence")
+          .where(
+            "report_id",
+            "in",
+            queries
+              .selectFrom("protected_report_chat_evidence as evidence")
+              .innerJoin("protected_feedback_reports as report", "report.id", "evidence.report_id")
+              .select("evidence.report_id")
+              .where("report.created_at", "<=", cutoff)
+              .limit(128),
+          ),
+      );
+      executeSqliteQuerySync(
+        db,
+        queries
+          .updateTable("protected_feedback_runs")
+          .set({ chat_id: null, response_id: null, files_json: "[]" })
+          .where(
+            "id",
+            "in",
+            queries
+              .selectFrom("protected_feedback_runs")
+              .select("id")
+              .where("created_at", "<=", cutoff)
+              .where(
+                sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]')`,
+              )
+              .where(sql<boolean>`not exists (
+                select 1 from protected_feedback_reports as report
+                where report.run_id = protected_feedback_runs.id
+                  and report.evidence_state = 'available'
+                  and report.created_at > ${cutoff}
+              )`)
+              .limit(128),
+          ),
+      );
+    },
+    { path: database.path },
+    { operationLabel: "protected.feedback.expireEvidence" },
   );
 }

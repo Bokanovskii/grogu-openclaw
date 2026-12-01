@@ -1,16 +1,26 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
-import { listProtectedTelemetry, readProtectedFeedbackStorageUsage } from "./feedback-store.js";
+import {
+  expireProtectedReportEvidence,
+  listProtectedFeedbackReports,
+  listProtectedTelemetry,
+  readProtectedFeedbackReport,
+  readProtectedFeedbackStorageUsage,
+  readProtectedTelemetryPage,
+  removeProtectedChatFeedback,
+  submitProtectedFeedbackReport,
+} from "./feedback-store.js";
 import { startProtectedUsageRetention } from "./usage-retention.js";
-import { listProtectedUsage, pruneProtectedUsage, recordProtectedUsage } from "./usage-store.js";
+import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
-void test("usage is counted once and idle retention joins before shutdown", async (t) => {
+void test("usage survives the report evidence deadline and still counts each run once", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-usage-test-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const resources: { retention?: Awaited<ReturnType<typeof startProtectedUsageRetention>> } = {};
@@ -94,19 +104,166 @@ void test("usage is counted once and idle retention joins before shutdown", asyn
   await retention.stop();
   assert.deepEqual(
     await listProtectedUsage(stateDir, input.profileId, start + 89 * 24 * 60 * 60_000),
-    [],
+    [
+      {
+        day: "2026-01-01",
+        messages: 2,
+        tokens: 10,
+        models: ["synthetic-model"],
+        errors: 0,
+        missingUsage: 0,
+        missingMessages: 0,
+      },
+    ],
   );
   const expiryNow = clock.clock.now() + 1;
-  await pruneProtectedUsage(stateDir, expiryNow);
+  await expireProtectedReportEvidence(stateDir, expiryNow);
   const expiredTelemetry = await listProtectedTelemetry(stateDir, {
     now: expiryNow,
     days: 90,
   });
   assert.equal(expiredTelemetry.totals.runs, 0);
+  const all = await listProtectedTelemetry(stateDir, { now: expiryNow, days: "all" });
+  assert.equal(all.totals.runs, 1);
+  assert.ok("providerRequests" in all);
+  assert.equal(all.providerRequests.total, 1);
+  assert.equal(all.providerRequests.cacheReadTokens.total, 0);
+  const page = await readProtectedTelemetryPage(stateDir, {
+    now: expiryNow,
+    days: "all",
+    cursor: Buffer.from(`${start + 1}:${runId}`).toString("base64url"),
+  });
+  assert.equal(page.pageOnly, true);
+  assert.deepEqual(
+    page.runs.map((run) => run.id),
+    [runId],
+  );
+  assert.equal("totals" in page, false);
   assert.equal(
     (await readProtectedFeedbackStorageUsage(stateDir, 0, () => {})).some(
       (entry) => entry.id === `run:${runId}`,
     ),
-    false,
+    true,
+  );
+});
+
+void test("report records outlive their evidence without restoring revoked chat references", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-report-retention-${randomUUID()}`);
+  const keyFile = `${stateDir}.key`;
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await writeFile(keyFile, Buffer.alloc(32, 7), { mode: 0o600 });
+  const originalKey = process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+  const originalDir = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = keyFile;
+  t.after(async () => {
+    try {
+      await closeOpenClawStateDatabaseByPathAsync(
+        resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
+      );
+    } finally {
+      if (originalKey === undefined) {
+        delete process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+      } else {
+        process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = originalKey;
+      }
+      if (originalDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = originalDir;
+      }
+      await rm(stateDir, { recursive: true, force: true });
+      await rm(keyFile, { force: true });
+    }
+  });
+  const now = Date.now();
+  const atDeadline = now - 90 * 24 * 60 * 60_000;
+  const { id: profileId } = await ensureCanonicalUserProfileForVerifiedIdentity(
+    { issuer: "https://synthetic.example", subject: randomUUID() },
+    { env: process.env },
+  );
+  const create = async (createdAt: number, runAt?: number) => {
+    const chatId = randomUUID();
+    const responseId = randomUUID();
+    if (runAt !== undefined) {
+      const runId = randomUUID();
+      await recordProtectedUsage(stateDir, {
+        runId,
+        profileId,
+        model: "synthetic",
+        messages: 2,
+        tokens: 1,
+        failed: false,
+        now: runAt,
+        telemetry: {
+          id: runId,
+          profileId,
+          memberLabel: "Synthetic member",
+          createdAt: runAt,
+          agentId: "grogu",
+          status: "complete",
+          chatId,
+          responseId,
+          errorCode: null,
+          reasoningSummaryChars: null,
+          admissionMs: null,
+          providerStartMs: null,
+          firstOutputMs: null,
+          firstVisibleMs: null,
+          completionMs: 1,
+          files: [{ id: "synthetic-file", name: "Synthetic.txt", size: 12, origin: "produced" }],
+          requests: [],
+          storageOverheadBytes: 0,
+        },
+      });
+    }
+    const report = await submitProtectedFeedbackReport(stateDir, {
+      profileId,
+      chatId,
+      responseId,
+      submissionId: randomUUID(),
+      memberLabel: "Synthetic member",
+      category: "slow",
+      description: "Synthetic description",
+      now: createdAt,
+      storageOverheadBytes: 0,
+      chatReference: {
+        title: "Synthetic",
+        digest: "0".repeat(64),
+        eventCount: 0,
+        capturedAt: createdAt,
+        files: [],
+      },
+    });
+    assert.equal(report.kind, "created");
+    return { id: report.report.id, chatId };
+  };
+  const expired = await create(atDeadline);
+  const revoked = await create(now);
+  const late = await create(now - 1, atDeadline - 1);
+  await removeProtectedChatFeedback(stateDir, profileId, revoked.chatId);
+  await expireProtectedReportEvidence(stateDir, now);
+  const first = await readProtectedFeedbackReport(stateDir, expired.id);
+  const second = await readProtectedFeedbackReport(stateDir, revoked.id);
+  assert.equal(first?.description, "Synthetic description");
+  assert.equal(first?.evidence, "expired");
+  assert.equal(first?.chatReference, null);
+  assert.equal(second?.evidence, "deleted");
+  assert.equal(second?.chatReference, null);
+  const lateEvidence = await readProtectedFeedbackReport(stateDir, late.id);
+  assert.equal(lateEvidence?.evidence, "available");
+  assert.deepEqual(
+    lateEvidence?.files.map((file) => file.id),
+    ["synthetic-file"],
+  );
+  const all = await listProtectedFeedbackReports(stateDir, { status: "all", now, allTime: {} });
+  assert.deepEqual(
+    all.reports.map((report) => report.id),
+    [revoked.id, late.id, expired.id],
+  );
+  const legacy = await listProtectedFeedbackReports(stateDir, { status: "all", now });
+  assert.deepEqual(
+    legacy.reports.map((report) => report.id),
+    [revoked.id, late.id],
   );
 });

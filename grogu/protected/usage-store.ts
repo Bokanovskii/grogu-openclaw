@@ -28,9 +28,9 @@ export function listProtectedUsage(stateDir: string, profileId: string, now: num
   });
 }
 
-export function pruneProtectedUsage(stateDir: string, now: number) {
+export function listProtectedUsageHistory(stateDir: string, profileId: string, now: number) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
-    type: "protectedUsage.prune",
-    input: { now },
+    type: "protectedUsage.history",
+    input: { profileId, now },
   });
 }

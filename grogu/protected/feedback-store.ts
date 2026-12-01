@@ -90,10 +90,24 @@ export function submitProtectedFeedbackReport(
   });
 }
 
-export function listProtectedFeedbackReports(stateDir: string, status: "open" | "all") {
+export function listProtectedFeedbackReports(
+  stateDir: string,
+  input: {
+    status: "open" | "all";
+    now: number;
+    allTime?: { cursor?: { at: number; id: string } };
+  },
+) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.listReports",
-    input: { status },
+    input,
+  });
+}
+
+export function expireProtectedReportEvidence(stateDir: string, now: number) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedFeedback.expireEvidence",
+    input: { now },
   });
 }
 
@@ -140,6 +154,13 @@ export function readProtectedFeedbackStorageUsage(
 export function listProtectedTelemetry(stateDir: string, input: AdminTelemetryQuery) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.telemetry.list",
+    input,
+  });
+}
+
+export function readProtectedTelemetryPage(stateDir: string, input: AdminTelemetryQuery) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedFeedback.telemetry.page",
     input,
   });
 }

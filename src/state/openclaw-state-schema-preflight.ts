@@ -28,7 +28,10 @@ import {
   readStateSchemaContentVersion,
 } from "./openclaw-state-db-schema-version.js";
 import { inspectOpenClawStateOwnershipFromDatabase } from "./openclaw-state-ownership.js";
-import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "./openclaw-state-protected-marker.js";
+import {
+  isProtectedSharedStateSchemaVersion,
+  PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+} from "./openclaw-state-protected-marker.js";
 import { inspectCurrentStateStartupSchema } from "./openclaw-state-schema-inspection.js";
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
@@ -81,7 +84,7 @@ export function inspectStateDatabaseSchema(
     let supportedVersion = input.supportedVersion;
     const ownProtectedFormat =
       input.inspectOwnProtectedFormats &&
-      stateVersion === PROTECTED_SHARED_STATE_SCHEMA_VERSION &&
+      isProtectedSharedStateSchemaVersion(stateVersion) &&
       stateVersion > supportedVersion;
     if (ownProtectedFormat) {
       assertSupportedStateSchemaVersion(database, pathname);

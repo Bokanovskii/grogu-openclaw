@@ -7,13 +7,21 @@ import {
 } from "../storage/sqlite-encryption.js";
 
 export const PROTECTED_SHARED_STATE_ENCRYPTION_TABLE = "grogu_protected_shared_state";
-export const PROTECTED_SHARED_STATE_SCHEMA_VERSION = 21;
+export const LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION = 21;
+export const PROTECTED_SHARED_STATE_SCHEMA_VERSION = 22;
 const KEY_CHECK = "grogu-protected-shared-state-v21";
 const KEY_CHECK_CONTEXT = protectedStorageValueContext(
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   "key_check",
   [1],
 );
+
+export function isProtectedSharedStateSchemaVersion(version: number): boolean {
+  return (
+    version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
+    version === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
+  );
+}
 
 /** Authenticate the marker even before the connection enters strict mode. */
 export function readProtectedSharedStateMarker(db: DatabaseSync): { cleanupPending: boolean } {

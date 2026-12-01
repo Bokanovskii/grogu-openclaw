@@ -535,6 +535,24 @@ export async function readProtectedAutomationLifecycleStorageUsage(
   );
 }
 
+export async function readProtectedAutomationUsage(
+  stateDir: string,
+  input: { profileId: string; cursor?: string },
+  assertCurrent: () => void,
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) => scope.execute({ type: "protectedAutomationLifecycle.usage", input }),
+    {
+      assertCurrent: () => {
+        context.admission.assertCurrent();
+        assertCurrent();
+      },
+    },
+  );
+}
+
 /** Startup/removal control sees only the active run reference, never a transcript or result text. */
 export async function readProtectedAutomationInterruptedRunForOwner(
   stateDir: string,

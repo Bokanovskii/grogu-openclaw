@@ -2803,6 +2803,16 @@ before resumption and result release. Synthetic answers cannot substitute for
 a Google form. Scheduled operations require separate grant admission and
 revocation; they must never reuse this foreground approval.
 
+The synthetic paused-job grant policy only matches review scope. It requires a
+current paused definition owned by the exact member, the reviewed job ID and
+revision, an unexpired and unrevoked grant, and the exact connector, tool, and
+arguments. It is not wired to the broker or a runner and cannot dispatch or
+release a read. Enabling an idle job changes its definition revision. A later
+runner must bind the grant to the post-enable revision through the state owner,
+then require the exact worker-admitted scheduled occurrence (never **Run now**)
+and recheck live run, member, connector, and grant authority before dispatch and
+private release.
+
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed
 absolute executable, fixed arguments, an exact environment, a private state

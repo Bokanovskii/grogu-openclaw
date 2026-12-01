@@ -52,7 +52,10 @@ export function createProtectedLegacyRecovery(home: string) {
       if (info.isSymbolicLink()) {
         value = await readlink(file);
         const target = path.resolve(path.dirname(file), value);
-        if (path.isAbsolute(value) || !target.startsWith(`${root}${path.sep}`)) {
+        if (
+          path.isAbsolute(value) ||
+          (target !== root && !target.startsWith(`${root}${path.sep}`))
+        ) {
           throw new Error("Legacy staging contains an escaping link.");
         }
       } else if (info.isDirectory()) {

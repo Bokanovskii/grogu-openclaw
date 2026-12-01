@@ -1192,6 +1192,10 @@ Create one paused automation with an explicitly chosen lowercase UUID v4:
 
 Use the returned catalog for supported agents, models, reasoning, and schedules.
 The normal draft validator applies. Omitted reasoning uses the catalog default.
+Intraday schedules use the same limits as negotiated clients. Create and patch
+also admit the member's own personal models when that member's server GitHub
+Copilot account is `ready`; the helper reads that account's live model list, as
+`GET /automations/catalog` does. Inspection stays offline and lists only Sparky.
 Declare `contextAccess` explicitly: `isolated` excludes ordinary member chats
 and memory, while `member` permits the normal member context. Omission retains
 the existing legacy member-context behavior.
@@ -1232,6 +1236,12 @@ retrying. Reuse the creation ID, or compare the saved version and fields before
 sending another patch. Provisioning can remain committed when a later enable
 fails. The inspection result shows the authoritative automation and run state.
 No schema, retention, helper, or network permission changes are required.
+
+To recreate the owner's reviewed personal automations, run
+`python3 grogu/protected/owner-automations.py <email> <definitions.json>` in the
+same stopped-listener window. The definitions stay outside this public repository.
+The script refuses any file whose SHA-256 differs from its reviewed digest. It
+creates each automation paused through this helper; a repeat reports `exists`.
 
 ### Import the owner's personal Research topics
 
@@ -2810,6 +2820,16 @@ synchronous check of that binding. The one-use action releases mail only to
 its private synchronous consumer while custody still holds the same grant.
 Google's opaque continuation stays in the adapter. A direct response means
 Google did not request approval, not that the member approved a Google form.
+
+The synthetic paused-job grant policy only matches review scope. It requires a
+current paused definition owned by the exact member, the reviewed job ID and
+revision, an unexpired and unrevoked grant, and the exact connector, tool, and
+arguments. It is not wired to the broker or a runner and cannot dispatch or
+release a read. Enabling an idle job changes its definition revision. A later
+runner must bind the grant to the post-enable revision through the state owner,
+then require the exact worker-admitted scheduled occurrence (never **Run now**)
+and recheck live run, member, connector, and grant authority before dispatch and
+private release.
 
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed

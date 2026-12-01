@@ -29,7 +29,8 @@ import { readProtectedAutomationStorageUsage } from "./automations-store.js";
 import { createStorageAdmission } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import { maintainProtectedAutomations } from "./maintain-automations.js";
-import { parseRuntimeSettings, protectedMaxFileBytes, sparkyRef } from "./settings.js";
+import { withThinking } from "./models.js";
+import { parseRuntimeSettings, protectedMaxFileBytes, sparky, sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import {
   provisionProtectedStorageKeyAndMigrate,
@@ -137,11 +138,15 @@ void test("offline automation maintenance preserves member ownership, retries, r
   }
   const membersBefore = await listProtectedAdmissions(stateDir);
   const profilesBefore = await readUserProfileSnapshot(undefined, { env: environment });
-  const command = async (input: unknown, configuration = settings) => {
+  const command = async (
+    input: unknown,
+    configuration = settings,
+    options?: Parameters<typeof maintainProtectedAutomations>[2],
+  ) => {
     // Each CLI invocation starts with fresh workers, unlike this shared-process fixture.
     await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
     await closeOpenClawAgentDatabasesAsync(stateDir);
-    return maintainProtectedAutomations(configuration, input);
+    return maintainProtectedAutomations(configuration, input, options);
   };
   const inspect = (email = "member@example.test", automationId?: string) =>
     command({ operation: "inspect", email, ...(automationId ? { automationId } : {}) });
@@ -188,7 +193,7 @@ void test("offline automation maintenance preserves member ownership, retries, r
       ...create,
       definition: {
         ...definition,
-        schedule: { kind: "cron", expr: "*/30 * * * *", tz: "America/Los_Angeles" },
+        schedule: { kind: "cron", expr: "0 8 1 * *", tz: "America/Los_Angeles" },
       },
     }),
     /repeat/,
@@ -404,6 +409,29 @@ void test("offline automation maintenance preserves member ownership, retries, r
   assert.deepEqual(await inspect("other@example.test"), otherBefore);
   assert.deepEqual(await listProtectedAdmissions(stateDir), membersBefore);
   assert.deepEqual(await readUserProfileSnapshot(undefined, { env: environment }), profilesBefore);
+  const personal = {
+    ...create,
+    email: "other@example.test",
+    automationId: randomUUID(),
+    definition: {
+      ...definition,
+      model: { provider: "github-copilot", id: "gpt-6-luna" },
+      thinking: "low",
+      schedule: { kind: "cron", expr: "*/30 * * * *", tz: "America/Los_Angeles" },
+    },
+  };
+  await assert.rejects(command(personal), /model/i);
+  const luna = { ...withThinking(sparky, { ...sparky, reasoning: true }) };
+  const personalCreated = await command(personal, settings, {
+    personalModels: async (_stateDir, authority) => {
+      assert.equal(authority.profileId, other.profileId);
+      return [{ ...luna, provider: "github-copilot", id: "gpt-6-luna" }];
+    },
+  });
+  assert.ok("automation" in personalCreated && personalCreated.automation);
+  assert.deepEqual(personalCreated.automation.model, personal.definition.model);
+  assert.equal(personalCreated.automation.thinking, "low");
+  assert.equal(personalCreated.automation.enabled, false);
   const invalid = cli("{");
   assert.equal(invalid.status, 1);
   assert.equal(JSON.parse(invalid.stderr).error, "invalid_input");

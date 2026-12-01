@@ -21,6 +21,7 @@ import {
   listProtectedAdmissions,
   removeProtectedAdmission,
 } from "./admission-store.js";
+import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { recoverProtectedGmailCredentials } from "./gmail-credential-recovery.js";
 import { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
@@ -327,14 +328,33 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   await start();
   assert.equal(await store.read(second), undefined);
   const freshGrant = { ...grant, credential: { ...grant.credential, accessToken: "fake-fresh" } };
-  const freshVersion = await store.compareAndSet({
-    slot: second,
-    expectedVersion: null,
-    state: freshGrant,
+  const signal = new AbortController().signal;
+  const sessionHash = "synthetic-fresh-session";
+  const custody = createGmailCredentialCustody({
+    store,
+    verifyGoogleAccount: async ({ assertCurrent }) => {
+      assertCurrent();
+      return freshGrant.googleAccountId;
+    },
+    refresh: async () => assert.fail("Fake sign-in must not refresh Google credentials"),
+    revoke: async () => assert.fail("Fake sign-in must not revoke Google credentials"),
+    execute: async () => assert.fail("Fake sign-in must not call Gmail"),
+  });
+  const accept = await custody.prepareSignIn({
+    connection: { ...second, googleAccountId: freshGrant.googleAccountId },
+    sessionHash,
+    signal,
     assertCurrent,
   });
-  assert.ok(freshVersion);
-  assert.deepEqual(await store.read(second), { ...freshGrant, version: freshVersion });
+  await accept({
+    owner: { profileId: second.profileId, sessionHash },
+    signal,
+    assertCurrent,
+    credential: freshGrant.credential,
+  });
+  const fresh = await store.read(second);
+  assert.ok(fresh);
+  assert.deepEqual(fresh, { ...freshGrant, version: fresh.version });
 
   await unlink(authorityPath);
   const remaining = (await listProtectedAdmissions(stateDir)).find(
@@ -351,7 +371,7 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   assert.ok(removal && removal !== "owner_protected");
   assert.equal(removal.status, "removed");
   assert.throws(
-    () => store.assertCurrent(second, freshVersion),
+    () => store.assertCurrent(second, fresh.version),
     /unavailable after member removal/u,
   );
 });

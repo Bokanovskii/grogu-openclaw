@@ -18,6 +18,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { t as listArchive, x as extractArchive } from "tar";
 import { parsePackageMetadata } from "../release.js";
 import { callProtectedDeploymentControl } from "./deployment-control.js";
+import { createProtectedLegacyRecovery } from "./legacy-release-recovery.js";
 import {
   parseRollbackPreparation,
   parseRollbackPreparationReceipt,
@@ -439,6 +440,34 @@ export function createProtectedPreparedRelease(home: string) {
     }
   };
   return {
+    async legacyCheck(source: string, sha256: string, predecessor: string) {
+      await createProtectedLegacyRecovery(home).inspect(source, sha256, predecessor);
+    },
+    async legacyForward(
+      failedSource: string,
+      failedSha256: string,
+      predecessor: string,
+      sourceCommit: string,
+      sha256: string,
+      input: NodeJS.ReadableStream,
+    ) {
+      generationPins(sourceCommit, sha256);
+      if (sourceCommit === failedSource) {
+        throw new Error("Legacy forward recovery requires a separately qualified successor.");
+      }
+      await createProtectedLegacyRecovery(home).quarantine(failedSource, failedSha256, predecessor);
+      await this.prepare("backend", sourceCommit, sha256, input);
+      // The failed installed code cannot admit current state. Only the qualified successor runs
+      // release-check, using the existing state/key paths and its migration owner.
+      await check(candidate);
+      await rename(service, previous);
+      try {
+        await rename(candidate, service);
+      } catch (error) {
+        await rename(previous, service);
+        throw error;
+      }
+    },
     async prepare(
       kind: "backend" | "frontend",
       sourceCommit: string,

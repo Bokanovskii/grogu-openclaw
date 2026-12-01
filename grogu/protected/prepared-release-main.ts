@@ -9,6 +9,31 @@ async function main() {
   const args = process.argv.slice(2);
   const [action, kind, sourceCommit, sha256, ...extra] = args;
   const release = createProtectedPreparedRelease(home);
+  if (action === "legacy-check" || action === "legacy-forward") {
+    const [, failedSource, failedSha256, predecessor, nextSource, nextSha256, ...rest] = args;
+    if (
+      !failedSource ||
+      !failedSha256 ||
+      !predecessor ||
+      rest.length ||
+      (action === "legacy-check" ? args.length !== 4 : !nextSource || !nextSha256)
+    ) {
+      throw new Error("Unknown prepared release operation.");
+    }
+    if (action === "legacy-check") {
+      await release.legacyCheck(failedSource, failedSha256, predecessor);
+    } else if (nextSource && nextSha256) {
+      await release.legacyForward(
+        failedSource,
+        failedSha256,
+        predecessor,
+        nextSource,
+        nextSha256,
+        process.stdin,
+      );
+    }
+    return;
+  }
   if (action === "resume-check" || action === "resume" || action === "resume-settle") {
     // The exact generation is only the full source commit and transport SHA256.
     const [, resumeSource, resumeSha256, ...resumeExtra] = args;

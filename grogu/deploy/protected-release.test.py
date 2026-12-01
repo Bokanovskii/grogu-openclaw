@@ -70,7 +70,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             self.assertNotIn("SPARKY_API_KEY", environment)
 
     def run_release(self, kind="backend", failure="", unsettled=False, *, runtime_status=0,
-                    arguments=None, entry_unsettled=False, locked=False):
+                    arguments=None, entry_unsettled=False, locked=False, observe_lock=False):
         source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
         release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
         with tempfile.TemporaryDirectory() as temporary:
@@ -85,7 +85,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 f'ROOT="{root}"\n'
                 'action="$2"\n'
                 'printf "%s\\n" "$action" >> "$ROOT/events"\n'
-                'if [ "$action" = prepare ]; then cat > "$ROOT/input"; fi\n'
+                'case "$action" in prepare|legacy-forward) cat > "$ROOT/input";; esac\n'
                 f'if [ "$action" = ready ] && [ "{failure}" != "" ] && [ ! -f "$ROOT/readiness-failed" ]; then\n'
                 '  touch "$ROOT/readiness-failed"; exit 1\nfi\n'
                 f'if [ "$action" = recover ] && [ "{failure}" = incompatible ]; then exit 1; fi\n'
@@ -134,12 +134,34 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 capture_output=True, text=True, check=False,
                 env={**os.environ},
             )
+            events = log.read_text().splitlines() if log.exists() else []
+            if observe_lock and (root / "release-lock").exists():
+                events.append("lock:retained")
             return (
                 result.returncode,
                 result.stderr,
-                log.read_text().splitlines() if log.exists() else [],
+                events,
                 (root / "running").exists(),
             )
+
+    def test_legacy_forward_requires_absent_runtime_and_does_not_drain_or_stop(self):
+        status, stderr, events, running = self.run_release("legacy1668-forward", runtime_status=113)
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(events, ["control:status", "legacy-check", "legacy-forward", "control:start", "ready"])
+        self.assertTrue(running)
+        for runtime_status in (0, 1, 77):
+            status, stderr, events, _ = self.run_release("legacy1668-forward", runtime_status=runtime_status)
+            self.assertEqual(status, 75, stderr)
+            self.assertEqual(events, ["control:status"])
+
+    def test_legacy_forward_failure_keeps_exclusive_custody_and_never_tries_rollback(self):
+        status, stderr, events, _ = self.run_release(
+            "legacy1668-forward", runtime_status=113, failure="readiness", observe_lock=True,
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("Keep maintenance and inspect", stderr)
+        self.assertEqual(events, ["control:status", "legacy-check", "legacy-forward",
+                                  "control:start", "ready", "lock:retained"])
 
     def test_frontend_does_not_drain_stop_or_restart_runtime(self):
         status, stderr, events, running = self.run_release("frontend")
@@ -254,7 +276,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
 
 
 class EntryUpgradeFixture:
-    def __init__(self, root, fault="", source=None, *, resume_predecessor=False):
+    def __init__(self, root, fault="", source=None, *, resume_predecessor=False, legacy_recovery=False):
         self.root = root
         self.home, self.helpers = root / "home", root / "helpers"
         self.plists = root / "plists"
@@ -272,6 +294,9 @@ class EntryUpgradeFixture:
         header = f"// grogu-entry-source: {'a' * 40}\n".encode()
         self.new = {"entry.mjs": header + b"export const version = 'new';\n",
                     "release.mjs": header + b"export const version = 'new';\n"}
+        self.legacy_recovery = legacy_recovery
+        if legacy_recovery:
+            self.new["entry.mjs"] = self.old["entry.mjs"]
         for name, data in self.old.items():
             (self.home / "entry" / name).write_bytes(data)
         self.node = self.home / "runtime/node/bin/node"
@@ -294,6 +319,7 @@ class EntryUpgradeFixture:
             "#!/bin/sh\n"
             f'echo "control:$*" >> "{self.events}"\n'
             '[ "$1:$2" = status:runtime ] || exit 99\n'
+            f'exit {113 if legacy_recovery and fault != "runtime-loaded" else 0}\n'
         )
         control.chmod(0o755)
         for name in ("runtime", "maintain"):
@@ -347,8 +373,12 @@ class EntryUpgradeFixture:
             )
         entry = source.split('cat > "$stage/entry" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
         release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
-        before_resume, resume_case, after_resume = release.partition("\n  resume)\n")
         previous = release
+        if "\n  legacy1668-forward)\n" in previous:
+            prefix, rest = previous.split("\n  legacy1668-forward)\n", 1)
+            _, suffix = rest.split("\n  frontend|backend)\n", 1)
+            previous = prefix + "\n  frontend|backend)\n" + suffix
+        before_resume, resume_case, after_resume = previous.partition("\n  resume)\n")
         if resume_case:
             preceding_case, next_case, suffix = after_resume.partition("\n  ready)\n")
             if not preceding_case or not next_case:
@@ -368,7 +398,7 @@ class EntryUpgradeFixture:
             "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902",
             self.sha((previous + "\n").encode()),
         )
-        for name, data in (("entry", entry), ("release", previous if resume_predecessor else legacy)):
+        for name, data in (("entry", entry), ("release", previous if resume_predecessor or legacy_recovery else legacy)):
             helper = self.helpers / f"ai.grogu.protected-{name}"
             helper.write_text(data + "\n")
             helper.chmod(0o755)
@@ -421,7 +451,8 @@ class EntryUpgradeFixture:
 
     def run(self):
         return subprocess.run(
-            ["/bin/bash", str(self.script), "--upgrade-entry", *self.arguments],
+            ["/bin/bash", str(self.script),
+             "--install-legacy-recovery" if self.legacy_recovery else "--upgrade-entry", *self.arguments],
             capture_output=True, text=True, check=False,
         )
 
@@ -431,6 +462,48 @@ class EntryUpgradeFixture:
 
 
 class EntryUpgradeTest(unittest.TestCase):
+    def test_legacy_installer_preserves_loaded_entry_and_installs_only_recovery_caller(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = EntryUpgradeFixture(Path(temporary), legacy_recovery=True)
+            releases = fixture.home / "releases"
+            (releases / "previous").mkdir(parents=True)
+            retained = releases / "candidate.tar"
+            retained.write_bytes(b"synthetic failed archive")
+            original_entry = (fixture.home / "entry/entry.mjs").stat()
+            result = fixture.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            fixture.assert_pair(self, fixture.new)
+            self.assertEqual((fixture.home / "entry/entry.mjs").stat().st_ino, original_entry.st_ino)
+            self.assertEqual(retained.read_bytes(), b"synthetic failed archive")
+            self.assertTrue(fixture.loaded.exists())
+            events = fixture.events.read_text().splitlines()
+            self.assertNotIn("entry:bootout", events)
+            self.assertNotIn("entry:bootstrap", events)
+            self.assertIn("node:legacy-check", events)
+            self.assertFalse(any("ready" in event for event in events))
+            self.assertEqual(json.loads(result.stdout.splitlines()[-1])["status"], "legacy-recovery-installed")
+
+    def test_legacy_installer_refuses_wrong_helper_entry_or_running_runtime(self):
+        for fault in ("helper", "entry", "runtime-loaded", "generation"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                fixture = EntryUpgradeFixture(Path(temporary), fault=fault, legacy_recovery=True)
+                wrapper = fixture.helpers / "ai.grogu.protected-release"
+                if fault == "helper":
+                    wrapper.write_text("#!/bin/sh\nexit 0\n")
+                elif fault == "entry":
+                    fixture.new["entry.mjs"] = b"changed entry"
+                    fixture.arguments[6] = fixture.sha(fixture.new["entry.mjs"])
+                    fixture.package()
+                elif fault == "generation":
+                    (fixture.home / "releases").mkdir()
+                    (fixture.home / "releases/generation.json").write_text("{}")
+                before = wrapper.read_bytes()
+                result = fixture.run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(wrapper.read_bytes(), before)
+                fixture.assert_pair(self, fixture.old)
+                self.assertTrue(fixture.loaded.exists())
+
     def test_complete_upgrade_preserves_runtime_and_removes_its_previous_code(self):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = EntryUpgradeFixture(Path(temporary))

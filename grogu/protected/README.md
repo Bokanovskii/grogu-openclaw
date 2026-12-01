@@ -2977,22 +2977,26 @@ Google lists `gmail.messages.readonly` for
 [`search_threads`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/search_threads),
 [`get_thread`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_thread),
 and [`get_message`](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_message).
-The admission owner requests only that scope (the permission Google grants)
-and refuses a broader grant. Google's setup guide lists the broader
+The admission owner requests `openid email` for identity and
+`gmail.messages.readonly` as the only Gmail permission. It refuses missing or
+extra scopes. Google can report `email` as
+`https://www.googleapis.com/auth/userinfo.email`. Google's setup guide lists the broader
 `gmail.readonly` scope, so a separate live acceptance check must make sure
 that Google grants the narrower scope to the reviewed client.
 
-The exchange transport takes the fixed token endpoint, callback code, and
-verifier. The verifier proves that the server started the attempt. The
-credential owner receives only the short-lived access token and its expiry,
-bound to the admitted member and session. Both dependencies must honor
-cancellation and make sure that authority remains current at the actual
-request or write. Cancellation cannot undo a write that already took place.
-Do not log callback URLs, authorization codes, verifiers, or tokens in the
-future transport or routes.
+`gmail-google-oauth.ts` sends the code and PKCE verifier to the fixed Google
+token endpoint. The verifier proves that the server started the attempt.
+Custody checks Google's signature, issuer, client ID, expiry, and one-use
+nonce. It requires the signed `at_hash` to match the exact access token.
+Google [documents `at_hash`](https://developers.google.com/identity/openid-connect/openid-connect#obtainuserinfo)
+for an ID token issued with an access token in this server flow.
+Custody uses the verified `sub`, Google's stable account ID, never the email.
+The ID token and nonce stay in the sign-in attempt. Do not log callback URLs,
+authorization codes, verifiers, or tokens. Cancellation cannot undo a write
+that already took place.
 
-This source does not install a client, implement the exchange, register the
-Gmail read adapter, or expose routes or UI. It does not request refresh tokens.
+This source does not install a client, register the exchange or read adapter,
+or expose routes or UI. It does not request or accept refresh tokens.
 
 ### Gmail credential custody (source only)
 
@@ -3000,8 +3004,9 @@ Gmail read adapter, or expose routes or UI. It does not request refresh tokens.
 encrypted storage, and the Gmail adapter. Bind each OAuth attempt to its own
 prepared acceptor before starting sign-in. It checks the original member and
 session and requires an injected verifier to check the token against the
-admitted, immutable Google account ID. The OAuth exchange does not supply that
-identity. The adapter receives a bearer token only for the admitted operation;
+admitted, immutable Google account ID. The exchange supplies the ID token,
+but only the verifier establishes identity. The read adapter receives a bearer
+token only for the admitted operation;
 the custody result contains the read result or an explicit disconnected or
 reauthorization-required outcome. Refresh is injected and can return a new
 verified access grant or require sign-in; custody never accepts a refresh token.
@@ -3026,8 +3031,8 @@ authority closed pending reconciliation. Member removal replaces each grant
 with a new token-free fence in the same transaction. Re-admission does not
 restore the grant; ordinary restarts and deployments retain valid grants.
 
-The binding remains unregistered. There is no provider identity verifier, OAuth
-attempt wiring, refresh, or revoke transport. Before activation, prove exact
+The binding remains unregistered. There is no OAuth attempt wiring, refresh,
+or revoke transport. Before activation, prove exact
 member admission, Google's account binding and grant-level revocation under
 concurrent reconnect, and a fail-closed restore fence independent of an older
 state copy. Restoring one can otherwise undo a disconnect. After older-state

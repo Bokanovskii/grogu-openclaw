@@ -35,6 +35,7 @@ function callback(credential = grant()) {
     signal: authority.signal,
     assertCurrent: authority.assertCurrent,
     credential,
+    signInProof: { idToken: "synthetic-id-token", nonce: "synthetic-nonce" },
   };
 }
 

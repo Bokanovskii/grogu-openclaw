@@ -10,8 +10,7 @@ import {
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
-import { sanitizeToolArgs } from "../../src/agents/embedded-agent-tool-results.js";
-import { redactSensitiveText } from "../../src/logging/redact.js";
+import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 
 export type Source = { url: string; title: string };
@@ -191,29 +190,42 @@ function compactDetail(detail: ProtectedActivityDetail) {
   return entries.length ? (Object.fromEntries(entries) as ProtectedActivityDetail) : undefined;
 }
 
-/** Reviewed facts from one tool call's arguments. Unlisted tools and fields are never copied. */
-export function projectToolInput(name: unknown, rawArgs: unknown) {
-  // Saved arguments get the same sanitizer the live tool event already applied.
-  const args = sanitizeToolArgs(rawArgs);
-  if (!isRecord(args)) {
+const inputTools = new Set([
+  "web_search",
+  "sessions_search",
+  "memory_search",
+  "web_fetch",
+  "browser_open",
+  "skills_read",
+  "file",
+]);
+
+/**
+ * Reviewed facts from one tool call's arguments. Unlisted tools return before any work, and only
+ * the one reviewed field is read, redacted the way the live tool event redacts that argument.
+ */
+export function projectToolInput(name: unknown, args: unknown) {
+  if (typeof name !== "string" || !inputTools.has(name) || !isRecord(args)) {
     return undefined;
   }
+  const field = (key: string) => {
+    const value = args[key];
+    return typeof value === "string" && value.length <= 8192
+      ? redactSensitiveFieldValue(key, value)
+      : undefined;
+  };
   switch (name) {
-    case "web_search":
-    case "sessions_search":
-    case "memory_search":
-      return compactDetail({ query: detailText(args.query, 200) });
     case "web_fetch":
     case "browser_open":
-      return compactDetail({ target: detailTarget(args.url) });
+      return compactDetail({ target: detailTarget(field("url")) });
     case "skills_read":
-      return compactDetail({ skill: detailText(args.name, 64) });
+      return compactDetail({ skill: detailText(field("name"), 64) });
     case "file":
       return fileActions.has(args.action as ProtectedActivityDetail["action"])
         ? { action: args.action as ProtectedActivityDetail["action"] }
         : undefined;
     default:
-      return undefined;
+      return compactDetail({ query: detailText(field("query"), 200) });
   }
 }
 

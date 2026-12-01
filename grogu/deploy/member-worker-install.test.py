@@ -339,6 +339,7 @@ class WorkerCustodyTest(unittest.TestCase):
         records = {"Users": {}, "Groups": {}}
         calls = []
         extra_group = False
+        service_loaded = False
 
         @contextlib.contextmanager
         def synthetic_directory(path):
@@ -378,6 +379,13 @@ class WorkerCustodyTest(unittest.TestCase):
             elif args[0] == "/usr/bin/codesign":
                 if "--display" in args:
                     output = plistlib.dumps({"com.apple.security.virtualization": True})
+            elif args[0] == "/bin/launchctl":
+                nonlocal service_loaded
+                if args[1] == "print":
+                    if not service_loaded:
+                        return subprocess.CompletedProcess(args, 113, b"", b"Could not find service")
+                else:
+                    service_loaded = args[1] == "bootstrap"
             else:
                 self.fail("Bootstrap/admission cannot run another native program: " + repr(args))
             return subprocess.CompletedProcess(args, 0, output, b"")
@@ -423,6 +431,31 @@ class WorkerCustodyTest(unittest.TestCase):
                 worker.lifecycle("start")
             self.assertFalse(any(args[0] == "/bin/launchctl" for args in calls))
             self.assertEqual((installed / "state/disk.img").stat().st_size, 1024 * 1024)
+
+            extra_group = False
+            service_loaded = True
+            replacement = struct.pack("<II", 0xFEEDFACF, 0x0100000C) + b"repaired binary"
+            (roots["inputs"] / "worker").write_bytes(replacement)
+            disk_before = (installed / "state/disk.img").stat().st_ino
+            changed = {**pins, "kernel": "0" * 64,
+                       "worker": hashlib.sha256(replacement).hexdigest()}
+            with patch.object(worker, "PRODUCTION_PINS", changed):
+                with self.assertRaisesRegex(worker.Refused, "Only the reviewed worker"):
+                    worker.replace_worker()
+            self.assertTrue(service_loaded)
+            self.assertNotEqual((installed / "payload/worker").read_bytes(), replacement)
+            repaired = {**pins, "worker": changed["worker"]}
+            with patch.object(worker, "PRODUCTION_PINS", repaired):
+                worker.replace_worker()
+                self.assertTrue(service_loaded)
+                self.assertEqual((installed / "payload/worker").read_bytes(), replacement)
+                self.assertEqual(oct((installed / "payload/worker").stat().st_mode & 0o777), "0o550")
+                self.assertEqual(worker.admission()["pins"], repaired)
+            self.assertEqual((installed / "state/disk.img").stat().st_ino, disk_before)
+            self.assertEqual((roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes(),
+                             SOURCE.read_bytes())
+            self.assertEqual(set((installed / "payload").iterdir()),
+                             {installed / "payload" / name for name in pins if name != "root.img"})
 
 
 if __name__ == "__main__":

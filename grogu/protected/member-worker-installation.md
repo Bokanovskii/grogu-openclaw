@@ -21,6 +21,9 @@ The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
+The `worker` pin now binds the supplemental-group repair below. It was built with
+`member-worker-build.sh --service` from this source on the arm64 target host (Swift 6.4.2).
+The other five pins and guest artifacts are unchanged.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.
@@ -533,10 +536,24 @@ Each command still requires its native gate.
 The helper is not setuid and receives no passwordless grant from this installer.
 `verify` and `start` check immutable inputs, exact daemon bytes, identities, group membership, helper digests, and full disk allocation.
 The worker must not acquire supplemental group permissions.
+launchd's `initgroups` still adds every local account to the computed macOS groups
+`everyone` (12), `localaccounts` (61), `_lpoperator` (100), and File Sharing
+`com.apple.sharepoint.group.*` groups that nest them. The native worker admits only
+its primary group `498` and these implicit groups. It refuses any other group and any
+sharing group that names the worker directly.
 `start` loads only the fixed launchd label and does not claim guest or member readiness.
 `status` reports only whether that label is loaded.
 `stop` remains available if payload admission fails, but requires the exact fixed daemon definition.
 It waits for unload and retains all disk custody if settlement is unknown.
+
+`replace-worker` replaces only the native worker in an existing installation.
+Stage the pinned `worker` in the root-owned payload input directory and adopt the
+reviewed installer source at its root-owned path first. Before stopping anything, it
+checks the staged worker pin, signature, entitlement, receipt, identities, and peer.
+It refuses when any other installed pin differs. It then stops the fixed service,
+atomically replaces `payload/worker`, updates the installed installer helper and the
+receipt, and runs the normal `start` admission. The disk, guest media, identities,
+daemon definition, and socket ownership stay unchanged.
 
 There is no update, restart, arbitrary command, reset, uninstall, or caller-selected target.
 Use `stop` and a separately authorized `start` for a deliberate lifecycle transition.

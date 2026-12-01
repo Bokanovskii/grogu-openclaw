@@ -549,6 +549,58 @@ Keep its hashed asset names. The publisher refuses a retained asset name with
 different bytes and replaces entry HTML last. Old hashed assets remain available
 for already open tabs. Frontend publication never drains or restarts either backend.
 
+### Forward-only personal-automation release decision
+
+On November 30, 2026, the repository owner approved temporary downtime and a
+forward-only release of the personal-automation model changes. The owner was told
+that the previous live backend cannot read the new automation settings.
+The owner's directions, forwarded by the coordinating project, were:
+
+> also no need to blcok on rollback issues or undo the release issues. it's okay to take the service down rn and fix things if it makes it faster
+
+When asked about a one-time database copy as a last-resort restore point, the
+owner explicitly replied:
+
+> No copies. make it happen!
+
+This decision removes the proposed release-admission bridge (D-N) and proof of
+rollback to the previous backend as prerequisites for this release. It does not
+authorize database copies, exports, snapshots or backups. Preserve the canonical
+member data and repair forward if the new backend cannot start. Do not weaken
+member authorization, native permission checks or the required forward build and
+behavior checks.
+
+The initial packaging input is commit
+`062034ca73239faaba53498d3a087002ed367b15`, tree
+`8310493f6ac8b0b9555666f5da0315c7fbc8d2bb`. This records a source selection,
+not a completed package, deployment or live acceptance. Keep the separate
+exact-generation resume work and the paused bridge out of that artifact.
+
+Use the existing backend manifest with its exact `sourceCommit`, and omit
+`rollbackCompatibleWith` because compatibility with the predecessor is not
+certified. Do not invent a `forwardOnly` manifest field or add a false
+compatibility declaration to pass a guard. Keep the existing recovery checks.
+
+The current installed wrapper can perform the healthy forward deployment without
+an installer or native permission change. If native start or readiness fails
+after activation, the wrapper stops the runtime when loaded and attempts recovery.
+The omitted compatibility declaration refuses recovery before predecessor
+preparation, checks or a code swap. With native stop confirmed, the candidate stays
+installed and stopped, and entry maintenance stays active. If native stop fails,
+report the runtime state as uncertain rather than claiming that it is stopped.
+
+Preparation failure can leave the unchanged old backend running. An activation
+check or rename failure can restart the unchanged old installation before the
+candidate starts. These are preactivation outcomes, not permission to restore
+old code over data written by the new backend.
+
+A failed startup can retain the candidate archive. Ordinary preparation and ready
+refuse that residue, and begin still needs the runtime drain socket. There is no
+complete already-stopped fix-forward continuation in the installed caller.
+That limitation does not block the approved healthy release. If it occurs, keep
+the exact outcome and owned residue for the deployment owner. Do not retry
+blindly, fabricate a receipt, remove files arbitrarily or mutate databases.
+
 ### Adopt the stable entry once
 
 First deploy the runtime maintenance and scheduler-readiness changes through the

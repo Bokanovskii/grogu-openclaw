@@ -4,6 +4,7 @@ import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import type { ProtectedAutomationStorageRecord } from "../../src/state/protected-automations.js";
 import type { FreshScheduledStart } from "./automation-lifecycle-store.js";
+import { createPersonalMcpBroker } from "./personal-mcp.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 type SyntheticPausedGrant = Readonly<{
@@ -65,12 +66,19 @@ type SyntheticOccurrence = {
   check(operation: ProtectedPersonalConnectionRead): Promise<boolean>;
 };
 
-/** Private host injection; neither a connector registry nor a provider dispatch surface. */
+type SyntheticExecution = {
+  // The fixture owns one generation. Replacement must abort this generation's signal.
+  connector: Omit<Parameters<typeof createPersonalMcpBroker>[0][number], "syntheticForeground">;
+  releaseForTest: (this: void, text: string) => undefined;
+};
+
+/** Private host injection with no production connector registration or delivery. */
 export type SyntheticScheduledPersonalRead = {
   grant: SyntheticPausedGrant;
   member: ProtectedAdmissionIdentity;
   operation: ProtectedPersonalConnectionRead;
-  onOccurrence(scope: SyntheticOccurrence): void;
+  executionForTest?: SyntheticExecution;
+  onOccurrence(scope: SyntheticOccurrence, completion?: Promise<"released" | "discarded">): void;
 };
 
 export function createSyntheticScheduledPersonalRead(
@@ -80,19 +88,21 @@ export function createSyntheticScheduledPersonalRead(
   if (!injection) {
     return undefined;
   }
-  const { grant, onOccurrence } = injection;
+  const { grant, onOccurrence, executionForTest } = injection;
   const member = structuredClone(injection.member);
   const operation = structuredClone(injection.operation);
   const matches = createSyntheticPausedPersonalReadPolicy(grant);
   const { automationId, expiresAt, revoked } = grant;
+  const execution = executionForTest && {
+    broker: createPersonalMcpBroker([executionForTest.connector]),
+    release: executionForTest.releaseForTest,
+  };
   let boundRevision: number | undefined;
-  let retired = false;
+  const retirement = new AbortController();
   let pendingPatches = 0;
   let patchGeneration = 0;
   const current = () => !revoked.aborted && Date.now() < expiresAt;
-  const retire = () => {
-    retired = true;
-  };
+  const retire = () => retirement.abort();
   return {
     retire(profileId: string, id?: string) {
       if (profileId === member.profileId && (id === undefined || id === automationId)) {
@@ -112,7 +122,7 @@ export function createSyntheticScheduledPersonalRead(
         },
         prepareEnable(automation: ProtectedAutomationStorageRecord, now: number) {
           if (
-            retired ||
+            retirement.signal.aborted ||
             boundRevision !== undefined ||
             pendingPatches !== 1 ||
             generation !== patchGeneration ||
@@ -123,7 +133,12 @@ export function createSyntheticScheduledPersonalRead(
           return {
             review: { pausedUpdatedAt: automation.updatedAt, member },
             bind(committed: ProtectedAutomationStorageRecord) {
-              if (!retired && generation === patchGeneration && current() && committed.enabled) {
+              if (
+                !retirement.signal.aborted &&
+                generation === patchGeneration &&
+                current() &&
+                committed.enabled
+              ) {
                 boundRevision = committed.definitionRevision;
               }
             },
@@ -137,7 +152,7 @@ export function createSyntheticScheduledPersonalRead(
       live: { member: ProtectedAdmissionIdentity; assertCurrent(): void; signal: AbortSignal },
     ) {
       if (
-        retired ||
+        retirement.signal.aborted ||
         boundRevision === undefined ||
         !current() ||
         live.signal.aborted ||
@@ -150,39 +165,62 @@ export function createSyntheticScheduledPersonalRead(
       }
       const captured = Object.freeze({ ...occurrence });
       const context = captureProtectedStateWorkerContext(stateDir);
-      onOccurrence({
+      const currentAt = (generation: number) =>
+        !pendingPatches &&
+        generation === patchGeneration &&
+        !retirement.signal.aborted &&
+        current() &&
+        !live.signal.aborted;
+      const scope: SyntheticOccurrence = {
         occurrence: captured,
         async check(requested) {
-          if (
-            pendingPatches ||
-            retired ||
-            !current() ||
-            live.signal.aborted ||
-            !isDeepStrictEqual(requested, operation)
-          ) {
+          const generation = patchGeneration;
+          if (!currentAt(generation) || !isDeepStrictEqual(requested, operation)) {
             return false;
           }
-          const generation = patchGeneration;
           live.assertCurrent();
           const allowed = await runOpenClawStateWorkerOperation(
             context,
-            (scope) =>
-              scope.execute({
+            (worker) =>
+              worker.execute({
                 type: "protectedAutomationLifecycle.scheduledOccurrenceCurrent",
                 input: { occurrence: captured, member },
               }),
-            { assertCurrent: live.assertCurrent },
+            { assertCurrent: live.assertCurrent, signal: live.signal },
           );
           live.assertCurrent();
-          return (
-            allowed &&
-            !retired &&
-            generation === patchGeneration &&
-            current() &&
-            !live.signal.aborted
-          );
+          return allowed && currentAt(generation);
         },
-      });
+      };
+      // The settled fresh-start branch reaches this once per occurrence. A worker
+      // read is only a snapshot; readForRun also fences the actual side effects.
+      const generation = patchGeneration;
+      const unavailable = () => new Error("The scheduled personal read is no longer available.");
+      const completion = execution?.broker
+        .readForRun(
+          {
+            profileId: captured.profileId,
+            signal: AbortSignal.any([live.signal, revoked, retirement.signal]),
+            assertCurrent() {
+              if (!currentAt(generation)) {
+                throw unavailable();
+              }
+              live.assertCurrent();
+            },
+            async revalidate() {
+              if (!(await scope.check(operation))) {
+                throw unavailable();
+              }
+            },
+          },
+          operation,
+          execution.release,
+        )
+        .then(
+          () => "released" as const,
+          () => "discarded" as const,
+        );
+      onOccurrence(scope, completion);
     },
   };
 }

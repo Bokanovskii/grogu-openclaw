@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
+import { Type } from "typebox";
 import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
@@ -70,6 +71,7 @@ import {
   createSyntheticScheduledPersonalRead,
   type SyntheticScheduledPersonalRead,
 } from "./personal-mcp-scheduled-grant.js";
+import { connectSyntheticCalendarProvider } from "./personal-mcp-test-provider.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import {
   captureProtectedStateWorkerContext,
@@ -578,7 +580,7 @@ void test("isolated automation edits wait until the active run settles", async (
   assert.equal((await patch()).status, "updated");
 });
 
-void test("scheduled personal reads bind the settled enable and live worker occurrence", async (t) => {
+void test("scheduled personal reads dispatch and release only for a live worker occurrence", async (t) => {
   const f = await fixture(t);
   const owner = authority(f.ownerId).admission;
   const profile = (await listProtectedAdmissions(f.stateDir)).find(
@@ -594,6 +596,26 @@ void test("scheduled personal reads bind the settled enable and live worker occu
   };
   const operation = { connectionId: "synthetic", tool: "read_events", arguments: { limit: 1 } };
   const scopes: Parameters<SyntheticScheduledPersonalRead["onOccurrence"]>[0][] = [];
+  type Completion = NonNullable<Parameters<SyntheticScheduledPersonalRead["onOccurrence"]>[1]>;
+  const completions: Completion[] = [];
+  const releases: string[] = [];
+  const calls: unknown[] = [];
+  const reply = {
+    content: [{ type: "text" as const, text: "synthetic event" }],
+    structuredContent: { hidden: "not returned" },
+  };
+  const hold = () => ({
+    entered: Promise.withResolvers<void>(),
+    response: Promise.withResolvers<typeof reply>(),
+  });
+  let held: ReturnType<typeof hold> | undefined;
+  const client = await connectSyntheticCalendarProvider(t, (params) => {
+    calls.push(params);
+    const pending = held;
+    held = undefined;
+    pending?.entered.resolve();
+    return pending?.response.promise ?? reply;
+  });
   const catalog = createProtectedAutomationCatalog({
     agents: { defaultAgentId: f.definition.agentId, agents: [] },
     models: [
@@ -601,7 +623,10 @@ void test("scheduled personal reads bind the settled enable and live worker occu
     ],
   });
   assert.ok(catalog);
+  let liveMember = member;
   let runLifetime = new AbortController();
+  let grantLifetime = new AbortController();
+  const generation = new AbortController();
   let scheduledRead: ReturnType<typeof createSyntheticScheduledPersonalRead>;
   const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
     writeProtectedAutomationLifecycle(
@@ -612,7 +637,7 @@ void test("scheduled personal reads bind the settled enable and live worker occu
         ? {
             scheduledRead: {
               owner: scheduledRead,
-              member,
+              member: liveMember,
               signal: runLifetime.signal,
               assertCurrent: owner.assertCurrent,
             },
@@ -652,7 +677,7 @@ void test("scheduled personal reads bind the settled enable and live worker occu
         }),
       },
     );
-  const inject = (version: string) =>
+  const inject = (version: string, requested = operation) =>
     createSyntheticScheduledPersonalRead(f.stateDir, {
       grant: {
         profileId: f.ownerId,
@@ -660,11 +685,36 @@ void test("scheduled personal reads bind the settled enable and live worker occu
         definitionRevision: Number(version),
         operation,
         expiresAt: Number.MAX_SAFE_INTEGER,
-        revoked: new AbortController().signal,
+        revoked: grantLifetime.signal,
       },
       member,
-      operation,
-      onOccurrence: (scope) => scopes.push(scope),
+      operation: requested,
+      executionForTest: {
+        connector: {
+          id: operation.connectionId,
+          profileId: member.profileId,
+          client,
+          revoked: generation.signal,
+          readTools: [
+            {
+              name: operation.tool,
+              arguments: Type.Object(
+                { limit: Type.Integer({ minimum: 1, maximum: 10 }) },
+                { additionalProperties: false },
+              ),
+            },
+          ],
+        },
+        releaseForTest(text) {
+          releases.push(text);
+          return undefined;
+        },
+      },
+      onOccurrence(scope, completion) {
+        scopes.push(scope);
+        assert.ok(completion);
+        completions.push(completion);
+      },
     });
   const queue = (trigger: "manual" | "scheduled", runId: string, version: string, at: number) =>
     write({
@@ -679,10 +729,47 @@ void test("scheduled personal reads bind the settled enable and live worker occu
   const finish = (runId: string, now: number) =>
     write({ kind: "finish", runId, now, outcome: { status: "failed", errorCode: "turn_failed" } });
   const chatId = randomUUID();
-  const paused = await patch(String(f.revision), false);
+  const startScheduled = async (version: string, at: number) => {
+    const runId = randomUUID();
+    assert.equal((await queue("scheduled", runId, version, at)).status, "committed");
+    assert.equal((await write({ kind: "start", runId, chatId, now: at + 1 })).status, "committed");
+    return runId;
+  };
+  const startHeld = async (version: string, at: number) => {
+    const pending = hold();
+    held = pending;
+    const runId = await startScheduled(version, at);
+    const completion = completions.at(-1);
+    assert.ok(completion);
+    await Promise.race([
+      pending.entered.promise,
+      completion.then(() => assert.fail("Read settled before the provider received it.")),
+    ]);
+    return {
+      runId,
+      async discard() {
+        pending.response.resolve(reply);
+        assert.equal(await completion, "discarded");
+        assert.deepEqual(releases, ["synthetic event"]);
+      },
+    };
+  };
+  const mismatchedPause = await patch(String(f.revision), false);
+  assert.equal(mismatchedPause.status, "updated");
+  assert.equal((await write({ kind: "provision" })).status, "committed");
+  scheduledRead = inject(mismatchedPause.automation.version, {
+    ...operation,
+    arguments: { limit: 2 },
+  });
+  const mismatchedEnable = await patch(mismatchedPause.automation.version, true);
+  assert.equal(mismatchedEnable.status, "updated");
+  const mismatch = await startScheduled(mismatchedEnable.automation.version, 3);
+  assert.equal(scopes.length, 0, "a schema-valid but different operation cannot bind");
+  assert.equal((await finish(mismatch, 5)).status, "committed");
+  scheduledRead = undefined;
+  const paused = await patch(mismatchedEnable.automation.version, false);
   assert.equal(paused.status, "updated");
   const pausedVersion = paused.automation.version;
-  assert.equal((await write({ kind: "provision" })).status, "committed");
   scheduledRead = inject(pausedVersion);
   assert.equal((await patch(String(f.revision), true)).status, "version_mismatch");
   rejectStorage = true;
@@ -702,6 +789,17 @@ void test("scheduled personal reads bind the settled enable and live worker occu
   assert.equal(enabled.automation.version, pausedVersion, "active manual run retains revision");
   assert.equal(scopes.length, 0, "manual start cannot open a scheduled grant");
   assert.equal((await finish(manual, 12)).status, "committed");
+
+  const other = (await listProtectedAdmissions(f.stateDir)).find(
+    (entry) => entry.profileId === f.otherId,
+  );
+  assert.ok(other?.subject);
+  liveMember = { ...other, profileId: f.otherId, subject: other.subject };
+  const foreign = await startScheduled(enabled.automation.version, 16);
+  assert.equal(scopes.length, 0, "a foreign member cannot consume the occurrence");
+  assert.equal((await finish(foreign, 18)).status, "committed");
+  liveMember = member;
+  assert.deepEqual(calls, []);
 
   const run = randomUUID();
   assert.equal((await queue("scheduled", run, enabled.automation.version, 20)).status, "committed");
@@ -726,7 +824,12 @@ void test("scheduled personal reads bind the settled enable and live worker occu
   });
   assert.equal(await scope.check(operation), true);
   assert.equal(await scope.check({ ...operation, arguments: { limit: 2 } }), false);
+  assert.equal(await completions[0], "released");
+  assert.deepEqual(calls, [{ name: operation.tool, arguments: operation.arguments }]);
+  assert.deepEqual(releases, ["synthetic event"]);
+  assert.equal((await finish(run, 22)).status, "committed");
 
+  const pausing = await startHeld(enabled.automation.version, 24);
   for (const requestedEnabled of [false, true]) {
     const updated = await patch(pausedVersion, requestedEnabled);
     assert.equal(updated.status, "updated");
@@ -737,10 +840,18 @@ void test("scheduled personal reads bind the settled enable and live worker occu
       owner,
     );
     assert.equal(stored?.updatedAt, tick);
-    assert.equal(await scope.check(operation), false, "same-revision resume must not restore use");
+    assert.equal(
+      await scopes.at(-1)?.check(operation),
+      false,
+      "same-revision resume must not restore use",
+    );
+    if (!requestedEnabled) {
+      assert.equal((await queue("scheduled", randomUUID(), pausedVersion, 25)).status, "disabled");
+    }
   }
+  await pausing.discard();
   clock.mock.restore();
-  assert.equal((await finish(run, 22)).status, "committed");
+  assert.equal((await finish(pausing.runId, 26)).status, "committed");
 
   const pausedAgain = await patch(pausedVersion, false);
   assert.equal(pausedAgain.status, "updated");
@@ -748,31 +859,19 @@ void test("scheduled personal reads bind the settled enable and live worker occu
   const enabledAgain = await patch(pausedAgain.automation.version, true);
   assert.equal(enabledAgain.status, "updated");
   assert.notEqual(enabledAgain.automation.version, pausedAgain.automation.version);
-  const next = randomUUID();
-  assert.equal(
-    (await queue("scheduled", next, enabledAgain.automation.version, 30)).status,
-    "committed",
-  );
-  assert.equal((await write({ kind: "start", runId: next, chatId, now: 31 })).status, "committed");
+  const next = await startHeld(enabledAgain.automation.version, 30);
   const nextScope = scopes.at(-1);
   assert.ok(nextScope);
-  assert.equal(nextScope.occurrence.runId, next);
+  assert.equal(nextScope.occurrence.runId, next.runId);
   assert.equal(await nextScope.check(operation), true);
-  assert.equal((await finish(next, 32)).status, "committed");
+  assert.equal((await finish(next.runId, 32)).status, "committed");
   assert.equal(await nextScope.check(operation), false, "native run end denies independently");
+  await next.discard();
 
-  const cancelled = randomUUID();
-  assert.equal(
-    (await queue("scheduled", cancelled, enabledAgain.automation.version, 35)).status,
-    "committed",
-  );
-  assert.equal(
-    (await write({ kind: "start", runId: cancelled, chatId, now: 36 })).status,
-    "committed",
-  );
+  const cancelled = await startHeld(enabledAgain.automation.version, 35);
   const cancelledScope = scopes.at(-1);
   assert.ok(cancelledScope);
-  assert.equal(cancelledScope.occurrence.runId, cancelled);
+  assert.equal(cancelledScope.occurrence.runId, cancelled.runId);
   assert.equal(await cancelledScope.check(operation), true);
   runLifetime.abort();
   assert.equal(
@@ -780,15 +879,36 @@ void test("scheduled personal reads bind the settled enable and live worker occu
     false,
     "host cancellation denies before native finish",
   );
-  assert.equal((await finish(cancelled, 37)).status, "committed");
+  await cancelled.discard();
+  assert.equal((await finish(cancelled.runId, 37)).status, "committed");
   runLifetime = new AbortController();
 
-  const last = randomUUID();
-  assert.equal(
-    (await queue("scheduled", last, enabledAgain.automation.version, 40)).status,
-    "committed",
-  );
-  assert.equal((await write({ kind: "start", runId: last, chatId, now: 41 })).status, "committed");
+  const revoked = await startHeld(enabledAgain.automation.version, 40);
+  grantLifetime.abort();
+  await revoked.discard();
+  assert.equal((await finish(revoked.runId, 42)).status, "committed");
+  const callsBeforeRevokedStart = calls.length;
+  const scopesBeforeRevokedStart = scopes.length;
+  const afterRevoke = await startScheduled(enabledAgain.automation.version, 45);
+  assert.equal(scopes.length, scopesBeforeRevokedStart);
+  assert.equal(calls.length, callsBeforeRevokedStart);
+  assert.equal((await finish(afterRevoke, 47)).status, "committed");
+
+  const pausedForGeneration = await patch(enabledAgain.automation.version, false);
+  assert.equal(pausedForGeneration.status, "updated");
+  grantLifetime = new AbortController();
+  scheduledRead = inject(pausedForGeneration.automation.version);
+  const enabledForGeneration = await patch(pausedForGeneration.automation.version, true);
+  assert.equal(enabledForGeneration.status, "updated");
+  const replaced = await startHeld(enabledForGeneration.automation.version, 50);
+  generation.abort();
+  await replaced.discard();
+  assert.equal((await finish(replaced.runId, 52)).status, "committed");
+
+  const callsBeforeRetiredGeneration = calls.length;
+  const last = await startScheduled(enabledForGeneration.automation.version, 55);
+  assert.equal(await completions.at(-1), "discarded");
+  assert.equal(calls.length, callsBeforeRetiredGeneration);
   const lastScope = scopes.at(-1);
   assert.ok(lastScope);
   assert.equal(lastScope.occurrence.runId, last);

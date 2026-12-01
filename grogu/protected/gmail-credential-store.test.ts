@@ -1,95 +1,29 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { readFile, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { openSecretStoreValue } from "../../src/secrets/store/secret-store-encryption.js";
-import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
-import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
-import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import {
   disposeSqliteStorageValueEncryption,
   loadStorageValueEncryptionFromFile,
   registerSqliteStorageValueEncryption,
   setSqliteStorageValueEncryptionStrict,
 } from "../../src/storage/sqlite-encryption.js";
-import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  addProtectedSubject,
-  bindProtectedProfile,
-  listProtectedAdmissions,
-  removeProtectedAdmission,
-} from "./admission-store.js";
+import { listProtectedAdmissions, removeProtectedAdmission } from "./admission-store.js";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { recoverProtectedGmailCredentials } from "./gmail-credential-recovery.js";
-import { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
-import { acquireProtectedStateOwner } from "./state-owner.js";
-import { prepareProtectedSharedState } from "./state-worker-context.js";
+import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
 
 test("the protected Gmail worker preserves encrypted grants across restart but not rollback", async (t) => {
-  const dirs = createTempDirTracker();
-  const home = dirs.make("protected-gmail-");
-  const stateDir = path.join(home, "state");
-  const keyPath = path.join(home, "key");
-  await mkdir(stateDir, { mode: 0o700 });
-  await writeFile(keyPath, randomBytes(32), { mode: 0o600 });
-  const env = {
-    OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_PROTECTED_STORAGE_KEY_FILE: keyPath,
-  };
-  const saved = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, env);
-  const database = resolveOpenClawStateSqlitePath(env);
-  const authorityPath = path.join(home, "gmail-recovery-authority.v1");
-  let owner = await acquireProtectedStateOwner(stateDir);
-  let store: ReturnType<typeof createProtectedGmailCredentialStore>;
-  t.after(async () => {
-    store?.close();
-    await closeOpenClawStateDatabaseByPathAsync(database);
-    owner?.release();
-    for (const [key, previous] of saved) {
-      if (previous === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = previous;
-      }
-    }
-    dirs.cleanup();
-  });
-  assert.ok(owner);
-  await prepareProtectedSharedState(stateDir, owner.assertCurrent);
-  owner.release();
-  owner = undefined;
-  await recoverProtectedGmailCredentials(stateDir, async () => {});
-  owner = await acquireProtectedStateOwner(stateDir);
-  assert.ok(owner);
-  store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent);
+  const fixture = await openTestGmailCredentialStore(t);
+  const { home, stateDir, keyPath, database, authorityPath, issuer, add, stop } = fixture;
+  let { store } = fixture;
   const assertCurrent = () => undefined;
-  const issuer = "https://synthetic.example";
-  async function add(subject: string) {
-    assert.equal(await addProtectedSubject(stateDir, { issuer, subject }), "added");
-    const profile = await ensureCanonicalUserProfileForVerifiedIdentity(
-      { issuer, subject },
-      { env },
-    );
-    assert.equal(
-      await bindProtectedProfile(stateDir, { issuer, subject, profileId: profile.id }),
-      true,
-    );
-    return { profileId: profile.id, connectionId: "shared-test-slot" };
-  }
-  async function stop() {
-    store.close();
-    await closeOpenClawStateDatabaseByPathAsync(database);
-    owner?.release();
-    owner = undefined;
-  }
   async function start() {
-    owner = await acquireProtectedStateOwner(stateDir);
-    assert.ok(owner);
-    await prepareProtectedSharedState(stateDir, owner.assertCurrent);
-    store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent);
+    await fixture.start();
+    store = fixture.store;
   }
   async function restart() {
     await stop();
@@ -123,7 +57,7 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   assert.equal(contenders.filter((version) => version === null).length, 1);
   const version = contenders.find((value) => value !== null);
   assert.ok(version);
-  owner.assertCurrent();
+  fixture.assertOwnerCurrent();
   const checkpointer = new DatabaseSync(database);
   try {
     const checkpoint = checkpointer.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();

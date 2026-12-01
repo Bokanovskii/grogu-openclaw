@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
+import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
 import { createGmailGoogleOAuth } from "./gmail-google-oauth.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 
@@ -29,20 +32,21 @@ async function fixture(
     token?: Record<string, unknown>;
     signatureInvalid?: boolean;
     beforeExchangeResponse?: (abort: () => void) => void;
-    beforeKeysResponse?: (abort: () => void) => void;
+    beforeKeysResponse?: (abort: () => void) => void | Promise<void>;
+    persisted?: { store: Store; slot: Parameters<Store["read"]>[0]; sessionHash: string };
   } = {},
 ) {
   const session = new AbortController();
   const authority = {
-    profileId: "synthetic-member",
-    sessionHash: "synthetic-session",
+    profileId: options.persisted?.slot.profileId ?? "synthetic-member",
+    sessionHash: options.persisted?.sessionHash ?? "synthetic-session",
     signal: session.signal,
     assertCurrent: () => undefined,
     revalidate: async () => {},
   };
   const connection = {
     profileId: authority.profileId,
-    connectionId: "gmail",
+    connectionId: options.persisted?.slot.connectionId ?? "gmail",
     googleAccountId: subject,
   };
   const abort = () => session.abort(new Error("synthetic private session detail"));
@@ -54,7 +58,9 @@ async function fixture(
     fetchImpl: async (url, init) => {
       requests.push({ url: String(url), init });
       if (url === "https://www.googleapis.com/oauth2/v3/certs") {
-        options.beforeKeysResponse?.(abort);
+        if (options.beforeKeysResponse) {
+          await options.beforeKeysResponse(abort);
+        }
         return Response.json({ keys: [jwk] });
       }
       assert.equal(url, "https://oauth2.googleapis.com/token");
@@ -87,7 +93,7 @@ async function fixture(
     refresh: async () => null,
     revoke: async () => assert.fail("Unexpected revocation"),
     execute: async () => assert.fail("Unexpected Gmail read"),
-    store: {
+    store: options.persisted?.store ?? {
       read: async () => undefined,
       assertCurrent: () => undefined,
       assertGrantRetired: () => assert.fail("Unexpected retirement"),
@@ -108,11 +114,16 @@ async function fixture(
   nonce = url.searchParams.get("nonce");
   const state = url.searchParams.get("state");
   assert.ok(state);
+  const callback = { state, code };
   return {
     url,
     requests,
     writes,
-    complete: () => admission.complete(authority, { state, code }),
+    authority,
+    callback,
+    admission,
+    disconnect: () => custody.disconnect({ ...authority, connection }),
+    complete: () => admission.complete(authority, callback),
   };
 }
 
@@ -195,5 +206,109 @@ test("late provider replies cannot write after Gmail session revocation", async 
       assert.deepEqual(f.writes, []);
       assert.ok(f.requests.at(-1)?.init?.signal?.aborted);
     });
+  }
+});
+
+test("the protected Gmail callback only commits the current signed account to encrypted custody", async (t) => {
+  const { store, add, database } = await openTestGmailCredentialStore(t);
+  const slot = await add("synthetic-member-one");
+  const other = await add("synthetic-member-two");
+  const persisted = { store, slot, sessionHash: "synthetic-login-one" };
+  const unavailable = { message: "Gmail sign-in is no longer available. Start again." };
+  const failed = { message: "Gmail sign-in could not finish. Start again." };
+
+  const wrongAccount = await fixture(t, { persisted, claims: { sub: "wrong-subject" } });
+  const { admission, authority, callback } = wrongAccount;
+  await assert.rejects(
+    admission.complete({ ...authority, profileId: other.profileId }, callback),
+    unavailable,
+  );
+  await assert.rejects(
+    admission.complete({ ...authority, sessionHash: "another-login" }, callback),
+    unavailable,
+  );
+  await assert.rejects(
+    admission.complete(authority, { ...callback, state: "another-state" }),
+    unavailable,
+  );
+  assert.equal(wrongAccount.requests.length, 0);
+  await assert.rejects(wrongAccount.complete(), failed);
+  assert.equal(wrongAccount.requests.length, 2);
+  assert.equal(await store.read(slot), undefined);
+
+  const loggedOut = await fixture(t, { persisted, beforeKeysResponse: (logout) => logout() });
+  await assert.rejects(loggedOut.complete(), unavailable);
+  assert.equal(loggedOut.requests.length, 2);
+  assert.equal(await store.read(slot), undefined);
+
+  const keysRequested = Promise.withResolvers<void>();
+  const keysReleased = Promise.withResolvers<void>();
+  const nextLogin = { ...persisted, sessionHash: "synthetic-login-two" };
+  const old = await fixture(t, {
+    persisted: nextLogin,
+    beforeKeysResponse: () => {
+      keysRequested.resolve();
+      return keysReleased.promise;
+    },
+  });
+  const pending = assert.rejects(old.complete(), failed);
+  try {
+    await Promise.race([
+      keysRequested.promise,
+      pending.then(() => assert.fail("Callback stopped before requesting signing keys")),
+    ]);
+    await assert.rejects(old.complete(), unavailable);
+    assert.deepEqual(await old.disconnect(), {
+      kind: "disconnected",
+      providerRevocation: "not-attempted",
+    });
+  } finally {
+    keysReleased.resolve();
+    await pending;
+  }
+  const retired = await store.read(slot);
+  assert.ok(retired?.credential === null);
+
+  const current = await fixture(t, { persisted: nextLogin });
+  await assert.rejects(current.admission.complete(current.authority, old.callback), unavailable);
+  assert.equal(current.requests.length, 0);
+  assert.equal(await current.complete(), undefined);
+  await assert.rejects(current.complete(), unavailable);
+  const stored = await store.read(slot);
+  assert.ok(stored?.credential);
+  assert.notEqual(stored.version, retired.version);
+  assert.ok(stored.credential.expiresAt > Date.now());
+  assert.deepEqual(stored, {
+    googleAccountId: subject,
+    credential: { accessToken, expiresAt: stored.credential.expiresAt },
+    version: stored.version,
+  });
+  assert.equal(await store.read(other), undefined);
+
+  const native = new DatabaseSync(database, { readOnly: true });
+  try {
+    const records = native
+      .prepare(
+        "SELECT scope_kind, scope_id, value FROM secret_store_entries WHERE name LIKE 'gmail-connection:%'",
+      )
+      .all();
+    assert.equal(records.length, 1);
+    assert.equal(records[0]?.scope_kind, "identity");
+    assert.equal(records[0]?.scope_id, slot.profileId);
+    assert.match(String(records[0]?.value), /^OCSEAL1:/u);
+  } finally {
+    native.close();
+  }
+  const nonce = current.url.searchParams.get("nonce");
+  const exchange = current.requests[0]?.init?.body;
+  assert.ok(exchange instanceof URLSearchParams);
+  const verifier = exchange.get("code_verifier");
+  assert.ok(nonce && verifier);
+  const secrets: readonly string[] = [accessToken, code, nonce, verifier];
+  for (const filename of [database, `${database}-wal`]) {
+    const bytes = await readFile(filename);
+    for (const secret of secrets) {
+      assert.equal(bytes.includes(Buffer.from(secret)), false);
+    }
   }
 });

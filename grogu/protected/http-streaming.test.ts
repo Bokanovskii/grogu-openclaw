@@ -21,6 +21,7 @@ import {
 } from "../../src/config/sessions/session-accessor.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
+import { addProtectedSubject } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { processLoadNotes } from "./process-load.js";
@@ -150,6 +151,8 @@ void test("protected chunks publish without remote access work and stop at local
     );
   };
   const setup = async (subject: string) => {
+    // A human member's first /me opens their private Main, which needs an approved admission.
+    await addProtectedSubject(stateDir, { issuer: origin, subject });
     const me = await (await call(subject, "/me")).json();
     const created = await call(subject, "/chats", { method: "POST", body: "{}" });
     assert.equal(created.status, 200);

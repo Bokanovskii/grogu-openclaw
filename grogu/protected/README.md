@@ -1192,6 +1192,10 @@ Create one paused automation with an explicitly chosen lowercase UUID v4:
 
 Use the returned catalog for supported agents, models, reasoning, and schedules.
 The normal draft validator applies. Omitted reasoning uses the catalog default.
+Intraday schedules use the same limits as negotiated clients. Create and patch
+also admit the member's own personal models when that member's server GitHub
+Copilot account is `ready`; the helper reads that account's live model list, as
+`GET /automations/catalog` does. Inspection stays offline and lists only Sparky.
 Declare `contextAccess` explicitly: `isolated` excludes ordinary member chats
 and memory, while `member` permits the normal member context. Omission retains
 the existing legacy member-context behavior.
@@ -1232,6 +1236,12 @@ retrying. Reuse the creation ID, or compare the saved version and fields before
 sending another patch. Provisioning can remain committed when a later enable
 fails. The inspection result shows the authoritative automation and run state.
 No schema, retention, helper, or network permission changes are required.
+
+To recreate the owner's reviewed personal automations, run
+`python3 grogu/protected/owner-automations.py <email> <definitions.json>` in the
+same stopped-listener window. The definitions stay outside this public repository.
+The script refuses any file whose SHA-256 differs from its reviewed digest. It
+creates each automation paused through this helper; a repeat reports `exists`.
 
 ### Import the owner's personal Research topics
 

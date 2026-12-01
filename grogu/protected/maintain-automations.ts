@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
+import type { ProtectedModel } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import {
   ProtectedAutomationIdSchema,
   ProtectedAutomationPatchRequestSchema,
+  protectedAutomationIntradayLimits,
   protectedAutomationPacingLimits,
 } from "../../packages/gateway-protocol/src/protected-automation.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
@@ -29,7 +31,8 @@ import {
   refuseMaintenance as refuse,
   withOfflineProtectedMember,
 } from "./maintain-member.js";
-import { withThinking } from "./models.js";
+import { createProtectedModelAccounts } from "./model-accounts.js";
+import { createProtectedCopilotModelLookup, withThinking } from "./models.js";
 import { sparky, type parseRuntimeSettings } from "./settings.js";
 
 const emailSchema = Type.String({ minLength: 1, maxLength: 254 });
@@ -63,10 +66,33 @@ const inputSchema = Type.Union([
   ),
 ]);
 
+type MemberAuthority = { profileId: string; assertCurrent(): void; revalidate(): Promise<void> };
+
+/** The member's own ready server Copilot account supplies the same personal models as HTTP. */
+async function memberCopilotModels(
+  stateDir: string,
+  authority: MemberAuthority,
+): Promise<ProtectedModel[]> {
+  const accounts = createProtectedModelAccounts(stateDir, () => {});
+  if (!accounts.available() || (await accounts.status(authority)).status !== "ready") {
+    return [];
+  }
+  const account = await accounts.prepare(authority);
+  const models = await createProtectedCopilotModelLookup()(account.credential, {
+    profileId: account.requestProfileId,
+    signal: AbortSignal.timeout(60_000),
+    revalidate: account.revalidate,
+    invalidate: account.invalidate,
+  });
+  account.assertCurrent();
+  return models.map(({ model }) => model);
+}
+
 /** One offline operation. No identity, profile, access policy, or run is created here. */
 export async function maintainProtectedAutomations(
   settings: ReturnType<typeof parseRuntimeSettings>,
   input: unknown,
+  options: { personalModels?: typeof memberCopilotModels } = {},
 ) {
   if (
     !Value.Check(inputSchema, input) ||
@@ -82,9 +108,15 @@ export async function maintainProtectedAutomations(
     "automation maintenance",
     async ({ profileId, authority, assertCurrent, revalidate, recovery, openStorage }) => {
       const agents = createProtectedAgentCatalog([protectedResearchAgent]);
+      // Inspection stays offline; writes admit the member's own personal models like HTTP does.
+      const personalModels =
+        input.operation === "inspect"
+          ? []
+          : await (options.personalModels ?? memberCopilotModels)(stateDir, authority);
       const baseCatalog = createProtectedAutomationCatalog({
         agents: { defaultAgentId: agents.defaultAgentId, agents: agents.list() },
-        models: [withThinking(sparky, { ...sparky, reasoning: true })],
+        models: [withThinking(sparky, { ...sparky, reasoning: true }), ...personalModels],
+        personalModelsAvailable: personalModels.length > 0,
         calendarDraftValidationAvailable: true,
         persistenceAvailable: true,
       });
@@ -93,7 +125,11 @@ export async function maintainProtectedAutomations(
       }
       const catalog = {
         ...baseCatalog,
-        schedule: { ...baseCatalog.schedule, pacing: protectedAutomationPacingLimits },
+        schedule: {
+          ...baseCatalog.schedule,
+          pacing: protectedAutomationPacingLimits,
+          intraday: protectedAutomationIntradayLimits,
+        },
       };
       if (input.operation === "inspect") {
         const owned = input.automationId

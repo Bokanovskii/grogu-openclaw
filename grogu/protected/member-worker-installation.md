@@ -34,7 +34,7 @@ Installed acceptance and member enablement remain separate gates.
 It reuses the configuration constructor and `VMOwner` stop owner in the [native foundation](../deploy/member-worker.swift).
 The current prototype reserves and deletes `run/disk.img` for each bounded invocation.
 The production producer borrows the installer-owned disk through an exclusive descriptor.
-It checks ownership, exact capacity, complete allocation, and an exclusive advisory lock.
+It checks ownership, exact capacity, host space backing the disk, and an exclusive advisory lock.
 The VM attachment opens that descriptor through `/dev/fd`, not a guest-selected path.
 Production never calls prototype reservation or deletion.
 Production pins bind this borrowed-disk cutover, not the prototype.
@@ -58,14 +58,14 @@ enablement, or the still-unapproved synthetic acceptance caller.
 
 The service must use only these resources:
 
-| Resource               | Fixed contract                                                                                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| Native process         | `/private/var/db/ai.grogu.member-worker/payload/worker`, without arguments                           |
-| Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                            |
-| Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB with complete host allocation |
-| Host control directory | Private `state/control`, without host mounts or a guest-selected host operation                      |
-| VM hardware            | Two CPUs, 2 GiB memory, zero NICs, zero shared directories                                           |
-| Shutdown               | Existing single VM stop owner handles SIGTERM and SIGINT, with bounded settlement                    |
+| Resource               | Fixed contract                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------------------- |
+| Native process         | `/private/var/db/ai.grogu.member-worker/payload/worker`, without arguments                   |
+| Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                    |
+| Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB, backed by host space |
+| Host control directory | Private `state/control`, without host mounts or a guest-selected host operation              |
+| VM hardware            | Two CPUs, 2 GiB memory, zero NICs, zero shared directories                                   |
+| Shutdown               | Existing single VM stop owner handles SIGTERM and SIGINT, with bounded settlement            |
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.
@@ -188,8 +188,15 @@ Native wall time must also progress within the existing five-second exchange
 bound. For readiness, let `W` be actual host wall time at request sampling and
 `D` the measured wall-time span of the original clock exchange. Guest readback
 must be at least `W - D`. This rejects stale guest time when host wall time
-advances independently of uptime (sleep or clock correction), without adding
-an arbitrary skew allowance or attempting an in-place clock reset.
+advances independently of uptime (sleep or clock correction), without attempting
+an in-place clock reset.
+
+The networkless guest clock free-runs, while the host wall clock is disciplined.
+Every control request repeats the readiness proof, so exact bounds failed live
+after about eight minutes and destroyed the VM. Each bound above therefore widens
+by a drift allowance of 100 ppm of the elapsed host monotonic interval since the
+clock anchor: about 60 ms after ten minutes and 8.6 seconds after one day. A sleep
+or wall-clock step larger than that still fails closed.
 
 For startup polling, `control: false` ends the connection after the proof.
 For admitted controls, `control: true` requires a fresh ready proof followed by
@@ -543,7 +550,11 @@ sudo /Library/PrivilegedHelperTools/ai.grogu.member-worker-control stop
 
 Each command still requires its native gate.
 The helper is not setuid and receives no passwordless grant from this installer.
-`verify` and `start` check immutable inputs, exact daemon bytes, identities, group membership, helper digests, and full disk allocation.
+`verify` and `start` check immutable inputs, exact daemon bytes, identities, group membership, helper digests, and the disk's host backing.
+Bootstrap still reserves the whole disk. Guest filesystem discards later return unused
+blocks to the host volume, so the worker and installer require the exact 8 GiB size and
+enough free volume space, above a 1 GiB floor, to back every unallocated byte. They do
+not require a permanently full allocation.
 The worker must not acquire supplemental group permissions.
 launchd's `initgroups` still adds every local account to the computed macOS groups
 `everyone` (12), `localaccounts` (61), `_lpoperator` (100), and File Sharing

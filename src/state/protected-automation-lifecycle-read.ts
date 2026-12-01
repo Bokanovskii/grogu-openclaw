@@ -80,10 +80,13 @@ export function readProtectedAutomationCountsByProfile({ db }: OpenClawStateData
   ).rows;
 }
 
-/** The HTTP admission owner authorizes this read; only metadata leaves the worker. */
+/**
+ * The HTTP admission owner authorizes this read; only metadata leaves the worker.
+ * Omitting profileId pages every approved person's owned automations in one id order.
+ */
 export function readProtectedAutomationUsage(
   database: OpenClawStateDatabase,
-  input: { profileId: string; cursor?: string },
+  input: { profileId?: string; cursor?: string },
 ) {
   const { db } = database;
   const schema = getAdmittedSqliteSchemaFacts(db);
@@ -99,6 +102,7 @@ export function readProtectedAutomationUsage(
   const selection = owned
     .select([
       "automation.id",
+      "automation.central_owner_profile_id",
       "automation.definition_json",
       "automation.pacing_min_ms",
       "automation.pacing_max_ms",
@@ -133,15 +137,20 @@ export function readProtectedAutomationUsage(
               "sequence",
               "in",
               k
-                .selectFrom("protected_automation_run_lifecycle")
-                .select(({ fn }) => fn.max("sequence").as("last"))
-                .where("profile_id", "=", input.profileId)
+                .selectFrom("protected_automation_run_lifecycle as run")
+                .innerJoin(
+                  "protected_automations as automation",
+                  "automation.id",
+                  "run.automation_id",
+                )
+                .select(({ fn }) => fn.max("run.sequence").as("last"))
+                .whereRef("run.profile_id", "=", "automation.central_owner_profile_id")
                 .where(
-                  "automation_id",
+                  "run.automation_id",
                   "in",
                   page.map((row) => row.id),
                 )
-                .groupBy("automation_id"),
+                .groupBy("run.automation_id"),
             ),
         ).rows
       : [];
@@ -150,13 +159,15 @@ export function readProtectedAutomationUsage(
     ...counts,
     paused: counts.total - counts.active,
     items: page.map((row) => {
-      const { name, schedule } = parseProtectedAutomationDefinition(db, row);
+      const { name, schedule, model } = parseProtectedAutomationDefinition(db, row);
       return {
         id: row.id,
+        profileId: row.central_owner_profile_id,
         version: String(row.definition_revision),
         enabled: row.enabled === 1,
         name,
         schedule,
+        model: { provider: model.provider, id: model.id },
         lastRun: lastRuns.get(row.id) ?? null,
       };
     }),

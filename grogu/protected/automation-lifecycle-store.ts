@@ -572,7 +572,7 @@ export async function readProtectedAutomationLifecycleStorageUsage(
 
 export async function readProtectedAutomationUsage(
   stateDir: string,
-  input: { profileId: string; cursor?: string },
+  input: { profileId?: string; cursor?: string },
   assertCurrent: () => void,
 ) {
   const context = captureProtectedStateWorkerContext(stateDir);

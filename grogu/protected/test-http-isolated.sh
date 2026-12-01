@@ -109,6 +109,8 @@ node --input-type=module -e '
     isProtectedForegroundRecentMessagesResult: "function",
     ProtectedScriptActivitySchema: "object",
     isProtectedScriptActivity: "function",
+    PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY: "string",
+    ProtectedOwnerAutomationInventoryResponseSchema: "object",
   };
   const missing = Object.entries(required)
     .filter(([name, type]) => typeof protocol[name] !== type)

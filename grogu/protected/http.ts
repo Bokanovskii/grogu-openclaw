@@ -37,6 +37,7 @@ import {
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
   PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
+  PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
@@ -4364,6 +4365,25 @@ export function createProtectedHttp(options: {
     }
   });
   let automationSchedulerStarted = false;
+  /** Owner usage views carry schedule state and redacted names, never instructions or results. */
+  const automationUsageItem = <
+    T extends { id: string; version: string; name: string; enabled: boolean },
+  >({
+    version,
+    name,
+    ...item
+  }: T) => {
+    const next =
+      item.enabled && automationSchedulerStarted
+        ? automationScheduler.nextCheck(item.id, version)
+        : null;
+    return {
+      ...item,
+      name: redactFeedbackText(name),
+      state: item.enabled ? ("active" as const) : ("paused" as const),
+      nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
+    };
+  };
   const presentAutomation = (
     automation: StoredAutomationRecord,
     request: Request,
@@ -5306,6 +5326,9 @@ export function createProtectedHttp(options: {
         feedbackCapability && hasClientCapability(request.headers, ownerUsageCapability);
       const ownerUsageCoverage =
         ownerUsage && hasClientCapability(request.headers, ownerUsageCoverageCapability);
+      const ownerAutomationInventory =
+        ownerUsage &&
+        hasClientCapability(request.headers, PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY);
       const reportChatCapability =
         feedbackCapability && hasClientCapability(request.headers, "report-chat-v1");
       const sharingCapability = hasClientCapability(request.headers, "sharing-v1");
@@ -5588,21 +5611,56 @@ export function createProtectedHttp(options: {
                 automations: automationUsage
                   ? {
                       ...automationUsage,
-                      items: automationUsage.items.map(({ version, name, ...item }) => {
-                        const next =
-                          item.enabled && automationSchedulerStarted
-                            ? automationScheduler.nextCheck(item.id, version)
-                            : null;
-                        return Object.assign(item, {
-                          name: redactFeedbackText(name),
-                          state: item.enabled ? "active" : "paused",
-                          nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
-                        });
-                      }),
+                      items: automationUsage.items.map(
+                        ({ profileId: _profileId, model: _model, ...item }) =>
+                          automationUsageItem(item),
+                      ),
                     }
                   : { total: null, active: null, paused: null, items: [], nextCursor: null },
               }
             : {}),
+        });
+      }
+      if (pathname === "/admin/automations" && method === "GET" && ownerAutomationInventory) {
+        if (!isOwner) {
+          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        }
+        const params = new URL(request.url).searchParams;
+        const cursorValues = params.getAll("cursor");
+        const cursor = cursorValues[0];
+        if (
+          [...params.keys()].some((key) => key !== "cursor") ||
+          cursorValues.length > 1 ||
+          (cursor !== undefined && !uuidPattern.test(cursor))
+        ) {
+          return invalid();
+        }
+        await revalidate();
+        const inventory = await readProtectedAutomationUsage(
+          options.stateDir,
+          cursor === undefined ? {} : { cursor: cursor.toLowerCase() },
+          assertCurrent,
+        );
+        const people = new Map(
+          (await listProtectedAdmissions(options.stateDir))
+            .filter((person) => person.status === "approved" && person.profileId)
+            .map((person) => [person.profileId, person] as const),
+        );
+        await revalidate();
+        return json({
+          ...inventory,
+          items: inventory.items.flatMap(({ profileId, ...item }) => {
+            const person = people.get(profileId);
+            // An admission removed between the two reads leaves no person to attribute.
+            return person
+              ? [
+                  {
+                    ...automationUsageItem(item),
+                    person: { id: person.id, email: person.email },
+                  },
+                ]
+              : [];
+          }),
         });
       }
       const storageLimitPerson = /^\/admin\/people\/([a-f0-9-]{36})\/storage-limit$/u.exec(
@@ -6967,6 +7025,7 @@ export function createProtectedHttp(options: {
               ? { reportRecordRetention: "no_expiry", reportEvidenceRetentionDays: 90 }
               : {}),
             ...(ownerUsage && isOwner ? { ownerUsageV2: true } : {}),
+            ...(ownerAutomationInventory && isOwner ? { ownerAutomationInventory: true } : {}),
             ...(reportChatCapability ? { reportChat: true } : {}),
             ...(sharingCapability ? { sharing: identity.kind !== "development" } : {}),
             ...(supportsSideChats(request) ? { sideChats: true } : {}),

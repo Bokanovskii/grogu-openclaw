@@ -28,6 +28,9 @@ import {
   type ProtectedAutomationDraft,
   ProtectedMemoryListResponseSchema,
   ProtectedMemoryReadResponseSchema,
+  ProtectedOwnerAutomationInventoryResponseSchema,
+  type ProtectedOwnerAutomationInventoryItem,
+  PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY,
   type ProtectedModel,
   type ProtectedMessage,
   type ProtectedPeople,
@@ -80,7 +83,11 @@ import {
   createStorageValueEncryption,
   isStorageValueEncrypted,
 } from "../../src/storage/encryption.js";
-import { addProtectedSubject, bindProtectedProfile } from "./admission-store.js";
+import {
+  addProtectedSubject,
+  bindProtectedProfile,
+  migrateProtectedSubjects,
+} from "./admission-store.js";
 import {
   createProtectedAgentCatalog,
   protectedAgentTools,
@@ -11065,6 +11072,193 @@ void test("automation definitions consume member and global storage quota", asyn
     }),
   );
   assert.equal(disabledCreate.status, 404);
+});
+
+void test("owner automation inventory lists every person's automations behind its capability", async (t) => {
+  const stateDir = path.resolve(".artifacts", `owner-automation-inventory-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+  const origin = "https://inventory.example";
+  const issuer = "https://identity.example";
+  const expiresAt = Date.now() + 120_000;
+  const alice = "00000000-0000-4000-8000-0000000000a1";
+  const bob = "00000000-0000-4000-8000-0000000000b2";
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [alice, bob] });
+  const app = createProtectedHttp({
+    origin,
+    stateDir,
+    accessIssuer: issuer,
+    ownerSubject: alice,
+    directory: { issuer, allowedSubjects: [alice, bob] },
+    usersRoot: await root(stateDir),
+    verifyIdentity: async (request: Request) => {
+      const subject = request.headers.get("cookie")?.slice("synthetic=".length);
+      if (subject !== alice && subject !== bob) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return {
+        issuer,
+        subject,
+        kind: "human" as const,
+        sessionId: subject,
+        expiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      };
+    },
+    agentExtensions: [protectedResearchAgent],
+    maxChatsPerUser: 3,
+    maxFileBytes: 64_000,
+    storageLimits: { globalBytes: 1_000_000, userBytes: 500_000, freeFloorBytes: 1 },
+    turns: {
+      models: [
+        {
+          provider: "sparky" as const,
+          id: "synthetic-sparky",
+          label: "Synthetic Sparky",
+          thinking: { levels: ["low" as const], default: "low" as const },
+        },
+      ],
+      async run() {
+        assert.fail("The automation inventory does not run an agent.");
+      },
+      async steer() {
+        assert.fail("The automation inventory does not steer an agent.");
+      },
+    },
+  });
+  t.after(() => app.shutdown());
+  const inventoryCapabilities = `feedback-v1, owner-usage-v2, ${PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY}`;
+  const call = (subject: string, route: string, init?: RequestInit) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        ...init,
+        headers: {
+          origin,
+          cookie: `synthetic=${subject}`,
+          "content-type": "application/json",
+          ...init?.headers,
+        },
+      }),
+    );
+  for (const subject of [alice, bob]) {
+    const user = (await (await call(subject, "/me")).json()).user;
+    const named = await call(subject, "/account/name", {
+      method: "PUT",
+      headers: { "x-grogu-profile": user.id },
+      body: JSON.stringify({ displayName: "Synthetic person" }),
+    });
+    assert.equal(named.status, 200, await named.text());
+  }
+  const draft = {
+    name: "Synthetic inventory",
+    instructions: "Synthetic private instructions must stay private.",
+    whenToNotify: "Only when there is a meaningful update.",
+    agentId: "travel",
+    model: { provider: "sparky", id: "synthetic-sparky" },
+    schedule: { kind: "every", everyMs: 60_000 },
+  };
+  const created: Record<string, string> = {};
+  for (const subject of [alice, bob]) {
+    const response = await call(subject, "/automations", {
+      method: "POST",
+      body: JSON.stringify({ ...draft, name: `${draft.name} ${subject.slice(-2)}` }),
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+    created[subject] = (await response.json()).automation.id;
+  }
+  const { people } = await (
+    await call(alice, "/admin/people", {
+      headers: { "x-alcove-capabilities": inventoryCapabilities },
+    })
+  ).json();
+  const personBySubject = new Map(
+    people.map((person: { subject: string; id: string }) => [person.subject, person.id]),
+  );
+
+  const legacyMe = await (
+    await call(alice, "/me", {
+      headers: { "x-alcove-capabilities": "feedback-v1, owner-usage-v2" },
+    })
+  ).json();
+  assert.equal("ownerAutomationInventory" in legacyMe.capabilities, false);
+  const me = await (
+    await call(alice, "/me", { headers: { "x-alcove-capabilities": inventoryCapabilities } })
+  ).json();
+  assert.equal(me.capabilities.ownerAutomationInventory, true);
+  const memberMe = await (
+    await call(bob, "/me", { headers: { "x-alcove-capabilities": inventoryCapabilities } })
+  ).json();
+  assert.equal("ownerAutomationInventory" in memberMe.capabilities, false);
+
+  assert.equal(
+    (
+      await call(alice, "/admin/automations", {
+        headers: { "x-alcove-capabilities": "feedback-v1, owner-usage-v2" },
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await call(bob, "/admin/automations", {
+        headers: { "x-alcove-capabilities": inventoryCapabilities },
+      })
+    ).status,
+    403,
+  );
+  for (const query of [
+    "?cursor=not-a-uuid",
+    "?other=1",
+    `?cursor=${created[alice]}&cursor=${created[bob]}`,
+  ]) {
+    assert.equal(
+      (
+        await call(alice, `/admin/automations${query}`, {
+          headers: { "x-alcove-capabilities": inventoryCapabilities },
+        })
+      ).status,
+      400,
+    );
+  }
+
+  const response = await call(alice, "/admin/automations", {
+    headers: { "x-alcove-capabilities": inventoryCapabilities },
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  const text = await response.clone().text();
+  assert.doesNotMatch(text, /Synthetic private instructions|Only when there is|accountGrantId/u);
+  const inventory: unknown = await response.json();
+  assert.ok(Value.Check(ProtectedOwnerAutomationInventoryResponseSchema, inventory));
+  assert.equal(inventory.total, 2);
+  assert.equal(inventory.active, 0);
+  assert.equal(inventory.paused, 2);
+  assert.equal(inventory.nextCursor, null);
+  const ordered = [created[alice]!, created[bob]!].toSorted();
+  assert.deepEqual(
+    inventory.items.map((item) => item.id),
+    ordered,
+  );
+  for (const subject of [alice, bob]) {
+    const item: ProtectedOwnerAutomationInventoryItem | undefined = inventory.items.find(
+      (entry) => entry.id === created[subject],
+    );
+    assert.equal(item?.person.id, personBySubject.get(subject));
+    assert.equal(item?.name, `${draft.name} ${subject.slice(-2)}`);
+    assert.equal(item?.state, "paused");
+    assert.deepEqual(item?.schedule, draft.schedule);
+    assert.deepEqual(item?.model, draft.model);
+    assert.equal(item?.lastRun, null);
+  }
+  const next = await call(alice, `/admin/automations?cursor=${ordered[0]}`, {
+    headers: { "x-alcove-capabilities": inventoryCapabilities },
+  });
+  assert.equal(next.status, 200);
+  assert.deepEqual(
+    ((await next.json()) as { items: { id: string }[] }).items.map((item) => item.id),
+    [ordered[1]],
+  );
 });
 
 void test("automation deletion opts in to owned run chats and retries failed cleanup", async (t) => {

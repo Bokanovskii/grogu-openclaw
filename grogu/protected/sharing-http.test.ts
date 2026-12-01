@@ -1165,686 +1165,711 @@ function measureNativeTurnBroker(
   };
 }
 
-void test("protected managed Research admits one native record and preserves pause across restart", async (t) => {
-  const providerState: { native?: Awaited<ReturnType<typeof canonicalProtectedTurns>> } = {};
-  let attribution: ReturnType<typeof measureNativeTurnBroker> | undefined;
-  const startedAt = performance.now();
-  const phases = new Map<string, string>();
-  const pendingAwaits = new Map<number, { lane: string; label: string; atMs: number }>();
-  const gateways = new Map<
-    string,
-    { schedulerSignal: AbortSignal; lifetimeSignal?: AbortSignal }
-  >();
-  const instances = new Set<PluginInstanceHandle>();
-  const activeTurns = new Map<
-    string,
-    { lane: string; turn: ProtectedTurn; sessions: Set<string>; runtimeLeasePhase: string }
-  >();
-  let sequence = 0;
-  let nativeTurnSequence = 0;
-  let emitted = 0;
-  const note = (lane: string, label: string, observedIsCurrent?: boolean) => {
-    phases.set(lane, label);
-    if (emitted++ < 128) {
+// Cold fixture/provider preparation needs a separate 90-second allowance.
+void test(
+  "protected managed Research admits one native record and preserves pause across restart",
+  { timeout: 180_000 },
+  async (t) => {
+    const providerState: { native?: Awaited<ReturnType<typeof canonicalProtectedTurns>> } = {};
+    let attribution: ReturnType<typeof measureNativeTurnBroker> | undefined;
+    const startedAt = performance.now();
+    const phases = new Map<string, string>();
+    const pendingAwaits = new Map<number, { lane: string; label: string; atMs: number }>();
+    const gateways = new Map<
+      string,
+      { schedulerSignal: AbortSignal; lifetimeSignal?: AbortSignal }
+    >();
+    const instances = new Set<PluginInstanceHandle>();
+    const activeTurns = new Map<
+      string,
+      { lane: string; turn: ProtectedTurn; sessions: Set<string>; runtimeLeasePhase: string }
+    >();
+    let sequence = 0;
+    let nativeTurnSequence = 0;
+    let emitted = 0;
+    const note = (lane: string, label: string, observedIsCurrent?: boolean) => {
+      phases.set(lane, label);
+      if (emitted++ < 128) {
+        console.error(
+          "Native Research phase:",
+          JSON.stringify({
+            lane,
+            label,
+            atMs: Date.now(),
+            elapsedMs: Math.round(performance.now() - startedAt),
+            ...(observedIsCurrent === undefined ? {} : { observedIsCurrent }),
+          }),
+        );
+      }
+    };
+    const awaitPhase = async <T>(lane: string, label: string, run: () => Promise<T>) => {
+      const key = ++sequence;
+      pendingAwaits.set(key, { lane, label, atMs: Date.now() });
+      note(lane, `${label}.start`);
+      try {
+        return await run();
+      } finally {
+        pendingAwaits.delete(key);
+        note(lane, `${label}.settled`);
+      }
+    };
+    const dump = () => {
+      attribution?.report();
       console.error(
-        "Native Research phase:",
+        "Native Research state:",
         JSON.stringify({
-          lane,
-          label,
           atMs: Date.now(),
           elapsedMs: Math.round(performance.now() - startedAt),
-          ...(observedIsCurrent === undefined ? {} : { observedIsCurrent }),
+          aborted: t.signal.aborted,
+          phases: Object.fromEntries(phases),
+          pendingAwaits: [...pendingAwaits.values()].slice(0, 24),
+          gateways: [...gateways].map(([lane, gateway]) => ({
+            lane,
+            schedulerAborted: gateway.schedulerSignal.aborted,
+            lifetimeAborted: gateway.lifetimeSignal?.aborted ?? null,
+          })),
+          activeResources: process.getActiveResourcesInfo(),
+          modelRequests: providerState.native?.requests.length ?? null,
+          completedModelRequests: providerState.native?.completedRequests ?? null,
+          activeSyntheticTurns: [...activeTurns.values()].map((state) => ({
+            lane: state.lane,
+            runId: state.turn.runId,
+            sessionId: state.turn.id,
+            signalAborted: state.turn.signal.aborted,
+            observedRuntimeLeasePhase: state.runtimeLeasePhase,
+            childSessionAccessKeys: [...state.sessions],
+          })),
+          pluginWork: [...instances]
+            .filter(
+              (instance) =>
+                instance.retainedWorkCount ||
+                instance.ordinaryCallCount ||
+                instance.replacementPending ||
+                instance.disposing,
+            )
+            .slice(0, 24)
+            .map((instance) => ({
+              id: instance.owner?.record.id,
+              retainedWorkCount: instance.retainedWorkCount,
+              ordinaryCallCount: instance.ordinaryCallCount,
+              replacementPending: instance.replacementPending,
+              disposing: instance.disposing,
+              acceptingCalls: instance.acceptingCalls,
+            })),
+          synthetic: true,
         }),
       );
-    }
-  };
-  const awaitPhase = async <T>(lane: string, label: string, run: () => Promise<T>) => {
-    const key = ++sequence;
-    pendingAwaits.set(key, { lane, label, atMs: Date.now() });
-    note(lane, `${label}.start`);
-    try {
-      return await run();
-    } finally {
-      pendingAwaits.delete(key);
-      note(lane, `${label}.settled`);
-    }
-  };
-  const dump = () => {
-    attribution?.report();
-    console.error(
-      "Native Research state:",
-      JSON.stringify({
-        atMs: Date.now(),
-        elapsedMs: Math.round(performance.now() - startedAt),
-        aborted: t.signal.aborted,
-        phases: Object.fromEntries(phases),
-        pendingAwaits: [...pendingAwaits.values()].slice(0, 24),
-        gateways: [...gateways].map(([lane, gateway]) => ({
-          lane,
-          schedulerAborted: gateway.schedulerSignal.aborted,
-          lifetimeAborted: gateway.lifetimeSignal?.aborted ?? null,
-        })),
-        activeResources: process.getActiveResourcesInfo(),
-        modelRequests: providerState.native?.requests.length ?? null,
-        completedModelRequests: providerState.native?.completedRequests ?? null,
-        activeSyntheticTurns: [...activeTurns.values()].map((state) => ({
-          lane: state.lane,
-          runId: state.turn.runId,
-          sessionId: state.turn.id,
-          signalAborted: state.turn.signal.aborted,
-          observedRuntimeLeasePhase: state.runtimeLeasePhase,
-          childSessionAccessKeys: [...state.sessions],
-        })),
-        pluginWork: [...instances]
-          .filter(
-            (instance) =>
-              instance.retainedWorkCount ||
-              instance.ordinaryCallCount ||
-              instance.replacementPending ||
-              instance.disposing,
-          )
-          .slice(0, 24)
-          .map((instance) => ({
-            id: instance.owner?.record.id,
-            retainedWorkCount: instance.retainedWorkCount,
-            ordinaryCallCount: instance.ordinaryCallCount,
-            replacementPending: instance.replacementPending,
-            disposing: instance.disposing,
-            acceptingCalls: instance.acceptingCalls,
-          })),
-        synthetic: true,
-      }),
-    );
-  };
-  t.signal.addEventListener("abort", dump, { once: true });
-  t.after(() => {
-    dump();
-    t.signal.removeEventListener("abort", dump);
-  });
-  let modelTurns = 0;
-  let isolatedReadTitle: string | undefined;
-  const factory = memberResearchFactory();
-  const {
-    app,
-    stop,
-    call,
-    ok,
-    restart,
-    id,
-    admitMember,
-    stateDir,
-    usersRoot,
-    encryption,
-    chats,
-    storageLimits,
-    useCanonicalResearchRun,
-  } = await awaitPhase("case", "fixture.prepare", () =>
-    createSharingFixture(
-      t,
-      async (turn) => {
-        modelTurns += 1;
-        const tool = factory.create({
-          sessionKey: turn.target.sessionKey,
-          sessionId: turn.id,
-          assertInvocationCurrent: turn.assertCurrent,
-          toolRuntimeBindings: { "research-topics": turn.researchTopics },
-        });
-        assert.ok(
-          tool && !Array.isArray(tool),
-          "Managed Research requires its admitted lane tool.",
-        );
-        if (turn.input.text === "Admit a ready topic.") {
-          await tool.execute("scheduled-intake", {
-            action: "add",
-            id: "scheduled-ready",
-            title: "A synthetic ready question",
-          });
-        } else if (turn.input.text === "Inspect and steer the isolated topic.") {
-          const selected = (
-            await tool.execute("isolated-reply-read", {
-              action: "get",
-              id: "scheduled-ready",
-            })
-          ).details;
-          assert.ok(isRecord(selected) && typeof selected.revision === "number");
-          isolatedReadTitle = typeof selected.title === "string" ? selected.title : undefined;
-          assert.equal(isolatedReadTitle, "A synthetic isolated question");
-          await tool.execute("isolated-reply-steer", {
-            action: "update",
-            id: "scheduled-ready",
-            expectedRevision: selected.revision,
-            changes: { brief: "A member-selected isolated follow-up." },
-          });
-        } else {
-          const due = (await tool.execute("scheduled-due", { action: "due", limit: 1 })).details;
-          assert.ok(isRecord(due) && Array.isArray(due.topics));
-          assert.equal(due.topics[0]?.id, "scheduled-ready");
-        }
-        turn.decideNotification?.(false);
-      },
-      "outsider",
-      { managedResearchOwnerFactory: (input) => createManagedResearchOwner(input, 5_000) },
-    ),
-  );
-  const capabilities =
-    "profile-v1,agents-v1,automation-runs-v1,automation-conversations-v1,automations-context-v1";
-  const invoke = (
-    route: string,
-    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
-  ) => call("owner", route, init, capabilities);
-  await app.startAutomations(() => {});
-  const setEnabled = async (
-    member: "owner" | "recipient" | "admin" | "second" | "outsider",
-    enabled: boolean,
-  ) => {
-    const state = await ok(await call(member, "/research", {}, capabilities));
-    if (state.enabled !== enabled) {
-      await ok(
-        await call(
-          member,
-          `/automations/${state.automationId}`,
-          {
-            method: "PATCH",
-            headers: { "if-match": state.version },
-            body: { enabled },
-          },
-          capabilities,
-        ),
-      );
-    }
-  };
-  for (const member of ["owner", "recipient", "admin"] as const) {
-    const saved = await ok(
-      await call(member, `/automations/${managedResearchId(id(member))}`, {}, capabilities),
-    );
-    assert.equal(saved.automation.name, "Research");
-    assert.equal(saved.automation.enabled, true);
-  }
-  const development = await call(
-    "development",
-    `/automations/${managedResearchId(id("development"))}`,
-    {},
-    capabilities,
-  );
-  assert.equal(development.status, 404);
-  for (const member of ["recipient", "admin", "second"] as const) {
-    await setEnabled(member, false);
-  }
-  await admitMember("outsider");
-  const newcomer = await ok(
-    await call("outsider", `/automations/${managedResearchId(id("outsider"))}`, {}, capabilities),
-  );
-  assert.equal(newcomer.automation.name, "Research");
-  assert.equal(newcomer.automation.enabled, true);
-  await setEnabled("outsider", false);
-  const catalog = await ok(await invoke("/automations/catalog"));
-  const forged = await invoke("/automations/start", {
-    method: "POST",
-    body: {
-      requestId: managedResearchRequestId,
-      start: true,
-      draft: {
-        name: "Forged Research",
-        instructions: "Replace the system objective.",
-        whenToNotify: "Always",
-        agentId: catalog.defaultAgentId,
-        model: { provider: "sparky", id: "synthetic" },
-        schedule: { kind: "every", everyMs: 3_600_000 },
-      },
-    },
-  });
-  assert.equal(forged.status, 409, await forged.clone().text());
-  const research = await ok(await invoke("/research"));
-  assert.ok(Value.Check(ProtectedResearchStateSchema, research));
-  assert.equal(research.enabled, true);
-  assert.deepEqual(await ok(await invoke("/research")), research);
-  const saved = await ok(await invoke(`/automations/${research.automationId}`));
-  assert.equal(saved.automation.name, "Research");
-  assert.deepEqual(saved.automation.model, { provider: "sparky", id: "synthetic" });
-  assert.equal(saved.automation.thinking, "medium");
-  assert.equal(saved.automation.contextAccess, "isolated");
-  assert.deepEqual((await ok(await invoke("/automations"))).automations, []);
-  for (const [route, method, body] of [
-    [`/automations/${research.automationId}`, "DELETE", undefined],
-    [`/automations/${research.automationId}/publish`, "POST", {}],
-    [`/automations/${research.automationId}`, "PATCH", { instructions: "Replace the objective." }],
-  ] as const) {
-    const denied = await invoke(route, {
-      method,
-      ...(body ? { body } : {}),
-      headers: { "if-match": research.version },
+    };
+    t.signal.addEventListener("abort", dump, { once: true });
+    t.after(() => {
+      dump();
+      t.signal.removeEventListener("abort", dump);
     });
-    assert.equal(denied.status, 409, await denied.clone().text());
-  }
-  const paused = await ok(
-    await invoke(`/automations/${research.automationId}`, {
-      method: "PATCH",
-      headers: { "if-match": research.version },
-      body: { enabled: false },
-    }),
-  );
-  const pausedState = await ok(await invoke("/research"));
-  assert.equal(pausedState.enabled, false);
-  assert.equal(pausedState.version, paused.automation.version);
-  await restart();
-  assert.deepEqual(await ok(await invoke("/research")), pausedState);
-  const resumed = await ok(
-    await invoke(`/automations/${research.automationId}`, {
-      method: "PATCH",
-      headers: { "if-match": pausedState.version },
-      body: { enabled: true },
-    }),
-  );
-  assert.deepEqual(await ok(await invoke("/research")), {
-    ...pausedState,
-    version: resumed.automation.version,
-    enabled: true,
-  });
-  assert.equal(modelTurns, 0);
-  let pass = createDeferredCore<void>();
-  let measurePass: (() => ReturnType<typeof measureNativeTurnBroker>) | undefined;
-  const schedule = GatewayScheduler.prototype.schedule;
-  t.mock.method(
-    GatewayScheduler.prototype,
-    "schedule",
-    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
-      if (input.id !== `protected-automation:${research.automationId}`) {
-        return schedule.call(this, input);
-      }
-      const observed = pass;
-      return schedule.call(this, {
-        ...input,
-        run: async () => {
-          note("scheduler", "callback.start", observed === pass);
-          const measurement = measurePass?.();
-          measurePass = undefined;
-          try {
-            return await input.run();
-          } finally {
-            measurement?.finish();
-            observed.resolve();
-            note("scheduler", "callback.settled");
-          }
-        },
-      });
-    },
-  );
-  await restart();
-  await pass.promise;
-  assert.equal(modelTurns, 0, "An empty due queue must not call a model.");
-  const emptyRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
-  assert.deepEqual(emptyRuns.runs, [], "An empty pass must not fabricate a completed run.");
-  await setEnabled("owner", false);
-
-  const { chat: intake } = await ok(await invoke("/chats", { method: "POST", body: {} }));
-  const ordinary = await invoke(`/chats/${intake.id}/turns`, {
-    method: "POST",
-    body: { provider: "sparky", model: "synthetic", text: "Admit a ready topic." },
-  });
-  assert.equal(ordinary.status, 200, await ordinary.clone().text());
-  const ordinaryStream = await ordinary.text();
-  assert.equal(ordinaryStream.includes('"type":"error"'), false, ordinaryStream);
-  const admission = createStorageAdmission({
-    ...protectedStorageMeasurement({
+    let modelTurns = 0;
+    let isolatedReadTitle: string | undefined;
+    const factory = memberResearchFactory();
+    const {
+      app,
+      stop,
+      call,
+      ok,
+      restart,
+      id,
+      admitMember,
       stateDir,
       usersRoot,
       encryption,
       chats,
-      maxFileBytes: 4096,
-    }),
-    limits: storageLimits,
-  });
-  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
-  const createResearchStorage = () =>
-    createProtectedResearchStorage({
-      stateDir,
-      assertCurrent() {},
-      admit: (grant, operation) =>
-        admission(grant.profileId, grant.assertCurrent, operation, storageLimits.userBytes),
-      retireStoredData: (entries) =>
-        admission.retiredStoredData(entries.map((removed) => ({ removed }))),
-      enrollPublication: recovery.enrollPublication,
-      retainUncertainCommit: recovery.retainUncertainRemovalCommit,
-    });
-  const storage = createResearchStorage();
-  const topicAuthority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
-  try {
-    await storage.mutate(topicAuthority, "isolated", (assertCurrent, mutation) =>
-      storage.ledger(topicAuthority, "isolated").run(
-        (scope) =>
-          scope.execute({
-            type: "request",
-            input: {
-              request: parseRequest({
-                action: "add",
+      storageLimits,
+      useCanonicalResearchRun,
+    } = await awaitPhase("case", "fixture.prepare", () =>
+      createSharingFixture(
+        t,
+        async (turn) => {
+          modelTurns += 1;
+          const tool = factory.create({
+            sessionKey: turn.target.sessionKey,
+            sessionId: turn.id,
+            assertInvocationCurrent: turn.assertCurrent,
+            toolRuntimeBindings: { "research-topics": turn.researchTopics },
+          });
+          assert.ok(
+            tool && !Array.isArray(tool),
+            "Managed Research requires its admitted lane tool.",
+          );
+          if (turn.input.text === "Admit a ready topic.") {
+            await tool.execute("scheduled-intake", {
+              action: "add",
+              id: "scheduled-ready",
+              title: "A synthetic ready question",
+            });
+          } else if (turn.input.text === "Inspect and steer the isolated topic.") {
+            const selected = (
+              await tool.execute("isolated-reply-read", {
+                action: "get",
                 id: "scheduled-ready",
-                title: "A synthetic isolated question",
-              }),
-              now: Date.now(),
-            },
-          }),
-        assertCurrent,
-        true,
-        mutation,
+              })
+            ).details;
+            assert.ok(isRecord(selected) && typeof selected.revision === "number");
+            isolatedReadTitle = typeof selected.title === "string" ? selected.title : undefined;
+            assert.equal(isolatedReadTitle, "A synthetic isolated question");
+            await tool.execute("isolated-reply-steer", {
+              action: "update",
+              id: "scheduled-ready",
+              expectedRevision: selected.revision,
+              changes: { brief: "A member-selected isolated follow-up." },
+            });
+          } else {
+            const due = (await tool.execute("scheduled-due", { action: "due", limit: 1 })).details;
+            assert.ok(isRecord(due) && Array.isArray(due.topics));
+            assert.equal(due.topics[0]?.id, "scheduled-ready");
+          }
+          turn.decideNotification?.(false);
+        },
+        "outsider",
+        { managedResearchOwnerFactory: (input) => createManagedResearchOwner(input, 5_000) },
       ),
     );
-  } finally {
-    await storage.close();
-  }
-  const previousState = process.env.OPENCLAW_STATE_DIR;
-  process.env.OPENCLAW_STATE_DIR = stateDir;
-  t.after(() => {
-    if (previousState === undefined) {
-      delete process.env.OPENCLAW_STATE_DIR;
-    } else {
-      process.env.OPENCLAW_STATE_DIR = previousState;
+    const capabilities =
+      "profile-v1,agents-v1,automation-runs-v1,automation-conversations-v1,automations-context-v1";
+    const invoke = (
+      route: string,
+      init: { method?: string; body?: object; headers?: Record<string, string> } = {},
+    ) => call("owner", route, init, capabilities);
+    await app.startAutomations(() => {});
+    const setEnabled = async (
+      member: "owner" | "recipient" | "admin" | "second" | "outsider",
+      enabled: boolean,
+    ) => {
+      const state = await ok(await call(member, "/research", {}, capabilities));
+      if (state.enabled !== enabled) {
+        await ok(
+          await call(
+            member,
+            `/automations/${state.automationId}`,
+            {
+              method: "PATCH",
+              headers: { "if-match": state.version },
+              body: { enabled },
+            },
+            capabilities,
+          ),
+        );
+      }
+    };
+    for (const member of ["owner", "recipient", "admin"] as const) {
+      const saved = await ok(
+        await call(member, `/automations/${managedResearchId(id(member))}`, {}, capabilities),
+      );
+      assert.equal(saved.automation.name, "Research");
+      assert.equal(saved.automation.enabled, true);
     }
-  });
-  const canonical = await awaitPhase("case", "canonical.prepare", () =>
-    canonicalProtectedTurns(t, stateDir),
-  );
-  providerState.native = canonical;
-  useCanonicalResearchRun(async (turn) => {
-    const lane = `${turn.automationContextAccess ?? "member"}:${++nativeTurnSequence}`;
-    const state = { lane, turn, sessions: new Set<string>(), runtimeLeasePhase: "unobserved" };
-    activeTurns.set(turn.runId, state);
-    let deleteReady = false;
-    const mark = turn.markStep;
-    t.mock.method(turn, "markStep", (step: Parameters<ProtectedTurn["markStep"]>[0]) => {
-      note(lane, step);
-      if (step === "childCleanupReadyToDelete") {
-        deleteReady = true;
+    const development = await call(
+      "development",
+      `/automations/${managedResearchId(id("development"))}`,
+      {},
+      capabilities,
+    );
+    assert.equal(development.status, 404);
+    for (const member of ["recipient", "admin", "second"] as const) {
+      await setEnabled(member, false);
+    }
+    await admitMember("outsider");
+    const newcomer = await ok(
+      await call("outsider", `/automations/${managedResearchId(id("outsider"))}`, {}, capabilities),
+    );
+    assert.equal(newcomer.automation.name, "Research");
+    assert.equal(newcomer.automation.enabled, true);
+    await setEnabled("outsider", false);
+    const catalog = await ok(await invoke("/automations/catalog"));
+    const forged = await invoke("/automations/start", {
+      method: "POST",
+      body: {
+        requestId: managedResearchRequestId,
+        start: true,
+        draft: {
+          name: "Forged Research",
+          instructions: "Replace the system objective.",
+          whenToNotify: "Always",
+          agentId: catalog.defaultAgentId,
+          model: { provider: "sparky", id: "synthetic" },
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        },
+      },
+    });
+    assert.equal(forged.status, 409, await forged.clone().text());
+    const research = await ok(await invoke("/research"));
+    assert.ok(Value.Check(ProtectedResearchStateSchema, research));
+    assert.equal(research.enabled, true);
+    assert.deepEqual(await ok(await invoke("/research")), research);
+    const saved = await ok(await invoke(`/automations/${research.automationId}`));
+    assert.equal(saved.automation.name, "Research");
+    assert.deepEqual(saved.automation.model, { provider: "sparky", id: "synthetic" });
+    assert.equal(saved.automation.thinking, "medium");
+    assert.equal(saved.automation.contextAccess, "isolated");
+    assert.deepEqual((await ok(await invoke("/automations"))).automations, []);
+    for (const [route, method, body] of [
+      [`/automations/${research.automationId}`, "DELETE", undefined],
+      [`/automations/${research.automationId}/publish`, "POST", {}],
+      [
+        `/automations/${research.automationId}`,
+        "PATCH",
+        { instructions: "Replace the objective." },
+      ],
+    ] as const) {
+      const denied = await invoke(route, {
+        method,
+        ...(body ? { body } : {}),
+        headers: { "if-match": research.version },
+      });
+      assert.equal(denied.status, 409, await denied.clone().text());
+    }
+    const paused = await ok(
+      await invoke(`/automations/${research.automationId}`, {
+        method: "PATCH",
+        headers: { "if-match": research.version },
+        body: { enabled: false },
+      }),
+    );
+    const pausedState = await ok(await invoke("/research"));
+    assert.equal(pausedState.enabled, false);
+    assert.equal(pausedState.version, paused.automation.version);
+    await restart();
+    assert.deepEqual(await ok(await invoke("/research")), pausedState);
+    const resumed = await ok(
+      await invoke(`/automations/${research.automationId}`, {
+        method: "PATCH",
+        headers: { "if-match": pausedState.version },
+        body: { enabled: true },
+      }),
+    );
+    assert.deepEqual(await ok(await invoke("/research")), {
+      ...pausedState,
+      version: resumed.automation.version,
+      enabled: true,
+    });
+    assert.equal(modelTurns, 0);
+    let pass = createDeferredCore<void>();
+    let measurePass: (() => ReturnType<typeof measureNativeTurnBroker>) | undefined;
+    const schedule = GatewayScheduler.prototype.schedule;
+    let nextResearchCheck: ReturnType<GatewayScheduler["schedule"]> | undefined;
+    t.mock.method(
+      GatewayScheduler.prototype,
+      "schedule",
+      function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+        if (input.id !== `protected-automation:${research.automationId}`) {
+          return schedule.call(this, input);
+        }
+        const observed = pass;
+        nextResearchCheck = schedule.call(this, {
+          ...input,
+          run: async () => {
+            note("scheduler", "callback.start", observed === pass);
+            const measurement = measurePass?.();
+            measurePass = undefined;
+            try {
+              return await input.run();
+            } finally {
+              measurement?.finish();
+              // The completed callback has rearmed its next fixture check.
+              nextResearchCheck?.cancel();
+              observed.resolve();
+              note("scheduler", "callback.settled");
+            }
+          },
+        });
+        return nextResearchCheck;
+      },
+    );
+    await restart();
+    await pass.promise;
+    assert.equal(modelTurns, 0, "An empty due queue must not call a model.");
+    const emptyRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
+    assert.deepEqual(emptyRuns.runs, [], "An empty pass must not fabricate a completed run.");
+    await setEnabled("owner", false);
+
+    const { chat: intake } = await ok(await invoke("/chats", { method: "POST", body: {} }));
+    const ordinary = await invoke(`/chats/${intake.id}/turns`, {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text: "Admit a ready topic." },
+    });
+    assert.equal(ordinary.status, 200, await ordinary.clone().text());
+    const ordinaryStream = await ordinary.text();
+    assert.equal(ordinaryStream.includes('"type":"error"'), false, ordinaryStream);
+    const admission = createStorageAdmission({
+      ...protectedStorageMeasurement({
+        stateDir,
+        usersRoot,
+        encryption,
+        chats,
+        maxFileBytes: 4096,
+      }),
+      limits: storageLimits,
+    });
+    const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+    const createResearchStorage = () =>
+      createProtectedResearchStorage({
+        stateDir,
+        assertCurrent() {},
+        admit: (grant, operation) =>
+          admission(grant.profileId, grant.assertCurrent, operation, storageLimits.userBytes),
+        retireStoredData: (entries) =>
+          admission.retiredStoredData(entries.map((removed) => ({ removed }))),
+        enrollPublication: recovery.enrollPublication,
+        retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+      });
+    const storage = createResearchStorage();
+    const topicAuthority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
+    try {
+      await storage.mutate(topicAuthority, "isolated", (assertCurrent, mutation) =>
+        storage.ledger(topicAuthority, "isolated").run(
+          (scope) =>
+            scope.execute({
+              type: "request",
+              input: {
+                request: parseRequest({
+                  action: "add",
+                  id: "scheduled-ready",
+                  title: "A synthetic isolated question",
+                }),
+                now: Date.now(),
+              },
+            }),
+          assertCurrent,
+          true,
+          mutation,
+        ),
+      );
+    } finally {
+      await storage.close();
+    }
+    const previousState = process.env.OPENCLAW_STATE_DIR;
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    t.after(() => {
+      if (previousState === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousState;
       }
-      if (
-        step === "childRuntimeAcquiring" ||
-        step === "childRuntimeAcquired" ||
-        step === "childRuntimeReleasing" ||
-        step === "childrenRunSettled"
-      ) {
-        state.runtimeLeasePhase = step;
-      }
-      if (step === "childGatewayAdmitting") {
-        const registry = getPluginRuntimeGenerationRegistry();
-        if (registry) {
-          for (const instance of collectRegistryInvocationInstances(registry)) {
-            instances.add(instance);
+    });
+    const canonical = await awaitPhase("case", "canonical.prepare", () =>
+      canonicalProtectedTurns(t, stateDir),
+    );
+    providerState.native = canonical;
+    useCanonicalResearchRun(async (turn) => {
+      const lane = `${turn.automationContextAccess ?? "member"}:${++nativeTurnSequence}`;
+      const state = { lane, turn, sessions: new Set<string>(), runtimeLeasePhase: "unobserved" };
+      activeTurns.set(turn.runId, state);
+      let deleteReady = false;
+      const mark = turn.markStep;
+      t.mock.method(turn, "markStep", (step: Parameters<ProtectedTurn["markStep"]>[0]) => {
+        note(lane, step);
+        if (step === "childCleanupReadyToDelete") {
+          deleteReady = true;
+        }
+        if (
+          step === "childRuntimeAcquiring" ||
+          step === "childRuntimeAcquired" ||
+          step === "childRuntimeReleasing" ||
+          step === "childrenRunSettled"
+        ) {
+          state.runtimeLeasePhase = step;
+        }
+        if (step === "childGatewayAdmitting") {
+          const registry = getPluginRuntimeGenerationRegistry();
+          if (registry) {
+            for (const instance of collectRegistryInvocationInstances(registry)) {
+              instances.add(instance);
+            }
           }
         }
-      }
-      mark(step);
-    });
-    const registerSession = turn.registerChildSession;
-    let gatewayObserved = false;
-    t.mock.method(turn, "registerChildSession", (key: string) => {
-      assert.equal(turn.researchPass, undefined, "Research must run directly without children.");
-      const release = registerSession(key);
-      state.sessions.add(key);
-      if (!gatewayObserved) {
-        gatewayObserved = true;
-        const scope = getPluginRuntimeGatewayRequestScope();
-        const resolver = scope?.resolveGatewayContext ?? scope?.context?.resolveGatewayContext;
-        const owner = resolver ? getCanonicalGatewayContextResolver(resolver) : undefined;
-        const context = owner ? owner() : scope?.context;
-        if (context) {
-          const track = context.trackExecution;
-          t.mock.method(context, "trackExecution", <T>(run: () => T | Promise<T>) =>
-            awaitPhase(lane, deleteReady ? "sessions.delete" : "gateway.execution", () =>
-              track(run),
-            ),
-          );
-        }
-        const host = getBoundLegacyPluginSdkResourceHost();
-        if (host) {
-          gateways.set(lane, {
-            schedulerSignal: host.scheduler.signal,
-            ...(owner ? { lifetimeSignal: getGatewayContextLifetime(owner).signal } : {}),
-          });
-          const drain = host.drainWork.bind(host);
-          t.mock.method(host, "drainWork", () => awaitPhase(lane, "gateway.sdk.drainWork", drain));
-          const releaseClaim = host.releaseClaim.bind(host);
-          t.mock.method(host, "releaseClaim", (claim: Parameters<typeof releaseClaim>[0]) => {
-            releaseClaim({
-              release: () => awaitPhase(lane, "gateway.sdk.claim.release", () => claim.release()),
+        mark(step);
+      });
+      const registerSession = turn.registerChildSession;
+      let gatewayObserved = false;
+      t.mock.method(turn, "registerChildSession", (key: string) => {
+        assert.equal(turn.researchPass, undefined, "Research must run directly without children.");
+        const release = registerSession(key);
+        state.sessions.add(key);
+        if (!gatewayObserved) {
+          gatewayObserved = true;
+          const scope = getPluginRuntimeGatewayRequestScope();
+          const resolver = scope?.resolveGatewayContext ?? scope?.context?.resolveGatewayContext;
+          const owner = resolver ? getCanonicalGatewayContextResolver(resolver) : undefined;
+          const context = owner ? owner() : scope?.context;
+          if (context) {
+            const track = context.trackExecution;
+            t.mock.method(context, "trackExecution", <T>(run: () => T | Promise<T>) =>
+              awaitPhase(lane, deleteReady ? "sessions.delete" : "gateway.execution", () =>
+                track(run),
+              ),
+            );
+          }
+          const host = getBoundLegacyPluginSdkResourceHost();
+          if (host) {
+            gateways.set(lane, {
+              schedulerSignal: host.scheduler.signal,
+              ...(owner ? { lifetimeSignal: getGatewayContextLifetime(owner).signal } : {}),
             });
-          });
+            const drain = host.drainWork.bind(host);
+            t.mock.method(host, "drainWork", () =>
+              awaitPhase(lane, "gateway.sdk.drainWork", drain),
+            );
+            const releaseClaim = host.releaseClaim.bind(host);
+            t.mock.method(host, "releaseClaim", (claim: Parameters<typeof releaseClaim>[0]) => {
+              releaseClaim({
+                release: () => awaitPhase(lane, "gateway.sdk.claim.release", () => claim.release()),
+              });
+            });
+          }
+          note(lane, "gateway.observed", context !== undefined && host !== undefined);
         }
-        note(lane, "gateway.observed", context !== undefined && host !== undefined);
-      }
-      return () => {
-        release();
-        state.sessions.delete(key);
-      };
-    });
-    try {
-      await awaitPhase(lane, "canonical.run", () => canonical.turns.run(turn));
-    } catch (error) {
-      canonical.errors.push(error instanceof Error ? error.message : String(error));
-      throw error;
-    } finally {
-      activeTurns.delete(turn.runId);
-    }
-  });
-  const beforeReadyPass = modelTurns;
-  measurePass = () => (attribution = measureNativeTurnBroker(t, "research-first", canonical, stop));
-  pass = createDeferredCore<void>();
-  await setEnabled("owner", true);
-  await awaitPhase("case", "research.first", () => pass.promise);
-  assert.ok(attribution);
-  await attribution.assertWithinBudget();
-  await setEnabled("owner", false);
-  assert.equal(
-    modelTurns,
-    beforeReadyPass + 2,
-    "Each eligible lane must admit its own model pass.",
-  );
-  const readyRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
-  assert.equal(readyRuns.runs.length, 2);
-  assert.deepEqual(canonical.errors, []);
-  assert.equal(
-    readyRuns.runs[0].status,
-    "succeeded",
-    JSON.stringify({ run: readyRuns.runs[0], providerRequests: canonical.requests.length }),
-  );
-  assert.equal(canonical.requests.length, 6);
-  assert.deepEqual(canonical.topicTitles.toSorted(), [
-    "A synthetic isolated question",
-    "A synthetic ready question",
-  ]);
-  assert.equal(readyRuns.runs[0].scheduledAtMs, readyRuns.runs[1].scheduledAtMs);
-  assert.ok(readyRuns.runs.every((run: { resultId: unknown }) => typeof run.resultId === "string"));
-  assert.equal(new Set(readyRuns.runs.map((run: { resultId: string }) => run.resultId)).size, 2);
-  const completedPasses = modelTurns;
-  measurePass = () => (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, stop));
-  pass = createDeferredCore<void>();
-  await setEnabled("owner", true);
-  await awaitPhase("case", "research.fresh", () => pass.promise);
-  await attribution.assertWithinBudget();
-  await setEnabled("owner", false);
-  assert.equal(modelTurns, completedPasses + 2);
-  assert.deepEqual(canonical.errors, []);
-  assert.equal(canonical.requests.length, 12);
-  assert.deepEqual(canonical.topicTitles.toSorted(), [
-    "A synthetic isolated question",
-    "A synthetic isolated question",
-    "A synthetic ready question",
-    "A synthetic ready question",
-  ]);
-  const repeatedRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
-  assert.equal(repeatedRuns.runs.length, 4);
-  assert.equal(
-    repeatedRuns.runs.every((run: { status: string }) => run.status === "succeeded"),
-    true,
-  );
-  assert.equal(canonical.stagedOperations.length, 4);
-  const pending = createResearchStorage();
-  try {
-    const main = (await chats.list(topicAuthority)).find((chat) => chat.main);
-    assert.ok(main, "Managed staging must resolve the member's actual native Main.");
-    const mainEntry = await chats.readEntry(topicAuthority, main.id);
-    const seenRuns = new Set<string>();
-    const seenOperations = new Set<string>();
-    let replyAnchor: { resultId: string; topicId: string; mainMessageId: string } | undefined;
-    let isolatedAnchor: typeof replyAnchor;
-    for (const lane of ["member", "isolated"] as const) {
-      const page = await pending.ledger(topicAuthority, lane).run(
-        (scope) =>
-          scope.execute({
-            type: "memberPublications",
-            input: { limit: 10, includeConfirmed: true },
-          }),
-        topicAuthority.assertCurrent,
-        false,
-      );
-      assert.equal(page.operations.length, 2);
-      for (const publication of page.operations) {
-        const nativeRun = repeatedRuns.runs.find(
-          (run: { id: string }) => run.id === publication.runId,
-        );
-        assert.ok(nativeRun, "Staging must use the actual lifecycle run, not its child turn ID.");
-        assert.equal(publication.automationId, research.automationId);
-        assert.equal(publication.resultId, nativeRun.resultId);
-        assert.equal(publication.sessionId, main.id);
-        assert.equal(publication.sessionKey, chats.scope(topicAuthority, main.id).sessionKey);
-        assert.equal(publication.destinationLifecycleRevision, mainEntry.lifecycleRevision);
-        assert.ok(publication.receiptJson, "The native adapter must confirm actual delivery.");
-        const receipt: unknown = JSON.parse(publication.receiptJson);
-        assert.ok(isRecord(receipt));
-        assert.equal(receipt.kind, "owner_inbox");
-        assert.equal(receipt.sessionKey, publication.sessionKey);
-        assert.equal(receipt.sessionId, publication.sessionId);
-        const mainMessages: ProtectedMessage[] = (
-          await chats.readWithUsage(topicAuthority, main.id)
-        ).chat.messages;
-        const cards = mainMessages.filter(
-          (message) => message.automationAlert?.runId === publication.runId,
-        );
-        assert.equal(cards.length, 1, "Staged delivery must not add a second generic result card.");
-        assert.equal(cards[0]?.id, receipt.messageId);
-        assert.equal(cards[0]?.text, publication.message);
-        assert.equal(cards[0]?.automationAlert?.topicId, publication.topicId);
-        const card = cards[0];
-        assert.ok(card && publication.resultId && publication.topicId);
-        replyAnchor ??= {
-          resultId: publication.resultId,
-          topicId: publication.topicId,
-          mainMessageId: card.id,
+        return () => {
+          release();
+          state.sessions.delete(key);
         };
-        if (lane === "isolated") {
-          isolatedAnchor ??= {
+      });
+      try {
+        await awaitPhase(lane, "canonical.run", () => canonical.turns.run(turn));
+      } catch (error) {
+        canonical.errors.push(error instanceof Error ? error.message : String(error));
+        throw error;
+      } finally {
+        activeTurns.delete(turn.runId);
+      }
+    });
+    const beforeReadyPass = modelTurns;
+    measurePass = () =>
+      (attribution = measureNativeTurnBroker(t, "research-first", canonical, stop));
+    pass = createDeferredCore<void>();
+    await setEnabled("owner", true);
+    await awaitPhase("case", "research.first", () => pass.promise);
+    assert.ok(attribution);
+    await attribution.assertWithinBudget();
+    await setEnabled("owner", false);
+    assert.equal(
+      modelTurns,
+      beforeReadyPass + 2,
+      "Each eligible lane must admit its own model pass.",
+    );
+    const readyRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
+    assert.equal(readyRuns.runs.length, 2);
+    assert.deepEqual(canonical.errors, []);
+    assert.equal(
+      readyRuns.runs[0].status,
+      "succeeded",
+      JSON.stringify({ run: readyRuns.runs[0], providerRequests: canonical.requests.length }),
+    );
+    assert.equal(canonical.requests.length, 6);
+    assert.deepEqual(canonical.topicTitles.toSorted(), [
+      "A synthetic isolated question",
+      "A synthetic ready question",
+    ]);
+    assert.equal(readyRuns.runs[0].scheduledAtMs, readyRuns.runs[1].scheduledAtMs);
+    assert.ok(
+      readyRuns.runs.every((run: { resultId: unknown }) => typeof run.resultId === "string"),
+    );
+    assert.equal(new Set(readyRuns.runs.map((run: { resultId: string }) => run.resultId)).size, 2);
+    const completedPasses = modelTurns;
+    measurePass = () =>
+      (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, stop));
+    pass = createDeferredCore<void>();
+    await setEnabled("owner", true);
+    await awaitPhase("case", "research.fresh", () => pass.promise);
+    await attribution.assertWithinBudget();
+    await setEnabled("owner", false);
+    assert.equal(modelTurns, completedPasses + 2);
+    assert.deepEqual(canonical.errors, []);
+    assert.equal(canonical.requests.length, 12);
+    assert.deepEqual(canonical.topicTitles.toSorted(), [
+      "A synthetic isolated question",
+      "A synthetic isolated question",
+      "A synthetic ready question",
+      "A synthetic ready question",
+    ]);
+    const repeatedRuns = await ok(
+      await invoke(`/automations/${research.automationId}/run-history`),
+    );
+    assert.equal(repeatedRuns.runs.length, 4);
+    assert.equal(
+      repeatedRuns.runs.every((run: { status: string }) => run.status === "succeeded"),
+      true,
+    );
+    assert.equal(canonical.stagedOperations.length, 4);
+    const pending = createResearchStorage();
+    try {
+      const main = (await chats.list(topicAuthority)).find((chat) => chat.main);
+      assert.ok(main, "Managed staging must resolve the member's actual native Main.");
+      const mainEntry = await chats.readEntry(topicAuthority, main.id);
+      const seenRuns = new Set<string>();
+      const seenOperations = new Set<string>();
+      let replyAnchor: { resultId: string; topicId: string; mainMessageId: string } | undefined;
+      let isolatedAnchor: typeof replyAnchor;
+      for (const lane of ["member", "isolated"] as const) {
+        const page = await pending.ledger(topicAuthority, lane).run(
+          (scope) =>
+            scope.execute({
+              type: "memberPublications",
+              input: { limit: 10, includeConfirmed: true },
+            }),
+          topicAuthority.assertCurrent,
+          false,
+        );
+        assert.equal(page.operations.length, 2);
+        for (const publication of page.operations) {
+          const nativeRun = repeatedRuns.runs.find(
+            (run: { id: string }) => run.id === publication.runId,
+          );
+          assert.ok(nativeRun, "Staging must use the actual lifecycle run, not its child turn ID.");
+          assert.equal(publication.automationId, research.automationId);
+          assert.equal(publication.resultId, nativeRun.resultId);
+          assert.equal(publication.sessionId, main.id);
+          assert.equal(publication.sessionKey, chats.scope(topicAuthority, main.id).sessionKey);
+          assert.equal(publication.destinationLifecycleRevision, mainEntry.lifecycleRevision);
+          assert.ok(publication.receiptJson, "The native adapter must confirm actual delivery.");
+          const receipt: unknown = JSON.parse(publication.receiptJson);
+          assert.ok(isRecord(receipt));
+          assert.equal(receipt.kind, "owner_inbox");
+          assert.equal(receipt.sessionKey, publication.sessionKey);
+          assert.equal(receipt.sessionId, publication.sessionId);
+          const mainMessages: ProtectedMessage[] = (
+            await chats.readWithUsage(topicAuthority, main.id)
+          ).chat.messages;
+          const cards = mainMessages.filter(
+            (message) => message.automationAlert?.runId === publication.runId,
+          );
+          assert.equal(
+            cards.length,
+            1,
+            "Staged delivery must not add a second generic result card.",
+          );
+          assert.equal(cards[0]?.id, receipt.messageId);
+          assert.equal(cards[0]?.text, publication.message);
+          assert.equal(cards[0]?.automationAlert?.topicId, publication.topicId);
+          const card = cards[0];
+          assert.ok(card && publication.resultId && publication.topicId);
+          replyAnchor ??= {
             resultId: publication.resultId,
             topicId: publication.topicId,
             mainMessageId: card.id,
           };
+          if (lane === "isolated") {
+            isolatedAnchor ??= {
+              resultId: publication.resultId,
+              topicId: publication.topicId,
+              mainMessageId: card.id,
+            };
+          }
+          seenRuns.add(publication.runId);
+          seenOperations.add(publication.operationId);
         }
-        seenRuns.add(publication.runId);
-        seenOperations.add(publication.operationId);
       }
-    }
-    assert.equal(seenRuns.size, 4);
-    assert.equal(seenOperations.size, canonical.stagedOperations.length);
-    assert.ok(replyAnchor);
-    const replyRequest = { ...replyAnchor, requestId: randomUUID(), destination: "new" };
-    const replyRoute = `/automations/${research.automationId}/replies`;
-    const unrelatedTopic = await invoke(replyRoute, {
-      method: "POST",
-      body: { ...replyRequest, requestId: randomUUID(), topicId: "unrelated-topic" },
-    });
-    assert.equal(unrelatedTopic.status, 404, await unrelatedTopic.clone().text());
-    const linked = await ok(await invoke(replyRoute, { method: "POST", body: replyRequest }));
-    const replay = await ok(await invoke(replyRoute, { method: "POST", body: replyRequest }));
-    assert.equal(linked.created, true);
-    assert.equal(replay.created, false);
-    assert.equal(replay.chatId, linked.chatId);
-    assert.equal(linked.context.topicId, replyAnchor.topicId);
-    assert.equal(linked.context.resultId, replyAnchor.resultId);
-    const destination = await chats.readEntry(topicAuthority, linked.chatId);
-    const linkedSession = {
-      sessionKey: chats.scope(topicAuthority, linked.chatId).sessionKey,
-      sessionId: destination.sessionId,
-    };
-    for (const lane of ["member", "isolated"] as const) {
-      const topic = await pending.ledger(topicAuthority, lane).run(
-        async (scope) => {
-          const selected = await scope.execute({
-            type: "memberTopic",
-            input: { id: replyRequest.topicId },
-          });
-          assert.ok(selected.topic);
-          return scope.execute({
-            type: "publication",
-            input: { id: selected.topic.id, expectedRevision: selected.topic.revision },
-          });
-        },
-        topicAuthority.assertCurrent,
-        false,
-      );
-      assert.equal(
-        topic.sessionRefs.filter(
-          (ref) =>
-            ref.sessionKey === linkedSession.sessionKey &&
-            ref.sessionId === linkedSession.sessionId,
-        ).length,
-        lane === "member" ? 1 : 0,
-        "Reply replay must register once in its publication lane, not the same-ID sibling.",
-      );
-    }
-    assert.ok(isolatedAnchor);
-    const isolatedReply = await ok(
-      await invoke(replyRoute, {
+      assert.equal(seenRuns.size, 4);
+      assert.equal(seenOperations.size, canonical.stagedOperations.length);
+      assert.ok(replyAnchor);
+      const replyRequest = { ...replyAnchor, requestId: randomUUID(), destination: "new" };
+      const replyRoute = `/automations/${research.automationId}/replies`;
+      const unrelatedTopic = await invoke(replyRoute, {
         method: "POST",
-        body: { ...isolatedAnchor, requestId: randomUUID(), destination: "new" },
-      }),
-    );
-    const isolatedTurn = await invoke(`/chats/${isolatedReply.chatId}/turns`, {
-      method: "POST",
-      body: {
-        provider: "sparky",
-        model: "synthetic",
-        text: "Inspect and steer the isolated topic.",
-        replyContext: { bindingId: isolatedReply.context.bindingId },
-      },
-    });
-    assert.equal(isolatedTurn.status, 200);
-    const isolatedStream = await isolatedTurn.text();
-    assert.equal(isolatedReadTitle, "A synthetic isolated question");
-    assert.equal(isolatedStream.includes('"type":"error"'), false, isolatedStream);
-    for (const lane of ["member", "isolated"] as const) {
-      const topic = await pending.ledger(topicAuthority, lane).run(
-        async (scope) => {
-          const selected = await scope.execute({
-            type: "memberTopic",
-            input: { id: "scheduled-ready" },
-          });
-          assert.ok(selected.topic);
-          return scope.execute({
-            type: "publication",
-            input: { id: selected.topic.id, expectedRevision: selected.topic.revision },
-          });
+        body: { ...replyRequest, requestId: randomUUID(), topicId: "unrelated-topic" },
+      });
+      assert.equal(unrelatedTopic.status, 404, await unrelatedTopic.clone().text());
+      const linked = await ok(await invoke(replyRoute, { method: "POST", body: replyRequest }));
+      const replay = await ok(await invoke(replyRoute, { method: "POST", body: replyRequest }));
+      assert.equal(linked.created, true);
+      assert.equal(replay.created, false);
+      assert.equal(replay.chatId, linked.chatId);
+      assert.equal(linked.context.topicId, replyAnchor.topicId);
+      assert.equal(linked.context.resultId, replyAnchor.resultId);
+      const destination = await chats.readEntry(topicAuthority, linked.chatId);
+      const linkedSession = {
+        sessionKey: chats.scope(topicAuthority, linked.chatId).sessionKey,
+        sessionId: destination.sessionId,
+      };
+      for (const lane of ["member", "isolated"] as const) {
+        const topic = await pending.ledger(topicAuthority, lane).run(
+          async (scope) => {
+            const selected = await scope.execute({
+              type: "memberTopic",
+              input: { id: replyRequest.topicId },
+            });
+            assert.ok(selected.topic);
+            return scope.execute({
+              type: "publication",
+              input: { id: selected.topic.id, expectedRevision: selected.topic.revision },
+            });
+          },
+          topicAuthority.assertCurrent,
+          false,
+        );
+        assert.equal(
+          topic.sessionRefs.filter(
+            (ref) =>
+              ref.sessionKey === linkedSession.sessionKey &&
+              ref.sessionId === linkedSession.sessionId,
+          ).length,
+          lane === "member" ? 1 : 0,
+          "Reply replay must register once in its publication lane, not the same-ID sibling.",
+        );
+      }
+      assert.ok(isolatedAnchor);
+      const isolatedReply = await ok(
+        await invoke(replyRoute, {
+          method: "POST",
+          body: { ...isolatedAnchor, requestId: randomUUID(), destination: "new" },
+        }),
+      );
+      const isolatedTurn = await invoke(`/chats/${isolatedReply.chatId}/turns`, {
+        method: "POST",
+        body: {
+          provider: "sparky",
+          model: "synthetic",
+          text: "Inspect and steer the isolated topic.",
+          replyContext: { bindingId: isolatedReply.context.bindingId },
         },
-        topicAuthority.assertCurrent,
-        false,
-      );
+      });
+      assert.equal(isolatedTurn.status, 200);
+      const isolatedStream = await isolatedTurn.text();
+      assert.equal(isolatedReadTitle, "A synthetic isolated question");
+      assert.equal(isolatedStream.includes('"type":"error"'), false, isolatedStream);
+      for (const lane of ["member", "isolated"] as const) {
+        const topic = await pending.ledger(topicAuthority, lane).run(
+          async (scope) => {
+            const selected = await scope.execute({
+              type: "memberTopic",
+              input: { id: "scheduled-ready" },
+            });
+            assert.ok(selected.topic);
+            return scope.execute({
+              type: "publication",
+              input: { id: selected.topic.id, expectedRevision: selected.topic.revision },
+            });
+          },
+          topicAuthority.assertCurrent,
+          false,
+        );
+        assert.equal(
+          topic.brief === "A member-selected isolated follow-up.",
+          lane === "isolated",
+          "Reply steering must not edit a same-ID topic in the private lane.",
+        );
+      }
       assert.equal(
-        topic.brief === "A member-selected isolated follow-up.",
-        lane === "isolated",
-        "Reply steering must not edit a same-ID topic in the private lane.",
+        canonical.requests.length,
+        12,
+        "Opening a topic reply must not start a model turn.",
       );
+    } finally {
+      await pending.close();
     }
-    assert.equal(
-      canonical.requests.length,
-      12,
-      "Opening a topic reply must not start a model turn.",
+    const runChat = await ok(await invoke(`/chats/${repeatedRuns.runs[0].runChatId}`));
+    assert.ok(
+      runChat.chat.messages.some((message: { text: string }) =>
+        message.text.includes(priorResearchMarker),
+      ),
     );
-  } finally {
-    await pending.close();
-  }
-  const runChat = await ok(await invoke(`/chats/${repeatedRuns.runs[0].runChatId}`));
-  assert.ok(
-    runChat.chat.messages.some((message: { text: string }) =>
-      message.text.includes(priorResearchMarker),
-    ),
-  );
-});
+  },
+);
 
 void test("a member without room for Main does not stop other members' Research scheduling", async (t) => {
   const { app, chats, call, ok, id } = await createSharingFixture(t);

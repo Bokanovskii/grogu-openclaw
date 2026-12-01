@@ -2940,6 +2940,19 @@ Malformed, oversized, or mismatched results return `403 read_unavailable`
 without any event data. The fixture uses synthetic native-shaped replies only.
 This result handling does not connect or enable the native Calendar provider.
 
+The source-only `localForegroundCalendarList` option uses the same approval
+and result handling. The normal application entry point does not set it.
+The injected operator owns one reviewed connector generation for an exact
+member and human session. The helper run ID is the approval ID. The operator
+receives it only after the member allows that approval.
+
+The operator must prevent reuse of that generation across application
+instances. Retirement uses the original binding, even if admission fails or
+returns a different binding. The operator must confirm that a pending launch
+cannot start and that any started helper has stopped. If it cannot confirm
+retirement, the application withholds the result and does not reuse the
+generation. This option does not install a launcher or pair a live provider.
+
 For paired synthetic fixtures, set `OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE` to
 a new absolute file path and run:
 

@@ -19,9 +19,11 @@ import {
   createLocalConnectionRpcClient,
   listenLocalConnectionRpc,
 } from "./local-connection-rpc.js";
+import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { bindLocalPersonalMcpRun, createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
 import { runPersonalMcpService } from "./personal-mcp-service.js";
+import { createForegroundCalendarList, type LocalForegroundCalendarList } from "./personal-mcp.js";
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
@@ -178,7 +180,7 @@ const serviceFixture = String.raw`
       tools: process.env.FIXTURE_TOOL.split(",").map(
         (name) => ({ name, inputSchema: { type: "object" } }),
       ),
-    } : { content: [{ type: "text", text: "synthetic result" }] };
+    } : { content: [{ type: "text", text: process.env.FIXTURE_REPLY ?? "synthetic result" }] };
     if (process.env.FIXTURE_MESSAGES && request.method === "tools/call") {
       if (request.params.name === "recent_messages" && request.params.arguments.limit === 99) {
         result = { isError: true, content: [{ type: "text", text:
@@ -194,6 +196,263 @@ const serviceFixture = String.raw`
   }).on("close", () => fs.writeFileSync("provider-stopped", String(process.pid)));
 `;
 const recordProviderStart = '\nfs.appendFileSync("provider-starts", "start\\n");';
+
+test("foreground Calendar admits one exact approved action and retires its loopback helper before release", async (t) => {
+  await withTestDir({ prefix: "foreground-calendar-rpc-" }, async (dir) => {
+    const tls = certificates(dir);
+    const calendarId = "fixture-native-calendar";
+    const window = { start: "2026-01-01T00:00:00Z", end: "2026-01-31T00:00:00Z", limit: 1 };
+    const event = {
+      title: "Synthetic appointment",
+      start: "2026-01-02T00:00:00Z",
+      end: "2026-01-02T01:00:00Z",
+      isAllDay: false,
+    };
+    const readTools = createAppleCalendarReadPolicy([calendarId]).filter(
+      ({ name }) => name === "calendar_list_events",
+    );
+    for (const mode of [
+      "allow",
+      "wrong receipt",
+      "wrong receiver run",
+      "cancel before admission",
+      "cancel admission",
+      "revoke before admission",
+      "revoke during admission",
+      "authority ends before dispatch",
+      "authority ends before release",
+      "uncertain retirement",
+    ] as const) {
+      await t.test(mode, async () => {
+        const stateDir = join(dir, mode);
+        await mkdir(stateDir);
+        const reservation = createTcpServer();
+        const port = await bind(reservation);
+        await reservation[Symbol.asyncDispose]();
+        const rpc = { ...tls.client, port };
+        const revoked = new AbortController();
+        const requestAbort = new AbortController();
+        const shutdown = new AbortController();
+        const retirementStarted = Promise.withResolvers<void>();
+        const retired = Promise.withResolvers<void>();
+        const allowPendingLaunch = Promise.withResolvers<void>();
+        const admitted = Promise.withResolvers<AbortSignal>();
+        type Binding = Parameters<LocalForegroundCalendarList["operator"]["admit"]>[0];
+        const admissions: Binding[] = [];
+        const retirements: Binding[] = [];
+        let service: Promise<void> | undefined;
+        let pendingLaunch: Promise<boolean> | undefined;
+        let launchFenced = false;
+        let current = true;
+        const assertCurrent = () => {
+          if (!current) {
+            throw new Error("Member authority ended.");
+          }
+        };
+        async function startHelper(binding: Binding) {
+          const ready = createDeferredCore();
+          service = runPersonalMcpService(
+            {
+              binding:
+                mode === "wrong receiver run" ? { ...binding, runId: randomUUID() } : binding,
+              expiresAtMs: Date.now() + 30_000,
+              rpc: { ...tls.server, port },
+              provider: {
+                command: process.execPath,
+                args: ["-e", serviceFixture],
+                env: {
+                  FIXTURE_TOOL: "calendar_list_events",
+                  FIXTURE_CAPTURE: "1",
+                  FIXTURE_REPLY: JSON.stringify({
+                    events: [{ ...event, calendarId, id: "fixture-native-event" }],
+                    truncated: false,
+                  }),
+                },
+                stateDir,
+              },
+              readTools,
+            },
+            shutdown.signal,
+            ready.resolve,
+          );
+          await Promise.race([
+            ready.promise,
+            service.then(() => assert.fail("Helper stopped before readiness.")),
+          ]);
+        }
+        const source = createForegroundCalendarList({
+          id: "connector",
+          profileId: "member",
+          revoked: revoked.signal,
+          selectedCalendars: [{ calendarId, label: "Personal" }],
+          operator: {
+            sessionId: "owner-session",
+            generation: "reviewed-generation",
+            async admit(binding, signal) {
+              admissions.push(binding);
+              admitted.resolve(signal);
+              if (mode === "cancel admission" || mode === "revoke during admission") {
+                pendingLaunch = allowPendingLaunch.promise.then(async () => {
+                  if (launchFenced) {
+                    return false;
+                  }
+                  await startHelper(binding);
+                  return true;
+                });
+                if (!(await pendingLaunch)) {
+                  throw new Error("The operator retired this launch.");
+                }
+              } else if (mode === "wrong receipt") {
+                return { binding: { ...binding, generation: "other-generation" }, rpc };
+              } else {
+                await startHelper(binding);
+              }
+              if (mode === "authority ends before dispatch") {
+                current = false;
+              }
+              return { binding, rpc };
+            },
+            async retire(binding) {
+              assert.equal(binding, admissions[0]);
+              retirements.push(binding);
+              launchFenced = true;
+              retirementStarted.resolve();
+              shutdown.abort();
+              await pendingLaunch;
+              await service;
+              retired.resolve();
+              if (mode === "authority ends before release") {
+                current = false;
+              }
+              if (mode === "uncertain retirement") {
+                throw new Error("Operator could not confirm exit.");
+              }
+            },
+          },
+        });
+        const authority = {
+          profileId: "member",
+          signal: new AbortController().signal,
+          assertCurrent,
+          revalidate: async () => assertCurrent(),
+        };
+        const choices = source.choices("member", "owner-session");
+        const input = { ...window, choiceId: choices.choices[0]!.choiceId };
+        const prepare = () => source.prepare(authority, "owner-session", input);
+        const released: (string | null)[] = [];
+        const delivery = {
+          signal: requestAbort.signal,
+          assertCurrent,
+          revalidate: async () => assertCurrent(),
+          release(text: string | null) {
+            assert.deepEqual(retirements, text === null ? [] : admissions);
+            if (text !== null) {
+              assert.ok(existsSync(join(stateDir, "provider-stopped")));
+            }
+            released.push(text);
+            return text;
+          },
+        };
+        try {
+          if (mode === "allow") {
+            assert.throws(() => source.prepare(authority, "other-session", input), /unavailable/);
+            assert.throws(
+              () =>
+                source.prepare({ ...authority, profileId: "other-member" }, "owner-session", input),
+              /unavailable/,
+            );
+            const denied = prepare();
+            await assert.rejects(
+              denied.complete({ id: randomUUID(), decision: "allow_once" }, delivery),
+              /unavailable/,
+            );
+            assert.equal(
+              await denied.complete({ id: denied.disclosure.id, decision: "deny" }, delivery),
+              null,
+            );
+            assert.deepEqual(admissions, []);
+          }
+          const action = prepare();
+          const answer = { id: action.disclosure.id, decision: "allow_once" } as const;
+          assert.deepEqual(admissions, []);
+          if (mode === "cancel before admission" || mode === "revoke before admission") {
+            (mode === "cancel before admission" ? requestAbort : revoked).abort();
+            await assert.rejects(
+              action.complete(answer, delivery),
+              mode === "cancel before admission" ? /ended/ : /unavailable/,
+            );
+            assert.deepEqual(admissions, []);
+            assert.deepEqual(retirements, []);
+            return;
+          }
+          const result = action.complete(answer, delivery);
+          if (mode === "cancel admission" || mode === "revoke during admission") {
+            const signal = await admitted.promise;
+            (mode === "cancel admission" ? requestAbort : revoked).abort();
+            await assert.rejects(result, /ended/);
+            await retirementStarted.promise;
+            let settled = false;
+            void retired.promise.then(() => {
+              settled = true;
+            });
+            await Promise.resolve();
+            assert.equal(settled, false);
+            assert.throws(prepare, /unavailable/);
+            allowPendingLaunch.resolve();
+            await retired.promise;
+            assert.ok(signal.aborted);
+            assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+          } else if (mode === "allow") {
+            assert.equal(await result, JSON.stringify({ events: [event], truncated: false }));
+          } else {
+            const error =
+              mode === "wrong receipt"
+                ? /different binding/
+                : mode === "wrong receiver run"
+                  ? /read failed/
+                  : mode === "uncertain retirement"
+                    ? /retirement was not confirmed/
+                    : /ended/;
+            await assert.rejects(result, error);
+          }
+          if (mode !== "allow") {
+            assert.deepEqual(released, []);
+          }
+          await assert.rejects(action.complete(answer, delivery), /unavailable/);
+          assert.throws(prepare, /unavailable/);
+          assert.deepEqual(admissions, [
+            {
+              profileId: "member",
+              sessionId: "owner-session",
+              connectionId: "connector",
+              generation: "reviewed-generation",
+              runId: action.disclosure.id,
+            },
+          ]);
+          assert.deepEqual(retirements, admissions);
+          const calls = join(stateDir, "calendar-calls");
+          if (
+            mode === "allow" ||
+            mode === "authority ends before release" ||
+            mode === "uncertain retirement"
+          ) {
+            assert.deepEqual(JSON.parse(await readFile(calls, "utf8")), {
+              name: "calendar_list_events",
+              arguments: { calendarId, ...window },
+            });
+          } else {
+            assert.equal(existsSync(calls), false);
+          }
+        } finally {
+          requestAbort.abort();
+          shutdown.abort();
+          allowPendingLaunch.resolve();
+          await service;
+        }
+      });
+    }
+  });
+});
 
 test("the personal MCP CLI rejects unsupported flags and untrusted configuration", () => {
   const entry = fileURLToPath(new URL("./personal-mcp-service-main.ts", import.meta.url));

@@ -326,9 +326,10 @@ import {
   type SyntheticScheduledPersonalRead,
 } from "./personal-mcp-scheduled-grant.js";
 import {
-  createSyntheticForegroundCalendarList,
+  createForegroundCalendarList,
   createSyntheticForegroundRecentMessages,
   type createPersonalMcpBroker,
+  type LocalForegroundCalendarList,
   type ObservedPersonalConnection,
   type PrivatePersonalRead,
   type SyntheticForegroundCalendarList,
@@ -674,6 +675,7 @@ export function createProtectedHttp(options: {
   bindPrivatePersonalRead?: ReturnType<typeof createPersonalMcpBroker>["bindPrivateRead"];
   canApprovePrivatePersonalRead?: (profileId: string) => boolean;
   syntheticForegroundCalendarList?: SyntheticForegroundCalendarList;
+  localForegroundCalendarList?: LocalForegroundCalendarList;
   syntheticForegroundRecentMessages?: SyntheticForegroundRecentMessages;
   syntheticForegroundGmailSearch?: SyntheticForegroundGmailSearch;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
@@ -1023,9 +1025,12 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
-  const foregroundCalendar = options.syntheticForegroundCalendarList
-    ? createSyntheticForegroundCalendarList(options.syntheticForegroundCalendarList)
-    : undefined;
+  const { localForegroundCalendarList, syntheticForegroundCalendarList } = options;
+  if (localForegroundCalendarList && syntheticForegroundCalendarList) {
+    throw new Error("Configure only one foreground Calendar source.");
+  }
+  const calendarSource = localForegroundCalendarList ?? syntheticForegroundCalendarList;
+  const foregroundCalendar = calendarSource && createForegroundCalendarList(calendarSource);
   const foregroundGmail = options.syntheticForegroundGmailSearch
     ? createSyntheticForegroundGmailSearch(options.syntheticForegroundGmailSearch)
     : undefined;
@@ -6303,7 +6308,7 @@ export function createProtectedHttp(options: {
         isOwner &&
         identity.kind === "human" &&
         hasClientCapability(request.headers, PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY) &&
-        foregroundCalendar?.available(profile.id)
+        foregroundCalendar?.available(profile.id, identity.sessionId)
           ? foregroundCalendar
           : undefined;
       const negotiatedRecentMessages = () =>

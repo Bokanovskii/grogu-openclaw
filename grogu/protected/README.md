@@ -1437,9 +1437,11 @@ title is ready. The title request uses only a short excerpt from the current
 message and the same model and credential as the reply. It does not send files
 or chat history. Naming does not delay the reply. If Sparky cannot name the
 chat during the reply, it can try once after the reply finishes. If naming
-stays unavailable, a later message can try again. A chat read or list refresh
-shows the saved title. Manual names, existing chats, side chats, and automation
-chats do not get automatic titles.
+stays unavailable, a later message in the same server process can try again.
+Unfinished naming stops when the server restarts, so it never replaces a name
+saved meanwhile, even one that matches the starter title. Saved titles stay.
+A chat read or list refresh shows the saved title. Manual names, existing
+chats, side chats, and automation chats do not get automatic titles.
 
 With `X-Alcove-Capabilities: chat-title-work-v1`, `GET /chats/:id` can return
 `titleWork: true` beside `chat`. The marker applies only to the same signed-in

@@ -3,12 +3,15 @@ import {
   ProtectedFileMutationResponseSchema,
   isProtectedScriptActivity,
   type ProtectedActivity,
+  type ProtectedActivityDetail,
   type ProtectedFileReference,
   type ProtectedScriptActivity,
 } from "@openclaw/gateway-protocol/protected";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
+import { sanitizeToolArgs } from "../../src/agents/embedded-agent-tool-results.js";
+import { redactSensitiveText } from "../../src/logging/redact.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 
 export type Source = { url: string; title: string };
@@ -31,40 +34,44 @@ export function createWidgetChain(earlier: Iterable<Pick<Widget, "id" | "title">
   };
 }
 
-const toolLabels: Partial<Record<string, string>> = {
-  file: "Working on a file",
-  sessions_list: "Looking through your chats",
-  sessions_search: "Searching your chats",
-  sessions_history: "Reading another chat",
-  sessions_send: "Sending to another chat",
-  skills_read: "Reading a skill",
-  route_to_agent: "Asking another agent",
-  memory_search: "Searching memories",
-  memory_get: "Reading a memory",
-  memory_store: "Saving a memory",
-  attachment_read: "Reading an attachment",
-  browser_open: "Opening a page",
-  browser_snapshot: "Reading a page",
-  browser_follow_link: "Following a link",
-  browser_back: "Going back a page",
-  automations_list: "Looking through your automations",
-  automations_read: "Reading an automation",
-  automations_propose_create: "Suggesting an automation",
-  automations_propose_patch: "Suggesting an automation change",
-  automation_draft_read: "Reading the automation draft",
-  automation_draft_update: "Updating the automation draft",
-  automation_draft_save: "Saving the automation",
-  next_check: "Choosing the next check",
-  notification_decision: "Deciding whether to notify",
-  temporary_file_read: "Reading a temporary file",
-  temporary_file_write: "Writing a temporary file",
-  temporary_file_edit: "Editing a temporary file",
-  script_input: "Staging an authorized script input",
-  script_execute: "Queuing a script",
-  script_status: "Checking script status",
-  script_output: "Reading script output",
-  script_stop: "Stopping a script",
-  script_publish: "Publishing a requested file",
+// One owner for each tool's member-facing words: the row label and, for details clients, its name.
+const toolPresentation: Partial<Record<string, { label: string; tool: string }>> = {
+  web_search: { label: "Searching the web", tool: "Web search" },
+  web_fetch: { label: "Fetching a source", tool: "Web page" },
+  show_widget: { label: "Creating a widget", tool: "Widget" },
+  file: { label: "Working on a file", tool: "File" },
+  sessions_list: { label: "Looking through your chats", tool: "Chats" },
+  sessions_search: { label: "Searching your chats", tool: "Chat search" },
+  sessions_history: { label: "Reading another chat", tool: "Chat history" },
+  sessions_send: { label: "Sending to another chat", tool: "Send to chat" },
+  skills_read: { label: "Reading a skill", tool: "Skill" },
+  route_to_agent: { label: "Asking another agent", tool: "Agent handoff" },
+  memory_search: { label: "Searching memories", tool: "Memory search" },
+  memory_get: { label: "Reading a memory", tool: "Memory" },
+  memory_store: { label: "Saving a memory", tool: "Memory" },
+  attachment_read: { label: "Reading an attachment", tool: "Attachment" },
+  browser_open: { label: "Opening a page", tool: "Browser" },
+  browser_snapshot: { label: "Reading a page", tool: "Browser" },
+  browser_follow_link: { label: "Following a link", tool: "Browser" },
+  browser_back: { label: "Going back a page", tool: "Browser" },
+  automations_list: { label: "Looking through your automations", tool: "Automations" },
+  automations_read: { label: "Reading an automation", tool: "Automations" },
+  automations_propose_create: { label: "Suggesting an automation", tool: "Automations" },
+  automations_propose_patch: { label: "Suggesting an automation change", tool: "Automations" },
+  automation_draft_read: { label: "Reading the automation draft", tool: "Automation draft" },
+  automation_draft_update: { label: "Updating the automation draft", tool: "Automation draft" },
+  automation_draft_save: { label: "Saving the automation", tool: "Automation draft" },
+  next_check: { label: "Choosing the next check", tool: "Schedule" },
+  notification_decision: { label: "Deciding whether to notify", tool: "Notification" },
+  temporary_file_read: { label: "Reading a temporary file", tool: "Temporary file" },
+  temporary_file_write: { label: "Writing a temporary file", tool: "Temporary file" },
+  temporary_file_edit: { label: "Editing a temporary file", tool: "Temporary file" },
+  script_input: { label: "Staging an authorized script input", tool: "Script" },
+  script_execute: { label: "Queuing a script", tool: "Script" },
+  script_status: { label: "Checking script status", tool: "Script" },
+  script_output: { label: "Reading script output", tool: "Script" },
+  script_stop: { label: "Stopping a script", tool: "Script" },
+  script_publish: { label: "Publishing a requested file", tool: "Script" },
 };
 
 /** Responses can pair a call ID with a long opaque item ID. Bound only the public ID. */
@@ -131,15 +138,130 @@ export function projectActivity(
   if (!id || typeof name !== "string") {
     return undefined;
   }
-  const [kind, label] =
+  const kind =
     name === "web_search"
-      ? (["search", "Searching the web"] as const)
+      ? "search"
       : name === "web_fetch"
-        ? (["fetch", "Fetching a source"] as const)
+        ? "fetch"
         : name === "show_widget"
-          ? (["widget", "Creating a widget"] as const)
-          : (["tool", toolLabels[name] ?? "Using a tool"] as const);
-  return { id, kind, label, status };
+          ? "widget"
+          : "tool";
+  return { id, kind, label: toolPresentation[name]?.label ?? "Using a tool", status };
+}
+
+export const activityDetailsCapability = "activity-details-v1";
+
+/** The member-facing tool name; tools without a reviewed name have none. */
+export function activityToolName(name: unknown): string | undefined {
+  return typeof name === "string" ? toolPresentation[name]?.tool : undefined;
+}
+
+const fileActions = new Set<ProtectedActivityDetail["action"]>([
+  "list",
+  "read",
+  "create",
+  "update",
+  "rename",
+  "delete",
+  "attach",
+  "detach",
+]);
+
+function detailText(value: unknown, max: number) {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const text = redactSensitiveText(value.replace(/\s+/gu, " ").trim(), { mode: "tools" });
+  return text ? text.slice(0, max) : undefined;
+}
+
+// Only the host: paths, query strings and fragments can carry secrets or private identifiers.
+function detailTarget(value: unknown) {
+  if (typeof value !== "string" || value.length > 8192) {
+    return undefined;
+  }
+  const url = URL.parse(value);
+  return url && ["https:", "http:"].includes(url.protocol) && url.hostname
+    ? detailText(url.host, 300)
+    : undefined;
+}
+
+function compactDetail(detail: ProtectedActivityDetail) {
+  const entries = Object.entries(detail).filter(([, value]) => value !== undefined);
+  return entries.length ? (Object.fromEntries(entries) as ProtectedActivityDetail) : undefined;
+}
+
+/** Reviewed facts from one tool call's arguments. Unlisted tools and fields are never copied. */
+export function projectToolInput(name: unknown, rawArgs: unknown) {
+  // Saved arguments get the same sanitizer the live tool event already applied.
+  const args = sanitizeToolArgs(rawArgs);
+  if (!isRecord(args)) {
+    return undefined;
+  }
+  switch (name) {
+    case "web_search":
+    case "sessions_search":
+    case "memory_search":
+      return compactDetail({ query: detailText(args.query, 200) });
+    case "web_fetch":
+    case "browser_open":
+      return compactDetail({ target: detailTarget(args.url) });
+    case "skills_read":
+      return compactDetail({ skill: detailText(args.name, 64) });
+    case "file":
+      return fileActions.has(args.action as ProtectedActivityDetail["action"])
+        ? { action: args.action as ProtectedActivityDetail["action"] }
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+const resultCount = (value: unknown) =>
+  Array.isArray(value) && value.length <= 1000 ? value.length : undefined;
+
+/** Reviewed facts from one successful tool result's details. */
+export function projectToolOutcome(name: unknown, details: unknown) {
+  if (!isRecord(details)) {
+    return undefined;
+  }
+  switch (name) {
+    case "web_search":
+      return compactDetail({ count: resultCount(details.results ?? details.citations) });
+    case "sessions_search":
+    case "memory_search":
+      return compactDetail({ count: resultCount(details.results) });
+    case "web_fetch":
+      return compactDetail({
+        httpStatus:
+          typeof details.status === "number" &&
+          Number.isInteger(details.status) &&
+          details.status >= 100 &&
+          details.status <= 599
+            ? details.status
+            : undefined,
+      });
+    default:
+      return undefined;
+  }
+}
+
+export function mergeActivityDetail(
+  ...details: (ProtectedActivityDetail | undefined)[]
+): ProtectedActivityDetail | undefined {
+  return compactDetail(Object.assign({}, ...details.filter(Boolean)));
+}
+
+/** Shared recipients see which tools ran, not the owner's inputs, results or times. */
+export function withoutOwnerActivityDetails(activity: ProtectedActivity) {
+  delete activity.finishedAt;
+  delete activity.detail;
+}
+
+/** Clients that did not negotiate details keep the earlier activity shape. */
+export function withoutActivityDetails(activity: ProtectedActivity) {
+  delete activity.tool;
+  withoutOwnerActivityDetails(activity);
 }
 
 export const activityTimingCapability = "activity-timing-v1";

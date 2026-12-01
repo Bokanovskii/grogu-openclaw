@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wrapWebContent } from "../../src/security/external-content.js";
 import {
+  activityToolName,
   applyActivityDurations,
   createToolTimer,
+  mergeActivityDetail,
   projectScriptActivity,
+  projectToolInput,
+  projectToolOutcome,
   projectToolResult,
 } from "./tool-events.js";
 
@@ -137,4 +141,60 @@ void test("script activity exposes bounded inert output and exact byte positions
   ]);
   assert.ok(failure?.kind === "error");
   assert.equal(failure.text.length, 2000);
+});
+
+void test("step details follow one reviewed rule per tool and never copy raw input", () => {
+  const secret = "sk-proj-" + "a".repeat(40);
+  assert.deepEqual(projectToolInput("web_search", { query: `  weather\n in   Seattle ` }), {
+    query: "weather in Seattle",
+  });
+  assert.doesNotMatch(
+    JSON.stringify(projectToolInput("memory_search", { query: `key ${secret}` })),
+    /a{40}/u,
+  );
+  assert.equal(projectToolInput("web_search", { query: "q".repeat(500) })?.query?.length, 200);
+  assert.deepEqual(
+    projectToolInput("web_fetch", {
+      url: `https://user:pass@docs.example.com:8443/private/${secret}?token=${secret}#frag`,
+    }),
+    { target: "docs.example.com:8443" },
+  );
+  for (const url of ["file:///etc/passwd", "javascript:alert(1)", "not a url", 42]) {
+    assert.equal(projectToolInput("browser_open", { url }), undefined);
+  }
+  assert.deepEqual(projectToolInput("skills_read", { name: "travel-planning" }), {
+    skill: "travel-planning",
+  });
+  assert.deepEqual(projectToolInput("file", { action: "rename", filename: "private.txt" }), {
+    action: "rename",
+  });
+  assert.equal(projectToolInput("file", { action: "chmod" }), undefined);
+  for (const [name, args] of [
+    ["sessions_send", { sessionKey: "agent:main:secret", message: "private" }],
+    ["memory_store", { text: "private note" }],
+    ["show_widget", { title: "Private title" }],
+    ["unknown_tool", { query: "q" }],
+  ] as const) {
+    assert.equal(projectToolInput(name, args), undefined);
+  }
+  assert.equal(activityToolName("web_search"), "Web search");
+  assert.equal(activityToolName("unknown_tool"), undefined);
+});
+
+void test("step outcomes report exact result counts and HTTP status only", () => {
+  assert.deepEqual(projectToolOutcome("web_search", { results: [{}, {}, {}] }), { count: 3 });
+  assert.deepEqual(projectToolOutcome("memory_search", { results: [] }), { count: 0 });
+  assert.equal(
+    projectToolOutcome("sessions_search", { results: Array.from({ length: 1001 }, () => ({})) }),
+    undefined,
+  );
+  assert.deepEqual(projectToolOutcome("web_fetch", { status: 404, title: "Private" }), {
+    httpStatus: 404,
+  });
+  assert.equal(projectToolOutcome("web_fetch", { status: 42 }), undefined);
+  assert.equal(projectToolOutcome("file", { artifact: { name: "private.txt" } }), undefined);
+  assert.deepEqual(
+    mergeActivityDetail({ query: "q" }, { count: 2 }, undefined, { failure: "interrupted" }),
+    { query: "q", count: 2, failure: "interrupted" },
+  );
 });

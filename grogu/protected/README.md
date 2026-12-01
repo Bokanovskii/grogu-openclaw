@@ -1629,6 +1629,47 @@ inside it. Older runtimes read only the token counters from the receipt and vali
 saved specialist activity strictly, so after a rollback every activity row stays
 readable and only the durations disappear. Each record holds at most 256 durations.
 
+### Step details
+
+Clients opt in with `x-alcove-capabilities: activity-details-v1`. Main-run
+activity items can then include:
+
+- `tool`: a reviewed display name such as "Web search" or "Memory search". It
+  appears on running and finished steps. Tools without a reviewed name have none.
+- `finishedAt`: epoch milliseconds when the tool's result was recorded. Live
+  events use the runtime clock at the result. Saved reads use the transcript's
+  tool result timestamp. A placeholder result for a tool that never finished has
+  no time.
+- `detail`: reviewed facts about the call, from one rule per tool:
+
+  | Tool                               | Fields                                                                   |
+  | ---------------------------------- | ------------------------------------------------------------------------ |
+  | `web_search`                       | `query` (up to 200 characters, redacted in the `tools` mode) and `count` |
+  | `sessions_search`, `memory_search` | `query` and `count`                                                      |
+  | `web_fetch`                        | `target` (the host only) and `httpStatus`                                |
+  | `browser_open`                     | `target`                                                                 |
+  | `skills_read`                      | `skill`                                                                  |
+  | `file`                             | `action`                                                                 |
+
+  Any tool that never finished gets `failure: "interrupted"`. `count` is the exact
+  number of results the tool returned and is left out above 1,000.
+
+Every field comes from the run's tool events or its existing transcript, so older
+chats get them too and no new data is stored. Specialist script steps get no
+details.
+
+The live turn stream reaches only the member who runs the turn. Saved reads keep
+`finishedAt` and `detail` only for that chat's owner. Shared recipients see
+`tool` and the restricted row. Without the capability all three fields are
+removed.
+
+The projection never includes these:
+
+- raw arguments, results or error text;
+- paths, query strings or fragments;
+- file names, widget titles, memory text or attachment names. Their own owners
+  filter those for deletion and retention.
+
 ### Public automations
 
 Automation definitions record `contextAccess` as `isolated` or `member`.

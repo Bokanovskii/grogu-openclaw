@@ -152,6 +152,13 @@ export type ProtectedAutomationLifecycleWrite = {
   pruneResultIds: string[];
   pruneInbox: { profileId: string; runId: string }[];
   admission?: { definitionRevision: number; contextAccess: "member" | "isolated" };
+  scheduledStart?: {
+    profileId: string;
+    automationId: string;
+    definitionRevision: number;
+    runId: string;
+    scheduledAtMs: number;
+  };
   check?: ProtectedAutomationCheckDecision;
   retiredDefinition?: { id: string; profileId: string; definitionBytes: number };
   replacement?: {

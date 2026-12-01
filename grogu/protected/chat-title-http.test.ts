@@ -221,9 +221,11 @@ void test("owned chat reads follow pending titles through reply completion and s
     let output = "";
     const decoder = new TextDecoder();
     while (!output.includes('"type":"done"')) {
-      const { done, value } = await stream.read();
-      assert.equal(done, false, output);
-      output += decoder.decode(value, { stream: true });
+      const chunk: ReadableStreamReadResult<Uint8Array> = await stream.read();
+      if (chunk.done) {
+        assert.fail(output);
+      }
+      output += decoder.decode(chunk.value, { stream: true });
     }
     const noDeltaId = chatStorage.firstTurnChatId(
       authorizedUserFilesDirectory(user.id),

@@ -240,7 +240,6 @@ import {
   createProtectedChats,
   firstTurnChatId,
   draftMismatch,
-  hasPendingProtectedChatTitle,
   readAuthoringDraft,
   type ProtectedChatAuthority,
 } from "./chats.js";
@@ -2526,12 +2525,13 @@ export function createProtectedHttp(options: {
     };
     const runAuthority = { profileId: profile.id, assertCurrent: assertRun };
     const generateChatTitle = options.turns.generateChatTitle;
+    const titleLease = chats.automaticTitleLease(runAuthority, sessionEntry);
     const titleSource =
       generateChatTitle &&
       !originalTask &&
       !context.automationId &&
       !context.researchLane &&
-      hasPendingProtectedChatTitle(sessionEntry)
+      titleLease !== undefined
         ? boundConversationTitleSource(input.text)
         : "";
     const settleTitle = createDeferredCore<boolean>();
@@ -2540,6 +2540,7 @@ export function createProtectedHttp(options: {
     const startTitle = (overlap: boolean) => {
       if (
         !generateChatTitle ||
+        titleLease === undefined ||
         !titleSource ||
         titleSource.startsWith("/") ||
         titleStarted ||
@@ -2583,7 +2584,7 @@ export function createProtectedHttp(options: {
             const current = await chats.readEntry(titleAuthority, id);
             if (
               current.lifecycleRevision !== sessionEntry.lifecycleRevision ||
-              !hasPendingProtectedChatTitle(current)
+              chats.automaticTitleLease(titleAuthority, current) !== titleLease
             ) {
               eligible = false;
               return null;
@@ -2610,7 +2611,13 @@ export function createProtectedHttp(options: {
           }
           if (title) {
             await revalidateTitle();
-            await chats.saveAutomaticTitle(titleAuthority, sessionEntry, title, titleSignal);
+            await chats.saveAutomaticTitle(
+              titleAuthority,
+              sessionEntry,
+              titleLease,
+              title,
+              titleSignal,
+            );
           } else {
             process.stderr.write("Protected chat title unavailable. A later message can retry.\n");
           }

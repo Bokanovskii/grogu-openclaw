@@ -202,6 +202,53 @@ export const ProtectedAutomationDraftValidationSchema = Type.Union([
     ),
   }),
 ]);
+/** Owner-only inventory of every approved person's automations: metadata only, never content. */
+export const PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY = "owner-automation-inventory-v1";
+const ownerAutomationCount = Type.Integer({ minimum: 0 });
+export const ProtectedOwnerAutomationInventoryItemSchema = node({
+  id: ProtectedAutomationIdSchema,
+  person: node({
+    id,
+    email: Type.Union([Type.String({ minLength: 3, maxLength: 254 }), Type.Null()]),
+  }),
+  name: Type.String({ minLength: 1 }),
+  enabled: Type.Boolean(),
+  state: Type.Union([Type.Literal("active"), Type.Literal("paused")]),
+  schedule: ProtectedAutomationScheduleSchema,
+  model: node({ provider: ProtectedAutomationModelSchema.properties.provider, id }),
+  nextCheckAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  lastRun: Type.Union([
+    node({
+      trigger: Type.Union([Type.Literal("scheduled"), Type.Literal("manual")]),
+      status: Type.Union([
+        Type.Literal("queued"),
+        Type.Literal("running"),
+        Type.Literal("succeeded"),
+        Type.Literal("failed"),
+        Type.Literal("skipped"),
+      ]),
+      scheduledAtMs: Type.Integer({ minimum: 0 }),
+      queuedAtMs: Type.Integer({ minimum: 0 }),
+      startedAtMs: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+      finishedAtMs: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+      errorCode: Type.Union([Type.String({ minLength: 1, maxLength: 64 }), Type.Null()]),
+    }),
+    Type.Null(),
+  ]),
+});
+export const ProtectedOwnerAutomationInventoryResponseSchema = node({
+  total: ownerAutomationCount,
+  active: ownerAutomationCount,
+  paused: ownerAutomationCount,
+  items: Type.Array(ProtectedOwnerAutomationInventoryItemSchema),
+  nextCursor: Type.Union([ProtectedAutomationIdSchema, Type.Null()]),
+});
+export type ProtectedOwnerAutomationInventoryItem = Static<
+  typeof ProtectedOwnerAutomationInventoryItemSchema
+>;
+export type ProtectedOwnerAutomationInventoryResponse = Static<
+  typeof ProtectedOwnerAutomationInventoryResponseSchema
+>;
 export type ProtectedAutomationCapabilities = Static<typeof ProtectedAutomationCapabilitiesSchema>;
 export type ProtectedAutomationId = Static<typeof ProtectedAutomationIdSchema>;
 export type ProtectedAutomationSchedule = Static<typeof ProtectedAutomationScheduleSchema>;

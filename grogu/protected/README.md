@@ -2734,11 +2734,11 @@ listener again only after maintenance succeeds.
 
 ## Personal MCP connection foundation
 
-The protected HTTP owner can pass a private broker handle to an admitted
-ordinary human chat run. Production does not configure a broker or register
-any model tools. There is no credential flow or worker network access.
-Development identities, automation authoring
-and run chats, side chats, and specialist retries do not receive a handle.
+The protected HTTP owner can release one transient personal read to the signed-in
+owner of the connection. The chat runner does not receive a broker handle or
+the result. Production does not configure a broker or register any model tools.
+There is no credential flow or worker network access. Development identities,
+automation authoring and run chats, side chats, and specialist retries are ineligible.
 
 The private `startProtectedRuntime(configPath, source)` entrypoint accepts one
 reviewed, operator-supplied source. Direct CLI startup omits that argument.
@@ -2746,12 +2746,25 @@ The source supplies a canonical protected profile ID, an opaque connection ID,
 an already-connected client bound to that member, and a revocation signal.
 It also supplies fixed read tool names with closed argument schemas and a status
 probe for the same account. The broker never discovers or trusts upstream tool
-metadata. It checks live run authority before calls and before accepting
-results, stops waiting on revocation or after ten seconds, and accepts only
-up to 32 KiB of untrusted text. Timeouts and revocation suppress results;
-they cannot undo work already accepted by a remote server. Any future tool
-or UI integration must independently define how personal results can reach
-models, transcripts, or shared views before it enables access.
+metadata. A status source alone cannot enable private reads.
+
+The source-only `POST /api/protected/v1/chats/:chatId/runs/:runId/private-connection-read`
+route requires the same human sign-in session that started the active turn and
+the current `x-grogu-profile` header. The body contains `connectionId`, `tool`, and
+`arguments`. The source must supply a trusted foreground approver. The broker
+gives that approver the exact member, session, run, connection, provider, tool,
+and validated arguments. It consumes one attempt per run and proceeds only
+after `ALLOW_ONCE`. The broker rechecks both request and run authority before
+the provider call and before releasing up to 32 KiB as no-store plain text.
+Cancellation, disconnect, connection revocation, or the ten-second deadline
+blocks release. They cannot undo work that a remote server already accepted.
+The route does not write the result to chat, storage, notifications, or logs.
+
+There is no client contract, approval UI, or Gmail adapter binding for this
+route yet. Before enabling it, pair the protected client and backend to present
+the exact operation to the member and return a one-use foreground answer.
+Keep Gmail's `McpElicitationHandler` challenge bound to that same operation.
+Never forward connector text to chat, model inputs, or shared surfaces.
 
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed

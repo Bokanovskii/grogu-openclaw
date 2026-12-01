@@ -2927,10 +2927,18 @@ connector revocation, shutdown, answer disconnect, and deadlines prevent dispatc
 or release as applicable; cancellation cannot undo an already dispatched read.
 Neither approval nor result is saved to a conversation or persisted by this action.
 
-The synthetic result is fixture text, not a native Calendar event. Native
-Calendar events include native calendar IDs. Before connecting a native
-provider, the result must pass through a bounded, typed projection that removes
-native IDs before release. Do not send native event data through this text path.
+The approval body contains JSON text with `events` and `truncated`. Each event
+contains `title`, `start`, `end`, and `isAllDay`. All-day events also contain
+`startDate`, `endDateExclusive`, and `timeZone`. The dates must match the event
+timestamps in that time zone. An empty result has no events and
+`truncated: false`. A truncated result contains exactly the approved limit.
+
+The broker reads one Calendar MCP text item of at most 32 KiB. It checks every
+row against the selected calendar ID and date window, then copies only the
+fields listed above. Events that cross a window boundary can still overlap it.
+Malformed, oversized, or mismatched results return `403 read_unavailable`
+without any event data. The fixture uses synthetic native-shaped replies only.
+This result handling does not connect or enable the native Calendar provider.
 
 For paired synthetic fixtures, set `OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE` to
 a new absolute file path and run:

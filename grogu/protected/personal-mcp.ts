@@ -19,6 +19,7 @@ import { isPlainObject } from "../../src/infra/plain-object.js";
 import {
   appleCalendarEventListTool,
   createAppleCalendarReadPolicy,
+  projectAppleCalendarEvents,
 } from "./personal-mcp-calendar-policy.js";
 
 type ObjectArguments = Omit<TObject, "required"> & { required: TObject["required"] | undefined };
@@ -172,11 +173,15 @@ export function createSyntheticForegroundCalendarList(source: SyntheticForegroun
       if (!read) {
         throw unavailable();
       }
-      const { approval, signal } = read.prepare({
-        connectionId: id,
-        tool: appleCalendarEventListTool,
-        arguments: { calendarId: selected.calendarId, start, end, limit },
-      });
+      const args = { calendarId: selected.calendarId, start, end, limit };
+      const { approval, signal } = read.prepare(
+        {
+          connectionId: id,
+          tool: appleCalendarEventListTool,
+          arguments: args,
+        },
+        (text) => projectAppleCalendarEvents(text, args, ids),
+      );
       const disclosure: ProtectedForegroundCalendarListApproval = {
         id: approval.id,
         expiresAt: approval.expiresAt,
@@ -350,6 +355,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
             signal: AbortSignal;
             client: BoundConnector["client"];
             call: ReturnType<typeof prepareCall>;
+            projectText: ((text: string) => string) | undefined;
           }
         | undefined;
       const clear = () => {
@@ -357,7 +363,10 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
         pending = undefined;
       };
       return {
-        prepare(operation: ProtectedPersonalConnectionRead) {
+        prepare(
+          operation: ProtectedPersonalConnectionRead,
+          projectText?: (text: string) => string,
+        ) {
           assertRun(authority);
           const connection = connections.get(operation.connectionId);
           if (used || !connection?.syntheticForeground) {
@@ -378,6 +387,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
             signal,
             client: connection.client,
             call,
+            projectText,
           };
           signal.addEventListener("abort", clear, { once: true });
           const approval: ProtectedPersonalConnectionReadApproval = {
@@ -421,7 +431,14 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
             [delivery.signal, approval.signal],
             (check, signal, deadline) =>
               allowed
-                ? readText(approval.client, approval.call, signal, deadline, check)
+                ? readText(
+                    approval.client,
+                    approval.call,
+                    signal,
+                    deadline,
+                    check,
+                    approval.projectText,
+                  )
                 : Promise.resolve(null),
             delivery.release,
           );
@@ -497,6 +514,7 @@ async function readText(
   signal: AbortSignal,
   deadline: number,
   check: () => void,
+  projectText?: (text: string) => string,
 ) {
   check();
   let reply: Awaited<ReturnType<Client["callTool"]>>;
@@ -513,6 +531,10 @@ async function readText(
   if (reply.isError || !Array.isArray(reply.content) || !reply.content.length) {
     throw new Error("The personal connection read failed.");
   }
+  // CalendarMCP puts the JSON in one text item. Its structured copy is never released.
+  if (projectText && reply.content.length !== 1) {
+    throw new Error("The personal connection returned unsupported content.");
+  }
   const parts: string[] = [];
   let bytes = 0;
   for (const item of reply.content) {
@@ -525,5 +547,13 @@ async function readText(
     }
     parts.push(item.text);
   }
-  return parts.join("\n");
+  const text = parts.join("\n");
+  if (!projectText) {
+    return text;
+  }
+  const projected = projectText(text);
+  if (Buffer.byteLength(projected) > replyBytes) {
+    throw new Error("The personal connection reply exceeds 32 KiB.");
+  }
+  return projected;
 }

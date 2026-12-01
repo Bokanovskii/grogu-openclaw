@@ -174,8 +174,8 @@ test("Google sign-in refuses grants that lack signed, exact account and token bi
       token: { scope: "openid email https://www.googleapis.com/auth/gmail.readonly" },
     },
   })) {
-    await t.test(name, async (t) => {
-      const f = await fixture(t, options);
+    await t.test(name, async (caseContext) => {
+      const f = await fixture(caseContext, options);
       await assert.rejects(f.complete(), (error: unknown) => {
         assert.ok(error instanceof Error);
         assert.equal(error.message, "Gmail sign-in could not finish. Start again.");
@@ -189,8 +189,8 @@ test("Google sign-in refuses grants that lack signed, exact account and token bi
 
 test("late provider replies cannot write after Gmail session revocation", async (t) => {
   for (const stage of ["beforeExchangeResponse", "beforeKeysResponse"] as const) {
-    await t.test(stage, async (t) => {
-      const f = await fixture(t, { [stage]: (abort: () => void) => abort() });
+    await t.test(stage, async (caseContext) => {
+      const f = await fixture(caseContext, { [stage]: (abort: () => void) => abort() });
       await assert.rejects(f.complete(), /Gmail sign-in is no longer available/);
       assert.deepEqual(f.writes, []);
       assert.ok(f.requests.at(-1)?.init?.signal?.aborted);

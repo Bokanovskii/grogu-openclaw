@@ -163,6 +163,7 @@ export function patchProtectedAutomationWithAdmission(
     automationId: captured.automationId,
     expectedRevision: captured.expectedRevision,
     enabled: captured.enabled,
+    reviewedEnable: captured.reviewedEnable,
   };
   return runOpenClawStateWorkerOperation(
     context,

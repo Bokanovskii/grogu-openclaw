@@ -20,12 +20,12 @@ import {
   submitProtectedAccessRequest,
   withdrawProtectedAccessRequest,
 } from "./protected-access-requests.js";
+import { isProtectedAdmissionCurrent } from "./protected-admission-current.js";
 import {
   migrateProtectedSubjects,
   setProtectedRequestStatus,
   bindProtectedAdmission,
   listProtectedAdmissions,
-  isProtectedAdmissionCurrent,
   bindProtectedProfile,
   removeProtectedAdmission,
   addProtectedSubject,

@@ -1,11 +1,16 @@
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
+import {
+  selectCurrentProtectedAdmission,
+  type ProtectedAdmissionIdentity,
+} from "./protected-admission-current.js";
 import { readProtectedAutomationLifecycleForOwner } from "./protected-automation-lifecycle-access.js";
 import { admit, typed, runRows, chatRow } from "./protected-automation-lifecycle.js";
 import type {
   ProtectedAutomationLifecycleAccess,
   ProtectedAutomationLifecycleRun,
+  ProtectedAutomationLifecycleWrite,
   ProtectedAutomationOwnerInboxEntry,
 } from "./protected-automation-lifecycle.types.js";
 import { readProtectedAutomationCheck } from "./protected-automation-pacing.js";
@@ -20,6 +25,44 @@ import {
 } from "./protected-automations.js";
 
 const usagePageSize = 25;
+
+export function isProtectedScheduledAutomationOccurrenceCurrent(
+  database: OpenClawStateDatabase,
+  input: {
+    occurrence: NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
+    member: ProtectedAdmissionIdentity;
+  },
+) {
+  admit(database);
+  const { occurrence, member } = input;
+  if (occurrence.profileId !== member.profileId) {
+    return false;
+  }
+  const { db } = database;
+  return Boolean(
+    executeSqliteQuerySync(
+      db,
+      typed(db)
+        .selectFrom("protected_automation_run_lifecycle as run")
+        .innerJoin("protected_automations as automation", "automation.id", "run.automation_id")
+        .innerJoin("protected_automation_members as owner", "owner.automation_id", "automation.id")
+        .select("run.id")
+        .where("run.id", "=", occurrence.runId)
+        .where("run.profile_id", "=", occurrence.profileId)
+        .where("run.automation_id", "=", occurrence.automationId)
+        .where("run.definition_revision", "=", occurrence.definitionRevision)
+        .where("run.scheduled_at_ms", "=", occurrence.scheduledAtMs)
+        .where("run.trigger", "=", "scheduled")
+        .where("run.status", "=", "running")
+        .where("automation.central_owner_profile_id", "=", occurrence.profileId)
+        .where("automation.definition_revision", "=", occurrence.definitionRevision)
+        .where("automation.enabled", "=", 1)
+        .where("owner.profile_id", "=", occurrence.profileId)
+        .where("owner.role", "=", "owner")
+        .where(({ exists }) => exists(selectCurrentProtectedAdmission(database, member))),
+    ).rows[0],
+  );
+}
 
 export function readProtectedAutomationCountsByProfile({ db }: OpenClawStateDatabase) {
   const schema = getAdmittedSqliteSchemaFacts(db);

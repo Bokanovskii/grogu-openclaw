@@ -499,26 +499,6 @@ export function listProtectedAdmissions(database: OpenClawStateDatabase): Protec
   }));
 }
 
-export function isProtectedAdmissionCurrent(
-  database: OpenClawStateDatabase,
-  input: { id: string; profileId: string; issuer: string; subject: string; revision: number },
-): boolean {
-  return Boolean(
-    executeSqliteQuerySync(
-      database.db,
-      getNodeSqliteKysely(database.db)
-        .selectFrom("protected_admissions")
-        .select("id")
-        .where("id", "=", input.id)
-        .where("profile_id", "=", input.profileId)
-        .where("issuer", "=", input.issuer)
-        .where("subject", "=", input.subject)
-        .where("revision", "=", input.revision)
-        .where("status", "=", "approved"),
-    ).rows[0],
-  );
-}
-
 export function removeProtectedAdmission(
   database: OpenClawStateDatabase,
   input: ProtectedAdmissionRemovalInput,

@@ -20,6 +20,7 @@ import {
   protectedAutomationStorageLeases,
 } from "./automation-storage-leases.js";
 import { storageEntryOverheadBytes } from "./capacity.js";
+import type { SyntheticScheduledPersonalReadOwner } from "./personal-mcp-scheduled-grant.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 export type {
@@ -31,12 +32,28 @@ export type {
   ProtectedAutomationOwnerInboxEntry,
 } from "../../src/state/protected-automation-lifecycle.types.js";
 
+type LifecycleOptions = {
+  beforeRemove?(): Promise<void>;
+  scheduledRead?: {
+    owner: SyntheticScheduledPersonalReadOwner;
+    member: Parameters<SyntheticScheduledPersonalReadOwner["start"]>[1]["member"];
+    signal: AbortSignal;
+    assertCurrent(): void;
+  };
+};
+
+const freshScheduledStart: unique symbol = Symbol("fresh scheduled automation start");
+export type FreshScheduledStart = {
+  [freshScheduledStart]: true;
+  occurrence: NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
+};
+
 /** Caller owns current member authority, admission closure and uncertain native-write recovery. */
 export async function writeProtectedAutomationLifecycle(
   stateDir: string,
   original: ProtectedAutomationLifecycleCommand,
   authority: ProtectedAutomationLifecycleAuthority,
-  options?: { beforeRemove(): Promise<void> },
+  options?: LifecycleOptions,
 ) {
   return writeLifecycle(stateDir, original, authority, { kind: "member" }, undefined, options);
 }
@@ -67,7 +84,7 @@ async function writeLifecycle(
   authority: ProtectedAutomationLifecycleAuthority,
   access: ProtectedAutomationLifecycleAccess,
   assertOwnerCurrent?: () => void,
-  options?: { beforeRemove(): Promise<void> },
+  options?: LifecycleOptions,
 ) {
   const command = structuredClone(original);
   if (command.profileId !== authority.profileId) {
@@ -271,7 +288,7 @@ async function writeLifecycle(
     }
     await authority.revalidate();
     assertCurrent();
-    if (command.kind === "remove" && options) {
+    if (command.kind === "remove" && options?.beforeRemove) {
       // Native preparation rejects stale, foreign, bound or busy definitions before chat cleanup.
       // The held lifecycle lease prevents runs and definition edits throughout cleanup and removal.
       await options.beforeRemove();
@@ -335,6 +352,20 @@ async function writeLifecycle(
       assertCurrent();
       // The exact native receipt matched this plan. This is commit evidence, not live authority.
       if (outcome.value.status === "committed" && receipt.write.scheduledStart) {
+        const scheduledRead = options?.scheduledRead;
+        if (scheduledRead && !scheduledRead.signal.aborted) {
+          scheduledRead.owner.start(
+            { [freshScheduledStart]: true, occurrence: receipt.write.scheduledStart },
+            {
+              member: scheduledRead.member,
+              signal: scheduledRead.signal,
+              assertCurrent: () => {
+                assertCurrent();
+                scheduledRead.assertCurrent();
+              },
+            },
+          );
+        }
         return { ...outcome.value, scheduledStart: receipt.write.scheduledStart };
       }
       return outcome.value;

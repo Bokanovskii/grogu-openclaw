@@ -2821,23 +2821,23 @@ its private synchronous consumer while custody still holds the same grant.
 Google's opaque continuation stays in the adapter. A direct response means
 Google did not request approval, not that the member approved a Google form.
 
-The synthetic paused-job grant policy only matches review scope. It requires a
-current paused definition owned by the exact member, the reviewed job ID and
-revision, an unexpired and unrevoked grant, and the exact connector, tool, and
-arguments. It is not wired to the broker or a runner and cannot dispatch or
-release a read. Enabling an idle job changes its definition revision. A later
-runner must bind the grant to the post-enable revision through the state owner,
-then require the exact worker-admitted scheduled occurrence (never **Run now**)
-and recheck live run, member, connector, and grant authority before dispatch and
-private release.
+Scheduled personal reads are default-off. A private synthetic host injection
+matches the reviewed paused job, member, revision, connector, tool, and
+arguments before enable. The worker rechecks that paused state and the exact
+member admission inside the write. Only a settled enable binds the grant, using
+the revision returned by that write. The protected listener holds the exclusive
+state-owner lock shared with offline maintenance. Its definition mutation path
+permanently closes the in-memory grant on a committed pause or uncertain write.
+A later resume cannot revive it, even at the same revision and clock time.
+The scheduler's timestamps are unchanged.
 
-The lifecycle store returns private occurrence facts only after a fresh
-scheduled start commits and its exact worker receipt settles. It takes the
-identity and scheduled time from the queued row, not the caller's start
-request. Queue-only, manual, replayed, and recovery operations do not return
-these facts. The receipt is historical evidence, not a grant or a check of
-current authority; in particular, a pause and resume can leave the revision
-of an active run unchanged.
+Only a fresh, settled scheduled start can supply a private occurrence scope.
+It takes its identity and scheduled time from the committed queued row.
+Queue-only, manual, replayed, and recovery operations cannot open a scope, and
+a retained receipt cannot recreate one. Each synthetic check requires the
+exact operation, an unexpired, unrevoked grant, a live host run, and a fresh
+worker check of the member admission, enabled job, and running occurrence.
+No provider, connector registration, model tool, or delivery uses this scope.
 
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed

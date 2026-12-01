@@ -1,4 +1,5 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { ProtectedPersonalConnectionsStatus } from "@openclaw/gateway-protocol/protected";
 import type { TObject } from "typebox";
 import { Memory } from "typebox/system";
 import { Value } from "typebox/value";
@@ -16,6 +17,15 @@ type Connector = {
   readTools: readonly PersonalMcpReadTool[];
 };
 
+type ConnectionStatus = ProtectedPersonalConnectionsStatus["connections"][number];
+export type ObservedPersonalConnection = ConnectionStatus & { revoked?: AbortSignal };
+export type ProtectedPersonalConnectionSource = Readonly<
+  Connector & {
+    kind: ConnectionStatus["kind"];
+    observeStatus: (this: void, signal: AbortSignal) => Promise<ConnectionStatus["state"]>;
+  }
+>;
+
 type RunAuthority = {
   profileId: string;
   signal: AbortSignal;
@@ -32,6 +42,35 @@ const operationMs = 10_000;
 const replyBytes = 32 * 1024;
 const unavailable = () => new Error("Personal connection or read tool is unavailable.");
 const ended = () => new Error("The personal connection or chat run has ended.");
+
+export function composeProtectedPersonalConnection(source?: ProtectedPersonalConnectionSource) {
+  if (!source) {
+    return {};
+  }
+  const { id, profileId, kind, client, readTools, revoked, observeStatus } = source;
+  return {
+    personalMcp: createPersonalMcpBroker([{ id, profileId, client, readTools, revoked }]),
+    async readPersonalConnectionsStatus(
+      admittedProfileId: string,
+      requestSignal: AbortSignal,
+    ): Promise<ObservedPersonalConnection[]> {
+      if (admittedProfileId !== profileId || revoked.aborted) {
+        return [];
+      }
+      const signal = AbortSignal.any([requestSignal, revoked, AbortSignal.timeout(operationMs)]);
+      try {
+        const state = await racePromiseWithAbortSignal(() => observeStatus(signal), signal);
+        signal.throwIfAborted();
+        return [{ id, kind, state, revoked }];
+      } catch (error) {
+        if (revoked.aborted) {
+          return [];
+        }
+        throw error;
+      }
+    },
+  };
+}
 
 export function snapshotPersonalMcpReadTools(tools: readonly PersonalMcpReadTool[]) {
   const contracts = new Map<string, ObjectArguments>();

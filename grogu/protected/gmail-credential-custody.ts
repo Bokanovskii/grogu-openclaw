@@ -202,6 +202,7 @@ export function createGmailCredentialCustody(deps: {
     async execute(
       authority: Authority,
       request: AdapterRequest,
+      releasePrivateResult?: (result: AdapterResult) => undefined,
     ): Promise<
       | { kind: "disconnected" | "reauthorization-required" }
       | { kind: "completed"; result: AdapterResult }
@@ -248,6 +249,14 @@ export function createGmailCredentialCustody(deps: {
         }),
       );
       assertCurrent();
+      // Hand off private data synchronously under the same grant fence as both sends.
+      if (releasePrivateResult) {
+        try {
+          releasePrivateResult(result);
+        } catch {
+          throw new Error("Gmail read result could not be released.");
+        }
+      }
       return { kind: "completed", result };
     },
 

@@ -11,7 +11,12 @@ import type {
   ProtectedScriptTestAdmission,
   ScriptInvocation,
 } from "./member-scripts.js";
-import { MemberWorkerFailure } from "./member-worker-contract.js";
+import {
+  MemberWorkerAdmissionFailure,
+  MemberWorkerFailure,
+  memberWorkerAdmissionCode,
+  type MemberWorkerAdmissionCode,
+} from "./member-worker-contract.js";
 
 const idleMilliseconds = 601_000;
 const probeMilliseconds = 90_000;
@@ -116,6 +121,10 @@ export type MemberWorkerAcceptanceEvidence = {
   scopesRetired: boolean;
   retention: "pending" | "confirmed" | "unconfirmed";
   failure?: string;
+  admissionFailure?: {
+    phase: "broker-admission" | "current-authority" | "native-readiness" | "browser-module";
+    code: MemberWorkerAdmissionCode | "authority-lost" | "aborted";
+  };
 };
 
 export class MemberWorkerAcceptanceFailure extends Error {
@@ -162,8 +171,16 @@ export function createProtectedMemberWorkerAcceptance(options: {
   async function execute(signal: AbortSignal) {
     const lifetime = new AbortController();
     controller = lifetime;
+    let authorityFailed = false;
     const current = () => {
-      options.assertCurrent();
+      try {
+        options.assertCurrent();
+      } catch (error) {
+        if (!signal.aborted && !lifetime.signal.aborted) {
+          authorityFailed = true;
+        }
+        throw error;
+      }
       signal.throwIfAborted();
       lifetime.signal.throwIfAborted();
       if (closed || controller !== lifetime) {
@@ -199,6 +216,18 @@ export function createProtectedMemberWorkerAcceptance(options: {
         evidence = structuredClone(error.evidence);
       } else {
         evidence.failure = "admission-failed";
+        const preparationFailure =
+          error instanceof MemberWorkerAdmissionFailure ? error : undefined;
+        evidence.admissionFailure = {
+          phase: authorityFailed
+            ? "current-authority"
+            : (preparationFailure?.phase ?? "broker-admission"),
+          code: authorityFailed
+            ? "authority-lost"
+            : signal.aborted || lifetime.signal.aborted
+              ? "aborted"
+              : memberWorkerAdmissionCode(preparationFailure ? preparationFailure.cause : error),
+        };
       }
     } finally {
       if (admission) {

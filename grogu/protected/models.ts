@@ -101,7 +101,12 @@ export function createProtectedCopilotModelLookup(
   const routes = new LruCache<{ baseUrl: string; until: number }>(64);
   return async function fetchProtectedCopilotModels(
     credential: { accessToken: string; expiresAt?: number },
-    authority: { profileId: string; signal: AbortSignal; revalidate: () => Promise<void> },
+    authority: {
+      profileId: string;
+      signal: AbortSignal;
+      revalidate: () => Promise<void>;
+      invalidate?: () => Promise<void>;
+    },
     options?: {
       includeVendor?: boolean;
       includeContextSizes?: boolean;
@@ -221,6 +226,7 @@ export function createProtectedCopilotModelLookup(
           error instanceof LiveModelCatalogHttpError) &&
         (error.status === 401 || error.status === 403)
       ) {
+        await authority.invalidate?.();
         throw new ProtectedError(401, "provider_auth_failed", "Reconnect this provider first.");
       }
       throw new ProtectedError(502, "provider_failed", "The model list could not be loaded.");

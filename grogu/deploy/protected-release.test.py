@@ -69,7 +69,8 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             self.assertEqual(environment["HOME"], str(home))
             self.assertNotIn("SPARKY_API_KEY", environment)
 
-    def run_release(self, kind="backend", failure="", unsettled=False):
+    def run_release(self, kind="backend", failure="", unsettled=False, *, runtime_status=0,
+                    arguments=None, entry_unsettled=False, locked=False):
         source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
         release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
         with tempfile.TemporaryDirectory() as temporary:
@@ -88,6 +89,10 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 f'if [ "$action" = ready ] && [ "{failure}" != "" ] && [ ! -f "$ROOT/readiness-failed" ]; then\n'
                 '  touch "$ROOT/readiness-failed"; exit 1\nfi\n'
                 f'if [ "$action" = recover ] && [ "{failure}" = incompatible ]; then exit 1; fi\n'
+                'case "$action" in\n'
+                ' resume*) [ "$#" -eq 4 ] && [ "$3" = "' + ("a" * 40) +
+                '" ] && [ "$4" = "' + ("b" * 64) + '" ] || exit 99 ;;\nesac\n'
+                f'if [ "$action" = resume-check ] && [ "{failure}" = resume-check ]; then exit 1; fi\n'
             )
             node.chmod(0o700)
             control = helpers / "ai.grogu.protected-control"
@@ -98,7 +103,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 'case "$1" in\n'
                 ' stop) rm -f "$ROOT/running" ;;\n'
                 ' start) touch "$ROOT/running" ;;\n'
-                ' status) [ -f "$ROOT/running" ] ;;\n'
+                f' status) [ -f "$ROOT/running" ] || exit {runtime_status or 113} ;;\n'
                 'esac\n'
             )
             control.chmod(0o700)
@@ -113,12 +118,18 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 .replace("/usr/bin/sudo", str(sudo))
                 .replace('[ "$(id -u)" -eq 0 ] || exit 77', 'id() { echo 0; }')
             )
-            (root / "running").touch()
+            if runtime_status == 0:
+                (root / "running").touch()
             if unsettled:
                 (home / "releases/candidate").mkdir(parents=True)
-            arguments = [kind] if kind in ("ready", "recover") else [kind, "a" * 40, "b" * 64]
+            if entry_unsettled:
+                (helpers / ".ai.grogu.protected.entry-upgrade").mkdir()
+            if locked:
+                (root / "release-lock").mkdir()
+            if arguments is None:
+                arguments = [] if kind in ("ready", "recover") else ["a" * 40, "b" * 64]
             result = subprocess.run(
-                ["/bin/sh", str(script), *arguments],
+                ["/bin/sh", str(script), kind, *arguments],
                 input="synthetic archive",
                 capture_output=True, text=True, check=False,
                 env={**os.environ},
@@ -168,6 +179,32 @@ class PreparedReleaseCommandTest(unittest.TestCase):
         self.assertEqual(events, [])
         self.assertTrue(running)
 
+    def test_resume_routes_stopped_and_running_releases_without_stopping_either(self):
+        for runtime_status, expected in (
+            (113, ["control:status", "resume-check", "control:start", "resume"]),
+            (0, ["control:status", "resume-settle"]),
+        ):
+            with self.subTest(runtime_status=runtime_status):
+                status, stderr, events, running = self.run_release("resume", runtime_status=runtime_status)
+                self.assertEqual(status, 0, stderr)
+                self.assertEqual(events, expected)
+                self.assertTrue(running)
+
+    def test_resume_refuses_before_native_start_when_custody_or_runtime_is_unconfirmed(self):
+        for options, expected_status, expected_events in (
+            ({"arguments": ["a" * 40]}, 64, []),
+            ({"arguments": ["a" * 40, "b" * 64, "extra"]}, 64, []),
+            ({"locked": True}, 75, []),
+            ({"entry_unsettled": True}, 73, []),
+            ({"runtime_status": 1}, 75, ["control:status"]),
+            ({"runtime_status": 77}, 75, ["control:status"]),
+            ({"runtime_status": 113, "failure": "resume-check"}, 1, ["control:status", "resume-check"]),
+        ):
+            with self.subTest(options=options):
+                status, stderr, events, _ = self.run_release("resume", **options)
+                self.assertEqual(status, expected_status, stderr)
+                self.assertEqual(events, expected_events)
+
     def test_adoption_retires_legacy_source_writers_but_keeps_native_maintenance(self):
         source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
         generation = source.split("<<'RETIRED_MAINTAIN'\n", 1)[1].split("\nRETIRED_MAINTAIN\n", 1)[0]
@@ -191,9 +228,33 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             )
             self.assertEqual(result.stdout, "original action:run\n")
 
+    def test_retirement_refuses_unknown_dispatch_before_writing_helper(self):
+        source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
+        generation = source.split("<<'RETIRED_MAINTAIN'\n", 1)[1].split("\nRETIRED_MAINTAIN\n", 1)[0]
+        dispatch = 'case "${1-}" in\n  *) exit 0 ;;\nesac\n'
+        for name, body in (
+            ("missing", "#!/bin/sh\nexit 0\n"),
+            ("ambiguous", "#!/bin/sh\n" + dispatch + dispatch),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                original, retired = root / "original", root / "retired"
+                original.write_text(body)
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-", str(original), str(retired)],
+                    input=generation, text=True, capture_output=True, check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    "Installed maintenance dispatch differs from the reviewed predecessor.",
+                    result.stderr,
+                )
+                self.assertEqual(original.read_text(), body)
+                self.assertFalse(retired.exists())
+
 
 class EntryUpgradeFixture:
-    def __init__(self, root, fault="", source=None):
+    def __init__(self, root, fault="", source=None, *, resume_predecessor=False):
         self.root = root
         self.home, self.helpers = root / "home", root / "helpers"
         self.plists = root / "plists"
@@ -286,17 +347,28 @@ class EntryUpgradeFixture:
             )
         entry = source.split('cat > "$stage/entry" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
         release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
+        before_resume, resume_case, after_resume = release.partition("\n  resume)\n")
+        previous = release
+        if resume_case:
+            preceding_case, next_case, suffix = after_resume.partition("\n  ready)\n")
+            if not preceding_case or not next_case:
+                raise ValueError("Missing ready action after resume.")
+            previous = before_resume + next_case + suffix
         guard = (
             '[ ! -e "$HELPERS/.$LABEL.entry-upgrade" ] && [ ! -L "$HELPERS/.$LABEL.entry-upgrade" ] || {\n'
             '  echo "An unsettled entry upgrade requires its native deployment owner." >&2\n'
             '  exit 73\n}\n'
         )
-        legacy = release.replace(guard, "")
+        legacy = previous.replace(guard, "")
         source = source.replace(
             "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c",
             self.sha((legacy + "\n").encode()),
         )
-        for name, data in (("entry", entry), ("release", legacy)):
+        source = source.replace(
+            "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902",
+            self.sha((previous + "\n").encode()),
+        )
+        for name, data in (("entry", entry), ("release", previous if resume_predecessor else legacy)):
             helper = self.helpers / f"ai.grogu.protected-{name}"
             helper.write_text(data + "\n")
             helper.chmod(0o755)
@@ -380,6 +452,28 @@ class EntryUpgradeTest(unittest.TestCase):
             self.assertEqual(events.count("entry:bootstrap"), 1)
             self.assertEqual([event for event in events if event.startswith("control:")],
                              ["control:status runtime"])
+
+    def test_resume_entry_upgrade_requires_settled_backend_generation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = EntryUpgradeFixture(Path(temporary), resume_predecessor=True)
+            generation = fixture.home / "releases/generation.json"
+            generation.parent.mkdir()
+            generation.symlink_to(generation.parent / "missing")
+            wrapper = fixture.helpers / "ai.grogu.protected-release"
+            previous = wrapper.read_bytes()
+            result = fixture.run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("A recorded backend generation", result.stderr)
+            self.assertTrue(generation.is_symlink())
+            self.assertEqual(wrapper.read_bytes(), previous)
+            fixture.assert_pair(self, fixture.old)
+            self.assertFalse(fixture.events.exists())
+
+            generation.unlink()
+            result = fixture.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotEqual(wrapper.read_bytes(), previous)
+            fixture.assert_pair(self, fixture.new)
 
     def test_all_input_mismatches_refuse_before_helper_or_listener_replacement(self):
         for mismatch in ("transport", "source", "old-entry", "old-release", "entry", "release", "extra"):

@@ -12,12 +12,10 @@ import type { ThinkLevel } from "../auto-reply/thinking.js";
  */
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import type { Model } from "../llm/types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
-import { estimateAggregateUsageCost } from "../utils/usage-format.js";
 import {
   assertOperatorModelAllowed,
   prepareSystemAgentRunAdmission,
@@ -38,6 +36,7 @@ import type {
 } from "./harness/types.js";
 import { createIsolatedCompletionModelAuthority } from "./isolated-completion-model-authority.js";
 import {
+  emitIsolatedCompletionUsage,
   hasCliSideEffectEvidence,
   IsolatedCompletionError,
   isRetryableIsolatedQuotaFailure,
@@ -57,6 +56,10 @@ import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
 } from "./provider-secret-egress.js";
+import {
+  resolveRequestModelCredential,
+  type RequestModelCredential,
+} from "./request-model-credential.js";
 import type { IsolatedCompletionPurpose } from "./run-trigger.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import {
@@ -67,12 +70,7 @@ import {
 } from "./runtime-plan/prepare-auth.js";
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
 import { prepareSimpleCompletionModel } from "./simple-completion-runtime.js";
-import {
-  hasObservedModelUsage,
-  normalizeUsage,
-  toDiagnosticUsage,
-  type UsageLike,
-} from "./usage.js";
+import type { UsageLike } from "./usage.js";
 
 type RunIsolatedCompletionParams = {
   purpose?: IsolatedCompletionPurpose;
@@ -81,6 +79,8 @@ type RunIsolatedCompletionParams = {
   model: string;
   /** Explicit credential owner. CLI and harness paths must not replace it with another profile. */
   authProfileId?: string;
+  /** Exact, host-owned request credential. Only the built-in harness can use it. */
+  requestModelCredential?: RequestModelCredential;
   agentId?: string;
   agentDir?: string;
   workspaceDir?: string;
@@ -280,38 +280,6 @@ function prepareIsolatedHostAuthorization<
   };
 }
 
-/** Plugin completions finalize usage with host-plugin attribution; core callers have no other path. */
-function emitIsolatedCompletionUsage(params: {
-  config: OpenClawConfig;
-  agentId: string;
-  agentDir: string;
-  purpose?: IsolatedCompletionPurpose;
-  result: IsolatedCompletionResult;
-}): void {
-  const { config, result } = params;
-  if (params.purpose === "plugin-completion" || !isDiagnosticsEnabled(config)) {
-    return;
-  }
-  const usage = normalizeUsage(result.diagnosticUsage ?? result.usage);
-  if (!hasObservedModelUsage(usage)) {
-    return;
-  }
-  emitTrustedDiagnosticEvent({
-    type: "model.usage",
-    agentId: params.agentId,
-    provider: result.provider,
-    model: result.model,
-    usage: toDiagnosticUsage(usage),
-    costUsd: estimateAggregateUsageCost({
-      usage,
-      provider: result.provider,
-      model: result.model,
-      config,
-      agentDir: params.agentDir,
-    }),
-  });
-}
-
 /** Run one fresh completion with the selected runtime's documented isolation boundary. */
 export async function runIsolatedCompletion(
   params: RunIsolatedCompletionParams,
@@ -339,7 +307,9 @@ async function runIsolatedCompletionOwned(
   const { provider, runtimeOverride } = resolveIsolatedCompletionProvider({
     provider: input.provider,
     config: requestConfig,
-    agentHarnessRuntimeOverride: input.agentHarnessRuntimeOverride,
+    agentHarnessRuntimeOverride: input.requestModelCredential
+      ? "openclaw"
+      : input.agentHarnessRuntimeOverride,
   });
   let closed = false;
   let modelForAuthorization: ModelRef | undefined = { provider, model: input.model };
@@ -348,6 +318,9 @@ async function runIsolatedCompletionOwned(
       throw new IsolatedCompletionError("runtime-unavailable", "Isolated completion has ended.");
     }
     input.assertCurrent?.();
+    if (input.requestModelCredential) {
+      resolveRequestModelCredential(input.requestModelCredential, provider, input.model);
+    }
     try {
       assertOperatorModelAllowed(input.operatorAuthority, modelForAuthorization);
     } catch (error) {
@@ -412,7 +385,7 @@ async function runIsolatedCompletionOwned(
       }
       const thinkLevel =
         input.thinkLevel ??
-        (provider === "sparky" && loadGroguPrivateProfile()
+        (!input.requestModelCredential && provider === "sparky" && loadGroguPrivateProfile()
           ? resolveConfiguredThinkingDefaultCore({
               cfg: config,
               agentId,
@@ -434,9 +407,17 @@ async function runIsolatedCompletionOwned(
         model: request.model,
         authProfileId: request.authProfileId,
         runtimeOverride,
-        explicitRuntimeOverride: request.agentHarnessRuntimeOverride,
+        explicitRuntimeOverride: request.requestModelCredential
+          ? "openclaw"
+          : request.agentHarnessRuntimeOverride,
         ...context,
       });
+      if (request.requestModelCredential && (cliOwner || !selection.builtIn)) {
+        throw new IsolatedCompletionError(
+          "unsupported",
+          "Request credentials require the built-in isolated completion runtime.",
+        );
+      }
       if (cliOwner) {
         return await runCliIsolatedCompletion(request, cliOwner, provider);
       }
@@ -478,7 +459,10 @@ async function runIsolatedCompletionOwned(
             allowMissingApiKeyModes: ["aws-sdk"],
             allowBundledStaticCatalogFallback: true,
             skipAgentDiscovery: true,
-            bindAuthOwner: true,
+            bindAuthOwner: !request.requestModelCredential,
+            ...(request.requestModelCredential
+              ? { requestModelCredential: request.requestModelCredential }
+              : {}),
             workspaceDir,
             preparedModelRuntime: lease.snapshot,
             signal: request.abortSignal,

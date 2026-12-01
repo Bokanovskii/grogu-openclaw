@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { mergeUserGitHubConnection } from "./user-github-connections.js";
+import { removeUserModelAccountGrantsForProfile } from "./user-model-account-grants.js";
 import { mergeUserModelAccounts } from "./user-model-accounts.js";
 import { mergeUserPreferences } from "./user-preferences.store.js";
 import {
@@ -55,6 +56,9 @@ export function mergeUserProfiles(
     );
   }
   mergeUserModelAccounts(db, sourceProfileId, targetProfileId);
+  for (const mergedProfileId of sourceProfileIds) {
+    removeUserModelAccountGrantsForProfile(db, mergedProfileId);
+  }
   mergeUserGitHubConnection(db, sourceProfileId, targetProfileId);
   for (const mergedProfileId of sourceProfileIds) {
     mergeUserPreferences(db, mergedProfileId, targetProfileId);

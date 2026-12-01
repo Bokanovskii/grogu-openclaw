@@ -3,6 +3,7 @@ import { projectProviderError } from "../../../../packages/ai/src/utils/provider
 import * as diagnosticsTimeline from "../../../infra/diagnostics-timeline.js";
 import { FailoverError } from "../../failover-error.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
+import { createRequestModelCredential } from "../../request-model-credential.js";
 
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
@@ -32,6 +33,10 @@ function createController(
   onRetryWait?: ControllerInput["runInput"]["runParams"]["onRetryWait"],
   timeoutMs = 60_000,
   runStartedAtMs = Date.now(),
+  recovery: Pick<
+    ControllerInput["runInput"]["runParams"],
+    "providerFailureRecovery" | "requestModelCredential"
+  > = {},
 ) {
   return createEmbeddedRunFailoverRetryController({
     runInput: {
@@ -40,6 +45,7 @@ function createController(
         abortSignal,
         onRetryWait,
         timeoutMs,
+        ...recovery,
       } as ControllerInput["runInput"]["runParams"],
       globalLane: "test",
       agentDir: "/tmp/openclaw-failover-retry-controller-test",
@@ -73,6 +79,39 @@ describe("createEmbeddedRunFailoverRetryController", () => {
     mocks.sleepWithAbort.mockReset().mockResolvedValue(undefined);
     mocks.warn.mockClear();
     rateLimitContext.logFallbackDecision.mockClear();
+  });
+  it("settles request-owned fallback failures without retrying, while ordinary callers keep recovery", async () => {
+    const credential = createRequestModelCredential({
+      provider: "openai",
+      model: "gpt-5.6-luna",
+      accessToken: "synthetic-request-token",
+      assertCurrent() {},
+    });
+    try {
+      const create = (requestOwned: boolean) =>
+        createController(
+          vi.fn(async () => false),
+          true,
+          undefined,
+          undefined,
+          60_000,
+          Date.now(),
+          {
+            providerFailureRecovery: "caller",
+            ...(requestOwned ? { requestModelCredential: credential.handle } : {}),
+          },
+        );
+      const owned = create(true);
+      for (const reason of ["rate_limit", "server_error", "overloaded", "timeout"] as const) {
+        await expect(owned.maybeRetryTransient({ reason })).resolves.toBe(false);
+      }
+      expect(mocks.sleepWithAbort).not.toHaveBeenCalled();
+      const ordinary = create(false);
+      await expect(ordinary.maybeRetryTransient({ reason: "rate_limit" })).resolves.toBe(true);
+      expect(mocks.sleepWithAbort).toHaveBeenCalledOnce();
+    } finally {
+      credential.close();
+    }
   });
 
   it("reports bounded retry-owner reasons without provider or credential metadata", async () => {

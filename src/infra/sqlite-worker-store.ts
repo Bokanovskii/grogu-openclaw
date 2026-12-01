@@ -220,7 +220,7 @@ export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>
   return resolveSqliteWorkerBroker().open<Operations>(
     options,
     context?.stateContext,
-    context?.assertCurrent,
+    context?.assertCurrent.bind(context),
   );
 }
 

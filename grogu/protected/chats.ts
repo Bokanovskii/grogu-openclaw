@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   ProtectedActivitySchema,
+  ProtectedAnsweringModelSchema,
+  ProtectedModelFallbackReasonSchema,
   ProtectedFileReferenceSchema,
   type ProtectedChat,
   type ProtectedChatSummary,
@@ -42,6 +44,7 @@ import {
   createSessionEntryWithTranscript,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
+  patchSessionEntryCore,
   persistSessionTranscriptTurn,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
@@ -112,6 +115,15 @@ import {
 } from "./tool-events.js";
 
 export type ProtectedChatAuthority = { profileId: string; assertCurrent: () => void };
+
+export function hasPendingProtectedChatTitle(entry: SessionEntry): boolean {
+  return (
+    entry.protectedTitlePending === true &&
+    !entry.protectedSideParentId &&
+    !entry.protectedAutomationRunId &&
+    !entry.protectedAuthoringKind
+  );
+}
 
 function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
@@ -353,7 +365,11 @@ export function createProtectedChats(options: {
     patch: Partial<
       Pick<
         SessionEntry,
-        "displayName" | "protectedAgentId" | "protectedAutomationId" | "pluginExtensions"
+        | "displayName"
+        | "protectedTitlePending"
+        | "protectedAgentId"
+        | "protectedAutomationId"
+        | "pluginExtensions"
       >
     >,
     conflict: ProtectedError,
@@ -428,9 +444,9 @@ export function createProtectedChats(options: {
   const prepareNewEntry = async (
     authority: ProtectedChatAuthority,
     id: string,
-    title: string,
+    title: string | undefined,
     selectedAgentId: string,
-    firstTurn = false,
+    { firstTurn = false, autoTitle = false } = {},
   ): Promise<SessionEntry> => {
     const owned = await ownedEntries(authority);
     if (firstTurn && owned.some((entry) => entry.sessionId === id)) {
@@ -453,7 +469,8 @@ export function createProtectedChats(options: {
       lifecycleRevision: randomUUID(),
       updatedAt: now,
       createdAt: now,
-      displayName: title,
+      displayName: title ?? "New chat",
+      ...(autoTitle ? { protectedTitlePending: true } : {}),
       protectedAgentId: selectedAgentId,
       createdVia: "plugin",
       createdActor: { type: "human", source: "profile", id: authority.profileId },
@@ -559,6 +576,27 @@ export function createProtectedChats(options: {
       const chainWidget = eventIndex < inheritedEvents ? (widget: Widget) => widget : widgetChain;
       const task = readSpecialistTask(event.message);
       if (task) {
+        continue;
+      }
+      if (
+        event.message.role === "assistant" &&
+        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        event.message.model === "protected-model-selection"
+      ) {
+        if (
+          reply &&
+          Value.Check(ProtectedAnsweringModelSchema, event.message.protectedAnsweringModel) &&
+          (event.message.protectedFallbackReason === undefined ||
+            Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason))
+        ) {
+          reply.answeringModel = event.message.protectedAnsweringModel;
+          if (
+            Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason)
+          ) {
+            reply.fallbackReason = event.message.protectedFallbackReason;
+          }
+        }
         continue;
       }
       const runReceipt = event.message.protectedRunUsage;
@@ -891,6 +929,7 @@ export function createProtectedChats(options: {
           childActivity.push(item);
         }
       }
+      const answeringModel = { provider, id: message.model };
       const timedChildActivity = applyActivityDurations(
         childActivity,
         message.protectedChildActivityDurations,
@@ -901,6 +940,11 @@ export function createProtectedChats(options: {
           (typeof event.id === "string" ? event.id : `${id}:${messages.length}`),
         role: message.role,
         text,
+        ...(message.role === "assistant" &&
+        status === "complete" &&
+        Value.Check(ProtectedAnsweringModelSchema, answeringModel)
+          ? { answeringModel }
+          : {}),
         ...(message.role === "user" &&
         typeof message.idempotencyKey === "string" &&
         validId(message.idempotencyKey.slice(0, -5)) &&
@@ -1670,7 +1714,7 @@ export function createProtectedChats(options: {
     },
     async create(
       authority: ProtectedChatAuthority,
-      title = "New chat",
+      title: string | undefined = undefined,
       selectedAgentId = options.agentCatalog.defaultAgentId,
       authoring?: { kind: "automation"; automationId?: string; snapshot?: ProtectedAuthoringDraft },
       automationRun?: { chatId: string; automationId: string },
@@ -1690,7 +1734,9 @@ export function createProtectedChats(options: {
       if (!validId(id)) {
         throw new ProtectedError(400, "invalid_request", "The chat identity is invalid.");
       }
-      const entry = await prepareNewEntry(authority, id, title, selectedAgentId);
+      const entry = await prepareNewEntry(authority, id, title, selectedAgentId, {
+        autoTitle: title === undefined && !authoring && !automationRun,
+      });
       const result = await createSessionEntryWithTranscript(
         scope(authority, id),
         ({ existingEntry }) => {
@@ -2058,9 +2104,42 @@ export function createProtectedChats(options: {
         authority,
         id,
         version,
-        { displayName: title },
+        { displayName: title, protectedTitlePending: false },
         new ProtectedError(412, "version_conflict", "This chat changed. Reload before renaming."),
       );
+    },
+    async saveAutomaticTitle(
+      authority: ProtectedChatAuthority,
+      original: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+      title: string,
+      signal?: AbortSignal,
+    ) {
+      const target = scope(authority, original.sessionId);
+      // Deletion validates the version before and after removing the chat's files.
+      await runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [original.sessionId, target.sessionKey],
+        signal,
+        run: () =>
+          patchSessionEntryCore(
+            target,
+            (current) => {
+              authority.assertCurrent();
+              return current.sessionId === original.sessionId &&
+                current.lifecycleRevision === original.lifecycleRevision &&
+                current.createdVia === "plugin" &&
+                sessionCreatorProfileId(current.createdActor) === authority.profileId &&
+                hasPendingProtectedChatTitle(current)
+                ? {
+                    displayName: title,
+                    protectedTitlePending: false,
+                    updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+                  }
+                : null;
+            },
+            { workerGuard: { assertCurrent: authority.assertCurrent }, requireWriteSuccess: true },
+          ),
+      });
     },
     async delete(
       authority: ProtectedChatAuthority,

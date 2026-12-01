@@ -64,7 +64,16 @@ import {
 } from "./protected-usage.js";
 import { executeUserChannelIdentityChange } from "./user-channel-identities.worker.js";
 import {
+  createUserModelAccountGrant,
+  listUserModelAccountGrants,
+  readSelectedUserModelAccountGrant,
+  readSelectedUserModelAccountGrantInDatabase,
+  readUserModelAccountGrantStorage,
+  revokeUserModelAccountGrant,
+} from "./user-model-account-grants.js";
+import {
   connectUserModelAccount,
+  updateUserModelAuthProfile,
   clearUserProfileAuthLink,
   setUserProfileAuthLink,
   listUserModelAccounts,
@@ -114,7 +123,7 @@ import type {
   WorkerOperationContext,
 } from "./worker-operation-registry.js";
 
-function accountWrite<Input extends { profileId: string }, Output>(
+function accountWrite<Input extends { profileId: string; grantId?: string }, Output>(
   write: (
     input: Input,
     options: OpenClawStateDatabaseOptions,
@@ -126,7 +135,11 @@ function accountWrite<Input extends { profileId: string }, Output>(
     { open, stateOptions }: WorkerOperationContext,
   ) => {
     const database = open();
-    const facts = { kind: "model-account-links", profileId: input.profileId };
+    const facts = {
+      kind: input.grantId ? "model-account-grant" : "model-account-links",
+      profileId: input.profileId,
+      ...(input.grantId ? { grantId: input.grantId } : {}),
+    };
     return write(input, { ...stateOptions(), database }, (stage) => {
       const roles = (input.authorityProfileIds ?? []).map((profileId) => {
         const profile = selectResolvedUserProfileById(database.db, profileId);
@@ -232,6 +245,30 @@ export type UserProfileWriteOperations = WorkerOperations<typeof userProfileWrit
 export const userProfileOperations = {
   ...userProfileWriteOperations,
   "userProfiles.access": updateUserProfileAccess,
+  "userProfiles.modelAccount.grant.create": accountWrite(
+    (
+      input: Omit<Parameters<typeof createUserModelAccountGrant>[0], "assertCurrent">,
+      options,
+      assertCurrent,
+    ) => createUserModelAccountGrant({ ...input, assertCurrent }, options),
+  ),
+  "userProfiles.modelAccount.grant.revoke": accountWrite(
+    (
+      input: Omit<Parameters<typeof revokeUserModelAccountGrant>[0], "assertCurrent">,
+      options,
+      assertCurrent,
+    ) => revokeUserModelAccountGrant({ ...input, assertCurrent }, options),
+  ),
+  "userProfiles.modelAccount.grant.list": (
+    input: Parameters<typeof listUserModelAccountGrants>[0],
+    { stateOptions },
+  ) => listUserModelAccountGrants(input, stateOptions()),
+  "userProfiles.modelAccount.grant.selected": (
+    input: Parameters<typeof readSelectedUserModelAccountGrant>[0],
+    { stateOptions },
+  ) => readSelectedUserModelAccountGrant(input, stateOptions()),
+  "userProfiles.modelAccount.grant.storage": (_input: undefined, { stateOptions }) =>
+    readUserModelAccountGrantStorage(stateOptions()),
   "userProfiles.modelAccount.connect": accountWrite(
     (
       input: Omit<
@@ -260,14 +297,66 @@ export const userProfileOperations = {
       assertCurrent,
     ) => clearUserProfileAuthLink({ ...input, assertCurrent }, options),
   ),
+  "userProfiles.modelAccount.expire": accountWrite(
+    (
+      input: {
+        profileId: string;
+        authProfileId: string;
+        credential: Parameters<typeof connectUserModelAccount>[0]["credential"];
+        grantSelection?: { grantId: string; recipientProfileId: string; modelId: string };
+      },
+      options,
+      assertCurrent,
+    ) =>
+      updateUserModelAuthProfile(
+        input.authProfileId,
+        (profile) => {
+          if (input.grantSelection) {
+            const database = options.database;
+            if (!database) {
+              throw new Error("Delegated account expiry requires its current worker database.");
+            }
+            const selected = readSelectedUserModelAccountGrantInDatabase(database.db, {
+              profileId: input.grantSelection.recipientProfileId,
+              grantId: input.grantSelection.grantId,
+              modelId: input.grantSelection.modelId,
+            });
+            if (
+              !selected ||
+              selected.grant.grantor.personId !== input.profileId ||
+              selected.account.id !== input.authProfileId
+            ) {
+              return false;
+            }
+          }
+          if (profile.credential.type !== "token") {
+            return false;
+          }
+          profile.credential.expires = Math.min(
+            profile.credential.expires ?? Date.now(),
+            Date.now(),
+          );
+          return true;
+        },
+        options,
+        assertCurrent,
+        input,
+      ),
+  ),
   "userProfiles.modelAccount.list": (
     input: Parameters<typeof listUserModelAccounts>[0],
     { stateOptions },
   ) => listUserModelAccounts(input, stateOptions()),
   "userProfiles.modelAccount.selected": (
-    input: { profileId: string; provider: string },
+    input: { profileId: string; provider: string; requireProtectedStorage?: boolean },
     { stateOptions },
-  ) => readSelectedUserModelAccount(input.profileId, input.provider, stateOptions()),
+  ) =>
+    readSelectedUserModelAccount(
+      input.profileId,
+      input.provider,
+      stateOptions(),
+      input.requireProtectedStorage,
+    ),
   "userProfiles.list": (
     input: { githubAccountIds: readonly number[] } | undefined,
     { open, stateOptions },

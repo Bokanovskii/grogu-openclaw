@@ -30,6 +30,11 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { createProtectedChats } from "./chats.js";
@@ -60,6 +65,52 @@ async function createChats(t: TestContext) {
     maxFileBytes: 64_000,
   });
 }
+
+void test("an automatic title uses the current owned chat and never replaces a manual name", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "title-owner", assertCurrent() {} };
+  const pending = await chats.create(authority);
+  const original = await chats.readEntry(authority, pending.id);
+  await chats.saveAutomaticTitle(authority, original, "Alpine train trip");
+  const [named] = await chats.list(authority);
+  assert.equal(named?.title, "Alpine train trip");
+  assert.notEqual(named?.version, pending.version);
+  await chats.saveAutomaticTitle(authority, original, "Duplicate title");
+  assert.equal((await chats.read(authority, pending.id)).title, "Alpine train trip");
+
+  const manual = await chats.create(authority);
+  const before = await chats.readEntry(authority, manual.id);
+  await chats.rename(authority, manual.id, manual.version, "New chat");
+  await chats.saveAutomaticTitle(authority, before, "Do not replace the manual title");
+  assert.equal((await chats.read(authority, manual.id)).title, "New chat");
+
+  const deleting = await chats.create(authority);
+  const deleteEntry = await chats.readEntry(authority, deleting.id);
+  const cleanupStarted = createDeferred();
+  const finishCleanup = createDeferred();
+  const deletion = chats.delete(authority, deleting.id, deleting.version, async () => {
+    cleanupStarted.resolve();
+    await finishCleanup.promise;
+  });
+  let lateTitle: Promise<void> | undefined;
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(
+        cleanupStarted.promise,
+        deletion,
+        "Deletion did not reach cleanup.",
+      ),
+      t.signal,
+    );
+    lateTitle = chats.saveAutomaticTitle(authority, deleteEntry, "Do not interrupt deletion");
+    // Let the same SQLite writer service another title while the deletion fence is held.
+    await chats.saveAutomaticTitle(authority, original, "Still not replacing the first title");
+  } finally {
+    finishCleanup.resolve();
+    await Promise.all([deletion, lateTitle]);
+  }
+  await assert.rejects(chats.read(authority, deleting.id), { code: "not_found" });
+});
 
 test("automation conversations use private native Main anchors and replay-bound linked chats", async (t) => {
   const chats = await createChats(t);

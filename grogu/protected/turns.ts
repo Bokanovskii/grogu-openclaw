@@ -17,8 +17,14 @@ import {
 } from "../../src/agents/admitted-run-context.js";
 import type { ClientToolDefinition } from "../../src/agents/command/shared-types.js";
 import type { EmbeddedAgentExecutionPhase } from "../../src/agents/embedded-agent-runner/execution-phase.js";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "../../src/agents/embedded-agent-runner/result-fallback-classifier.js";
+import {
+  runEmbeddedAgentEntry,
+  type RunEntryCandidateOptions,
+} from "../../src/agents/embedded-agent-runner/run-entry.js";
 import { runEmbeddedAgent } from "../../src/agents/embedded-agent-runner/run.js";
 import { queueGuardedEmbeddedAgentMessageWithOutcomeAsync } from "../../src/agents/embedded-agent-runner/runs.js";
+import { FailoverError } from "../../src/agents/failover-error.js";
 import {
   withoutModelRequestTelemetry,
   type TerminalModelRequestMetadata,
@@ -97,11 +103,10 @@ import {
   type PreparedAttachment,
 } from "./attachments.js";
 import {
-  AUTOMATIONS_AUTHORING_TOOL_NAMES,
   AUTOMATIONS_CHAT_PLUGIN_ID,
-  AUTOMATIONS_CHAT_TOOL_NAMES,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
+  automationToolNames,
   type AutomationsAuthoringBindings,
   type AutomationsChatBindings,
   type NextCheckBindings,
@@ -157,6 +162,8 @@ const memberMemoryGuidance =
   "Use memory_search before answering questions about the member's prior preferences or decisions. Use memory_get to read relevant excerpts. Usually save nothing. Use memory_store only for a short explicit or well-supported durable personal preference that helps future conversations. Search first and do not duplicate existing memories. Do not save chat summaries, itineraries, automation instructions, or run details. This memory belongs only to the current member.";
 export type TurnInput = {
   text: string;
+  account?: "server";
+  accountGrantId?: string;
   requestId?: string;
   attachments?: PreparedAttachment[];
   mentions?: ProtectedAgentMention[];
@@ -166,6 +173,15 @@ export type TurnInput = {
   thinking?: ProtectedTurnRequest["thinking"];
   contextSize?: number;
   copilotModel?: ProtectedCopilotModel;
+  fallback?: {
+    accountGrantId?: string;
+    provider: ProtectedModel["provider"];
+    model: string;
+    credential?: { accessToken: string; expiresAt?: number };
+    thinking?: ProtectedTurnRequest["thinking"];
+    copilotModel?: ProtectedCopilotModel;
+    assertCurrent?: () => void;
+  };
 };
 export type ProtectedTurn = {
   id: string;
@@ -184,7 +200,8 @@ export type ProtectedTurn = {
   availableAttachments?: readonly ProtectedAttachment[];
   /** Private to this admitted interactive runner; not a model or worker tool grant. */
   personalMcp?: PersonalMcpRun;
-  automationChat?: AutomationsChatBindings | AutomationsAuthoringBindings;
+  automationChat?: AutomationsChatBindings;
+  automationDraft?: AutomationsAuthoringBindings;
   researchTopics?: ResearchMemberBinding;
   researchPass?: true;
   replyContextText?: string;
@@ -192,8 +209,8 @@ export type ProtectedTurn = {
   proposeNextCheck?: (delayMs: number) => void;
   decideNotification?: (notify: boolean) => void;
   /**
-   * Server-derived: a fresh, empty browser with no profile or member data. Never set for authoring
-   * turns, follow-ups in stored run chats, shared views or delegated children.
+   * Server-derived: a fresh, empty browser with no profile or member data. Never set for
+   * follow-ups in stored run chats, shared views or delegated children.
    */
   browserAccess?: "fresh";
   mentionedAgents: readonly Readonly<ProtectedAgentDefinition>[];
@@ -257,6 +274,11 @@ export type ProtectedTurn = {
     >,
   ) => void;
   usage: (tokens: number | null) => void;
+  answeringModel?: (
+    model: { provider: ProtectedModel["provider"]; id: string; accountGrantId?: string },
+    fallbackReason?: string,
+  ) => void;
+  modelSelected?: (provider: string, model: string) => void;
   contextBudget: (tokens: number) => void;
   modelRequest: (record: TerminalModelRequestMetadata) => void;
   reasoningLength: (length: number) => void;
@@ -278,6 +300,7 @@ const automationsAuthoringInstructions = [
   'Replace every [bracketed] placeholder with the member\'s real details; when a detail is missing, ask for it instead of guessing. If the draft is still the blank draft (name "New automation", instructions "[What should Grogu check?]"), propose a complete draft from the member\'s first message.',
   "When the member names a time, prefer a calendar schedule from the catalog: 5-field cron M H * * D with no leading zeros (D is * for daily, 1-5 for weekdays or 6 for Saturday) in the catalog time zone.",
   "Call automation_draft_save only when the member explicitly asks to save, never after updating the draft in the same turn, and never while any [bracketed] placeholder remains. A saved automation stays paused; never promise that it will run on its schedule, and you cannot turn it on.",
+  "Use available chat tools to research and check the setup before saving. For a test run of a saved automation, direct the member to Run now. Do not claim that researching a draft ran the automation.",
   "Help the member author recurring automations using the existing draft fields, not new types or external state. News is a daily briefing of recent reporting on the member's interests, using current sources with links, distinguishing facts from interpretation and noting gaps. Continuous research investigates topics the member names, with source links, uncertainty and open questions; do not assume a shared research ledger or prior-run memory. Daily prep is a morning weather-only briefing for the member's location, including forecast, timing, uncertainty and practical preparation; do not add calendar, travel or other personal data.",
   "Ask for missing interests, topics, location, timing or time zone rather than inventing them. Keep existing draft choices unless requested; explain if a schedule cannot be represented. Set instructions and whenToNotify to the member's intent, do not invent a completion rule and never claim access to unavailable data or delivery.",
 ].join(" ");
@@ -421,11 +444,10 @@ async function runMentionedAgent(
         return undefined;
       }
       const automationChat =
-        turn.automationContextAccess !== "isolated" &&
-        turn.automationChat &&
-        !("authoring" in turn.automationChat)
-          ? turn.automationChat
+        turn.automationContextAccess !== "isolated" && turn.automationChat && !turn.automationDraft
+          ? { chat: turn.automationChat }
           : undefined;
+      const automationNames = automationChat ? automationToolNames(automationChat) : [];
       const assertChildCurrent = () => {
         turn.assertCurrent();
         if (children.get(runId) !== child) {
@@ -496,7 +518,7 @@ async function runMentionedAgent(
             : []),
           ...(child.memoryGrant ? memberMemoryToolNames : []),
           ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
-          ...(automationChat ? AUTOMATIONS_CHAT_TOOL_NAMES : []),
+          ...automationNames,
           ...(researchTopics ? researchToolNames : []),
         ],
         toolExecutionAllow: [
@@ -506,7 +528,7 @@ async function runMentionedAgent(
             : []),
           ...(child.memoryGrant ? memberMemoryToolNames : []),
           ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
-          ...(automationChat ? AUTOMATIONS_CHAT_TOOL_NAMES : []),
+          ...automationNames,
           ...(researchTopics ? researchToolNames : []),
         ],
         extraSystemPrompt: [
@@ -1100,8 +1122,57 @@ export function createCanonicalProtectedTurns(options: {
         )?.input,
       ),
     })),
+    async generateChatTitle(
+      input: Pick<TurnInput, "provider" | "model" | "credential" | "copilotModel">,
+      source: string,
+      authority: Pick<ProtectedTurn, "signal" | "assertCurrent" | "revalidate">,
+    ): Promise<string | null> {
+      const [{ generateConversationLabel }, title] = await Promise.all([
+        import("../../src/auto-reply/reply/conversation-label-generator.js"),
+        import("../../src/auto-reply/reply/conversation-title.js"),
+      ]);
+      const { provider, model } = input;
+      const accessToken =
+        provider === "sparky" ? await options.resolveSparkyKey() : input.credential?.accessToken;
+      await authority.revalidate();
+      if (!accessToken) {
+        throw new ProtectedError(
+          401,
+          "provider_credential_required",
+          "Connect this provider first.",
+        );
+      }
+      const credential = createRequestModelCredential({
+        provider,
+        model,
+        accessToken,
+        expiresAt: input.credential?.expiresAt,
+        accountModel: input.copilotModel && {
+          baseUrl: input.copilotModel.baseUrl,
+          definition: input.copilotModel.definition,
+        },
+        assertCurrent: authority.assertCurrent,
+      });
+      try {
+        return await generateConversationLabel({
+          cfg: options.config,
+          agentId: "protected",
+          agentDir: options.agentDir,
+          userMessage: source,
+          prompt: title.CONVERSATION_TITLE_PROMPT,
+          maxLength: title.CONVERSATION_TITLE_MAX_CHARS,
+          normalizeLabel: title.normalizeConversationTitle,
+          requestModel: { provider, modelId: model, credential: credential.handle },
+          assertCurrent: authority.assertCurrent,
+          abortSignal: authority.signal,
+        });
+      } finally {
+        credential.close();
+      }
+    },
     async run(turn: ProtectedTurn) {
-      const { provider, model } = turn.input;
+      let { provider, model } = turn.input;
+      let replaySafe = true;
       const accessToken =
         provider === "sparky"
           ? await options.resolveSparkyKey()
@@ -1143,7 +1214,11 @@ export function createCanonicalProtectedTurns(options: {
         : undefined;
       const unsubscribe = onAgentEventForRun(turn.runId, ({ stream, data }) => {
         progress?.agentEvent(stream, data);
+        if (stream === "compaction") {
+          replaySafe = false;
+        }
         if (stream === "tool" && (data.phase === "start" || data.phase === "result")) {
+          replaySafe = false;
           const durationMs = observeTool(data);
           const activity = projectActivity(
             data.name,
@@ -1253,7 +1328,7 @@ export function createCanonicalProtectedTurns(options: {
                     },
             }
           : undefined;
-        const requestCredential = createRequestModelCredential({
+        let requestCredential = createRequestModelCredential({
           provider,
           model,
           accountModel,
@@ -1262,25 +1337,23 @@ export function createCanonicalProtectedTurns(options: {
           assertCurrent: turn.assertCurrent,
         });
         credential = requestCredential;
-        const authoring = turn.automationChat && "authoring" in turn.automationChat;
-        const automationTools = turn.automationChat
-          ? {
-              bindings: turn.automationChat,
-              names: authoring ? AUTOMATIONS_AUTHORING_TOOL_NAMES : AUTOMATIONS_CHAT_TOOL_NAMES,
-            }
-          : automationRunTools(turn, turn.assertCurrent);
+        const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
+        const automationTools =
+          chatBindings.chat || chatBindings.draft
+            ? {
+                bindings: chatBindings,
+                names: automationToolNames(chatBindings),
+              }
+            : automationRunTools(turn, turn.assertCurrent);
         browserSession =
           turn.browserAccess === "fresh" &&
-          !authoring &&
           options.browser &&
           (!options.scripts || options.scripts.availability().reason === "disabled")
             ? options.browser.openSession({ signal: turn.signal })
             : undefined;
         scriptSession = openScriptSession(options.scripts, turn);
         const allowedTools = [
-          ...(authoring
-            ? turnAgentTools(turn, turn.agent).filter((tool) => !tool.startsWith("sessions_"))
-            : turnAgentTools(turn, turn.agent)),
+          ...turnAgentTools(turn, turn.agent),
           ...(automationTools?.names ?? []),
           ...(turn.researchTopics ? researchToolNames : []),
           ...(options.memberMemory && turn.automationContextAccess !== "isolated"
@@ -1406,9 +1479,8 @@ export function createCanonicalProtectedTurns(options: {
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
           ...(turn.replyContextText ? [turn.replyContextText] : []),
-          ...(turn.automationChat
-            ? [authoring ? automationsAuthoringInstructions : automationsChatInstructions]
-            : []),
+          ...(turn.automationChat ? [automationsChatInstructions] : []),
+          ...(turn.automationDraft ? [automationsAuthoringInstructions] : []),
           ...(memberMemory ? [memberMemoryGuidance] : []),
           ...(browserSession ? [browserGuidance] : []),
           attachmentGuidance(turn.availableAttachments ?? []),
@@ -1545,6 +1617,7 @@ export function createCanonicalProtectedTurns(options: {
           };
           await flushMemberMemory(false);
           beforeCompaction = () => {
+            replaySafe = false;
             progress?.savingMemory();
             return flushMemberMemory(true);
           };
@@ -1582,157 +1655,273 @@ export function createCanonicalProtectedTurns(options: {
             throw new ProtectedError(500, "save_failed", "The Research input could not be saved.");
           }
         }
-        const result = await withProtectedGatewayAuthority(config, turn, () =>
-          withoutModelRequestTelemetry(
-            () =>
-              withHostSessionAccess(turn.sessionAccess, () =>
-                runEmbeddedAgent({
-                  ...turn.target,
-                  sessionId: turn.id,
-                  sessionTarget: { ...turn.target, sessionId: turn.id },
-                  sessionFile: formatSqliteSessionFileMarker({
+        const runCandidate = async (
+          candidateProvider: string,
+          candidateModel: string,
+          candidateOptions?: RunEntryCandidateOptions,
+        ) => {
+          turn.modelSelected?.(candidateProvider, candidateModel);
+          turn.assertCurrent();
+          if (candidateProvider !== provider || candidateModel !== model) {
+            const fallback = turn.input.fallback;
+            if (
+              !fallback ||
+              fallback.provider !== candidateProvider ||
+              fallback.model !== candidateModel
+            ) {
+              throw new Error("Protected fallback selected an unconfigured model.");
+            }
+            turn.assertCurrent();
+            fallback.assertCurrent?.();
+            const token =
+              fallback.provider === "sparky"
+                ? await options.resolveSparkyKey()
+                : fallback.credential?.accessToken;
+            await turn.revalidate();
+            if (!token) {
+              throw new ProtectedError(
+                401,
+                "provider_credential_required",
+                "Connect the fallback provider first.",
+              );
+            }
+            requestCredential.close();
+            provider = fallback.provider;
+            model = fallback.model;
+            requestCredential = createRequestModelCredential({
+              provider,
+              model,
+              accessToken: token,
+              expiresAt: fallback.credential?.expiresAt,
+              ...(fallback.copilotModel
+                ? {
+                    accountModel: {
+                      baseUrl: fallback.copilotModel.baseUrl,
+                      definition: fallback.copilotModel.definition,
+                    },
+                  }
+                : {}),
+              assertCurrent: turn.assertCurrent,
+            });
+            credential = requestCredential;
+          }
+          return withProtectedGatewayAuthority(config, turn, () =>
+            withoutModelRequestTelemetry(
+              () =>
+                withHostSessionAccess(turn.sessionAccess, () =>
+                  runEmbeddedAgent({
+                    ...(candidateOptions
+                      ? {
+                          assistantErrorTranscript: candidateOptions.assistantErrorTranscript,
+                          contextEngineLogicalTurnLease:
+                            candidateOptions.contextEngineLogicalTurnLease,
+                          onContextEngineTurnCandidate:
+                            candidateOptions.onContextEngineTurnCandidate,
+                          isFinalFallbackAttempt: candidateOptions.isFinalFallbackAttempt,
+                          modelRoutingProvenance: candidateOptions.modelRoutingProvenance,
+                          deferTerminalLifecycle: true,
+                          providerFailureRecovery: "caller",
+                          modelFallbacksOverride: turn.input.fallback
+                            ? [`${turn.input.fallback.provider}/${turn.input.fallback.model}`]
+                            : [],
+                        }
+                      : {}),
                     ...turn.target,
                     sessionId: turn.id,
+                    sessionTarget: { ...turn.target, sessionId: turn.id },
+                    sessionFile: formatSqliteSessionFileMarker({
+                      ...turn.target,
+                      sessionId: turn.id,
+                    }),
+                    runId: turn.runId,
+                    lane: protectedTurnExecutionLane,
+                    ...(researchSession
+                      ? { sessionManager: researchSession, sessionPersistence: "detached" as const }
+                      : {}),
+                    timeoutMs: protectedTurnTimeoutMs,
+                    abortSignal: turn.signal,
+                    config,
+                    workspaceDir: options.workspaceDir,
+                    agentDir: options.agentDir,
+                    prompt: turn.input.text,
+                    transcriptPrompt: turn.input.text,
+                    images: protectedAttachmentImages(turn.input.attachments ?? []),
+                    ...(!researchSession && userRecorder
+                      ? { userTurnTranscriptRecorder: userRecorder }
+                      : {}),
+                    extraSystemPrompt: systemPrompt,
+                    skillsSnapshot: turn.agent.skillsSnapshot,
+                    trigger: "user",
+                    provider,
+                    model,
+                    modelSelectionLocked: true,
+                    ...(turn.input.contextSize === undefined
+                      ? {}
+                      : { contextTokenBudget: turn.input.contextSize, modelSelectionLocked: true }),
+                    thinkLevel:
+                      provider === turn.input.provider && model === turn.input.model
+                        ? turn.input.thinking
+                        : turn.input.fallback?.thinking,
+                    reasoningLevel: "stream",
+                    agentHarnessRuntimeOverride: "openclaw",
+                    preparedRunAdmission: admission,
+                    requestModelCredential: requestCredential.handle,
+                    memoryAudience: memberMemory?.binding.audience,
+                    ...(turn.automationContextAccess === "isolated"
+                      ? { contextIsolation: "isolated" as const }
+                      : {}),
+                    beforeCompaction,
+                    ...(attachmentBindings ||
+                    memberMemory ||
+                    turn.researchTopics ||
+                    turn.fileActions ||
+                    turn.proposeNextCheck ||
+                    turn.decideNotification ||
+                    scriptSession
+                      ? { assertInvocationCurrent: turn.assertCurrent }
+                      : {}),
+                    onExecutionAdmission: (stage) =>
+                      turn.markStep(stage === "enqueued" ? "executionQueued" : "executionAdmitted"),
+                    onExecutionPhase: ({ phase }) => {
+                      if (phase === "tool_execution_started") {
+                        replaySafe = false;
+                      }
+                      if (phase === "model_call_started") {
+                        turn.markTiming("providerRequestStartMs");
+                        progress?.modelCallStarted();
+                        return;
+                      }
+                      const step = executionPhaseSteps[phase];
+                      if (step) {
+                        turn.markStep(step);
+                      }
+                    },
+                    bootstrapContextMode: "lightweight",
+                    onCompactionAccounting: (fact) => {
+                      if (fact && fact.count > 0) {
+                        replaySafe = false;
+                      }
+                    },
+                    disableMessageTool: true,
+                    disableToolSearch: true,
+                    disableTrajectory: true,
+                    codeModeOverride: false,
+                    toolsAllow: turn.routing
+                      ? [...allowedTools, turn.routing.tool.function.name]
+                      : allowedTools,
+                    toolExecutionAllow: allowedTools,
+                    clientTools: turn.routing ? [turn.routing.tool] : [],
+                    ...(automationTools
+                      ? {
+                          runtimePluginToolGrant: {
+                            pluginId: AUTOMATIONS_CHAT_PLUGIN_ID,
+                            toolNames: automationTools.names,
+                          },
+                        }
+                      : {}),
+                    ...(attachmentBindings ||
+                    automationTools ||
+                    memberMemory ||
+                    browserSession ||
+                    turn.researchTopics ||
+                    turn.fileActions ||
+                    scriptSession
+                      ? {
+                          toolRuntimeBindings: {
+                            ...(attachmentBindings
+                              ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings }
+                              : {}),
+                            ...(automationTools
+                              ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings }
+                              : {}),
+                            ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
+                            ...(turn.researchTopics
+                              ? { "research-topics": turn.researchTopics }
+                              : {}),
+                            ...(browserSession
+                              ? { [ALCOVE_BROWSER_PLUGIN_ID]: browserSession.bindings }
+                              : {}),
+                            ...(turn.fileActions
+                              ? { [ALCOVE_FILES_PLUGIN_ID]: turn.fileActions }
+                              : {}),
+                            ...(scriptSession
+                              ? { [SCRIPT_PLUGIN_ID]: scriptSession.bindings }
+                              : {}),
+                          },
+                        }
+                      : {}),
+                    clientCaps: ["inline-widgets"],
+                    userFileScope,
+                    onAgentToolResult,
+                    onAssistantMessageStart: () => {
+                      lastReasoning = "";
+                    },
+                    onReasoningStream: ({ text }) => {
+                      if (!text || text === lastReasoning) {
+                        return;
+                      }
+                      const delta = text.startsWith(lastReasoning)
+                        ? text.slice(lastReasoning.length)
+                        : text;
+                      lastReasoning = text;
+                      replaySafe = false;
+                      turn.reasoningLength(delta.length);
+                      updates = updates
+                        .then(() => turn.reasoning(delta))
+                        .catch((error: unknown) => {
+                          updateError ??= error;
+                        });
+                    },
+                    onPartialReply: async ({ delta }) => {
+                      if (delta) {
+                        replaySafe = false;
+                        await turn.delta(delta);
+                      }
+                    },
                   }),
-                  runId: turn.runId,
-                  lane: protectedTurnExecutionLane,
-                  ...(researchSession
-                    ? { sessionManager: researchSession, sessionPersistence: "detached" as const }
-                    : {}),
-                  timeoutMs: protectedTurnTimeoutMs,
-                  abortSignal: turn.signal,
-                  config,
-                  workspaceDir: options.workspaceDir,
-                  agentDir: options.agentDir,
-                  prompt: turn.input.text,
-                  transcriptPrompt: turn.input.text,
-                  images: protectedAttachmentImages(turn.input.attachments ?? []),
-                  ...(!researchSession && userRecorder
-                    ? { userTurnTranscriptRecorder: userRecorder }
-                    : {}),
-                  extraSystemPrompt: systemPrompt,
-                  skillsSnapshot: turn.agent.skillsSnapshot,
-                  trigger: "user",
-                  provider,
-                  model,
-                  ...(turn.input.attachments?.length ? { modelSelectionLocked: true } : {}),
-                  ...(turn.input.contextSize === undefined
-                    ? {}
-                    : { contextTokenBudget: turn.input.contextSize, modelSelectionLocked: true }),
-                  thinkLevel: turn.input.thinking,
-                  reasoningLevel: "stream",
-                  agentHarnessRuntimeOverride: "openclaw",
-                  preparedRunAdmission: admission,
-                  requestModelCredential: requestCredential.handle,
-                  memoryAudience: memberMemory?.binding.audience,
-                  ...(turn.automationContextAccess === "isolated"
-                    ? { contextIsolation: "isolated" as const }
-                    : {}),
-                  beforeCompaction,
-                  ...(attachmentBindings ||
-                  memberMemory ||
-                  turn.researchTopics ||
-                  turn.fileActions ||
-                  turn.proposeNextCheck ||
-                  turn.decideNotification ||
-                  scriptSession
-                    ? { assertInvocationCurrent: turn.assertCurrent }
-                    : {}),
-                  onExecutionAdmission: (stage) =>
-                    turn.markStep(stage === "enqueued" ? "executionQueued" : "executionAdmitted"),
-                  onExecutionPhase: ({ phase }) => {
-                    if (phase === "model_call_started") {
-                      turn.markTiming("providerRequestStartMs");
-                      progress?.modelCallStarted();
-                      return;
-                    }
-                    const step = executionPhaseSteps[phase];
-                    if (step) {
-                      turn.markStep(step);
-                    }
-                  },
-                  bootstrapContextMode: "lightweight",
-                  disableMessageTool: true,
-                  disableToolSearch: true,
-                  disableTrajectory: true,
-                  codeModeOverride: false,
-                  toolsAllow: turn.routing
-                    ? [...allowedTools, turn.routing.tool.function.name]
-                    : allowedTools,
-                  toolExecutionAllow: allowedTools,
-                  clientTools: turn.routing ? [turn.routing.tool] : [],
-                  ...(automationTools
-                    ? {
-                        runtimePluginToolGrant: {
-                          pluginId: AUTOMATIONS_CHAT_PLUGIN_ID,
-                          toolNames: automationTools.names,
-                        },
-                      }
-                    : {}),
-                  ...(attachmentBindings ||
-                  automationTools ||
-                  memberMemory ||
-                  browserSession ||
-                  turn.researchTopics ||
-                  turn.fileActions ||
-                  scriptSession
-                    ? {
-                        toolRuntimeBindings: {
-                          ...(attachmentBindings
-                            ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings }
-                            : {}),
-                          ...(automationTools
-                            ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings }
-                            : {}),
-                          ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
-                          ...(turn.researchTopics
-                            ? { "research-topics": turn.researchTopics }
-                            : {}),
-                          ...(browserSession
-                            ? { [ALCOVE_BROWSER_PLUGIN_ID]: browserSession.bindings }
-                            : {}),
-                          ...(turn.fileActions
-                            ? { [ALCOVE_FILES_PLUGIN_ID]: turn.fileActions }
-                            : {}),
-                          ...(scriptSession ? { [SCRIPT_PLUGIN_ID]: scriptSession.bindings } : {}),
-                        },
-                      }
-                    : {}),
-                  clientCaps: ["inline-widgets"],
-                  userFileScope,
-                  onAgentToolResult,
-                  onAssistantMessageStart: () => {
-                    lastReasoning = "";
-                  },
-                  onReasoningStream: ({ text }) => {
-                    if (!text || text === lastReasoning) {
-                      return;
-                    }
-                    const delta = text.startsWith(lastReasoning)
-                      ? text.slice(lastReasoning.length)
-                      : text;
-                    lastReasoning = text;
-                    turn.reasoningLength(delta.length);
-                    updates = updates
-                      .then(() => turn.reasoning(delta))
-                      .catch((error: unknown) => {
-                        updateError ??= error;
-                      });
-                  },
-                  onPartialReply: async ({ delta }) => {
-                    if (delta) {
-                      await turn.delta(delta);
-                    }
-                  },
-                }),
-              ),
-            () => {
-              turn.markTiming("firstProviderOutputMs");
-              progress?.output();
-            },
-            turn.modelRequest,
-          ),
-        );
+                ),
+              () => {
+                turn.markTiming("firstProviderOutputMs");
+                progress?.output();
+              },
+              turn.modelRequest,
+            ),
+          );
+        };
+        const routed = turn.input.fallback
+          ? await runEmbeddedAgentEntry({
+              preparedRunAdmission: admission,
+              selection: {
+                cfg: config,
+                provider,
+                model,
+                requestedRouteResolution: "resolved",
+                fallbacksOverride: [`${turn.input.fallback.provider}/${turn.input.fallback.model}`],
+              },
+              identity: {
+                runId: turn.runId,
+                lane: protectedTurnExecutionLane,
+                agentId: turn.target.agentId,
+                sessionId: turn.id,
+                sessionKey: turn.target.sessionKey,
+              },
+              harness: {
+                workspaceDir: options.workspaceDir,
+                sessionKey: turn.target.sessionKey,
+                preparation: { kind: "direct" },
+                resolveRuntimeOverride: () => "openclaw",
+              },
+              behavior: { kind: "command-rpc", hasCommittedSideEffect: () => !replaySafe },
+              fallbackPolicy: {
+                allowedReasons: ["rate_limit", "server_error", "overloaded", "timeout"],
+                requestOwnedCredentials: true,
+              },
+              sessionOverride: { kind: "preserve" },
+              abortSignal: turn.signal,
+              runCandidate,
+            })
+          : { result: await runCandidate(provider, model), attempts: [] };
+        const result = routed.result;
         turn.markStep("runnerReturned");
         recordUsage(result.meta.agentMeta?.usage);
         await updates;
@@ -1751,6 +1940,24 @@ export function createCanonicalProtectedTurns(options: {
           result.meta.aborted ||
           result.meta.error
         ) {
+          if (turn.input.account === "server" || turn.input.fallback) {
+            const classification = classifyEmbeddedAgentRunResultForModelFallback({
+              provider,
+              model,
+              result,
+            });
+            if (
+              classification &&
+              "reason" in classification &&
+              (classification.reason === "auth" || classification.reason === "auth_permanent")
+            ) {
+              throw new FailoverError(classification.message, {
+                provider,
+                model,
+                reason: classification.reason,
+              });
+            }
+          }
           throw new ProtectedError(502, "provider_failed", "The model did not complete the reply.");
         }
         // A final widget with a note asks its host to deliver the reply, rather than
@@ -1791,6 +1998,14 @@ export function createCanonicalProtectedTurns(options: {
             throw new ProtectedError(500, "save_failed", "The Research report could not be saved.");
           }
         }
+        const fallbackReason = routed.attempts.at(-1)?.reason;
+        const source = fallbackReason ? turn.input.fallback : turn.input;
+        const answeringModel = {
+          provider,
+          id: model,
+          ...(source?.accountGrantId ? { accountGrantId: source.accountGrantId } : {}),
+        };
+        turn.answeringModel?.(answeringModel, fallbackReason);
         const effectiveBudget = result.meta.agentMeta?.contextTokens;
         if (
           turn.input.contextSize !== undefined &&
@@ -1834,6 +2049,43 @@ export function createCanonicalProtectedTurns(options: {
           }
           if (closingText) {
             await turn.delta(`\n\n${closingText}`);
+          }
+        }
+        if (fallbackReason || source?.accountGrantId) {
+          const message = {
+            role: "assistant",
+            content: [],
+            api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+            provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+            model: "protected-model-selection",
+            usage: makeZeroUsageSnapshot(),
+            stopReason: "stop",
+            timestamp: Date.now(),
+            protectedAnsweringModel: answeringModel,
+            ...(fallbackReason ? { protectedFallbackReason: fallbackReason } : {}),
+          } satisfies SessionTranscriptAssistantMessage & {
+            protectedAnsweringModel: {
+              provider: ProtectedModel["provider"];
+              id: string;
+              accountGrantId?: string;
+            };
+            protectedFallbackReason?: string;
+          };
+          const saved = await appendExactAssistantMessageToSessionTranscript({
+            ...turn.target,
+            expectedSessionId: turn.target.nativeSessionId,
+            expectedLifecycleRevision: turn.target.lifecycleRevision,
+            idempotencyKey: `protected-fallback:${turn.runId}`,
+            assertCurrent: turn.assertCurrent,
+            message,
+          });
+          turn.assertCurrent();
+          if (!saved.ok) {
+            throw new ProtectedError(
+              500,
+              "save_failed",
+              "The fallback model attribution could not be saved.",
+            );
           }
         }
         const route = readRoute(turn, result.meta.pendingToolCalls);

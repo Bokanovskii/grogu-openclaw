@@ -8,7 +8,7 @@ import { resolveRuntimeArgs, resolveRuntimeWorkerArgv } from "./runtime-worker-u
 import { tryProcessCwd } from "./safe-cwd.js";
 
 const requireFromHere = createRequire(import.meta.url);
-const OPENCLAW_CLI_ENTRY_BASENAMES = new Set(["openclaw", "openclaw.mjs"]);
+const CLI_ENTRY_BASENAMES = new Set(["openclaw", "openclaw.mjs"]);
 const OPENCLAW_PACKAGE_ENTRY_PATHS = new Set([
   path.join("dist", "entry.js"),
   path.join("dist", "entry.mjs"),
@@ -113,7 +113,7 @@ export function resolveCurrentOpenClawCliInvocation(
     entry &&
     entry !== execPath &&
     entryPackageRoot &&
-    (OPENCLAW_CLI_ENTRY_BASENAMES.has(path.basename(entry)) ||
+    (CLI_ENTRY_BASENAMES.has(path.basename(entry)) ||
       OPENCLAW_PACKAGE_ENTRY_PATHS.has(
         path.relative(path.resolve(entryPackageRoot), path.resolve(entry)),
       ))

@@ -20,6 +20,108 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
+## Server model accounts and automation fallback
+
+GitHub Copilot accounts can use encrypted server storage with explicit member consent.
+The permission belongs to one member and provider, not to an automation.
+Host administrators can access server-held credentials.
+Device-only and visit-only credentials stay separate and are not copied to the server.
+
+Clients negotiate `model-accounts-server-v1` through `X-Alcove-Capabilities`.
+The `/me` response then reports `capabilities.modelAccounts`.
+`GET /model-accounts` returns connection and permission status without credentials.
+Statuses are `not-connected`, `not-permitted`, `ready`, or `reconnect-required`.
+`POST /model-accounts/github-copilot/connect` requires
+`{"storage":"server","consent":true,"allowUse":true}` and starts the existing device flow.
+Poll with `GET /model-accounts/github-copilot/connect/:id` or cancel with `DELETE` on the same route.
+Successful polling stores the credential through the canonical member account owner.
+It returns account status, never the credential.
+`DELETE /model-accounts/github-copilot` revokes the current permission link.
+Protected storage is required before account reads or writes.
+Generic plaintext secret storage cannot serve these routes.
+
+New requests select the server account with `account: "server"` and no credential.
+This selector works for ordinary chat, Copilot catalog discovery, and specialist retry.
+A second signed-in client uses the same member account without provider login.
+Admission freezes the source, and revocation fences later provider requests and tools.
+Replies durably queued before model access is revoked can still be delivered.
+New requests must check model access.
+Queued delivery still checks the member's access to the destination chat.
+Requests use the member's own account or an explicitly selected model grant.
+They never inherit agent credentials or silently choose another member's account.
+Explicit device and visit credentials keep their existing request path.
+
+Clients negotiate `automations-models-v1` for personal primary models and
+one optional `fallbackModel: {provider, id}`.
+The catalog reports `capabilities.automations.models: true` independently of connected accounts.
+Sparky remains the default. Existing definitions have no fallback.
+Both models must be available to the member, and `fallbackModel: null` clears a patch.
+The fallback uses its catalog's default reasoning, not the primary model's effort.
+Shared automations execute once with their central owner's permission.
+Followers do not supply credentials. Copies use the copying member's eligibility.
+
+The canonical logical-turn owner admits fallback only for rate limits,
+server errors, overload, or provider timeouts before tool work or visible output.
+Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
+Completed tools and automation checks are not replayed.
+Chat messages and completion events report the actual `answeringModel` and optional `fallbackReason`.
+Reload derives the same attribution from the canonical transcript.
+Private result and lifecycle schemas remain unchanged.
+Older clients receive neither fallback fields nor personal-primary automation records.
+
+The isolated HTTP fixture's server-account scenario exercises two clients and a scheduled run
+with synthetic external endpoints and the canonical runner.
+`OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR` saves sanitized response shapes for paired frontend proof.
+
+## Give another member access to a server model
+
+Any admitted member can grant a model from their own server GitHub Copilot account.
+Clients negotiate `model-account-delegation-v1`; `/me` reports `capabilities.modelAccounts.delegation`.
+Choose a recipient from the existing `/people` directory.
+This feature does not give members access to the administrator directory.
+
+`POST /model-accounts/grants` accepts `{"recipientPersonId":"<PERSON_ID>","provider":"github-copilot","modelId":"<MODEL_ID>"}`.
+The response contains `{grant}` with an opaque ID, grantor, recipient, provider, model ID, and status.
+Party objects contain `personId` and `displayName`, never credentials.
+Only a model available to the grantor's own account can be granted.
+An incoming grant cannot supply credentials for another grant.
+
+`GET /model-accounts/grants` lists only the caller's incoming and outgoing grants.
+Pages contain at most 100 grants and an optional `nextCursor`.
+Pass that value as `?cursor=<CURSOR>` for the next page.
+Status is `ready` when both parties and the exact unexpired account remain eligible.
+Otherwise status is `unavailable`; provider catalog discovery also determines current model availability.
+Only the grantor can use `DELETE /model-accounts/grants/:id`, which permanently deletes the row.
+
+Catalog choices include `accountGrantId` and `grantor` for delegated models.
+The same provider and model from two sources remain separate choices.
+Send `account: "server"` and the exact `accountGrantId`, without a credential.
+Preserve that ID in chat choices, specialist retries, and automation primary or fallback models.
+A missing, revoked, or wrong-member/model grant returns `model_account_grant_unavailable`; it never selects another source.
+Successful transcript attribution retains the answering model's grant ID.
+
+A grant binds the exact canonical credential record, not only the provider name.
+Renewing that record preserves grants.
+Disconnecting its permission disables use immediately without changing existing encrypted credential retention.
+A new connection creates a new record; old grants remain unavailable until the grantor explicitly creates new grants.
+Removing a member deletes incoming and outgoing grants and retires their storage charges.
+Merging profiles deletes merged-away grants instead of transferring them; existing target grants remain unchanged.
+
+The recipient keeps their own chat, tool, file, and memory authority.
+Supplying an account does not give the grantor access to the recipient's conversations.
+Revocation fences subsequent provider work, tools, and new reply staging.
+Already dispatched work can settle existing receipts but cannot replay after revocation.
+Replies durably queued before revocation can still reach their authorized destination.
+Shared automations still execute once under their owner's explicit source; followers supply no credentials.
+Copies require a source for which the copying member is eligible.
+
+Older clients do not receive grant fields in chat history or delegated automation definitions.
+They keep provider/model attribution and receive an update error when opening an unsupported definition.
+The grant table uses the canonical lazy-additive state schema, protected storage, writer admission, and quota inventory.
+It adds no revoked-row journal, backup, or cleanup scheduler.
+The isolated delegation scenario records a second-client reply and a scheduled fallback in `model-account-delegation-runtime.json`.
+The fixture does not use production accounts or make paid requests.
+
 ## Local connection RPC (source only)
 
 `local-connection-rpc.ts` supplies a client and a listener for a future local
@@ -111,11 +213,59 @@ admitting a replacement.
 
 ## Temporary member scripts
 
-The temporary script plugin is disabled in the production entrypoint.
+The temporary script plugin is disabled unless this instance's `protected.json`
+contains `"memberScripts": true`. Omission and `false` keep it disabled.
+Other values reject runtime startup. Environment variables and member requests
+cannot enable it. The runtime reads this setting once at startup.
 Source registration does not grant execution authority or prove that a worker is installed.
 There is no host execution fallback or public switch that enables this feature.
 The deployment owner must accept the native worker and its isolation evidence before activation.
 An enabled but unavailable script runtime never falls back to the legacy host browser.
+
+For an explicitly approved instance test, the existing deployment owner controls
+the configuration change. This procedure does not grant live maintenance authority:
+
+The owner runs a separate configuration window after the reviewed backend release
+finishes its restart. Do not interleave these steps with an active release.
+The owner must hold exclusive deployment custody for the complete window.
+The command for step 1 uses the same service-account launcher as the release helper:
+
+```sh
+sudo -n -u groguProtected /usr/bin/env -i \
+  HOME=/Users/groguProtected PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  /Users/groguProtected/runtime/node/bin/node \
+  /Users/groguProtected/entry/release.mjs begin
+```
+
+1. Run the command above. It closes entry admission and drains accepted runtime requests.
+2. Stop the runtime with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control stop runtime`.
+3. Run `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run member-scripts status`. Record its single value: `none`, `false`, or `true`.
+4. Run `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run member-scripts true`.
+5. Start the runtime with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control start runtime`.
+6. Run `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready` to confirm runtime health and reopen admission.
+7. Through real member authentication, request `/me` with `X-Alcove-Capabilities: member-scripts-v1` and require `capabilities.scripts.reason` to equal `ready`.
+8. After testing, repeat steps 1 and 2. Run the same `member-scripts` command with the recorded value instead of `true`.
+9. Repeat steps 5 through 7. Require `disabled` for prior `none` or `false`, and `ready` for prior `true`.
+
+The fixed maintenance helper runs this existing configuration owner under the
+isolated service account. All four operations require a stopped listener.
+`status` prints only the setting, never private configuration or secrets.
+`none` removes the field. Setters validate configuration and write atomically
+with mode `0600`, the existing file lock, and no backup.
+
+Do not continue the test when startup fails or the capability reports `unavailable`.
+If the setter or startup fails, keep the entry in maintenance.
+Confirm that runtime stopped through the existing control helper.
+Run `member-scripts status` to reconcile a write with an unknown outcome.
+Restore the recorded enum through the same setter, then start runtime and run `release ready`.
+Record the explicit failure. Keep maintenance active if restoration or readiness fails.
+Do not add test identities, call the restricted empty acceptance operation,
+or change worker installation, Access policy, grants, isolation, limits, egress,
+cleanup, or Stop to enable this test. The setting applies to the instance's
+existing admitted members, not a new audience or a per-member permission.
+Configuration remains outside the release tree, so code updates do not reset
+the setting. Before rollback, restore it with the candidate's configuration
+owner procedure. Older code that predates this setting keeps scripts disabled.
 
 Clients negotiate `member-scripts-v1` through `X-Alcove-Capabilities`.
 The `/me` response then includes `capabilities.scripts` with `available` and `reason`.
@@ -217,7 +367,7 @@ opaque proxy, so this is not a browser-only method or body restriction.
 These source adapters do not prove production `4051` readiness, the live clock,
 installed native custody, integrated browser capacity under the 256-task limit,
 actual file-format readability, or the host bridge's measured memory overhead.
-The production entrypoint remains disabled. Building the module is not permission
+The production entrypoint defaults to disabled. Building the module is not permission
 to install, start, deploy, or enable the native worker.
 
 For consumer fixtures, set `OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR` to an empty private directory before running `test-http-isolated.sh`.
@@ -351,6 +501,15 @@ acceptance returns explicit failed evidence and a nonzero maintenance-client
 exit status. Unconfirmed cleanup keeps the admission held; it never enables
 members or claims settlement.
 
+Failed admission also returns `evidence.admissionFailure` with a fixed `phase`
+and allowlisted `code`. Phases are `broker-admission`, `current-authority`,
+`native-readiness`, and `browser-module`. Typed transport, worker, and browser
+errors retain only their known codes. Untyped or unrecognized errors use
+`unknown`, never their message, path, or cause. The phase identifies the failed
+boundary, not a diagnosis of an untyped exception. Previously latched failures
+still refuse admission; this diagnostic does not reset them or retry work.
+Existing receipt fields, failed outcomes, cleanup, and deadlines are unchanged.
+
 ### Prepare exact artifacts
 
 Build each backend archive from one clean, reviewed source revision.
@@ -389,6 +548,58 @@ A frontend archive contains only its built client files and
 Keep its hashed asset names. The publisher refuses a retained asset name with
 different bytes and replaces entry HTML last. Old hashed assets remain available
 for already open tabs. Frontend publication never drains or restarts either backend.
+
+### Forward-only personal-automation release decision
+
+On November 30, 2026, the repository owner approved temporary downtime and a
+forward-only release of the personal-automation model changes. The owner was told
+that the previous live backend cannot read the new automation settings.
+The owner's directions, forwarded by the coordinating project, were:
+
+> also no need to blcok on rollback issues or undo the release issues. it's okay to take the service down rn and fix things if it makes it faster
+
+When asked about a one-time database copy as a last-resort restore point, the
+owner explicitly replied:
+
+> No copies. make it happen!
+
+This decision removes the proposed release-admission bridge (D-N) and proof of
+rollback to the previous backend as prerequisites for this release. It does not
+authorize database copies, exports, snapshots or backups. Preserve the canonical
+member data and repair forward if the new backend cannot start. Do not weaken
+member authorization, native permission checks or the required forward build and
+behavior checks.
+
+The initial packaging input is commit
+`062034ca73239faaba53498d3a087002ed367b15`, tree
+`8310493f6ac8b0b9555666f5da0315c7fbc8d2bb`. This records a source selection,
+not a completed package, deployment or live acceptance. Keep the separate
+exact-generation resume work and the paused bridge out of that artifact.
+
+Use the existing backend manifest with its exact `sourceCommit`, and omit
+`rollbackCompatibleWith` because compatibility with the predecessor is not
+certified. Do not invent a `forwardOnly` manifest field or add a false
+compatibility declaration to pass a guard. Keep the existing recovery checks.
+
+The current installed wrapper can perform the healthy forward deployment without
+an installer or native permission change. If native start or readiness fails
+after activation, the wrapper stops the runtime when loaded and attempts recovery.
+The omitted compatibility declaration refuses recovery before predecessor
+preparation, checks or a code swap. With native stop confirmed, the candidate stays
+installed and stopped, and entry maintenance stays active. If native stop fails,
+report the runtime state as uncertain rather than claiming that it is stopped.
+
+Preparation failure can leave the unchanged old backend running. An activation
+check or rename failure can restart the unchanged old installation before the
+candidate starts. These are preactivation outcomes, not permission to restore
+old code over data written by the new backend.
+
+A failed startup can retain the candidate archive. Ordinary preparation and ready
+refuse that residue, and begin still needs the runtime drain socket. There is no
+complete already-stopped fix-forward continuation in the installed caller.
+That limitation does not block the approved healthy release. If it occurs, keep
+the exact outcome and owned residue for the deployment owner. Do not retry
+blindly, fabricate a receipt, remove files arbitrarily or mutate databases.
 
 ### Adopt the stable entry once
 
@@ -601,18 +812,19 @@ stops the next update until someone inspects it.
 
 The configuration is a non-writable-by-group/others JSON file with these keys:
 
-| Key               | Value                                                                                             |
-| ----------------- | ------------------------------------------------------------------------------------------------- |
-| `stateDir`        | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                     |
-| `origin`          | Exact HTTPS client origin, without a trailing slash.                                              |
-| `port`            | Unprivileged loopback listener port.                                                              |
-| `accessIssuer`    | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                        |
-| `accessAudience`  | Access application audience.                                                                      |
-| `allowedSubjects` | Legacy subjects imported once into admission storage; not a runtime allowlist.                    |
-| `ownerSubject`    | Optional verified Access subject permitted to administer access. Admin is unavailable without it. |
-| `testClientId`    | Optional Access service-token client ID for the hidden test user.                                 |
-| `sparkySecret`    | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                    |
-| `storageLimits`   | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                            |
+| Key               | Value                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `stateDir`        | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                       |
+| `origin`          | Exact HTTPS client origin, without a trailing slash.                                                |
+| `port`            | Unprivileged loopback listener port.                                                                |
+| `accessIssuer`    | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                          |
+| `accessAudience`  | Access application audience.                                                                        |
+| `allowedSubjects` | Legacy subjects imported once into admission storage; not a runtime allowlist.                      |
+| `ownerSubject`    | Optional verified Access subject permitted to administer access. Admin is unavailable without it.   |
+| `testClientId`    | Optional Access service-token client ID for the hidden test user.                                   |
+| `memberScripts`   | Optional boolean. Only `true` enables the native member script broker for this instance at startup. |
+| `sparkySecret`    | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                      |
+| `storageLimits`   | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                              |
 
 Provision the Sparky key from the isolated service secret source. Never put a
 key, token, or refresh credential in this JSON file. Do not copy personal Grogu
@@ -1221,6 +1433,111 @@ Do not remove a member while the older release runs. The older release does not
 retire the member's parked rows. Storage accounting stays exact through the
 restore and the roll-forward, and the roll-forward charges no item twice.
 
+### Resume an already promoted backend
+
+A backend release can stop after promotion and before its runtime is ready.
+In that state, `service/` holds the new code, `releases/previous/` holds the
+older code, and `releases/candidate.tar` is the exact transport archive. The
+runtime is stopped and maintenance stays active. If recovery refuses the
+predecessor, the ordinary `ready` command also refuses because the archive remains.
+
+A backend `prepare` writes a generation record after all of its checks pass.
+The generation record is the custody file for one prepared backend generation.
+It is `releases/generation.json` with mode `0600`. It names the full source
+commit, the SHA256 of the transport archive, and the predecessor. The
+predecessor is the source commit of the installed release that promotion moves
+to `releases/previous/`. It is `null` when that release has no manifest.
+`prepare` refuses while a record exists, and it never replaces one. A failed
+preparation and a frontend preparation write no record. The `ready` command
+removes the record after the archive and the candidate directory. So a normal
+release, or a rerun of `ready`, settles the record.
+
+The record has one of three phases:
+
+- `prepared`: preparation admitted the generation.
+- `checked`: `resume-check` bound the promoted generation while the runtime was stopped.
+- `retiring`: `resume` saw a ready runtime and can remove the archive.
+
+The prepared release owner has three actions that resume the same generation.
+The generation is the full source commit and the SHA256 of the transport
+archive. Each action takes only these two values. The release wrapper runs them
+as the `groguProtected` service account, with `HOME` set to the service home:
+
+```sh
+"$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" \
+  resume-check <full backend commit> <archive SHA256>
+"$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" \
+  resume <full backend commit> <archive SHA256>
+"$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" \
+  resume-settle <full backend commit> <archive SHA256>
+```
+
+The actions accept only the record that preparation wrote, and they never
+create one. A generation that an earlier owner prepared has no record, so the
+actions refuse it. They do not take custody from `rollback-preparation.json` or
+from an archive alone. Each action first makes sure that the layout still
+matches the record:
+
+- The record names the two values and a known phase.
+- `releases/` contains only `previous`, `candidate.tar`, `rollback-preparation.json`, and `generation.json`.
+- The `service/` manifest names the same backend commit.
+- The `releases/previous/` manifest names the recorded predecessor.
+- The archive digest matches. The archive can be absent only in the `retiring` phase.
+
+`resume-check` runs while the runtime is stopped. It refuses unless the release
+entry reports active maintenance and a runtime that is not ready. Then the
+installed code must pass `release-check`. The action changes the phase
+`prepared` to `checked`. A rerun keeps the phase.
+
+The caller then starts the runtime with the native control helper. The native
+start also runs `release-check`. `resume` refuses the phase `prepared` and
+refuses when maintenance is not active. It waits up to 10 minutes for the
+release entry to report a ready runtime while maintenance stays active. It
+records the phase `retiring`, removes only `releases/candidate.tar`, and clears
+maintenance. Then it removes the record. It never changes `releases/previous/`,
+a candidate directory, or the rollback preparation receipt.
+
+`resume-settle` runs while the runtime is ready. It accepts only the phase
+`retiring` with the archive already removed. The release entry must report
+cleared maintenance and a ready runtime. Then the action removes the record. It
+does not stop the runtime or run `release-check`. This state occurs when
+`resume` cleared maintenance and stopped before it removed the record.
+
+A caller that holds the deployment lock selects the action from the state:
+
+```sh
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
+  resume <full backend commit> <archive SHA256>
+```
+
+The wrapper takes the existing deployment lock and refuses a pending entry
+upgrade. If native control reports a loaded runtime, the wrapper runs only
+`resume-settle`. It never stops a loaded runtime. If control returns `113`
+for an unloaded runtime, the wrapper runs `resume-check` before native start.
+Then it runs `resume`. Any other control status refuses without a start.
+The prepared actions use the entry's `probe` to check maintenance and readiness.
+
+A failure is not a general retry instruction:
+
+- A refusal changes nothing. Examples are a wrong commit or digest, a missing or different record, a different predecessor, unrelated staging, changed archive bytes, and a failed `release-check`. Inspect the release. Do not create or edit a record.
+- If `resume` times out before the runtime is ready, maintenance and the record stay. Read the runtime log. A start that fails each time is not a retry case. Run the stopped sequence again only after you find and remove a transient cause and stop the runtime.
+- If the caller stops while the runtime is stopped and the phase is `checked` or `retiring`, run the stopped sequence again with the same values. The `retiring` phase lets a rerun continue after the archive is gone.
+- If `resume` stops after it cleared maintenance, run only `resume-settle` with the same values.
+- If an ordinary `ready` stops after removing its staging files, rerun
+  `protected-release ready` to settle the remaining record. If staging remains
+  after maintenance clears, do not remove it by hand. The deployment owner must
+  inspect that generation.
+
+The release entry action `probe` reports maintenance and runtime readiness. It
+does not clear maintenance. The release entry and the prepared release owner
+must come from the same reviewed source.
+
+Install the resume wrapper and both entry modules from one reviewed source.
+Upgrade only when no backend candidate or generation record remains.
+An earlier release owner does not write a generation record. A failed
+deployment it prepared cannot use `resume`. The command does not create missing
+records, certify a predecessor, or move saved state.
+
 ### Member memory
 
 Grogu and Travel chats can save and search the signed-in member's memory. Notes
@@ -1270,6 +1587,23 @@ trimming. The server saves the trimmed title in the canonical session display
 name and returns `{ chat }` with its new version. Messages and the selected
 agent remain unchanged. A later chat read, list, export, or storage view uses
 the saved title.
+
+New ordinary chats can get a short automatic title. Alcove sends a preview of
+the first message as a starter title. The server keeps it until an automatic
+title is ready. The title request uses only a short excerpt from the current
+message and the same model and credential as the reply. It does not send files
+or chat history. Naming does not delay the reply. If Sparky cannot name the
+chat during the reply, it can try once after the reply finishes. If naming
+stays unavailable, a later message can try again. A chat read or list refresh
+shows the saved title. Manual names, existing chats, side chats, and automation
+chats do not get automatic titles.
+
+With `X-Alcove-Capabilities: chat-title-work-v1`, `GET /chats/:id` can return
+`titleWork: true` beside `chat`. The marker applies only to the same signed-in
+session that started the work. If naming finishes during a read, the response
+can still include the marker. When it clears, use the title and version from
+that final read. Chat lists and first-turn recovery responses do not include
+the marker.
 
 The route returns 428 without `If-Match`, 422 with code `invalid_title` for
 an invalid title, 412 with code `version_conflict` for a stale version, and
@@ -1918,6 +2252,20 @@ Unsaved automation chats appear in the member's `GET /chats` list with
 `automations-chat-v1, automations-authoring-v1, automations-draft-recovery-v1`
 can use draft recovery when the catalog returns `capabilities.automations.chat.draftRecovery: true`.
 
+Clients that also send `automation-authoring-models-v1` can use the member's
+ordinary chat model choices when `GET /automations/catalog` returns
+`capabilities.automations.chat.authoringModels: true`. If the flag is absent,
+keep the Sparky-only setup choice. Send the capability with each setup turn to
+`POST /chats/:id/turns`. Send the chosen `provider` and `model` in the turn
+request, with the same credential and model options as in ordinary chat.
+The `authoring.draft.model` field still sets the model for scheduled runs.
+The setup turn does not change it.
+
+Setup uses the same eligible chat tools for research, owned session history,
+and automation proposals. Its draft tools only reach the current setup draft.
+Saving a draft leaves it paused. Use **Run now** on the saved automation to test
+it without enabling its schedule. A manual run can still send an alert.
+
 Send `{draft}` to `POST /automations/authoring` to create the chat and its first
 draft together. `GET /chats/:id` returns `authoringDraft: {draft, draftRevision}`
 and `authoringBusy` for an unsaved authoring chat. Reopen the chat and poll this
@@ -2528,7 +2876,7 @@ Production does not install a status reader yet.
 
 To export fixture responses from the isolated HTTP harness, set
 `OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE` to a new absolute file path and run
-`bash grogu/protected/test-http-isolated.sh --test-name-pattern='personal connection status'`
+`bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts --test-name-pattern='personal connection status'`
 with the prerequisites in [isolated verification](#isolated-verification).
 
 ## Protected chat agents
@@ -2998,6 +3346,26 @@ before the fixture runs. It also checks the built protocol's required runtime
 exports before creating state. If that check reports stale artifacts, regenerate
 them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
 
+Check those prerequisites before you queue a run. `--preflight` runs the same
+sandbox, build-artifact, and protocol-export checks, prints the selected files,
+and exits without creating state or starting tests. It needs no `heavy` slot:
+
+```sh
+PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
+  bash grogu/protected/test-http-isolated.sh --preflight --file http.test.ts
+```
+
+By default the launcher runs all five fixture files. To run a focused case, add
+`--file` with the file that owns it, as a path or a file name. Repeat `--file`
+to select more than one. An unknown name fails before any check runs. Other
+arguments, such as `--test-name-pattern`, reach the Node test runner unchanged:
+
+```sh
+PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
+  caffeinate -ims "$HOME/.local/bin/heavy" -- bash grogu/protected/test-http-isolated.sh \
+  --file http.test.ts --test-name-pattern='<case name>'
+```
+
 Run the administration boundaries with separate isolated state:
 
 ```sh
@@ -3028,8 +3396,10 @@ at the same scheduled time. Later turns receive no prior report or
 session-history tool.
 It creates a private HOME and configuration and
 closes the native runtime and skill watchers before deleting its state.
-Build Research Topics before this fixture. The native loader uses the package's
-`dist/index.mjs` entry, not the source imported by ledger-only tests.
+Build Research Topics before this fixture or the `automation setup uses common
+chat tools and keeps its draft tools scoped` case in `http.test.ts`. The native
+loader uses the package's `dist/index.mjs` entry, not the source imported by
+ledger-only tests.
 Run these commands from the repository root with the supported Node:
 
 ```sh
@@ -3161,6 +3531,10 @@ fixture. It proves chunk publication and durable completion, immediate local
 invalidation, coalesced validation, five-second remote revocation, and the timing
 record's privacy boundary. Its synthetic identity-latency accounting is a model
 of delivery overhead, not a measured Cloudflare or Copilot response time.
+
+Run `grogu/protected/chat-title-http.test.ts` with the same isolated Node
+environment to check automatic titles. The fixture simulates a busy Sparky
+request and checks that a reply can finish while its title is still pending.
 
 The isolated listener may be installed and checked with an empty admission
 store. Keep admission deny-all until the Cloudflare

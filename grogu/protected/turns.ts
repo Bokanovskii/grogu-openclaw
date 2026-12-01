@@ -103,11 +103,10 @@ import {
   type PreparedAttachment,
 } from "./attachments.js";
 import {
-  AUTOMATIONS_AUTHORING_TOOL_NAMES,
   AUTOMATIONS_CHAT_PLUGIN_ID,
-  AUTOMATIONS_CHAT_TOOL_NAMES,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
+  automationToolNames,
   type AutomationsAuthoringBindings,
   type AutomationsChatBindings,
   type NextCheckBindings,
@@ -201,7 +200,8 @@ export type ProtectedTurn = {
   availableAttachments?: readonly ProtectedAttachment[];
   /** Private to this admitted interactive runner; not a model or worker tool grant. */
   personalMcp?: PersonalMcpRun;
-  automationChat?: AutomationsChatBindings | AutomationsAuthoringBindings;
+  automationChat?: AutomationsChatBindings;
+  automationDraft?: AutomationsAuthoringBindings;
   researchTopics?: ResearchMemberBinding;
   researchPass?: true;
   replyContextText?: string;
@@ -209,8 +209,8 @@ export type ProtectedTurn = {
   proposeNextCheck?: (delayMs: number) => void;
   decideNotification?: (notify: boolean) => void;
   /**
-   * Server-derived: a fresh, empty browser with no profile or member data. Never set for authoring
-   * turns, follow-ups in stored run chats, shared views or delegated children.
+   * Server-derived: a fresh, empty browser with no profile or member data. Never set for
+   * follow-ups in stored run chats, shared views or delegated children.
    */
   browserAccess?: "fresh";
   mentionedAgents: readonly Readonly<ProtectedAgentDefinition>[];
@@ -300,6 +300,7 @@ const automationsAuthoringInstructions = [
   'Replace every [bracketed] placeholder with the member\'s real details; when a detail is missing, ask for it instead of guessing. If the draft is still the blank draft (name "New automation", instructions "[What should Grogu check?]"), propose a complete draft from the member\'s first message.',
   "When the member names a time, prefer a calendar schedule from the catalog: 5-field cron M H * * D with no leading zeros (D is * for daily, 1-5 for weekdays or 6 for Saturday) in the catalog time zone.",
   "Call automation_draft_save only when the member explicitly asks to save, never after updating the draft in the same turn, and never while any [bracketed] placeholder remains. A saved automation stays paused; never promise that it will run on its schedule, and you cannot turn it on.",
+  "Use available chat tools to research and check the setup before saving. For a test run of a saved automation, direct the member to Run now. Do not claim that researching a draft ran the automation.",
   "Help the member author recurring automations using the existing draft fields, not new types or external state. News is a daily briefing of recent reporting on the member's interests, using current sources with links, distinguishing facts from interpretation and noting gaps. Continuous research investigates topics the member names, with source links, uncertainty and open questions; do not assume a shared research ledger or prior-run memory. Daily prep is a morning weather-only briefing for the member's location, including forecast, timing, uncertainty and practical preparation; do not add calendar, travel or other personal data.",
   "Ask for missing interests, topics, location, timing or time zone rather than inventing them. Keep existing draft choices unless requested; explain if a schedule cannot be represented. Set instructions and whenToNotify to the member's intent, do not invent a completion rule and never claim access to unavailable data or delivery.",
 ].join(" ");
@@ -443,11 +444,10 @@ async function runMentionedAgent(
         return undefined;
       }
       const automationChat =
-        turn.automationContextAccess !== "isolated" &&
-        turn.automationChat &&
-        !("authoring" in turn.automationChat)
-          ? turn.automationChat
+        turn.automationContextAccess !== "isolated" && turn.automationChat && !turn.automationDraft
+          ? { chat: turn.automationChat }
           : undefined;
+      const automationNames = automationChat ? automationToolNames(automationChat) : [];
       const assertChildCurrent = () => {
         turn.assertCurrent();
         if (children.get(runId) !== child) {
@@ -518,7 +518,7 @@ async function runMentionedAgent(
             : []),
           ...(child.memoryGrant ? memberMemoryToolNames : []),
           ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
-          ...(automationChat ? AUTOMATIONS_CHAT_TOOL_NAMES : []),
+          ...automationNames,
           ...(researchTopics ? researchToolNames : []),
         ],
         toolExecutionAllow: [
@@ -528,7 +528,7 @@ async function runMentionedAgent(
             : []),
           ...(child.memoryGrant ? memberMemoryToolNames : []),
           ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
-          ...(automationChat ? AUTOMATIONS_CHAT_TOOL_NAMES : []),
+          ...automationNames,
           ...(researchTopics ? researchToolNames : []),
         ],
         extraSystemPrompt: [
@@ -1337,25 +1337,23 @@ export function createCanonicalProtectedTurns(options: {
           assertCurrent: turn.assertCurrent,
         });
         credential = requestCredential;
-        const authoring = turn.automationChat && "authoring" in turn.automationChat;
-        const automationTools = turn.automationChat
-          ? {
-              bindings: turn.automationChat,
-              names: authoring ? AUTOMATIONS_AUTHORING_TOOL_NAMES : AUTOMATIONS_CHAT_TOOL_NAMES,
-            }
-          : automationRunTools(turn, turn.assertCurrent);
+        const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
+        const automationTools =
+          chatBindings.chat || chatBindings.draft
+            ? {
+                bindings: chatBindings,
+                names: automationToolNames(chatBindings),
+              }
+            : automationRunTools(turn, turn.assertCurrent);
         browserSession =
           turn.browserAccess === "fresh" &&
-          !authoring &&
           options.browser &&
           (!options.scripts || options.scripts.availability().reason === "disabled")
             ? options.browser.openSession({ signal: turn.signal })
             : undefined;
         scriptSession = openScriptSession(options.scripts, turn);
         const allowedTools = [
-          ...(authoring
-            ? turnAgentTools(turn, turn.agent).filter((tool) => !tool.startsWith("sessions_"))
-            : turnAgentTools(turn, turn.agent)),
+          ...turnAgentTools(turn, turn.agent),
           ...(automationTools?.names ?? []),
           ...(turn.researchTopics ? researchToolNames : []),
           ...(options.memberMemory && turn.automationContextAccess !== "isolated"
@@ -1481,9 +1479,8 @@ export function createCanonicalProtectedTurns(options: {
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
           ...(turn.replyContextText ? [turn.replyContextText] : []),
-          ...(turn.automationChat
-            ? [authoring ? automationsAuthoringInstructions : automationsChatInstructions]
-            : []),
+          ...(turn.automationChat ? [automationsChatInstructions] : []),
+          ...(turn.automationDraft ? [automationsAuthoringInstructions] : []),
           ...(memberMemory ? [memberMemoryGuidance] : []),
           ...(browserSession ? [browserGuidance] : []),
           attachmentGuidance(turn.availableAttachments ?? []),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, symlink, watch, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, symlink, watch, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect as connectSocket } from "node:net";
 import path from "node:path";
@@ -6431,6 +6431,14 @@ void test("Family final widgets complete with or without a closing note", async 
   await exerciseCanonicalTurns(t, "final-widgets");
 });
 
+void test("automation setup uses common chat tools and keeps its draft tools scoped", async (t) => {
+  await assert.doesNotReject(
+    access(new URL("../plugins/research-topics/dist/index.mjs", import.meta.url)),
+    "Build Research Topics first: npm run build --prefix grogu/plugins/research-topics",
+  );
+  await exerciseCanonicalTurns(t, "automation-setup-tools");
+});
+
 void test("Family Copilot specialist completes with the selected account model", async (t) => {
   await exerciseCanonicalTurns(t, "copilot-specialist");
 });
@@ -6483,6 +6491,7 @@ async function exerciseCanonicalTurns(
   t: TestContext,
   scenario:
     | "conversation"
+    | "automation-setup-tools"
     | "final-widgets"
     | "copilot-specialist"
     | "detached-specialist"
@@ -7042,6 +7051,38 @@ async function exerciseCanonicalTurns(
       const automationChatTurn = JSON.stringify(body.messages).includes(
         "Use private automation chat tools.",
       );
+      const setupToolsTurn = scenario === "automation-setup-tools";
+      const setupDraftTurn = setupToolsTurn && bodyText.includes("Inspect my current setup draft.");
+      const setupFrames = setupToolsTurn
+        ? setupDraftTurn && !hasToolResponse
+          ? [
+              [
+                {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_setup_list",
+                      type: "function",
+                      function: { name: "automations_list", arguments: '{"limit":10}' },
+                    },
+                    {
+                      index: 1,
+                      id: "call_setup_read",
+                      type: "function",
+                      function: { name: "automation_draft_read", arguments: "{}" },
+                    },
+                  ],
+                },
+                null,
+              ],
+              [{}, "tool_calls"],
+            ]
+          : [
+              [{ role: "assistant", content: "Finished the tool check." }, null],
+              [{}, "stop"],
+            ]
+        : undefined;
       const frames =
         groguTurn && routeArguments && !hasToolResponse
           ? [
@@ -7299,7 +7340,7 @@ async function exerciseCanonicalTurns(
                         ],
                         [{}, "stop"],
                       ];
-      for (const [delta, finish_reason] of frames) {
+      for (const [delta, finish_reason] of setupFrames ?? frames) {
         response.write(
           `data: ${JSON.stringify({
             id: "synthetic",
@@ -7512,6 +7553,73 @@ async function exerciseCanonicalTurns(
   assert.equal(me.status, 200, await me.clone().text());
   const meBody = await me.json();
   const { user, models: fixedModels } = meBody;
+  if (scenario === "automation-setup-tools") {
+    const headers = {
+      "x-grogu-profile": user.id,
+      "x-alcove-capabilities":
+        "automations-chat-v1, automations-authoring-v1, automation-conversations-v1",
+    };
+    const created = await call("/automations/authoring", { method: "POST", headers });
+    assert.equal(created.status, 201, await created.clone().text());
+    const { chat: setup } = await created.json();
+    const ordinary = await call("/chats", { method: "POST", headers, body: "{}" });
+    assert.equal(ordinary.status, 200, await ordinary.clone().text());
+    const { chat } = await ordinary.json();
+    const send = async (
+      id: string,
+      text: string,
+      authoring?: ProtectedAuthoringTurnRequest["authoring"],
+    ) => {
+      const from = seen.length;
+      const result = await call(`/chats/${id}/turns`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ provider: "sparky", text, ...(authoring ? { authoring } : {}) }),
+      });
+      const stream = await result.text();
+      assert.equal(result.status, 200, stream);
+      assert.match(stream, /"type":"done"/u);
+      const requests = seen.slice(from);
+      const tools = requests[0]?.body.tools?.map((tool) => tool.function.name) ?? [];
+      return { requests, tools };
+    };
+    const ordinaryTurn = await send(chat.id, "Answer in my ordinary chat.");
+    assert.ok(ordinaryTurn.tools.includes("research_topics"));
+    assert.ok(ordinaryTurn.tools.includes("automations_start"));
+    assert.ok(!ordinaryTurn.tools.includes("automation_draft_read"));
+
+    const result = await send(setup.id, "Inspect my current setup draft.", {
+      draftRevision: "1",
+      draft: {
+        name: "Synthetic setup draft",
+        instructions: "Summarize public project updates.",
+        whenToNotify: "Only when there is a meaningful update.",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 60_000 },
+      },
+    });
+    assert.ok(result.tools.includes("sessions_history"));
+    assert.ok(result.tools.includes("research_topics"));
+    assert.ok(result.tools.includes("automations_propose_patch"));
+    assert.ok(!result.tools.includes("automations_start"));
+    const toolResults = (result.requests.at(-1)?.body.messages ?? []).flatMap((message) => {
+      if (!isRecord(message) || message.role !== "tool" || typeof message.content !== "string") {
+        return [];
+      }
+      const receipt: unknown = JSON.parse(message.content);
+      assert.ok(isRecord(receipt) && receipt.status === "ok" && receipt.writeApplied === false);
+      return [receipt];
+    });
+    assert.equal(toolResults.length, 2);
+    assert.ok(
+      toolResults.some(({ draft }) => isRecord(draft) && draft.name === "Synthetic setup draft"),
+    );
+    assert.ok(toolResults.some(({ total }) => total === 0));
+    await shutdown();
+    fixtureCompleted = true;
+    return;
+  }
   if (serverAccountScenario) {
     const capabilities =
       "model-accounts-server-v1, model-account-delegation-v1, automations-models-v1, automation-runs-v1, automation-results-v1";
@@ -11150,8 +11258,8 @@ void test("automation setup uses an eligible chat model without changing the sav
       async run(turn) {
         const { provider, model } = turn.input;
         usedModels.push({ provider, id: model });
-        const tools = turn.automationChat;
-        assert.ok(tools && "authoring" in tools);
+        const tools = turn.automationDraft;
+        assert.ok(tools);
         assert.equal((await tools.save({ draftRevision: "1" })).status, "saved");
         const reply = "Saved for review.";
         await turn.delta(reply);
@@ -11326,8 +11434,8 @@ void test("automation authoring chats hold a server binding and save only the se
       ],
       async run(turn) {
         routed.push(turn.routing !== undefined);
-        const tools = turn.automationChat;
-        if (tools && "authoring" in tools) {
+        const tools = turn.automationDraft;
+        if (tools) {
           const current = turn.input.text.includes("update") ? await tools.read() : undefined;
           if (turn.input.text === "update while away") {
             away.resolve();

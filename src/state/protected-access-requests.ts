@@ -42,7 +42,7 @@ export function submitProtectedAccessRequest(
           .select(({ fn }) => fn.count<number>("id").as("count"))
           .where("status", "=", "open"),
       ).rows[0]?.count;
-      if (Number(openCount ?? 0) >= 50) {
+      if ((openCount ?? 0) >= 50) {
         return undefined;
       }
       const totalCount = executeSqliteQuerySync(
@@ -51,7 +51,7 @@ export function submitProtectedAccessRequest(
           .selectFrom("protected_access_requests")
           .select(({ fn }) => fn.count<number>("id").as("count")),
       ).rows[0]?.count;
-      if (Number(totalCount ?? 0) >= maxRetainedRequests) {
+      if ((totalCount ?? 0) >= maxRetainedRequests) {
         return undefined;
       }
       const existing = executeSqliteQuerySync(
@@ -73,13 +73,13 @@ export function submitProtectedAccessRequest(
       if (existing) {
         return {
           request: {
-            id: String(existing.id),
-            email: String(existing.email),
-            name: String(existing.name),
-            note: String(existing.note),
+            id: existing.id,
+            email: existing.email,
+            name: existing.name,
+            note: existing.note,
             status: existing.status,
-            createdAt: Number(existing.created_at),
-            updatedAt: Number(existing.updated_at),
+            createdAt: existing.created_at,
+            updatedAt: existing.updated_at,
           },
           receipt:
             input.receipt &&
@@ -156,13 +156,13 @@ export function readProtectedAccessRequest(
     return undefined;
   }
   return {
-    id: String(row.id),
-    email: String(row.email),
-    name: String(row.name),
-    note: String(row.note),
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    note: row.note,
     status: row.status,
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     policyState: row.policy_state ?? undefined,
   };
 }
@@ -199,10 +199,10 @@ export function editProtectedAccessRequest(
       if (!row) {
         return undefined;
       }
-      if (String(row.status) !== "open" && String(row.status) !== "denied") {
+      if (row.status !== "open" && row.status !== "denied") {
         return undefined;
       }
-      if (String(row.status) === "denied") {
+      if (row.status === "denied") {
         const openCount = executeSqliteQuerySync(
           db,
           getNodeSqliteKysely(db)
@@ -210,12 +210,12 @@ export function editProtectedAccessRequest(
             .select(({ fn }) => fn.count<number>("id").as("count"))
             .where("status", "=", "open"),
         ).rows[0]?.count;
-        if (Number(openCount ?? 0) >= 50) {
+        if ((openCount ?? 0) >= 50) {
           return "rate_limit";
         }
       }
-      const windowStart = Number(row.edit_window_start);
-      const count = Number(row.edit_count);
+      const windowStart = row.edit_window_start;
+      const count = row.edit_count;
       const nextCount = input.now - windowStart < 60 * 60_000 ? count + 1 : 1;
       if (nextCount > 10) {
         return "rate_limit";
@@ -235,12 +235,12 @@ export function editProtectedAccessRequest(
           .where("receipt_hash", "=", hash),
       );
       return {
-        id: String(row.id),
-        email: String(row.email),
+        id: row.id,
+        email: row.email,
         name: input.name.trim(),
         note: input.note,
         status: "open" as const,
-        createdAt: Number(row.created_at),
+        createdAt: row.created_at,
         updatedAt: input.now,
       };
     },
@@ -296,13 +296,13 @@ export function listProtectedAccessRequests(
       .limit(maxRetainedRequests),
   ).rows;
   return rows.map((row) => ({
-    id: String(row.id),
-    email: String(row.email),
-    name: String(row.name),
-    note: String(row.note),
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    note: row.note,
     status: row.status,
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     policyState: row.policy_state ?? undefined,
   }));
 }

@@ -146,7 +146,11 @@ export function retireProtectedAutomationMemberStorage(
           .deleteFrom("protected_topic_outcomes")
           .where("profile_id", "=", profileId)
           .returning(["id", "profile_id as profileId", "charged_bytes as bytes"]),
-      ).rows.map((row) => ({ ...row, id: `protected-topic-outcome:${row.id}` })),
+      ).rows.map(({ id, profileId: ownerProfileId, bytes }) => ({
+        id: `protected-topic-outcome:${id}`,
+        profileId: ownerProfileId,
+        bytes,
+      })),
     );
   }
   if (tables.has("protected_automation_owner_inbox")) {

@@ -18,6 +18,7 @@ import {
 } from "@openclaw/gateway-protocol/protected-authoring";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
+import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
   ProtectedAutomationAlertSchema,
   ProtectedAutomationReplyContextSchema,
@@ -104,10 +105,14 @@ import {
 } from "./specialist-tasks.js";
 import {
   activityDurations,
+  activityToolName,
   applyActivityDurations,
   createWidgetChain,
+  mergeActivityDetail,
   projectActivity,
   projectToolCallId,
+  projectToolInput,
+  projectToolOutcome,
   projectToolResult,
   projectScriptActivity,
   widgetIdPattern,
@@ -673,10 +678,24 @@ export function createProtectedChats(options: {
             message.details,
             message.isError ? (message.content ?? []) : undefined,
           );
+          // A placeholder result records only that the tool never finished; it has no real time.
+          const interrupted = isSyntheticMissingToolResult(message);
+          const detail = mergeActivityDetail(
+            prior.detail,
+            message.isError ? undefined : projectToolOutcome(message.toolName, message.details),
+            interrupted ? { failure: "interrupted" } : undefined,
+          );
           activity.set(prior.id, {
             ...prior,
             status: message.isError ? "failed" : "done",
             ...(script ? { script } : {}),
+            ...(!interrupted &&
+            typeof message.timestamp === "number" &&
+            Number.isSafeInteger(message.timestamp) &&
+            message.timestamp >= 0
+              ? { finishedAt: message.timestamp }
+              : {}),
+            ...(detail ? { detail } : {}),
           });
         }
         if (!message.isError) {
@@ -900,7 +919,13 @@ export function createProtectedChats(options: {
           if (block.type === "toolCall") {
             const item = projectActivity(block.name, block.id, "running");
             if (item) {
-              activity.set(item.id, item);
+              const tool = activityToolName(block.name);
+              const detail = projectToolInput(block.name, block.arguments);
+              activity.set(item.id, {
+                ...item,
+                ...(tool ? { tool } : {}),
+                ...(detail ? { detail } : {}),
+              });
             }
           }
         }

@@ -146,11 +146,10 @@ repeating their values. The acknowledgment stays factual and non-alarming. It al
 returns the private login-code handoff guidance and the terminal setup route when
 neither control tool is available.
 
-The legacy string argument is deprecated from 2026-09-09 and remains supported
-through 2026-11-30. It is accepted and ignored: availability is unknown, so the
-helper returns only the private handoff line. Replace strings with
-`{ controlToolsAvailable }`; the string form is eligible for removal starting
-2026-12-01. The helper itself is not deprecated.
+The legacy string argument, deprecated from 2026-09-09 and supported through
+2026-11-30, has been removed. Pass `{ controlToolsAvailable }`, or omit the
+argument when availability is unknown to get only the private handoff line. The
+helper itself is not deprecated.
 
 ## Migration reference
 

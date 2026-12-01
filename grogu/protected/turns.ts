@@ -3,6 +3,7 @@ import type {
   ProtectedAgentMention,
   ProtectedModel,
   ProtectedActivity,
+  ProtectedActivityDetail,
   ProtectedTurnEvent,
   ProtectedTurnProgressEvent,
   ProtectedTurnRequest,
@@ -129,8 +130,12 @@ import type { PersonalMcpRun } from "./personal-mcp.js";
 import { SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
 import {
+  activityToolName,
   createToolTimer,
+  mergeActivityDetail,
   projectActivity,
+  projectToolInput,
+  projectToolOutcome,
   projectToolCallId,
   projectToolResult,
   projectScriptActivity,
@@ -1202,6 +1207,8 @@ export function createCanonicalProtectedTurns(options: {
       let lastReasoning = "";
       const draftBytes = new Map<string, number>();
       const observeTool = createToolTimer(turn.toolTiming);
+      // Start arguments reach only the start event; the result row keeps the same reviewed input.
+      const toolInputs = new Map<string, ProtectedActivityDetail>();
       const publishProgress = turn.progress;
       const progress = publishProgress
         ? createTurnProgress((event) => {
@@ -1230,6 +1237,29 @@ export function createCanonicalProtectedTurns(options: {
             turn.activityTimed(activity.id, durationMs);
           }
           const result = isRecord(data.result) ? data.result : undefined;
+          if (activity) {
+            const tool = activityToolName(data.name);
+            if (tool) {
+              activity.tool = tool;
+            }
+            if (data.phase === "start") {
+              const input = projectToolInput(data.name, data.args);
+              if (input && toolInputs.size < 256) {
+                toolInputs.set(activity.id, input);
+              }
+            } else {
+              activity.finishedAt = Date.now();
+            }
+            const detail = mergeActivityDetail(
+              toolInputs.get(activity.id),
+              data.phase === "result" && data.isError !== true
+                ? projectToolOutcome(data.name, result?.details)
+                : undefined,
+            );
+            if (detail) {
+              activity.detail = detail;
+            }
+          }
           const script =
             data.phase === "result"
               ? projectScriptActivity(

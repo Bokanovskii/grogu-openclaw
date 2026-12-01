@@ -3888,3 +3888,89 @@ void test("deleting a published automation unpublishes it and removes its follow
     db.close();
   }
 });
+
+void test("shared recipients see which tools ran but not the owner's step details", async (t) => {
+  const { call, ok, id, chats } = await createSharingFixture(t);
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const turn = await call("owner", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: { text: "Synthetic question", provider: "sparky", model: "synthetic" },
+  });
+  assert.match(await turn.text(), /"type":"done"/u);
+  await appendTranscriptMessages(
+    { ...chats.scope({ profileId: id("owner"), assertCurrent() {} }, chat.id), sessionId: chat.id },
+    {
+      messages: [
+        {
+          role: "assistant",
+          provider: "sparky",
+          model: "synthetic",
+          api: "openai-completions",
+          content: [
+            {
+              type: "toolCall",
+              id: "call_search",
+              name: "web_search",
+              arguments: { query: "owner private query" },
+            },
+          ],
+          usage: { input: 1, output: 1 },
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+        },
+        {
+          role: "toolResult",
+          toolCallId: "call_search",
+          toolName: "web_search",
+          content: [],
+          details: { results: [{ title: "One", url: "https://example.com/one" }] },
+          isError: false,
+          timestamp: Date.now(),
+        },
+        {
+          role: "assistant",
+          provider: "sparky",
+          model: "synthetic",
+          api: "openai-completions",
+          content: "Synthetic final reply",
+          usage: { input: 1, output: 1 },
+          stopReason: "stop",
+          timestamp: Date.now(),
+        },
+      ].map((message) => ({ message })),
+    },
+  );
+  const { share } = await ok(await call("owner", `/chats/${chat.id}/share`, { method: "POST" }));
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const capabilities = "sharing-v1,activity-details-v1";
+  const activity = (body: { chat: { messages: { activity?: unknown[] }[] } }) =>
+    body.chat.messages.flatMap((message) => message.activity ?? []);
+  const owned = activity(await ok(await call("owner", `/chats/${chat.id}`, {}, capabilities)));
+  assert.deepEqual(owned, [
+    {
+      id: "call_search",
+      kind: "search",
+      label: "Searching the web",
+      status: "done",
+      tool: "Web search",
+      finishedAt: (owned[0] as { finishedAt: number }).finishedAt,
+      detail: { query: "owner private query", count: 1 },
+    },
+  ]);
+  assert.ok(Number.isSafeInteger((owned[0] as { finishedAt: number }).finishedAt));
+  const sharedRoute = `/shared/chats/${id("owner")}/${chat.id}`;
+  const shared = await ok(await call("recipient", sharedRoute, {}, capabilities));
+  assert.ok(Value.Check(ProtectedSharedChatResponseSchema, shared));
+  assert.deepEqual(activity(shared), [
+    {
+      id: "call_search",
+      kind: "search",
+      label: "Searching the web",
+      status: "done",
+      tool: "Web search",
+    },
+  ]);
+  assert.deepEqual(activity(await ok(await call("recipient", sharedRoute))), [
+    { id: "call_search", kind: "search", label: "Searching the web", status: "done" },
+  ]);
+});

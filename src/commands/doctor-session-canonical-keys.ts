@@ -381,7 +381,7 @@ function acquireProtectedStoreRetirement(params: {
   destination: SessionStoreTarget;
   env: NodeJS.ProcessEnv;
   retired: readonly CanonicalSessionCandidate[];
-}): { release(): void; verifyRetired(source: OpenClawAgentDatabase): void } | undefined {
+}): { release(): void; verifyRetired: (source: OpenClawAgentDatabase) => void } | undefined {
   const writer = openOpenClawAgentDatabase(
     resolveTargetSqliteOptions(params.destination, params.env),
   );

@@ -122,6 +122,10 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   assert.equal(contenders.filter((version) => version === null).length, 1);
   const version = contenders.find((value) => value !== null);
   assert.ok(version);
+  // A checkpoint can invalidate a previously observed file stamp. A fresh
+  // worker read must recover the committed grant, not the losing version.
+  assert.deepEqual(await store.read(first), { ...grant, version });
+  store.assertCurrent(first, version);
   assert.throws(() => store.assertCurrent(first, null), /obsolete/u);
   assert.equal(await store.read(second), undefined);
   assert.equal(await write(second, version), null);

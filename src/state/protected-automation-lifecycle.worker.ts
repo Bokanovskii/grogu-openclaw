@@ -1,4 +1,5 @@
 import {
+  isProtectedScheduledAutomationOccurrenceCurrent,
   readProtectedAutomationCountsByProfile,
   readProtectedAutomationLifecycle,
   readProtectedAutomationLifecycleStorageUsage,
@@ -16,6 +17,10 @@ import {
 import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operation-registry.js";
 
 export const protectedAutomationLifecycleOperations = {
+  "protectedAutomationLifecycle.scheduledOccurrenceCurrent": (
+    input: Parameters<typeof isProtectedScheduledAutomationOccurrenceCurrent>[1],
+    { open },
+  ) => isProtectedScheduledAutomationOccurrenceCurrent(open(), input),
   "protectedAutomationLifecycle.prepare": (
     input: Parameters<typeof prepareProtectedAutomationLifecycle>[1],
     { open },

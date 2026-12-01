@@ -312,6 +312,10 @@ import {
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
+import {
+  createSyntheticScheduledPersonalRead,
+  type SyntheticScheduledPersonalRead,
+} from "./personal-mcp-scheduled-grant.js";
 import type {
   createPersonalMcpBroker,
   ObservedPersonalConnection,
@@ -642,6 +646,7 @@ export function createProtectedHttp(options: {
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   bindPrivatePersonalRead?: ReturnType<typeof createPersonalMcpBroker>["bindPrivateRead"];
   canApprovePrivatePersonalRead?: (profileId: string) => boolean;
+  syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   readPersonalConnectionsStatus?: (
     profileId: string,
     signal: AbortSignal,
@@ -988,6 +993,10 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  const scheduledPersonalRead = createSyntheticScheduledPersonalRead(
+    options.stateDir,
+    options.syntheticScheduledPersonalRead,
+  );
   const releaseMaintenance = createProtectedMaintenance();
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
@@ -1127,6 +1136,7 @@ export function createProtectedHttp(options: {
             authority,
             {
               revalidate: authority.revalidate,
+              scheduledRead: scheduledPersonalRead,
               schedulerAvailable: !automationStorageRecovery.status().admissionClosed,
               provision: async () => {
                 const result = await writeProtectedAutomationLifecycle(
@@ -1404,6 +1414,7 @@ export function createProtectedHttp(options: {
   };
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
+    scheduledPersonalRead?.retire(profileId);
     options.providerRelay?.invalidate({ profileId });
     abortMemberWork((work) => work.profileId === profileId);
     if (options.memberMemory) {
@@ -1796,6 +1807,7 @@ export function createProtectedHttp(options: {
         retireStorage: (entries) =>
           storage.retiredStoredData(entries.map((removed) => ({ removed }))),
         retireDefinition: (entry) => {
+          scheduledPersonalRead?.retire(entry.profileId, entry.id);
           storage.deletedAutomations([entry]);
           automationRefreshes.set(entry.id, (automationRefreshes.get(entry.id) ?? 0) + 1);
           automationMembers.delete(entry.id);
@@ -1818,6 +1830,7 @@ export function createProtectedHttp(options: {
     };
     profile: { id: string; displayName?: string | null };
     personalMcpEligible?: boolean;
+    closeScheduledPersonalRead?: () => void;
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
     assertCurrent: () => void;
@@ -3577,6 +3590,7 @@ export function createProtectedHttp(options: {
                     : execute());
                 } finally {
                   closePrivatePersonalRead();
+                  context.closeScheduledPersonalRead?.();
                 }
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
                 producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
@@ -3965,6 +3979,7 @@ export function createProtectedHttp(options: {
     admission: { definitionRevision: number; contextAccess: "member" | "isolated" },
     releaseChatCreation: (() => void) | undefined,
     researchLane?: ProtectedTopicOutcomeLane,
+    closeScheduledPersonalRead?: () => void,
   ) => {
     const definition = automation.definition;
     const authority = automationAuthority(member, {
@@ -4014,6 +4029,7 @@ export function createProtectedHttp(options: {
       textLimit: 32_000,
       automationId: automation.id,
       automationRunId: runId,
+      closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,
       ...(researchLane ? { researchLane } : {}),
@@ -4697,6 +4713,11 @@ export function createProtectedHttp(options: {
         let succeeded = false;
         let committedCheck: ProtectedAutomationCheckDecision | undefined;
         let chatCreation: StorageAdmission | undefined;
+        const scheduledReadLifetime =
+          scheduledPersonalRead && trigger === "scheduled" ? new AbortController() : undefined;
+        const closeScheduledPersonalRead = scheduledReadLifetime
+          ? () => scheduledReadLifetime.abort()
+          : undefined;
         try {
           const runAuthority = automationAuthority(member, {
             automationId: automation.id,
@@ -4724,6 +4745,32 @@ export function createProtectedHttp(options: {
               now: Date.now(),
             },
             lifecycle,
+            scheduledPersonalRead && scheduledReadLifetime
+              ? {
+                  scheduledRead: {
+                    owner: scheduledPersonalRead,
+                    member,
+                    signal: AbortSignal.any([shutdown.signal, scheduledReadLifetime.signal]),
+                    assertCurrent: () => {
+                      runAuthority.assertCurrent();
+                      const active = activeAutomations.get(automation.id);
+                      const turn = runs.get(chatId);
+                      if (
+                        active?.profileId !== member.profileId ||
+                        active.runId !== runId ||
+                        active.version !== admission.definitionRevision ||
+                        (turn && (turn.requestId !== runId || turn.controller.signal.aborted))
+                      ) {
+                        throw new ProtectedError(
+                          409,
+                          "automation_unavailable",
+                          "This automation run has ended.",
+                        );
+                      }
+                    },
+                  },
+                }
+              : undefined,
           );
           if (start.status !== "committed") {
             if (start.status === "disabled" || start.status === "definition-changed") {
@@ -4799,6 +4846,7 @@ export function createProtectedHttp(options: {
             admission,
             chatCreation?.release,
             researchLane,
+            closeScheduledPersonalRead,
           );
           if (turn.outcome !== "complete" || !turn.responseId) {
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
@@ -4888,6 +4936,7 @@ export function createProtectedHttp(options: {
           }
           return completed.check;
         } catch (error) {
+          closeScheduledPersonalRead?.();
           if (succeeded) {
             process.stderr.write(
               "Protected automation result was saved but post-result delivery remains pending.\n",
@@ -4957,6 +5006,7 @@ export function createProtectedHttp(options: {
           }
           return finished.status === "committed" ? finished.check : undefined;
         } finally {
+          closeScheduledPersonalRead?.();
           chatCreation?.release();
           activeAutomations.delete(automation.id);
           reconcileUncertainAutomationStorage();
@@ -8404,6 +8454,7 @@ export function createProtectedHttp(options: {
           authority,
           {
             revalidate,
+            scheduledRead: scheduledPersonalRead,
             schedulerAvailable:
               automationSchedulerStarted &&
               !automationStorageRecovery.status().admissionClosed &&

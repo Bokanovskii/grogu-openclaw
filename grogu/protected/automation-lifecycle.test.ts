@@ -66,6 +66,10 @@ import {
   listProtectedTelemetry,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
+import {
+  createSyntheticScheduledPersonalRead,
+  type SyntheticScheduledPersonalRead,
+} from "./personal-mcp-scheduled-grant.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import {
   captureProtectedStateWorkerContext,
@@ -572,6 +576,233 @@ void test("isolated automation edits wait until the active run settles", async (
     { status: "committed" },
   );
   assert.equal((await patch()).status, "updated");
+});
+
+void test("scheduled personal reads bind the settled enable and live worker occurrence", async (t) => {
+  const f = await fixture(t);
+  const owner = authority(f.ownerId).admission;
+  const profile = (await listProtectedAdmissions(f.stateDir)).find(
+    (entry) => entry.profileId === f.ownerId,
+  );
+  assert.ok(profile?.subject);
+  const member = {
+    id: profile.id,
+    profileId: f.ownerId,
+    issuer,
+    subject: profile.subject,
+    revision: profile.revision,
+  };
+  const operation = { connectionId: "synthetic", tool: "read_events", arguments: { limit: 1 } };
+  const scopes: Parameters<SyntheticScheduledPersonalRead["onOccurrence"]>[0][] = [];
+  const catalog = createProtectedAutomationCatalog({
+    agents: { defaultAgentId: f.definition.agentId, agents: [] },
+    models: [
+      { ...f.definition.model, label: "Synthetic", thinking: { levels: ["low"], default: "low" } },
+    ],
+  });
+  assert.ok(catalog);
+  let runLifetime = new AbortController();
+  let scheduledRead: ReturnType<typeof createSyntheticScheduledPersonalRead>;
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      owner,
+      scheduledRead
+        ? {
+            scheduledRead: {
+              owner: scheduledRead,
+              member,
+              signal: runLifetime.signal,
+              assertCurrent: owner.assertCurrent,
+            },
+          }
+        : undefined,
+    );
+  let rejectStorage = false;
+  const patch = (version: string, enabled: boolean) =>
+    saveProtectedAutomationPatch(
+      f.stateDir,
+      {
+        automationId: f.automationId,
+        expectedVersion: version,
+        patch: { enabled },
+        catalog,
+        retainedAgent: (id) => ({ id }),
+      },
+      owner,
+      {
+        revalidate: owner.revalidate,
+        scheduledRead,
+        schedulerAvailable: true,
+        provision: async () => {
+          assert.ok(
+            ["committed", "unchanged"].includes((await write({ kind: "provision" })).status),
+          );
+        },
+        admitStorage: async () => ({
+          chargeAutomationPatch: () => {
+            if (rejectStorage) {
+              throw new Error("Synthetic patch storage refused.");
+            }
+          },
+          settleAutomationPatch: () => {},
+          assertResult: () => {},
+          release: () => {},
+        }),
+      },
+    );
+  const inject = (version: string) =>
+    createSyntheticScheduledPersonalRead(f.stateDir, {
+      grant: {
+        profileId: f.ownerId,
+        automationId: f.automationId,
+        definitionRevision: Number(version),
+        operation,
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        revoked: new AbortController().signal,
+      },
+      member,
+      operation,
+      onOccurrence: (scope) => scopes.push(scope),
+    });
+  const queue = (trigger: "manual" | "scheduled", runId: string, version: string, at: number) =>
+    write({
+      kind: "queue",
+      runId,
+      trigger,
+      definitionRevision: Number(version),
+      contextAccess: "member",
+      scheduledAtMs: at,
+      now: at,
+    });
+  const finish = (runId: string, now: number) =>
+    write({ kind: "finish", runId, now, outcome: { status: "failed", errorCode: "turn_failed" } });
+  const chatId = randomUUID();
+  const paused = await patch(String(f.revision), false);
+  assert.equal(paused.status, "updated");
+  const pausedVersion = paused.automation.version;
+  assert.equal((await write({ kind: "provision" })).status, "committed");
+  scheduledRead = inject(pausedVersion);
+  assert.equal((await patch(String(f.revision), true)).status, "version_mismatch");
+  rejectStorage = true;
+  await assert.rejects(patch(pausedVersion, true));
+  rejectStorage = false;
+
+  const manual = randomUUID();
+  assert.equal((await queue("manual", manual, pausedVersion, 10)).status, "committed");
+  assert.equal(
+    (await write({ kind: "start", runId: manual, chatId, now: 11 })).status,
+    "committed",
+  );
+  const tick = Date.now();
+  const clock = t.mock.method(Date, "now", () => tick);
+  const enabled = await patch(pausedVersion, true);
+  assert.equal(enabled.status, "updated");
+  assert.equal(enabled.automation.version, pausedVersion, "active manual run retains revision");
+  assert.equal(scopes.length, 0, "manual start cannot open a scheduled grant");
+  assert.equal((await finish(manual, 12)).status, "committed");
+
+  const run = randomUUID();
+  assert.equal((await queue("scheduled", run, enabled.automation.version, 20)).status, "committed");
+  assert.equal(scopes.length, 0, "queue is not a committed start");
+  assert.equal(
+    (await write({ kind: "start", runId: randomUUID(), chatId, now: 21 })).status,
+    "conflict",
+  );
+  assert.equal(scopes.length, 0);
+  const start = { kind: "start", runId: run, chatId, now: 21 } as const;
+  assert.equal((await write(start)).status, "committed");
+  assert.equal((await write(start)).status, "unchanged");
+  assert.equal(scopes.length, 1, "an unchanged start cannot open another scope");
+  const [scope] = scopes;
+  assert.ok(scope);
+  assert.deepEqual(scope.occurrence, {
+    profileId: f.ownerId,
+    automationId: f.automationId,
+    definitionRevision: Number(enabled.automation.version),
+    runId: run,
+    scheduledAtMs: 20,
+  });
+  assert.equal(await scope.check(operation), true);
+  assert.equal(await scope.check({ ...operation, arguments: { limit: 2 } }), false);
+
+  for (const requestedEnabled of [false, true]) {
+    const updated = await patch(pausedVersion, requestedEnabled);
+    assert.equal(updated.status, "updated");
+    assert.equal(updated.automation.version, pausedVersion);
+    const stored = await readOwnedProtectedAutomationStorageRecord(
+      f.stateDir,
+      f.automationId,
+      owner,
+    );
+    assert.equal(stored?.updatedAt, tick);
+    assert.equal(await scope.check(operation), false, "same-revision resume must not restore use");
+  }
+  clock.mock.restore();
+  assert.equal((await finish(run, 22)).status, "committed");
+
+  const pausedAgain = await patch(pausedVersion, false);
+  assert.equal(pausedAgain.status, "updated");
+  scheduledRead = inject(pausedAgain.automation.version);
+  const enabledAgain = await patch(pausedAgain.automation.version, true);
+  assert.equal(enabledAgain.status, "updated");
+  assert.notEqual(enabledAgain.automation.version, pausedAgain.automation.version);
+  const next = randomUUID();
+  assert.equal(
+    (await queue("scheduled", next, enabledAgain.automation.version, 30)).status,
+    "committed",
+  );
+  assert.equal((await write({ kind: "start", runId: next, chatId, now: 31 })).status, "committed");
+  const nextScope = scopes.at(-1);
+  assert.ok(nextScope);
+  assert.equal(nextScope.occurrence.runId, next);
+  assert.equal(await nextScope.check(operation), true);
+  assert.equal((await finish(next, 32)).status, "committed");
+  assert.equal(await nextScope.check(operation), false, "native run end denies independently");
+
+  const cancelled = randomUUID();
+  assert.equal(
+    (await queue("scheduled", cancelled, enabledAgain.automation.version, 35)).status,
+    "committed",
+  );
+  assert.equal(
+    (await write({ kind: "start", runId: cancelled, chatId, now: 36 })).status,
+    "committed",
+  );
+  const cancelledScope = scopes.at(-1);
+  assert.ok(cancelledScope);
+  assert.equal(cancelledScope.occurrence.runId, cancelled);
+  assert.equal(await cancelledScope.check(operation), true);
+  runLifetime.abort();
+  assert.equal(
+    await cancelledScope.check(operation),
+    false,
+    "host cancellation denies before native finish",
+  );
+  assert.equal((await finish(cancelled, 37)).status, "committed");
+  runLifetime = new AbortController();
+
+  const last = randomUUID();
+  assert.equal(
+    (await queue("scheduled", last, enabledAgain.automation.version, 40)).status,
+    "committed",
+  );
+  assert.equal((await write({ kind: "start", runId: last, chatId, now: 41 })).status, "committed");
+  const lastScope = scopes.at(-1);
+  assert.ok(lastScope);
+  assert.equal(lastScope.occurrence.runId, last);
+  assert.equal(await lastScope.check(operation), true);
+  // Change only the isolated admission row so neither run end nor host cancellation can deny first.
+  const db = new DatabaseSync(resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: f.stateDir }));
+  try {
+    db.prepare(
+      "UPDATE protected_admissions SET status = 'removed', revision = revision + 1 WHERE id = ?",
+    ).run(member.id);
+  } finally {
+    db.close();
+  }
+  assert.equal(await lastScope.check(operation), false);
 });
 
 void test("pause and resume during an active isolated run keep its revision and admit no other run", async (t) => {

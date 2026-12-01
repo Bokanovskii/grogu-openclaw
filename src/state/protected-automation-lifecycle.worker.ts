@@ -1,4 +1,5 @@
 import {
+  readProtectedAutomationCountsByProfile,
   readProtectedAutomationLifecycle,
   readProtectedAutomationLifecycleStorageUsage,
   readProtectedAutomationOwnerInbox,
@@ -31,6 +32,8 @@ export const protectedAutomationLifecycleOperations = {
     input: Parameters<typeof readProtectedAutomationUsage>[1],
     { open },
   ) => readProtectedAutomationUsage(open(), input),
+  "protectedAutomationLifecycle.countsByProfile": (_input: undefined, { open }) =>
+    readProtectedAutomationCountsByProfile(open()),
   "protectedAutomationLifecycle.inbox": (
     input: Parameters<typeof readProtectedAutomationOwnerInbox>[1],
     { open },

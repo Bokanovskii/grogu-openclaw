@@ -10,7 +10,9 @@ import {
   type ProtectedMe,
 } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { protectedConversationsCapability } from "../../packages/gateway-protocol/src/protected-conversations.js";
+import { ProtectedAdminPeopleResponseSchema } from "../../packages/gateway-protocol/src/protected.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
@@ -172,6 +174,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       method = "GET",
       data,
       usage = false,
+      usageCoverage = false,
     }: {
       profileId?: string;
       negotiated?: boolean;
@@ -179,6 +182,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       method?: "GET" | "POST" | "PUT";
       data?: object;
       usage?: boolean;
+      usageCoverage?: boolean;
     } = {},
   ) =>
     read(
@@ -191,6 +195,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
             "profile-v1",
             ...(negotiated ? [PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY] : []),
             ...(usage ? ["feedback-v1", "owner-usage-v2"] : []),
+            ...(usageCoverage ? ["owner-usage-coverage-v1"] : []),
           ].join(", "),
           ...(profileId ? { "x-grogu-profile": profileId } : {}),
           ...(data ? { "content-type": "application/json" } : {}),
@@ -292,10 +297,27 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   assert.deepEqual(revoked.body, { connections: [] });
 
   const directory: { people: { id: string; subject: string }[] } = await (
-    await call(owner, "/admin/people")
+    await call(owner, "/admin/people", { usage: true })
   ).json();
   const person = directory.people.find(({ subject }) => subject === member);
   assert.ok(person);
+  assert.equal("automationCounts" in person, false);
+  const peopleResponse = await call(owner, "/admin/people", { usage: true, usageCoverage: true });
+  assert.equal(peopleResponse.status, 200);
+  const directoryWithCounts: unknown = await peopleResponse.json();
+  assert.ok(Value.Check(ProtectedAdminPeopleResponseSchema, directoryWithCounts));
+  assert.deepEqual(
+    directoryWithCounts.people.find((entry) => entry.id === person.id)?.automationCounts,
+    {
+      total: 0,
+      active: 0,
+      paused: 0,
+    },
+  );
+  assert.equal(
+    (await call(member, "/admin/people", { usage: true, usageCoverage: true })).status,
+    403,
+  );
   const usagePath = `/admin/people/${person.id}/usage`;
   const legacyUsage = await call(owner, usagePath);
   assert.equal(legacyUsage.status, 200);
@@ -318,6 +340,13 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   assert.equal(telemetry.days, "all");
   assert.equal(telemetry.retentionDays, null);
   assert.equal(telemetry.automation.coverage, "since_cutover");
+  assert.equal("sinceAt" in telemetry.providerRequests, false);
+  const coverage = await call(owner, "/admin/telemetry?days=all", {
+    usage: true,
+    usageCoverage: true,
+  });
+  assert.equal(coverage.status, 200);
+  assert.equal((await coverage.json()).providerRequests.sinceAt, null);
   reader = "held";
   const pending = call(member, statusPath, { profileId: memberProfile });
   await Promise.race([

@@ -8,9 +8,28 @@ export const protectedUsageMaxPercentileSamples = 4096;
 export function readProtectedProviderRequestTotals(
   db: DatabaseSync,
   eligible: SelectQueryBuilder<FeedbackDatabase, "protected_feedback_runs", { id: string }>,
-  input: { provider?: string; model?: string },
+  input: { now: number; includeRequestCoverage?: boolean; provider?: string; model?: string },
 ) {
   const k = getNodeSqliteKysely<FeedbackDatabase>(db);
+  const since = input.includeRequestCoverage
+    ? executeSqliteQuerySync(
+        db,
+        k
+          .selectFrom("protected_feedback_runs as run")
+          .select("run.created_at")
+          .where("run.created_at", "<=", input.now)
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom("protected_feedback_requests as request")
+                .select("request.id")
+                .whereRef("request.run_id", "=", "run.id"),
+            ),
+          )
+          .orderBy("run.created_at")
+          .limit(1),
+      ).rows[0]
+    : undefined;
   let query = k.selectFrom("protected_feedback_requests").where("run_id", "in", eligible);
   if (input.provider === "unattributed") {
     query = query.where("provider", "is", null);
@@ -62,6 +81,7 @@ export function readProtectedProviderRequestTotals(
       : null;
   return {
     total: counts.total,
+    ...(input.includeRequestCoverage ? { sinceAt: since?.created_at ?? null } : {}),
     inputTokens: { total: counts.inputTokens, measured: counts.measuredInput },
     outputTokens: { total: counts.outputTokens, measured: counts.measuredOutput },
     cacheReadTokens: { total: counts.cacheReadTokens, measured: counts.measuredCacheRead },

@@ -553,6 +553,24 @@ export async function readProtectedAutomationUsage(
   );
 }
 
+export function readProtectedAutomationCountsByProfile(
+  stateDir: string,
+  assertCurrent: () => void,
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({ type: "protectedAutomationLifecycle.countsByProfile", input: undefined }),
+    {
+      assertCurrent: () => {
+        context.admission.assertCurrent();
+        assertCurrent();
+      },
+    },
+  );
+}
+
 /** Startup/removal control sees only the active run reference, never a transcript or result text. */
 export async function readProtectedAutomationInterruptedRunForOwner(
   stateDir: string,

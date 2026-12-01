@@ -252,8 +252,13 @@ Existing clients retain their original `/me` shape. Clients also sending
 `owner-usage-v2` receive the new report retention fields; configured owners
 receive `ownerUsageV2` and can request `days=all`. The All view uses UTC
 month or year buckets. Follow-up turn pages contain only detail rows and the
-next cursor. For large selections, the response includes the measurement
-count but leaves latency percentiles empty. The People view pages 25 owned
+next cursor. Clients that also send `owner-usage-coverage-v1` receive automation
+counts in the People list and `providerRequests.sinceAt`. The date is the earliest retained timestamp for
+a turn with a recorded model request, independent of filters. It can be null.
+Earlier records can be missing. For large selections, the response includes the measurement
+count but leaves latency percentiles empty. The owner People list returns total,
+active, and paused automation counts for each current profile. It returns null
+if a profile is unavailable. The People detail view pages 25 owned
 automation definitions with schedule, current next check, and latest retained
 outcome. The latest retained outcome does not prove that earlier runs never
 happened. The owner report list pages 50 records. The server revalidates the

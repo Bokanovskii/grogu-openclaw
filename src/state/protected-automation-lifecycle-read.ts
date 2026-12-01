@@ -15,10 +15,27 @@ import { readProtectedAutomationFollowerGrant } from "./protected-automation-sha
 import {
   parseProtectedAutomationDefinition,
   readProtectedAutomation,
+  selectOwnedAutomationCounts,
   selectOwnedAutomationRows,
 } from "./protected-automations.js";
 
 const usagePageSize = 25;
+
+export function readProtectedAutomationCountsByProfile({ db }: OpenClawStateDatabase) {
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (!schema) {
+    throw new Error("Protected automation usage requires an admitted database.");
+  }
+  if (!schema.tables.has("protected_automations")) {
+    return [];
+  }
+  return executeSqliteQuerySync(
+    db,
+    selectOwnedAutomationCounts(db)
+      .select("automation.central_owner_profile_id as profileId")
+      .groupBy("automation.central_owner_profile_id"),
+  ).rows;
+}
 
 /** The HTTP admission owner authorizes this read; only metadata leaves the worker. */
 export function readProtectedAutomationUsage(
@@ -34,13 +51,8 @@ export function readProtectedAutomationUsage(
     return { total: 0, active: 0, paused: 0, items: [], nextCursor: null };
   }
   const owned = selectOwnedAutomationRows(db, input.profileId);
-  const counts = executeSqliteQuerySync(
-    db,
-    owned.select(({ fn }) => [
-      fn.countAll<number>().as("total"),
-      fn.countAll<number>().filterWhere("automation.enabled", "=", 1).as("active"),
-    ]),
-  ).rows[0]!;
+  const counts = executeSqliteQuerySync(db, selectOwnedAutomationCounts(db, input.profileId))
+    .rows[0]!;
   const selection = owned
     .select([
       "automation.id",

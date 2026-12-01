@@ -9,7 +9,10 @@ func launchActivateSocket(
 ) -> Int32
 
 let workerBase = "/private/var/db/ai.grogu.member-worker"
-let workerSocket = "/private/var/db/ai.grogu.member-worker.sock"
+// launchd binds the socket only where this account may create files, so the endpoint
+// lives in a root-owned, worker-group-writable directory the protected client can traverse.
+let workerSocketDirectory = "/private/var/db/ai.grogu.member-worker-socket"
+let workerSocket = workerSocketDirectory + "/control.sock"
 let workerVersion = "member-worker-private-v1"
 let workerUID: uid_t = 498
 let guestPort: UInt32 = 4051
@@ -149,6 +152,12 @@ func activatedListener(identity: PeerIdentity) throws -> Int32 {
     var kind: Int32 = 0
     var listening: Int32 = 0
     var kindLength = socklen_t(MemoryLayout<Int32>.size)
+    var directory = stat()
+    try require(
+      lstat(workerSocketDirectory, &directory) == 0 && directory.st_mode & S_IFMT == S_IFDIR
+        && directory.st_uid == 0 && directory.st_gid == workerUID
+        && directory.st_mode & 0o7777 == 0o731,
+      "The activated endpoint directory differs from fixed custody.")
     var info = stat()
     try require(
       bound == 0 && address.sun_family == AF_UNIX && path == workerSocket

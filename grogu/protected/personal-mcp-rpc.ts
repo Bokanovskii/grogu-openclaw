@@ -87,6 +87,7 @@ export function createLocalPersonalMcpRpcDispatch(
   connection: {
     revoked: AbortSignal;
     readTools: readonly PersonalMcpReadTool[];
+    unavailableTools?: ReadonlyMap<string, string>;
     connector: Pick<ReturnType<typeof createLocalPersonalMcpConnector>, "call">;
   },
 ): RpcHandler {
@@ -95,6 +96,7 @@ export function createLocalPersonalMcpRpcDispatch(
   const { revoked, connector } = connection;
   const lifetime = AbortSignal.any([authority.signal, revoked]);
   const readTools = snapshotPersonalMcpReadTools(connection.readTools);
+  const unavailableTools = new Map(connection.unavailableTools);
   const seen = new Set<string>();
 
   return async (payload, { requestId, deadlineMs, signal: requestSignal, guardRelease }) => {
@@ -107,7 +109,8 @@ export function createLocalPersonalMcpRpcDispatch(
       throw unavailable();
     }
     const tool = readTools.get(payload.tool);
-    if (!tool || !Value.Check(tool, payload.arguments)) {
+    const unavailableReason = unavailableTools.get(payload.tool);
+    if (tool ? !Value.Check(tool, payload.arguments) : !unavailableReason) {
       throw unavailable();
     }
 
@@ -124,12 +127,13 @@ export function createLocalPersonalMcpRpcDispatch(
     }
     seen.add(requestId);
     await authority.revalidate();
-    const args = JSON.stringify(payload.arguments);
     check();
-    const result = await connector.call(payload.tool, args, {
-      signal,
-      timeoutMs: deadlineMs - Date.now(),
-    });
+    const result = unavailableReason
+      ? { isError: true, content: [{ type: "text", text: unavailableReason }] }
+      : await connector.call(payload.tool, JSON.stringify(payload.arguments), {
+          signal,
+          timeoutMs: deadlineMs - Date.now(),
+        });
     check();
     await authority.revalidate();
     check();

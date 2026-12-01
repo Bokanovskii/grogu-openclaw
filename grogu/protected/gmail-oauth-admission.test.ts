@@ -4,10 +4,11 @@ import { test } from "node:test";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 
 const operator = { clientId: "synthetic-client", redirectUri: "https://alcove.example/gmail" };
-const scope = "https://www.googleapis.com/auth/gmail.messages.readonly";
+const scope = "openid email https://www.googleapis.com/auth/gmail.messages.readonly";
 const code = "synthetic-code";
 const accessToken = "synthetic-token";
-const grant = () => ({ accessToken, scope, expiresAt: Date.now() + 60_000 });
+const idToken = "synthetic-id-token";
+const grant = () => ({ accessToken, scope, idToken, expiresAt: Date.now() + 60_000 });
 const unavailable = { message: "Gmail sign-in is no longer available. Start again." };
 type Options = Parameters<typeof createGmailOAuthAdmission>[0];
 
@@ -55,6 +56,7 @@ test("binds the fixed read scope, redirect, PKCE verifier and member to one sign
     response_type: "code",
     access_type: "online",
     state: callback.state,
+    nonce: url.searchParams.get("nonce"),
     code_challenge: url.searchParams.get("code_challenge"),
     code_challenge_method: "S256",
   });
@@ -88,6 +90,9 @@ test("binds the fixed read scope, redirect, PKCE verifier and member to one sign
   assert.ok(accepted);
   assert.deepEqual(accepted.owner, { profileId: "member", sessionHash: "session" });
   assert.equal(accepted.credential.accessToken, accessToken);
+  assert.ok(accepted.signInProof.nonce);
+  assert.notEqual(accepted.signInProof.nonce, callback.state);
+  assert.deepEqual(accepted.signInProof, { idToken, nonce: url.searchParams.get("nonce") });
 });
 
 test("claims the callback before awaiting authority and never exchanges it again", async (t) => {

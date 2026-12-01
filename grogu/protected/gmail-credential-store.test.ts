@@ -378,6 +378,7 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
     signal,
     assertCurrent,
     credential: freshGrant.credential,
+    signInProof: { idToken: "synthetic-id-token", nonce: "synthetic-nonce" },
   });
   const fresh = await store.read(second);
   assert.ok(fresh);

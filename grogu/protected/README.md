@@ -1215,7 +1215,8 @@ Patch only after inspecting the current version:
 The patch accepts the existing automation fields, including `schedule`,
 `pacing`, and `enabled`, but not ownership, publication, or context access.
 It returns `status: "updated"` and the new `automation.version`. A stale
-version or active isolated run is refused. Enabling first provisions the
+version is refused, as is a definition edit during an active isolated run.
+An `enabled`-only patch is accepted during a run and keeps its version. Enabling first provisions the
 existing lifecycle metadata through normal quota admission. All storage
 measurements, member overrides, owner exemptions, and encryption stay unchanged.
 
@@ -1893,6 +1894,15 @@ always starts paused; an `enabled` field is not accepted on create. `PATCH
 /api/protected/v1/automations/:id` accepts partial draft fields and the
 canonical optional `enabled` boolean, and requires the current `version` in
 `If-Match`. Stale versions return 412. Paused definitions can be edited.
+A patch whose only field is `enabled` pauses or resumes without rewriting the
+definition. Pause and resume are accepted while a run is queued or running:
+that run finishes and delivers its result, and pausing stops new runs. During
+that run the `version` does not change, so repeating either request with the
+same `If-Match` returns the current record. Resuming during the run does not
+start another one; the schedule continues after it. Clients show "Pausing after
+this run" when `enabled` is `false` and `GET /automations/:id/run-history` has
+a `queued` or `running` entry. Other edits to an isolated automation with a
+queued or running run return 409 `automation_busy`.
 Clients that negotiate `automation-runs-v1` can enable scheduling after the
 protected scheduler starts. Other clients cannot enable an automation.
 The existing per-profile and global storage budgets cover both operations.
@@ -2021,7 +2031,8 @@ Before admitting a scheduled Research run, the host checks the existing fair due
 queue in each lane. Empty queues call no model and create no run or result.
 The scheduler plans the next check and records the skipped check in its log.
 Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
-`If-Match: version`. The client then rereads `/research`. Reconciliation preserves
+`If-Match: version`, including while a Research run is active; that run finishes
+and keeps its version. The client then rereads `/research`. Reconciliation preserves
 a saved pause across service restarts. Research starts on admitted Sparky with
 medium reasoning and an isolated context. A member can change their own
 Research `model`, `fallbackModel`, and `thinking` through the same patch, for

@@ -1539,7 +1539,8 @@ export function createProtectedHttp(options: {
           { profileId: member.profileId, assertCurrent: assert },
         );
         assert();
-        if (!automation || (run.trigger === "scheduled" && !automation.enabled)) {
+        // Pausing stops new runs at queue and start; a run that already started finishes.
+        if (!automation) {
           throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
         }
         if (

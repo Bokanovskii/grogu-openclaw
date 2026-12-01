@@ -573,6 +573,178 @@ void test("isolated automation edits wait until the active run settles", async (
   assert.equal((await patch()).status, "updated");
 });
 
+void test("pause and resume during an active isolated run keep its revision and admit no other run", async (t) => {
+  const f = await fixture(t, { contextAccess: "isolated" });
+  const ownerAuthority = authority(f.ownerId);
+  const owner = ownerAuthority.admission;
+  const runId = randomUUID();
+  const chatId = randomUUID();
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      owner,
+    );
+  const catalog = createProtectedAutomationCatalog({
+    agents: { defaultAgentId: f.definition.agentId, agents: [] },
+    models: [
+      { ...f.definition.model, label: "Synthetic", thinking: { levels: ["low"], default: "low" } },
+    ],
+  });
+  assert.ok(catalog);
+  const patch = (body: Parameters<typeof saveProtectedAutomationPatch>[1]["patch"]) =>
+    saveProtectedAutomationPatch(
+      f.stateDir,
+      {
+        automationId: f.automationId,
+        expectedVersion: String(f.revision),
+        patch: body,
+        catalog,
+        retainedAgent: (id) => ({ id }),
+      },
+      owner,
+      {
+        revalidate: owner.revalidate,
+        schedulerAvailable: true,
+        provision: async () => {
+          assert.ok(
+            ["committed", "unchanged"].includes((await write({ kind: "provision" })).status),
+          );
+        },
+        admitStorage: async () => ({
+          chargeAutomationPatch: () => {},
+          settleAutomationPatch: () => {},
+          assertResult: () => {},
+          release: () => {},
+        }),
+      },
+    );
+  const expectPatch = async (
+    body: Parameters<typeof patch>[0],
+    enabled: boolean,
+  ): Promise<void> => {
+    const saved = await patch(body);
+    assert.equal(saved.status, "updated");
+    if (saved.status !== "updated") {
+      throw new Error("Synthetic enabled-only patch was not saved.");
+    }
+    assert.equal(saved.automation.version, String(f.revision));
+    assert.equal(saved.automation.enabled, enabled);
+  };
+  const queueScheduled = (id: string, at: number) =>
+    write({
+      kind: "queue",
+      runId: id,
+      definitionRevision: f.revision,
+      contextAccess: "isolated",
+      trigger: "scheduled",
+      scheduledAtMs: at,
+      now: at,
+    });
+
+  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
+  assert.deepEqual(await queueScheduled(runId, 10), queuedAdmission(f.revision, "isolated"));
+  assert.deepEqual(await write({ kind: "start", runId, chatId, now: 11 }), {
+    status: "committed",
+  });
+  assert.deepEqual(await patch({ instructions: "Updated synthetic instructions." }), {
+    status: "automation_busy",
+  });
+  await expectPatch({ enabled: false }, false);
+  await expectPatch({ enabled: false }, false);
+  await expectPatch({ enabled: true }, true);
+  assert.deepEqual(await queueScheduled(randomUUID(), 12), { status: "busy" });
+  await expectPatch({ enabled: false }, false);
+
+  const saved = await commitProtectedAutomationFinishedResult(
+    f.stateDir,
+    {
+      automationId: f.automationId,
+      centralOwnerProfileId: f.ownerId,
+      definitionRevision: f.revision,
+      jobId: f.automationId,
+      runId,
+      runAtMs: 10,
+      completedAtMs: 15,
+      automationName: f.definition.name,
+      privateFinalText: "Synthetic result after pause.",
+      notify: true,
+      transcript: { sessionKey: "synthetic-paused-isolated-run", sessionId: chatId },
+    },
+    ownerAuthority.resultAdmission,
+  );
+  assert.equal(saved.status, "created");
+  if (saved.status !== "created") {
+    throw new Error("Synthetic paused isolated result was not created.");
+  }
+  const finished = await write({
+    kind: "finish",
+    runId,
+    now: 15,
+    outcome: { status: "succeeded", resultId: saved.id },
+  });
+  assert.equal(finished.status, "committed");
+  assert.equal((await write({ kind: "deliver", runId, now: 16 })).status, "committed");
+  assert.deepEqual(await queueScheduled(randomUUID(), 17), { status: "disabled" });
+  const runs = await listProtectedAutomationLifecycleRuns(f.stateDir, f.automationId, owner);
+  assert.deepEqual(
+    runs?.map((run) => [run.id, run.status, run.definitionRevision]),
+    [[runId, "succeeded", f.revision]],
+  );
+});
+
+void test("a pause during the first manual run still supersedes an unsettled start", async (t) => {
+  const f = await fixture(t, { contextAccess: "isolated" });
+  const owner = authority(f.ownerId).admission;
+  const context = captureProtectedStateWorkerContext(f.stateDir);
+  const mutation = { profileId: f.ownerId, assertCurrent: () => {}, admitStorage: () => {} };
+  const created = await createProtectedAutomationWithAdmission(
+    context,
+    { profileId: f.ownerId, definition: { ...f.definition, name: "Never started" }, now: 20 },
+    mutation,
+  );
+  assert.equal(created.status, "created");
+  if (created.status !== "created") {
+    throw new Error("Synthetic draft was not created.");
+  }
+  const automationId = created.automation.id;
+  const runId = randomUUID();
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId },
+      owner,
+    );
+  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
+  assert.equal(
+    (
+      await write({
+        kind: "queue",
+        runId,
+        definitionRevision: 1,
+        contextAccess: "isolated",
+        trigger: "manual",
+        scheduledAtMs: 21,
+        now: 21,
+      })
+    ).status,
+    "committed",
+  );
+  const toggle = (expectedRevision: number, enabled: boolean, now: number) =>
+    patchProtectedAutomationWithAdmission(
+      context,
+      { profileId: f.ownerId, automationId, expectedRevision, enabled, now },
+      mutation,
+    );
+  // Creation recovery treats a disabled revision 1 as a start intent that never settled.
+  const resumed = await toggle(1, true, 22);
+  assert.equal(resumed.status, "updated");
+  assert.equal(resumed.status === "updated" && resumed.automation.definitionRevision, 2);
+  const paused = await toggle(2, false, 23);
+  assert.equal(paused.status, "updated");
+  assert.equal(paused.status === "updated" && paused.automation.definitionRevision, 2);
+});
+
 void test("isolated automation creation refuses identities with retained run history", async (t) => {
   const f = await fixture(t);
   const owner = authority(f.ownerId);

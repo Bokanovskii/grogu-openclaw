@@ -22,7 +22,7 @@ import {
 } from "./protected-admission.js";
 import {
   assertIsolatedAutomationCreation,
-  isolatedAutomationHasActiveRun,
+  automationHasActiveRun,
 } from "./protected-automation-lifecycle-retention.js";
 import {
   assertStoredDefinitionBytes,
@@ -435,13 +435,16 @@ export function patchProtectedAutomation(
     profileId: string;
     automationId: string;
     expectedRevision: number;
-    definition: ProtectedAutomationDraft;
+    /** Omitted for a pause or resume, which leaves the stored definition unchanged. */
+    definition?: ProtectedAutomationDraft;
     enabled?: boolean;
     now: number;
   },
 ): PatchProtectedAutomationResult {
   ensureSchema(database);
-  assertValidDraft(input.definition);
+  if (input.definition) {
+    assertValidDraft(input.definition);
+  }
   const admissionFacts = {
     kind: "protected-automation",
     action: "patch",
@@ -476,11 +479,12 @@ export function patchProtectedAutomation(
       if (current.definitionRevision !== input.expectedRevision) {
         return { status: "version_mismatch" as const };
       }
-      if (isolatedAutomationHasActiveRun(db, input.automationId, current.definition)) {
+      const activeRun = automationHasActiveRun(db, input.automationId);
+      if (input.definition && activeRun && current.definition.contextAccess === "isolated") {
         return { status: "automation_busy" as const };
       }
       if (
-        input.definition.contextAccess !== undefined &&
+        input.definition?.contextAccess !== undefined &&
         input.definition.contextAccess !== (current.definition.contextAccess ?? "member")
       ) {
         throw new TypeError("An automation's context access cannot be changed.");
@@ -495,15 +499,26 @@ export function patchProtectedAutomation(
       if (currentBinding) {
         return { status: "scheduler_required" as const };
       }
-      const definition = storedDefinition(db, input.automationId, {
-        ...input.definition,
-        contextAccess: current.definition.contextAccess,
-      });
+      const definition = input.definition
+        ? storedDefinition(db, input.automationId, {
+            ...input.definition,
+            contextAccess: current.definition.contextAccess,
+          })
+        : undefined;
+      const currentStoredBytes = storedDefinitionBytes(db, input.automationId);
       const storage = {
         automationId: input.automationId,
-        currentStoredBytes: storedDefinitionBytes(db, input.automationId),
-        nextStoredBytes: definition.bytes,
+        currentStoredBytes,
+        nextStoredBytes: definition?.bytes ?? currentStoredBytes,
       };
+      // A queued or running run was admitted under this revision and rechecks it until delivery.
+      // Pause or resume during that run keeps it, so the run finishes and repeats stay idempotent.
+      // Revision 1 is never-activated: creation recovery reads it as an unsettled start intent,
+      // so a member's pause there must still advance it and supersede that intent.
+      const nextRevision =
+        definition || !activeRun || input.expectedRevision === 1
+          ? input.expectedRevision + 1
+          : input.expectedRevision;
       requestSqliteWorkerOperationAdmission({
         stage: "transaction",
         facts: { ...admissionFacts, storage },
@@ -513,8 +528,8 @@ export function patchProtectedAutomation(
         kysely
           .updateTable("protected_automations")
           .set({
-            ...definition.columns,
-            definition_revision: input.expectedRevision + 1,
+            ...definition?.columns,
+            definition_revision: nextRevision,
             enabled: (input.enabled ?? current.enabled) ? 1 : 0,
             updated_at: input.now,
           })
@@ -523,7 +538,7 @@ export function patchProtectedAutomation(
           .where("definition_revision", "=", input.expectedRevision),
       );
       const automation = selectOwnedAutomations(db, input.profileId, input.automationId)[0];
-      if (!automation || automation.definitionRevision !== input.expectedRevision + 1) {
+      if (!automation || automation.definitionRevision !== nextRevision) {
         throw new Error("Updated protected automation was not visible at its new revision.");
       }
       const committedStoredBytes = assertStoredDefinitionBytes(

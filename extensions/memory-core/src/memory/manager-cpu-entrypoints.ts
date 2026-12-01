@@ -9,7 +9,8 @@ function memoryWorkerEntrypoint(sourceWorkerName: string, distWorkerName: string
       name: "@openclaw/memory-core",
       distWorkerPath: path.posix.join("src/memory", `${sourceWorkerName}.js`),
     },
-  } as const;
+    root: undefined as string | undefined,
+  };
 }
 
 export const memoryCpuProcessEntrypoints = {
@@ -22,4 +23,15 @@ export const memoryCpuProcessEntrypoints = {
     "../memory-entry-origins.worker",
     "memory-entry-origins.worker",
   ),
-} as const;
+};
+
+/**
+ * Source-run hosts with a complete build select packaged workers. A source worker
+ * thread loads its own TypeScript transformer subprocess, which Node cannot reap
+ * once that thread exits.
+ */
+export function setMemoryCpuProcessEntrypointsRoot(root: string | undefined): void {
+  for (const entry of Object.values(memoryCpuProcessEntrypoints)) {
+    entry.root = root;
+  }
+}

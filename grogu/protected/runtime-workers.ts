@@ -2,6 +2,10 @@ import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import {
+  memoryCpuProcessEntrypoints,
+  setMemoryCpuProcessEntrypointsRoot,
+} from "../../extensions/memory-core/src/memory/manager-cpu-entrypoints.js";
+import {
   runtimeProcessEntrypoints,
   setRuntimeProcessEntrypointsRoot,
 } from "../../src/infra/runtime-process-entrypoints.js";
@@ -44,6 +48,7 @@ export async function configureProtectedRuntimeWorkers(serviceRoot: string): Pro
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       setRuntimeProcessEntrypointsRoot(undefined);
+      setMemoryCpuProcessEntrypointsRoot(undefined);
       return;
     }
     throw error;
@@ -52,7 +57,10 @@ export async function configureProtectedRuntimeWorkers(serviceRoot: string): Pro
   await Promise.all(
     [
       "build-info.json",
-      ...Object.values(runtimeProcessEntrypoints).map((e) => e.distWorkerPath),
+      ...[
+        ...Object.values(runtimeProcessEntrypoints),
+        ...Object.values(memoryCpuProcessEntrypoints),
+      ].map((e) => e.distWorkerPath),
     ].map(async (name) => {
       const info = await stat(path.join(dist, name)).catch((error: unknown) => {
         if (error instanceof Error && "code" in error && error.code === "ENOENT") {
@@ -66,4 +74,5 @@ export async function configureProtectedRuntimeWorkers(serviceRoot: string): Pro
     }),
   );
   setRuntimeProcessEntrypointsRoot(serviceRoot);
+  setMemoryCpuProcessEntrypointsRoot(serviceRoot);
 }

@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import plistlib
 import subprocess
 import struct
@@ -162,6 +163,22 @@ class WorkerCustodyTest(unittest.TestCase):
             disk.chmod(0o600)
             handle = worker.open_file(fd, "disk.img", os.getuid(), 0o600)
             self.addCleanup(os.close, handle)
+            worker.verify_disk(handle)
+
+            def volume(available):
+                return os.statvfs_result((4096, 4096, 0, 0, available // 4096, 0, 0, 0, 0, 255))
+
+            # A discarded (partially allocated) disk stays admitted only with backing host space.
+            sparse = SimpleNamespace(st_size=1024 * 1024, st_blocks=0)
+            with patch.object(worker, "inspect", return_value=sparse), \
+                        patch.object(worker.os, "fstatvfs",
+                                 return_value=volume(1024**3 + 1024 * 1024)):
+                worker.verify_disk(handle)
+            with patch.object(worker, "inspect", return_value=sparse), \
+                    patch.object(worker.os, "fstatvfs",
+                                 return_value=volume(1024**3 + 1024 * 1024 - 4096)):
+                with self.assertRaisesRegex(worker.Refused, "lost its fixed"):
+                    worker.verify_disk(handle)
             os.truncate(disk, 128)
             with self.assertRaisesRegex(worker.Refused, "lost its fixed"):
                 worker.verify_disk(handle)

@@ -35,7 +35,7 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "87f9f16ca3cb153af76147ef7e34e4b2263d544fd07af4adf587b5176970b9bd",
+    "worker": "57ab3e3825f3bd3ca2baa993e1cd5d0d570385149ef4172db0e62f85a6d0f1a8",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
     "seed.iso": "3c9ef26aedac9b9ccfc93b628adc7bcb11ef7230a427e65eff7390d082225355",
@@ -445,10 +445,17 @@ def reserve_disk(state, source, pin):
             os.close(disk)
 
 
+DISK_FREE_FLOOR = 1024**3
+
+
 def verify_disk(fd):
+    # Guest discards release host blocks; require host space to back every missing byte.
     info = inspect(fd, IDENTITY, 0o600)
-    require(info.st_size == DISK_BYTES and info.st_blocks * 512 >= DISK_BYTES,
-            "The worker disk lost its fixed 8 GiB capacity or complete host reservation.")
+    volume = os.fstatvfs(fd)
+    available = volume.f_bavail * volume.f_frsize
+    require(info.st_size == DISK_BYTES
+            and available - DISK_FREE_FLOOR >= max(0, DISK_BYTES - info.st_blocks * 512),
+            "The worker disk lost its fixed 8 GiB capacity or host space to back it.")
 
 
 @contextlib.contextmanager

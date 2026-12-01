@@ -539,3 +539,25 @@ expectRefusal {
     directMembers: { $0 == 701 ? ["groguMemberWorker"] : [] })
 }
 print("Worker group admission accepts implicit macOS groups and refuses granted groups.")
+
+// The networkless guest clock free-runs; admit bounded drift after ten minutes.
+let laterSent = HostClockSample(unixNs: epoch + 600_000_000_000, monotonicNs: 601_000_000_000)
+let laterReceived = HostClockSample(
+  unixNs: epoch + 600_000_000_100, monotonicNs: 601_000_000_100)
+for offset in [50_000_000, -50_000_000] {
+  bootReadyReply["readbackUnixTimeNs"] = epoch + 600_000_000_000 + offset
+  _ = try readyExchange.validate(json(bootReadyReply), sent: laterSent, received: laterReceived)
+}
+for offset in [80_000_000, -80_000_000] {
+  bootReadyReply["readbackUnixTimeNs"] = epoch + 600_000_000_000 + offset
+  expectRefusal {
+    _ = try readyExchange.validate(json(bootReadyReply), sent: laterSent, received: laterReceived)
+  }
+}
+let gib: Int64 = 1024 * 1024 * 1024
+try admitDiskReservation(size: diskBytes, allocated: diskBytes, available: gib)
+try admitDiskReservation(size: diskBytes, allocated: 2 * gib, available: 7 * gib)
+expectRefusal { try admitDiskReservation(size: diskBytes, allocated: 2 * gib, available: 7 * gib - 1) }
+expectRefusal { try admitDiskReservation(size: diskBytes - 1, allocated: diskBytes, available: 100 * gib) }
+expectRefusal { try admitDiskReservation(size: diskBytes, allocated: diskBytes, available: gib - 1) }
+print("Bounded guest clock drift and host-backed disk reservation proofs passed.")

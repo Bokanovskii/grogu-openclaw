@@ -5069,6 +5069,12 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     mkdir(path.join(bundleDir, "assets"), { recursive: true, mode: 0o700 }),
   ]);
   await prepareProtectedSharedState(stateDir, () => {});
+  for (const subject of ["alice", "bob"]) {
+    assert.equal(
+      await addProtectedSubject(stateDir, { issuer: "https://synthetic.example", subject }),
+      "added",
+    );
+  }
   await Promise.all([
     writeFile(path.join(bundleDir, "index.html"), "<h1>Family notebook</h1>"),
     writeFile(path.join(bundleDir, "assets/index-Family.js"), "export {};"),
@@ -5111,6 +5117,8 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   const submitted = Promise.withResolvers<void>();
   const origin = "https://family.example";
   const catalogExtensions = [protectedResearchAgent];
+  let privateMainBytes = 0;
+  let artifactBaselineBytes = 0;
   const open = async (
     freeFloorBytes = 1,
     agentExtensions: ProtectedAgentExtension[] = [],
@@ -5140,7 +5148,11 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
       agentExtensions,
       maxChatsPerUser: 3,
       maxFileBytes: 64_000,
-      storageLimits: { globalBytes: 95_000, userBytes: 58_000, freeFloorBytes },
+      storageLimits: {
+        globalBytes: 95_000 + 2 * (privateMainBytes + artifactBaselineBytes),
+        userBytes: 58_000 + privateMainBytes + artifactBaselineBytes,
+        freeFloorBytes,
+      },
       providerRelay: createProviderRelay(),
       turns: {
         models,
@@ -5179,7 +5191,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
       revokeProfile: (id: string) => app.revokeProfile(id),
     };
   };
-  const first = await open(1, catalogExtensions, [
+  const fixtureModels: ProtectedModel[] = [
     { provider: "anthropic", id: "synthetic", label: "Synthetic only" },
     {
       provider: "sparky",
@@ -5187,7 +5199,96 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
       label: "Synthetic Sparky",
       thinking: { levels: ["low", "medium", "ultra"], default: "ultra" },
     },
-  ]);
+  ];
+  type MainStorageRow = {
+    id: string;
+    title: string;
+    version: string;
+    updatedAt: number;
+    approximateBytes: number;
+  };
+  const mainRows = new Map<string, MainStorageRow>();
+  const mainProfiles = new Map<string, string>();
+  const artifactCharges = new Map<string, number>();
+  const bootstrap = await open(1, catalogExtensions, fixtureModels);
+  const mainHeadersFor = (subject: string) => {
+    const profileId = mainProfiles.get(subject);
+    assert.ok(profileId);
+    return {
+      "x-alcove-capabilities": "automation-conversations-v1",
+      "x-grogu-profile": profileId,
+    };
+  };
+  for (const subject of ["alice", "bob"]) {
+    const admission = await bootstrap.call(subject, "/me");
+    assert.equal(admission.status, 200, await admission.clone().text());
+    const { user: admittedUser } = await admission.json();
+    assert.equal(typeof admittedUser.id, "string");
+    mainProfiles.set(subject, admittedUser.id);
+    const storage: { usedBytes: number; chats: MainStorageRow[] } = await (
+      await bootstrap.call(subject, "/storage/chats")
+    ).json();
+    assert.equal(storage.chats.length, 1, "/me must already have created the private Main");
+    const mainResponse = await bootstrap.call(subject, "/conversations/main", {
+      headers: mainHeadersFor(subject),
+    });
+    assert.equal(mainResponse.status, 200, await mainResponse.clone().text());
+    const { chatId } = await mainResponse.json();
+    const chatResponse = await bootstrap.call(subject, `/chats/${chatId}`, {
+      headers: mainHeadersFor(subject),
+    });
+    assert.equal(chatResponse.status, 200);
+    const { chat: main } = await chatResponse.json();
+    assert.equal(main.id, chatId);
+    assert.equal(main.main, true);
+    assert.equal(main.title, "Main");
+    assert.deepEqual(main.messages, []);
+    assert.ok(Number.isSafeInteger(storage.usedBytes) && storage.usedBytes > 0);
+    assert.deepEqual(storage.chats, [
+      {
+        id: chatId,
+        title: main.title,
+        version: main.version,
+        updatedAt: main.updatedAt,
+        approximateBytes: storage.usedBytes,
+      },
+    ]);
+    const migrated = await bootstrap.call(subject, "/artifacts", {
+      headers: mainHeadersFor(subject),
+    });
+    assert.equal(migrated.status, 200, await migrated.clone().text());
+    const withArtifacts = await (await bootstrap.call(subject, "/storage/chats")).json();
+    assert.deepEqual(withArtifacts.chats, storage.chats);
+    const migrationBytes = withArtifacts.usedBytes - storage.usedBytes;
+    assert.ok(Number.isSafeInteger(migrationBytes) && migrationBytes > 0);
+    const repeated = await bootstrap.call(subject, "/artifacts", {
+      headers: mainHeadersFor(subject),
+    });
+    assert.equal(repeated.status, 200);
+    assert.deepEqual(await (await bootstrap.call(subject, "/storage/chats")).json(), withArtifacts);
+    artifactCharges.set(subject, migrationBytes);
+    mainRows.set(subject, storage.chats[0]!);
+  }
+  const aliceMain = mainRows.get("alice");
+  const bobMain = mainRows.get("bob");
+  assert.ok(aliceMain && bobMain);
+  assert.notEqual(aliceMain.id, bobMain.id);
+  assert.equal(
+    (await bootstrap.call("bob", `/chats/${aliceMain.id}`, { headers: mainHeadersFor("bob") }))
+      .status,
+    404,
+  );
+  assert.equal(
+    (await bootstrap.call("alice", `/chats/${bobMain.id}`, { headers: mainHeadersFor("alice") }))
+      .status,
+    404,
+  );
+  assert.equal(aliceMain.approximateBytes, bobMain.approximateBytes);
+  privateMainBytes = aliceMain.approximateBytes;
+  assert.equal(artifactCharges.get("alice"), artifactCharges.get("bob"));
+  artifactBaselineBytes = artifactCharges.get("alice")!;
+  await bootstrap.shutdown();
+  const first = await open(1, catalogExtensions, fixtureModels);
   t.after(() => first.shutdown());
   // The proof route answers from its own assertion; entering the verifier here would recurse.
   const proof = await fetch(`${first.url}/api/protected/v1/access-proof?challenge=c`);
@@ -5364,12 +5465,6 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     valid: true,
     draft: { ...automationDraft, thinking: "ultra" },
   });
-  for (const subject of ["alice", "bob"]) {
-    assert.equal(
-      await addProtectedSubject(stateDir, { issuer: "https://synthetic.example", subject }),
-      "added",
-    );
-  }
   const invalidEnabledCreate = await first.call("alice", "/automations", {
     method: "POST",
     body: JSON.stringify({ ...automationDraft, enabled: true }),
@@ -5545,7 +5640,11 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(first.observedAgents.length, 0);
   const automationStorage = await (await first.call("alice", "/storage/chats")).json();
   assert.ok(automationStorage.usedBytes > 0);
-  assert.deepEqual(automationStorage.chats, []);
+  assert.deepEqual(automationStorage.chats, [aliceMain]);
+  assert.ok(
+    automationStorage.usedBytes > aliceMain.approximateBytes + artifactBaselineBytes,
+    "Automation data is charged in addition to the complete private Main and artifact baselines.",
+  );
   const catalogResponse = await first.call("alice", "/agents");
   assert.equal(catalogResponse.status, 200);
   assert.equal(catalogResponse.headers.get("vary"), "X-Alcove-Capabilities");
@@ -5684,10 +5783,18 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
       const reload = await open(1, catalogExtensions);
       try {
         assert.deepEqual((await (await reload.call("alice", route)).json()).chat, chat);
-        assert.equal(
-          (await (await reload.call("alice", "/chats")).json()).chats[0].title,
-          chat.title,
+        const listing: { chats: { id: string; title: string; version: string }[] } = await (
+          await reload.call("alice", "/chats")
+        ).json();
+        assert.deepEqual(
+          listing.chats.map((entry) => entry.id).toSorted(),
+          [aliceMain.id, chat.id].toSorted(),
         );
+        const renamedEntry = listing.chats.find((entry) => entry.id === chat.id);
+        assert.ok(renamedEntry);
+        assert.equal(renamedEntry.title, chat.title);
+        assert.equal(renamedEntry.version, chat.version);
+        assert.equal(listing.chats.find((entry) => entry.id === aliceMain.id)?.title, "Main");
       } finally {
         await reload.shutdown();
       }
@@ -5751,23 +5858,34 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(secondAlice.status, 413);
   assert.equal((await secondAlice.json()).error.code, "quota_exceeded");
   assert.equal((await first.call("bob", route)).status, 404);
-  assert.deepEqual(await (await first.call("bob", "/export")).json(), { chats: [] });
+  const bobOwnMainResponse = await first.call("bob", `/chats/${bobMain.id}`);
+  assert.equal(bobOwnMainResponse.status, 200, await bobOwnMainResponse.clone().text());
+  const bobOwnMain = await bobOwnMainResponse.json();
+  assert.equal(bobOwnMain.chat.id, bobMain.id);
+  assert.deepEqual(await (await first.call("bob", "/export")).json(), {
+    chats: [bobOwnMain.chat],
+  });
   const storage = await (await first.call("alice", "/storage/chats")).json();
-  assert.equal(storage.limitBytes, 58_000);
+  assert.equal(storage.limitBytes, 58_000 + privateMainBytes + artifactBaselineBytes);
   assert.ok(storage.usedBytes > 0);
-  assert.deepEqual(storage.chats, [
+  assert.equal(storage.chats.length, 2);
+  assert.deepEqual(
+    Object.fromEntries(storage.chats.map((entry: MainStorageRow) => [entry.id, entry])),
     {
-      id: chat.id,
-      title: "Alice renamed",
-      version: selectedChat.version,
-      updatedAt: selectedChat.updatedAt,
-      approximateBytes: storage.usedBytes - automationStorage.usedBytes,
+      [aliceMain.id]: aliceMain,
+      [chat.id]: {
+        id: chat.id,
+        title: "Alice renamed",
+        version: selectedChat.version,
+        updatedAt: selectedChat.updatedAt,
+        approximateBytes: storage.usedBytes - automationStorage.usedBytes,
+      },
     },
-  ]);
+  );
   assert.deepEqual(await (await first.call("bob", "/storage/chats")).json(), {
-    limitBytes: 58_000,
-    usedBytes: 0,
-    chats: [],
+    limitBytes: 58_000 + privateMainBytes + artifactBaselineBytes,
+    usedBytes: bobMain.approximateBytes + artifactBaselineBytes,
+    chats: [bobMain],
   });
   assert.equal(
     (await first.call("alice", route, { method: "DELETE", headers: { "if-match": "stale" } }))
@@ -5802,7 +5920,17 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     headers: { "x-grogu-profile": user.id },
   });
   assert.equal(running.status, 200);
-  await submitted.promise;
+  let runtimeEntered = false;
+  const entered = submitted.promise.then(() => {
+    runtimeEntered = true;
+  });
+  const streamEnded = running
+    .clone()
+    .text()
+    .then((text) => {
+      assert.ok(runtimeEntered, `Turn stream ended before the fixture runtime entered: ${text}`);
+    });
+  await Promise.race([entered, streamEnded]);
   const busyRename = await first.call("alice", `${route}/title`, {
     method: "PATCH",
     headers: { "if-match": selectedChat.version },
@@ -5847,6 +5975,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
       },
     }),
   ).text();
+  await streamEnded;
   assert.match(tail, /"code":"interrupted"/);
   assert.doesNotMatch(tail, /Synthetic reply|"type":"done"/);
   const bobMe = await (await first.call("bob", "/me")).json();
@@ -6000,8 +6129,11 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   );
   assert.equal((await first.call("carol", "/chats", { method: "POST", body: "{}" })).status, 200);
   const bobStorageAfterDelete = await (await first.call("bob", "/storage/chats")).json();
-  assert.equal(bobStorageAfterDelete.chats.length, 0);
-  assert.ok(bobStorageAfterDelete.usedBytes > 0, "90-day run telemetry remains stored");
+  assert.deepEqual(bobStorageAfterDelete.chats, [bobMain]);
+  assert.ok(
+    bobStorageAfterDelete.usedBytes > bobMain.approximateBytes + artifactBaselineBytes,
+    "90-day run telemetry remains charged in addition to private Main and the artifact marker",
+  );
   assert.equal((await first.call("bob", "/logout", { method: "POST" })).status, 204);
   await first.shutdown();
 

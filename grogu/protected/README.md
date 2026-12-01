@@ -2837,7 +2837,14 @@ Queue-only, manual, replayed, and recovery operations cannot open a scope, and
 a retained receipt cannot recreate one. Each synthetic check requires the
 exact operation, an unexpired, unrevoked grant, a live host run, and a fresh
 worker check of the member admission, enabled job, and running occurrence.
-No provider, connector registration, model tool, or delivery uses this scope.
+An optional test fixture binds one synthetic connector generation to this
+scope. A fresh start dispatches the fixed read once through the personal MCP
+broker. The broker checks the worker scope again before release. Synchronous
+checks at dispatch and release also require the same live host run, grant,
+definition edit generation, and connector lifetime. The private test sink
+receives only the broker's text projection, up to 32 KiB. No production
+connector, model input, transcript, notification, or result store receives it.
+This fixture does not admit unattended Gmail reads.
 
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed

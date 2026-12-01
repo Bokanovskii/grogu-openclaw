@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Type } from "typebox";
+import { connectSyntheticCalendarProvider } from "./personal-mcp-test-provider.js";
 import { createPersonalMcpBroker } from "./personal-mcp.js";
 
 const readTool = {
@@ -27,18 +25,8 @@ function run(profileId: string) {
 }
 
 void test("only admitted, schema-valid reads reach the member's fixed MCP client", async (t) => {
-  const server = new Server(
-    { name: "synthetic-calendar", version: "1" },
-    {
-      capabilities: { tools: {} },
-    },
-  );
-  const client = new Client({ name: "synthetic-protected-runner", version: "1" });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  t.after(() => client.close());
-  t.after(() => server.close());
   const calls: unknown[] = [];
-  server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
+  const client = await connectSyntheticCalendarProvider(t, (params) => {
     calls.push(params);
     if (params.arguments?.limit === 2) {
       return { isError: true, content: [{ type: "text", text: "private details" }] };
@@ -51,8 +39,6 @@ void test("only admitted, schema-valid reads reach the member's fixed MCP client
       structuredContent: { hidden: "not returned" },
     };
   });
-  await server.connect(serverTransport);
-  await client.connect(clientTransport);
   const broker = createPersonalMcpBroker([
     {
       id: "calendar",

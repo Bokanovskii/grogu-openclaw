@@ -150,7 +150,26 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
     }
     return { name, arguments: args };
   };
+  async function readForRun<T>(
+    authority: RunAuthority,
+    operation: Omit<ProtectedPersonalConnectionRead, "arguments"> & { arguments: unknown },
+    release: (text: string) => T,
+  ): Promise<T> {
+    assertRun(authority);
+    const connection = members.get(authority.profileId)?.get(operation.connectionId);
+    if (!connection || connection.syntheticForeground) {
+      throw unavailable();
+    }
+    const call = prepareCall(connection, operation.tool, operation.arguments);
+    return withinRun(
+      authority,
+      [connection.revoked],
+      (check, signal, deadline) => readText(connection.client, call, signal, deadline, check),
+      release,
+    );
+  }
   return {
+    readForRun,
     // The operator-admitted local transport does not grant foreground HTTP access.
     bindRun(authority: RunAuthority) {
       const connections = members.get(authority.profileId);
@@ -170,20 +189,8 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
                 )
                 .map(({ id, readTools }) => ({ id, tools: [...readTools.keys()] })),
           ),
-        async read(connectionId: string, name: string, input: unknown) {
-          assertRun(authority);
-          const connection = connections.get(connectionId);
-          if (!connection || connection.syntheticForeground) {
-            throw unavailable();
-          }
-          const call = prepareCall(connection, name, input);
-          return withinRun(
-            authority,
-            [connection.revoked],
-            (check, signal, deadline) => readText(connection.client, call, signal, deadline, check),
-            (text) => text,
-          );
-        },
+        read: (connectionId: string, tool: string, args: unknown) =>
+          readForRun(authority, { connectionId, tool, arguments: args }, (text) => text),
       };
     },
     bindPrivateRead(authority: RunAuthority) {

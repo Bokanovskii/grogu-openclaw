@@ -68,20 +68,12 @@ export * from "./protected-model-accounts.js";
 export * from "./protected-model-defaults.js";
 export {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
-  PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
   ProtectedPersonalConnectionsStatusSchema,
   isProtectedPersonalConnectionsStatus,
   type ProtectedPersonalConnectionsStatus,
-  ProtectedPersonalConnectionReadSchema,
-  ProtectedPersonalConnectionReadApprovalSchema,
-  ProtectedPersonalConnectionReadAnswerSchema,
-  isProtectedPersonalConnectionRead,
-  isProtectedPersonalConnectionReadAnswer,
-  type ProtectedPersonalConnectionRead,
-  type ProtectedPersonalConnectionReadApproval,
-  type ProtectedPersonalConnectionReadAnswer,
 } from "./protected-capabilities.js";
+export * from "./protected-personal-connection-read.js";
 
 export {
   ProtectedMemoryNoteSchema,

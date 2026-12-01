@@ -23,7 +23,7 @@ import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { normalizeOpenClawStateSchemaReadError } from "./openclaw-state-db-schema-migration-required.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import {
-  PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  isProtectedSharedStateSchemaVersion,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
@@ -110,7 +110,7 @@ export type StateSchemaVersionFacts = { userVersion: number; contentVersion: num
 
 export function getAdmittedStateSchemaVersion(db: DatabaseSync): number {
   return isSqliteStorageValueEncryptionStrict(db)
-    ? PROTECTED_SHARED_STATE_SCHEMA_VERSION
+    ? (getAdmittedSqliteSchemaFacts(db)?.userVersion ?? readSqliteUserVersion(db))
     : OPENCLAW_STATE_SCHEMA_VERSION;
 }
 
@@ -127,14 +127,14 @@ export function assertSupportedStateSchemaVersion(
       readSqliteUserVersion(db);
     if (
       isSqliteStorageValueEncryptionStrict(db) &&
-      userVersion < PROTECTED_SHARED_STATE_SCHEMA_VERSION
+      !isProtectedSharedStateSchemaVersion(userVersion)
     ) {
       throw new Error(
         `Protected shared-state database ${pathname} changed its schema version after admission.`,
       );
     }
     if (
-      userVersion === PROTECTED_SHARED_STATE_SCHEMA_VERSION &&
+      isProtectedSharedStateSchemaVersion(userVersion) &&
       !isSqliteStorageValueEncryptionStrict(db)
     ) {
       if (!tableExists(db, PROTECTED_SHARED_STATE_ENCRYPTION_TABLE)) {
@@ -152,10 +152,9 @@ export function assertSupportedStateSchemaVersion(
       }
       setSqliteStorageValueEncryptionStrict(db, true);
     }
-    const supportedVersion =
-      userVersion === PROTECTED_SHARED_STATE_SCHEMA_VERSION
-        ? PROTECTED_SHARED_STATE_SCHEMA_VERSION
-        : OPENCLAW_STATE_SCHEMA_VERSION;
+    const supportedVersion = isProtectedSharedStateSchemaVersion(userVersion)
+      ? userVersion
+      : OPENCLAW_STATE_SCHEMA_VERSION;
     const contentVersion =
       prepared?.contentVersion ??
       (userVersion > supportedVersion

@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
+import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { invalidateSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { withStateDatabaseSchemaMaintenance } from "../infra/state-database-maintenance.js";
@@ -14,10 +16,14 @@ import { assertSupportedStateSchemaVersion } from "./openclaw-state-db-schema-ve
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-protected-cleanup.js";
 import {
+  LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
-import { migrateProtectedSharedStateInTransaction } from "./openclaw-state-protected-migration.js";
+import {
+  migrateProtectedSharedStateInTransaction,
+  migrateProtectedUsageRetentionInTransaction,
+} from "./openclaw-state-protected-migration.js";
 import type { WorkerWriteOperationContext } from "./worker-operation-registry.js";
 
 export function prepareProtectedSharedStateInWorker(params: {
@@ -37,13 +43,31 @@ export function prepareProtectedSharedStateInWorker(params: {
     if (existsSync(pathname)) {
       const db = openTrackedStateDatabase(pathname, { existingOnly: true });
       try {
-        if (readSqliteUserVersion(db) === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+        const version = readSqliteUserVersion(db);
+        if (
+          version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
+          version === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
+        ) {
           const assertCurrent = () => {
             admit("transaction");
             assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
           };
           if (readProtectedSharedStateMarker(db).cleanupPending) {
             cleanupProtectedSharedStateAfterMigration(db, assertCurrent);
+          }
+          if (version === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+            assertSqliteIntegrity(db, pathname);
+            runSqliteImmediateTransactionSync(
+              db,
+              () => {
+                assertCurrent();
+                migrateProtectedUsageRetentionInTransaction(db);
+                admit("commit");
+                assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
+              },
+              { databaseLabel: pathname, operationLabel: "state.protected.usageRetention" },
+            );
+            invalidateSqliteSchemaFacts(db);
           }
         }
       } finally {

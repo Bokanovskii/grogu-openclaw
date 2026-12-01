@@ -23,6 +23,7 @@ import {
   isProtectedFileAction,
   isProtectedPersonalConnectionsStatus,
   PROTECTED_FILES_CAPABILITY,
+  PROTECTED_ACCESS_INVITES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
@@ -110,9 +111,10 @@ import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationRunError } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
-import { protectedFeedbackRetentionMs } from "../../src/state/protected-feedback.js";
+import { protectedFeedbackRetentionMs, uuidPattern } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
+import { parseProtectedUsageCursor } from "../../src/state/protected-usage-cursor.js";
 import { userModelAccountGrantStorageBytes } from "../../src/state/user-model-account-grants.js";
 import {
   getCanonicalUserPreferences,
@@ -136,6 +138,7 @@ import {
   parseTopicDeliveryContext,
   type HostResultPost,
 } from "../plugins/research-topics/member-publication.schema.js";
+import type { createProtectedAccessInvites } from "./access-invites.js";
 import {
   editProtectedAccessRequest,
   isProtectedAdmissionCurrent,
@@ -179,6 +182,7 @@ import {
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationInterruptedRunForOwner,
   readProtectedAutomationRunChat,
+  readProtectedAutomationUsage,
   writeProtectedAutomationLifecycle,
   writeProtectedAutomationLifecycleForOwner,
   type ProtectedAutomationLifecycleAuthority,
@@ -238,7 +242,6 @@ import {
   createProtectedChats,
   firstTurnChatId,
   draftMismatch,
-  hasPendingProtectedChatTitle,
   readAuthoringDraft,
   type ProtectedChatAuthority,
 } from "./chats.js";
@@ -250,6 +253,7 @@ import {
   listProtectedFeedback,
   listProtectedFeedbackReports,
   listProtectedTelemetry,
+  readProtectedTelemetryPage,
   readProtectedFeedbackReport,
   readProtectedFeedbackStorageUsage,
   removeProtectedChatFeedback,
@@ -287,6 +291,7 @@ import {
   createManagedResearchOwner,
   assertMemberAutomationEditable,
   isManagedResearchAutomation,
+  managedResearchMemberPatchKeys,
   managedResearchRequestId,
 } from "./managed-research.js";
 import { createProtectedMemberArtifacts } from "./member-artifacts.js";
@@ -323,10 +328,14 @@ import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage
 import {
   activityDetailsCapability,
   activityDurations,
+  activityFileId,
+  activityFilesCapability,
   activityTimingCapability,
   createWidgetChain,
+  detailWithoutFileName,
   widgetIdPattern,
   withoutActivityDetails,
+  withoutActivityFileName,
   withoutOwnerActivityDetails,
   type Widget,
 } from "./tool-events.js";
@@ -334,7 +343,11 @@ import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
-import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
+import {
+  listProtectedUsage,
+  listProtectedUsageHistory,
+  recordProtectedUsage,
+} from "./usage-store.js";
 import { buildProtectedWidgetMeasurementDocument } from "./widget-measurement.js";
 
 const base = "/api/protected/v1";
@@ -352,6 +365,7 @@ const automationPacingCapability = "automations-pacing-v1";
 const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
 const firstTurnCapability = "first-turn-v1";
+const ownerUsageCapability = "owner-usage-v2";
 
 function assertRunChatWritable(
   entry: { protectedAutomationRunId?: string },
@@ -599,6 +613,7 @@ export function createProtectedHttp(options: {
   isPolicyInFlight?: (id: string) => boolean;
   getPolicyStatus?: () => Promise<{ blocked: boolean; blockedPersonId?: string }>;
   verifyIdentity: ProtectedIdentityVerifier;
+  accessInvites?: ReturnType<typeof createProtectedAccessInvites>;
   directory: { issuer: string; allowedSubjects: readonly string[] };
   answerAccessProof?: (request: Request) => Promise<Response>;
   usersRoot: Parameters<typeof measureProtectedStorage>[0]["usersRoot"];
@@ -2518,12 +2533,13 @@ export function createProtectedHttp(options: {
     };
     const runAuthority = { profileId: profile.id, assertCurrent: assertRun };
     const generateChatTitle = options.turns.generateChatTitle;
+    const titleLease = chats.automaticTitleLease(runAuthority, sessionEntry);
     const titleSource =
       generateChatTitle &&
       !originalTask &&
       !context.automationId &&
       !context.researchLane &&
-      hasPendingProtectedChatTitle(sessionEntry)
+      titleLease !== undefined
         ? boundConversationTitleSource(input.text)
         : "";
     const settleTitle = createDeferredCore<boolean>();
@@ -2532,6 +2548,7 @@ export function createProtectedHttp(options: {
     const startTitle = (overlap: boolean) => {
       if (
         !generateChatTitle ||
+        titleLease === undefined ||
         !titleSource ||
         titleSource.startsWith("/") ||
         titleStarted ||
@@ -2575,7 +2592,7 @@ export function createProtectedHttp(options: {
             const current = await chats.readEntry(titleAuthority, id);
             if (
               current.lifecycleRevision !== sessionEntry.lifecycleRevision ||
-              !hasPendingProtectedChatTitle(current)
+              chats.automaticTitleLease(titleAuthority, current) !== titleLease
             ) {
               eligible = false;
               return null;
@@ -2602,7 +2619,13 @@ export function createProtectedHttp(options: {
           }
           if (title) {
             await revalidateTitle();
-            await chats.saveAutomaticTitle(titleAuthority, sessionEntry, title, titleSignal);
+            await chats.saveAutomaticTitle(
+              titleAuthority,
+              sessionEntry,
+              titleLease,
+              title,
+              titleSignal,
+            );
           } else {
             process.stderr.write("Protected chat title unavailable. A later message can retry.\n");
           }
@@ -3487,12 +3510,18 @@ export function createProtectedHttp(options: {
                         request.headers,
                         activityDetailsCapability,
                       );
+                      const shownDetail = hasClientCapability(
+                        request.headers,
+                        activityFilesCapability,
+                      )
+                        ? detail
+                        : detailWithoutFileName(detail);
                       send({
                         type: "activity",
                         ...legacy,
                         ...(details && tool ? { tool } : {}),
                         ...(details && finishedAt !== undefined ? { finishedAt } : {}),
-                        ...(details && detail ? { detail } : {}),
+                        ...(details && shownDetail ? { detail: shownDetail } : {}),
                         ...(hasClientCapability(request.headers, "member-scripts-v1") && script
                           ? { script }
                           : {}),
@@ -3772,6 +3801,7 @@ export function createProtectedHttp(options: {
               profileId: profile.id,
               memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
               createdAt: Date.now(),
+              origin: context.automationRunId ? "automation" : "chat",
               agentId: selectedAgent.id,
               status:
                 outcome === "complete"
@@ -4990,6 +5020,15 @@ export function createProtectedHttp(options: {
       if (path === publicBase || path.startsWith(`${publicBase}/`)) {
         limitPublicApi(request);
       }
+      if (options.accessInvites && path.startsWith(`${publicBase}/invites/`)) {
+        return (
+          (await options.accessInvites.public(
+            request,
+            path.slice(`${publicBase}/invites`.length),
+            () => body(request),
+          )) ?? notFound()
+        );
+      }
       if (path === `${publicBase}/status` && method === "GET") {
         const receipt = accessReceipt(request);
         if (!receipt) {
@@ -5093,6 +5132,17 @@ export function createProtectedHttp(options: {
       if (path === publicBase || path.startsWith(`${publicBase}/`)) {
         return notFound();
       }
+      if (pathname === "/access-invites/complete" && method === "POST") {
+        return options.accessInvites
+          ? await options.accessInvites.complete(request, (sessionId) => {
+              request.signal.throwIfAborted();
+              shutdown.signal.throwIfAborted();
+              if (revokedSessions.has(sessionId)) {
+                unauthorized();
+              }
+            })
+          : notFound();
+      }
       const identity = await options.verifyIdentity(request);
       timing.at("identityVerified");
       if (identity.issuer !== options.directory.issuer) {
@@ -5110,6 +5160,8 @@ export function createProtectedHttp(options: {
         options.ownerSubject !== undefined &&
         identity.subject === options.ownerSubject;
       const feedbackCapability = hasClientCapability(request.headers, "feedback-v1");
+      const ownerUsage =
+        feedbackCapability && hasClientCapability(request.headers, ownerUsageCapability);
       const reportChatCapability =
         feedbackCapability && hasClientCapability(request.headers, "report-chat-v1");
       const sharingCapability = hasClientCapability(request.headers, "sharing-v1");
@@ -5208,6 +5260,27 @@ export function createProtectedHttp(options: {
       }
       const storageLimit = (assert: () => void) =>
         storageLimitFor({ id: profile.id, owner: isOwner }, assert);
+      const adminInvite = /^\/admin\/access-invites(?:\/([a-f0-9-]{36})(\/reconcile)?)?$/u.exec(
+        pathname,
+      );
+      if (adminInvite && options.accessInvites) {
+        if (!isOwner || identity.kind !== "human") {
+          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        }
+        if (!hasClientCapability(request.headers, PROTECTED_ACCESS_INVITES_CAPABILITY)) {
+          return notFound();
+        }
+        await revalidate();
+        return (
+          (await options.accessInvites.admin(
+            request,
+            adminInvite[1],
+            adminInvite[2] !== undefined,
+            assertCurrent,
+            () => body(request),
+          )) ?? notFound()
+        );
+      }
       if (pathname === "/admin/push/key" && method === "GET") {
         if (!isOwner) {
           throw new ProtectedError(403, "owner_required", "Owner access is required.");
@@ -5276,6 +5349,18 @@ export function createProtectedHttp(options: {
         if (!isOwner) {
           throw new ProtectedError(403, "owner_required", "Owner access is required.");
         }
+        const usageParams = new URL(request.url).searchParams;
+        const cursorValues = ownerUsage ? usageParams.getAll("automationCursor") : [];
+        const range = ownerUsage ? usageParams.getAll("days") : [];
+        const automationCursor = cursorValues[0];
+        if (
+          cursorValues.length > 1 ||
+          range.length > 1 ||
+          (range.length === 1 && range[0] !== "all" && range[0] !== "90") ||
+          (automationCursor !== undefined && !uuidPattern.test(automationCursor))
+        ) {
+          return invalid();
+        }
         await revalidate();
         const people = await listProtectedAdmissions(options.stateDir);
         const person = people.find((entry) => entry.id === usagePerson[1]);
@@ -5285,6 +5370,10 @@ export function createProtectedHttp(options: {
         const daily = person.profileId
           ? await listProtectedUsage(options.stateDir, person.profileId, Date.now())
           : [];
+        const usageHistory =
+          range[0] === "all" && person.profileId
+            ? await listProtectedUsageHistory(options.stateDir, person.profileId, Date.now())
+            : null;
         const storage = person.profileId
           ? await measureProtectedStorage(
               storageMeasurement,
@@ -5293,6 +5382,20 @@ export function createProtectedHttp(options: {
               false,
             )
           : undefined;
+        const automationUsage =
+          ownerUsage && person.profileId && person.status === "approved"
+            ? await readProtectedAutomationUsage(
+                options.stateDir,
+                {
+                  profileId: person.profileId,
+                  ...(automationCursor !== undefined
+                    ? { cursor: automationCursor.toLowerCase() }
+                    : {}),
+                },
+                assertCurrent,
+              )
+            : undefined;
+        await revalidate();
         assertCurrent();
         return json({
           daily,
@@ -5300,6 +5403,27 @@ export function createProtectedHttp(options: {
           approximateStorageBytes: storage?.personalBytes ?? null,
           lastActiveAt: person.lastActiveAt ?? null,
           lastChatActivityAt: storage?.lastChatActivityAt ?? null,
+          ...(range[0] === "all" ? { usageHistory } : {}),
+          ...(ownerUsage
+            ? {
+                automations: automationUsage
+                  ? {
+                      ...automationUsage,
+                      items: automationUsage.items.map(({ version, name, ...item }) => {
+                        const next =
+                          item.enabled && automationSchedulerStarted
+                            ? automationScheduler.nextCheck(item.id, version)
+                            : null;
+                        return Object.assign(item, {
+                          name: redactFeedbackText(name),
+                          state: item.enabled ? "active" : "paused",
+                          nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
+                        });
+                      }),
+                    }
+                  : { total: null, active: null, paused: null, items: [], nextCursor: null },
+              }
+            : {}),
         });
       }
       const storageLimitPerson = /^\/admin\/people\/([a-f0-9-]{36})\/storage-limit$/u.exec(
@@ -5367,22 +5491,30 @@ export function createProtectedHttp(options: {
         }
         const url = new URL(request.url);
         const statusValues = url.searchParams.getAll("status");
+        const cursorValues = url.searchParams.getAll("cursor");
+        const cursor = cursorValues[0] ? parseProtectedUsageCursor(cursorValues[0]) : null;
         if (
-          [...url.searchParams.keys()].some((key) => key !== "status") ||
+          [...url.searchParams.keys()].some(
+            (key) => key !== "status" && !(ownerUsage && key === "cursor"),
+          ) ||
           statusValues.length > 1 ||
+          cursorValues.length > 1 ||
+          (cursorValues.length === 1 && !cursor) ||
           (statusValues[0] !== undefined && statusValues[0] !== "open" && statusValues[0] !== "all")
         ) {
           return invalid();
         }
         await revalidate();
-        const result = await listProtectedFeedbackReports(
-          options.stateDir,
-          statusValues[0] === "all" ? "all" : "open",
-        );
+        const result = await listProtectedFeedbackReports(options.stateDir, {
+          status: statusValues[0] === "all" ? "all" : "open",
+          now: Date.now(),
+          ...(ownerUsage ? { allTime: cursor ? { cursor } : {} } : {}),
+        });
         await revalidate();
         return json({
           reports: result.reports.map(feedbackReportSummary),
           openCount: result.openCount,
+          ...(ownerUsage ? { nextCursor: result.nextCursor } : {}),
         });
       }
       const adminReportChat = /^\/admin\/reports\/([^/]+)\/chat$/u.exec(pathname);
@@ -5407,9 +5539,6 @@ export function createProtectedHttp(options: {
         await revalidate();
         if (!report) {
           return notFound();
-        }
-        if (report.createdAt + protectedFeedbackRetentionMs <= Date.now()) {
-          return json({ chat: { state: "expired" } });
         }
         if (report.evidence !== "available") {
           return json({ chat: { state: report.evidence } });
@@ -5439,9 +5568,6 @@ export function createProtectedHttp(options: {
           if (!current) {
             return notFound();
           }
-          if (current.createdAt + protectedFeedbackRetentionMs <= Date.now()) {
-            return json({ chat: { state: "expired" } });
-          }
           if (current.evidence !== "available") {
             return json({ chat: { state: current.evidence } });
           }
@@ -5455,12 +5581,9 @@ export function createProtectedHttp(options: {
           if (!current) {
             return notFound();
           }
-          if (current.createdAt + protectedFeedbackRetentionMs <= Date.now()) {
-            return json({ chat: { state: "expired" } });
-          }
           return json({
             chat: {
-              state: current.evidence === "member_removed" ? "member_removed" : "deleted",
+              state: current.evidence === "available" ? "deleted" : current.evidence,
             },
           });
         }
@@ -5486,6 +5609,13 @@ export function createProtectedHttp(options: {
             return invalid();
           }
           await revalidate();
+          if (!ownerUsage) {
+            const existing = await readProtectedFeedbackReport(options.stateDir, reportId);
+            await revalidate();
+            if (!existing || existing.createdAt <= Date.now() - protectedFeedbackRetentionMs) {
+              return notFound();
+            }
+          }
           const updated = await setProtectedFeedbackReportStatus(
             options.stateDir,
             reportId,
@@ -5501,7 +5631,10 @@ export function createProtectedHttp(options: {
         await revalidate();
         const report = await readProtectedFeedbackReport(options.stateDir, reportId);
         await revalidate();
-        if (!report) {
+        if (
+          !report ||
+          (!ownerUsage && report.createdAt <= Date.now() - protectedFeedbackRetentionMs)
+        ) {
           return json({ error: "not_found" }, 404);
         }
         let evidence:
@@ -5518,7 +5651,7 @@ export function createProtectedHttp(options: {
                 origin: "sent" | "produced";
               }>;
             }
-          | { state: "deleted" | "member_removed" };
+          | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
         if (report.evidence === "available") {
           try {
@@ -5527,6 +5660,23 @@ export function createProtectedHttp(options: {
               report.chatId,
             );
             await revalidate();
+            const current = await readProtectedFeedbackReport(options.stateDir, reportId);
+            await revalidate();
+            if (!current) {
+              return notFound();
+            }
+            if (current.evidence !== "available") {
+              return json({
+                report: {
+                  ...feedbackReportSummary(current),
+                  description: redactFeedbackText(current.description).slice(0, 2000),
+                  chatId: ownerUsage ? null : current.chatId,
+                  responseId: ownerUsage ? null : current.responseId,
+                  metrics: null,
+                  evidence: { state: current.evidence },
+                },
+              });
+            }
             const responseIndex = chat.messages.findIndex(
               (message) =>
                 message.id === report.responseId &&
@@ -5578,9 +5728,12 @@ export function createProtectedHttp(options: {
           report: {
             ...summary,
             description: redactFeedbackText(report.description).slice(0, 2000),
-            chatId: report.chatId,
-            responseId: report.responseId,
-            metrics: report.metrics,
+            chatId: ownerUsage && evidenceState !== "available" ? null : report.chatId,
+            responseId: ownerUsage && evidenceState !== "available" ? null : report.responseId,
+            metrics:
+              ownerUsage && evidenceState !== "available" && report.metrics
+                ? { ...report.metrics, chatId: null, responseId: null }
+                : report.metrics,
             evidence,
           },
         });
@@ -5603,63 +5756,56 @@ export function createProtectedHttp(options: {
         }
         const rawDays = url.searchParams.get("days") ?? "7";
         const days =
-          rawDays === "1"
-            ? 1
-            : rawDays === "7"
-              ? 7
-              : rawDays === "30"
-                ? 30
-                : rawDays === "90"
-                  ? 90
-                  : null;
+          ownerUsage && rawDays === "all"
+            ? "all"
+            : rawDays === "1"
+              ? 1
+              : rawDays === "7"
+                ? 7
+                : rawDays === "30"
+                  ? 30
+                  : rawDays === "90"
+                    ? 90
+                    : null;
         const member = url.searchParams.get("member") ?? undefined;
         const feature = url.searchParams.get("feature") ?? undefined;
         const provider = url.searchParams.get("provider") ?? undefined;
         const model = url.searchParams.get("model") ?? undefined;
         const cursor = url.searchParams.get("cursor") ?? undefined;
-        const validCursor = (value: string) => {
-          if (!/^[A-Za-z0-9_-]{1,128}$/u.test(value)) {
-            return false;
-          }
-          const decoded = Buffer.from(value, "base64url").toString("utf8");
-          const split = decoded.indexOf(":");
-          const at = Number(decoded.slice(0, split));
-          const id = decoded.slice(split + 1);
-          return (
-            split > 0 &&
-            Number.isSafeInteger(at) &&
-            at >= 0 &&
-            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(id) &&
-            Buffer.from(decoded, "utf8").toString("base64url") === value
-          );
-        };
         if (
           days === null ||
           (member !== undefined &&
             !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(
               member,
             )) ||
-          (feature !== undefined && feature !== "chat") ||
+          (feature !== undefined &&
+            feature !== "chat" &&
+            !(ownerUsage && (feature === "automation" || feature === "unclassified"))) ||
           (provider !== undefined &&
             provider !== "unattributed" &&
             !/^[a-z][a-z0-9._-]{0,63}$/iu.test(provider)) ||
           (model !== undefined &&
             model !== "unattributed" &&
             !/^[a-z][a-z0-9._-]{0,63}\/.{1,128}$/iu.test(model)) ||
-          (cursor !== undefined && !validCursor(cursor))
+          (cursor !== undefined && !parseProtectedUsageCursor(cursor))
         ) {
           return invalid();
         }
         await revalidate();
-        const result = await listProtectedTelemetry(options.stateDir, {
+        const input = {
           now: Date.now(),
           days,
+          ...(ownerUsage ? { extended: true } : {}),
           ...(member !== undefined ? { member } : {}),
           ...(feature !== undefined ? { feature } : {}),
           ...(provider !== undefined ? { provider } : {}),
           ...(model !== undefined ? { model } : {}),
           ...(cursor !== undefined ? { cursor } : {}),
-        });
+        } satisfies Parameters<typeof listProtectedTelemetry>[1];
+        const result =
+          ownerUsage && cursor
+            ? await readProtectedTelemetryPage(options.stateDir, input)
+            : await listProtectedTelemetry(options.stateDir, input);
         await revalidate();
         return json(result);
       }
@@ -5685,6 +5831,13 @@ export function createProtectedHttp(options: {
             409,
             "admission_conflict",
             "This person was removed or belongs to a different Access issuer.",
+          );
+        }
+        if (requestStatus === "policy_busy") {
+          throw new ProtectedError(
+            409,
+            "policy_busy",
+            "Sign-in access is changing. Try approving again shortly.",
           );
         }
         if (!requestStatus) {
@@ -6028,6 +6181,49 @@ export function createProtectedHttp(options: {
               }
             }
           }
+        } else if (!hasClientCapability(request.headers, activityFilesCapability)) {
+          for (const message of chat.messages) {
+            for (const activity of message.activity ?? []) {
+              withoutActivityFileName(activity);
+            }
+          }
+        } else {
+          // A step names a file only while the owner still has it.
+          const named = chat.messages.flatMap((message) =>
+            (message.activity ?? []).flatMap((activity) => {
+              const fileId = activityFileId(activity);
+              return fileId ? [{ activity, fileId }] : [];
+            }),
+          );
+          if (named.length) {
+            await files(
+              async (owned) => {
+                const present = new Map<string, boolean>();
+                for (const { activity, fileId } of named) {
+                  if (!present.has(fileId)) {
+                    try {
+                      await memberArtifacts.resolve(artifactScope(owned, id, owner), fileId);
+                      present.set(fileId, true);
+                    } catch (error) {
+                      if (!(error instanceof ProtectedError && error.status === 404)) {
+                        throw error;
+                      }
+                      present.set(fileId, false);
+                    }
+                  }
+                  if (!present.get(fileId) && activity.detail) {
+                    delete activity.detail.file;
+                    if (!Object.keys(activity.detail).length) {
+                      delete activity.detail;
+                    }
+                  }
+                }
+              },
+              owner.assertCurrent,
+              request.signal,
+              owner.profileId,
+            );
+          }
         }
         if (
           !hasClientCapability(request.headers, protectedConversationsCapability) ||
@@ -6344,13 +6540,13 @@ export function createProtectedHttp(options: {
           }
         }
         const disclosure =
-          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes, and keeps daily message counts, token totals, model names, and error counts for up to 90 days. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.";
+          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.";
         return profileJson({
           user: profileCapability
             ? accountUser(profile.displayName, await readAccountIcon())
             : { id: profile.id, displayName: profile.displayName ?? "User" },
           disclosure: feedbackCapability
-            ? `${disclosure} If you submit a feedback report, it includes the prompt and response, their sources and widgets, files created during that turn, and request metadata by reference.${reportChatCapability ? " If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads." : ""} Report descriptions${reportChatCapability ? " and full-chat references" : ""} are encrypted at rest. Reports and detailed per-turn metadata are kept for 90 days. Deleting a chat or removing a member removes ratings and makes report evidence unavailable; the report description remains visible to the admin until expiry.`
+            ? `${disclosure} If you submit a feedback report, it links to the prompt and response, their sources and widgets, files created during that turn, and request metadata.${reportChatCapability ? " If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads." : ""} Report descriptions${reportChatCapability ? " and full-chat references" : ""} are encrypted at rest. Reports and detailed per-turn metadata do not expire. Report evidence expires after 90 days. Chat deletion or member removal makes evidence unavailable sooner and removes ratings. The admin can still read the report description.`
             : disclosure,
           models: options.turns.models.map((model) => {
             const value = withThinking(model);
@@ -6382,7 +6578,17 @@ export function createProtectedHttp(options: {
             copilotConnect: options.providerRelay !== undefined,
             openaiConnect: options.providerRelay !== undefined,
             admin: isOwner,
+            ...(options.accessInvites &&
+            isOwner &&
+            identity.kind === "human" &&
+            hasClientCapability(request.headers, PROTECTED_ACCESS_INVITES_CAPABILITY)
+              ? { accessInvites: true }
+              : {}),
             ...(feedbackCapability ? { feedback: true, telemetry: isOwner } : {}),
+            ...(ownerUsage
+              ? { reportRecordRetention: "no_expiry", reportEvidenceRetentionDays: 90 }
+              : {}),
+            ...(ownerUsage && isOwner ? { ownerUsageV2: true } : {}),
             ...(reportChatCapability ? { reportChat: true } : {}),
             ...(sharingCapability ? { sharing: identity.kind !== "development" } : {}),
             ...(supportsSideChats(request) ? { sideChats: true } : {}),
@@ -6415,10 +6621,19 @@ export function createProtectedHttp(options: {
                   conversations: {
                     main: Boolean(admitStorage),
                     replies: Boolean(admitStorage),
-                    research: Boolean(researchStorage && automationSchedulerStarted),
+                    // Development identities never receive managed Research (GET /research).
+                    research: Boolean(
+                      researchStorage &&
+                      automationSchedulerStarted &&
+                      identity.kind !== "development",
+                    ),
                     topics: Boolean(admitStorage),
                     outcomes: Boolean(admitStorage),
-                    close: Boolean(researchStorage && automationSchedulerStarted),
+                    close: Boolean(
+                      researchStorage &&
+                      automationSchedulerStarted &&
+                      identity.kind !== "development",
+                    ),
                     createAndStart: Boolean(admitStorage && pacingCatalog),
                   },
                 }
@@ -8022,7 +8237,7 @@ export function createProtectedHttp(options: {
         }
         if (
           isManagedResearchAutomation(profile.id, automationMatch[1]!) &&
-          Object.keys(patch).some((key) => key !== "enabled")
+          Object.keys(patch).some((key) => !managedResearchMemberPatchKeys.has(key))
         ) {
           assertMemberAutomationEditable(profile.id, automationMatch[1]!);
         }

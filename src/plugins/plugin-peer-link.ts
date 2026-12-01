@@ -182,13 +182,17 @@ function auditOpenClawPeerDependency(params: {
 export function auditOpenClawPeerDependencyLinkSync(params: {
   packageDir: string;
   packageName?: string;
+  /** A release operator audits its selected host instead of the running one. */
+  hostRoot?: string;
 }): OpenClawPeerLinkAuditIssue | null {
   const packageName = params.packageName ?? path.basename(params.packageDir);
-  const hostRoot = resolveOpenClawPackageRootSync({
-    argv1: process.argv[1],
-    moduleUrl: import.meta.url,
-    cwd: process.cwd(),
-  });
+  const hostRoot =
+    params.hostRoot ??
+    resolveOpenClawPackageRootSync({
+      argv1: process.argv[1],
+      moduleUrl: import.meta.url,
+      cwd: process.cwd(),
+    });
   if (!hostRoot) {
     return {
       packageName,
@@ -376,6 +380,7 @@ export async function reconcileRegisteredOpenClawHostLinks(params: {
   onPackageReadError?: (error: unknown, packageDir: string) => void;
   beforePersistentApply?: () => void;
   beforePersistentEffect?: () => void | Promise<void>;
+  hostRoot?: string;
 }): Promise<RegisteredOpenClawHostLinkResult> {
   const extensionsRoot = path.resolve(params.extensionsDir);
   const extensionsRootRealPath = await safeRealpath(extensionsRoot);
@@ -439,6 +444,7 @@ export async function reconcileRegisteredOpenClawHostLinks(params: {
     const issue = await auditOpenClawPeerDependencyLink({
       packageDir,
       packageName: pluginId,
+      hostRoot: params.hostRoot,
     });
     if (!issue) {
       continue;
@@ -452,6 +458,7 @@ export async function reconcileRegisteredOpenClawHostLinks(params: {
       installedDir: packageDir,
       peerDependencies: dependencies,
       logger: params.logger ?? {},
+      hostRoot: params.hostRoot,
       beforePersistentApply: params.beforePersistentApply,
       beforePersistentEffect: params.beforePersistentEffect,
     });
@@ -467,6 +474,7 @@ export async function relinkOpenClawPeerDependenciesInManagedNpmRoot(params: {
   logger: PluginPeerLinkLogger;
   onPackageReadError?: (error: unknown, packageDir: string) => void;
   beforePersistentEffect?: () => void | Promise<void>;
+  hostRoot?: string;
 }): Promise<RelinkManagedNpmRootResult> {
   let checked = 0;
   let attempted = 0;
@@ -489,6 +497,7 @@ export async function relinkOpenClawPeerDependenciesInManagedNpmRoot(params: {
       installedDir: packageDir,
       peerDependencies: openClawLinkDependencies,
       logger: params.logger,
+      hostRoot: params.hostRoot,
       beforePersistentApply: params.beforePersistentApply,
       beforePersistentEffect: params.beforePersistentEffect,
     });

@@ -2755,6 +2755,35 @@ CREATE INDEX IF NOT EXISTS idx_protected_usage_daily_day ON protected_usage_dail
 CREATE INDEX IF NOT EXISTS idx_protected_usage_runs_day
   ON protected_usage_runs(day);
 
+CREATE TABLE IF NOT EXISTS protected_access_invites (
+  id TEXT NOT NULL PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  issuer TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  retention_until INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('active', 'claimed', 'revoked')),
+  setup_hash TEXT UNIQUE,
+  setup_email TEXT UNIQUE,
+  setup_deadline INTEGER,
+  setup_state TEXT CHECK (setup_state IN ('inspect', 'adding', 'add_in_flight', 'borrowed', 'owned', 'removing')),
+  claimed_subject TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS protected_automation_usage_daily (
+  profile_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'manual')),
+  status TEXT NOT NULL CHECK (status IN ('succeeded', 'failed', 'skipped')),
+  runs INTEGER NOT NULL CHECK (runs > 0),
+  PRIMARY KEY (profile_id, day, trigger, status)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS protected_usage_coverage (
+  name TEXT NOT NULL PRIMARY KEY CHECK (name = 'automation'),
+  since_at INTEGER NOT NULL CHECK (since_at >= 0)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS protected_feedback_runs (
   id TEXT NOT NULL PRIMARY KEY,
   profile_id TEXT NOT NULL,
@@ -2780,7 +2809,8 @@ CREATE TABLE IF NOT EXISTS protected_feedback_runs (
   first_output_ms INTEGER CHECK (first_output_ms IS NULL OR first_output_ms >= 0),
   first_visible_ms INTEGER CHECK (first_visible_ms IS NULL OR first_visible_ms >= 0),
   completion_ms INTEGER NOT NULL CHECK (completion_ms >= 0),
-  files_json TEXT NOT NULL CHECK (json_valid(files_json))
+  files_json TEXT NOT NULL CHECK (json_valid(files_json)),
+  origin TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS protected_feedback_requests (
@@ -2841,12 +2871,19 @@ CREATE INDEX IF NOT EXISTS idx_protected_feedback_runs_profile
   ON protected_feedback_runs(profile_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_protected_feedback_runs_response
   ON protected_feedback_runs(profile_id, chat_id, response_id);
+CREATE INDEX IF NOT EXISTS idx_protected_feedback_runs_evidence
+  ON protected_feedback_runs(created_at, id)
+  WHERE chat_id IS NOT NULL OR response_id IS NOT NULL OR files_json != '[]';
 CREATE INDEX IF NOT EXISTS idx_protected_feedback_requests_run
   ON protected_feedback_requests(run_id);
 CREATE INDEX IF NOT EXISTS idx_protected_feedback_reports_status
   ON protected_feedback_reports(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_protected_feedback_reports_member
   ON protected_feedback_reports(profile_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_protected_feedback_reports_created
+  ON protected_feedback_reports(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_protected_feedback_reports_run
+  ON protected_feedback_reports(run_id) WHERE run_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_protected_response_feedback_chat
   ON protected_response_feedback(profile_id, chat_id, response_id);
 

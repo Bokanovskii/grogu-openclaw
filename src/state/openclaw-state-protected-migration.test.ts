@@ -18,8 +18,13 @@ import {
   openOpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-protected-cleanup.js";
-import { readProtectedSharedStateMarker } from "./openclaw-state-protected-marker.js";
+import {
+  PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  readProtectedSharedStateMarker,
+} from "./openclaw-state-protected-marker.js";
 import { migrateProtectedSharedStateInTransaction } from "./openclaw-state-protected-migration.js";
+import { inspectStateDatabaseSchema } from "./openclaw-state-schema-preflight.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { ensureProtectedFeedbackSchema } from "./protected-feedback.js";
 
@@ -66,7 +71,9 @@ it("admits existing encrypted feedback storage and installs chat evidence on fir
       expect(evidenceTable()).toBeUndefined();
       ensureProtectedFeedbackSchema(opened);
       expect(evidenceTable()).toEqual({ name: "protected_report_chat_evidence" });
-      expect(opened.db.prepare("PRAGMA user_version").get()?.user_version).toBe(21);
+      expect(opened.db.prepare("PRAGMA user_version").get()?.user_version).toBe(
+        PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+      );
     } finally {
       await closeOpenClawStateDatabaseByPathAsync(pathname);
       vi.unstubAllEnvs();
@@ -164,7 +171,10 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
         db.exec("BEGIN IMMEDIATE");
         migrateProtectedSharedStateInTransaction(db);
         db.exec("COMMIT");
-        expect(readCommitted()).toEqual({ version: 21, value: expect.stringMatching(/^OCSEAL1:/) });
+        expect(readCommitted()).toEqual({
+          version: PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+          value: expect.stringMatching(/^OCSEAL1:/),
+        });
         expect(readProtectedSharedStateMarker(db)).toEqual({ cleanupPending: true });
         expect(() => assertSupportedStateSchemaVersion(db, pathname)).toThrow(/cleanup is pending/);
         expect(() => cleanupProtectedSharedStateAfterMigration(db, () => {})).toThrow(/checkpoint/);
@@ -175,7 +185,9 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
       }
       cleanupProtectedSharedStateAfterMigration(db, () => {});
       expect(readProtectedSharedStateMarker(db)).toEqual({ cleanupPending: false });
-      expect(assertSupportedStateSchemaVersion(db, pathname)).toBe(21);
+      expect(assertSupportedStateSchemaVersion(db, pathname)).toBe(
+        PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+      );
       expect(isSqliteStorageValueEncryptionStrict(db)).toBe(true);
       assertCurrentStateRuntimeSchema(db, pathname);
       expect(readFileSync(pathname).includes(Buffer.from("private credential"))).toBe(false);
@@ -221,7 +233,9 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
       expect(JSON.parse(child.stdout)).toEqual([]);
       const reader = new DatabaseSync(pathname, { readOnly: true });
       try {
-        expect(reader.prepare("PRAGMA user_version").get()?.user_version).toBe(21);
+        expect(reader.prepare("PRAGMA user_version").get()?.user_version).toBe(
+          PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+        );
         expect(reader.prepare("SELECT value FROM secret_store_entries").get()?.value).toMatch(
           /^OCSEAL1:/,
         );
@@ -259,7 +273,7 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
   });
 });
 
-it("migrates and resumes cleanup on a pre-pacing v21 database through the protected startup worker", async () => {
+it("preserves v21 rows and refuses a pruning predecessor after protected startup", async () => {
   await withTempDir("protected-shared-startup-", async (directory) => {
     const stateDir = path.join(directory, "service");
     const databaseDir = path.join(stateDir, "state");
@@ -323,11 +337,20 @@ it("migrates and resumes cleanup on a pre-pacing v21 database through the protec
     let oldDefinition;
     let oldChat;
     try {
-      expect(migrated.prepare("PRAGMA user_version").get()?.user_version).toBe(21);
+      expect(migrated.prepare("PRAGMA user_version").get()?.user_version).toBe(
+        PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+      );
       expect(migrated.prepare("SELECT value FROM secret_store_entries").get()?.value).toMatch(
         /^OCSEAL1:/,
       );
       migrated.exec(`
+        PRAGMA user_version = ${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION};
+        UPDATE schema_meta SET schema_version = ${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION};
+        UPDATE config_machine_state SET value_json = '${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION}'
+         WHERE state_key = 'state.schema.contentVersion';
+        DROP TABLE protected_usage_coverage;
+        DROP TABLE protected_automation_usage_daily;
+        INSERT INTO protected_usage_daily VALUES ('synthetic','2020-01-01',2,3,'[]',0,0,0);
         ALTER TABLE protected_automations DROP COLUMN pacing_min_ms;
         ALTER TABLE protected_automations DROP COLUMN pacing_max_ms;
         ALTER TABLE protected_automation_run_chats DROP COLUMN pacing_revision;
@@ -352,7 +375,23 @@ it("migrates and resumes cleanup on a pre-pacing v21 database through the protec
       expect(
         reader.prepare("SELECT cleanup_pending FROM grogu_protected_shared_state").get(),
       ).toEqual({ cleanup_pending: 0 });
-      expect(reader.prepare("PRAGMA user_version").get()).toEqual({ user_version: 21 });
+      expect(reader.prepare("PRAGMA user_version").get()).toEqual({
+        user_version: PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+      });
+      const predecessor = inspectStateDatabaseSchema(reader, {
+        pathname,
+        supportedVersion: LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+        inspectOwnProtectedFormats: false,
+        scope: "state",
+        purpose: "runtime",
+      });
+      expect(predecessor.schemas.incompatible).toEqual([
+        expect.objectContaining({ foundVersion: PROTECTED_SHARED_STATE_SCHEMA_VERSION }),
+      ]);
+      expect(reader.prepare("SELECT messages, tokens FROM protected_usage_daily").get()).toEqual({
+        messages: 2,
+        tokens: 3,
+      });
       expect(reader.prepare("SELECT * FROM protected_automations").get()).toEqual({
         ...oldDefinition,
         pacing_min_ms: null,

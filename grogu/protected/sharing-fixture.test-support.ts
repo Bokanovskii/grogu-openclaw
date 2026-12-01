@@ -13,16 +13,12 @@ import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-d
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { addProtectedSubject, migrateProtectedSubjects } from "./admission-store.js";
 import { createProtectedAgentCatalog } from "./agents.js";
-import { readProtectedAutomationLifecycleStorageUsage } from "./automation-lifecycle-store.js";
-import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
-import { readProtectedAutomationStorageUsage } from "./automations-store.js";
-import { measureProtectedStorage, storageEntryOverheadBytes } from "./capacity.js";
+import { measureProtectedStorage } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
-import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
 import { createProtectedHttp } from "./http.js";
-import { runProtectedSharing } from "./sharing-store.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
+import { protectedStorageMeasurement } from "./storage-measurement.js";
 import type { ProtectedTurn } from "./turns.js";
 
 export const subjects = {
@@ -219,33 +215,11 @@ export async function createSharingFixture(
       await call("admin", `/admin/people/${person.id}/remove`, { method: "POST", body: {} }),
     );
   };
-  // Mirrors the service's measurement, so a limit squeezed from it admits nothing new.
+  // Uses the service's measurement owner, so a limit squeezed from it admits nothing new.
   const globalUsage = async () =>
     (
       await measureProtectedStorage(
-        {
-          chats,
-          usersRoot,
-          maxFileBytes,
-          encryption,
-          automationUsage: (profileId, assertCurrent) =>
-            readProtectedAutomationStorageUsage(stateDir, profileId, assertCurrent),
-          storedDataUsage: async (_profileId, assertCurrent) => [
-            ...(await readProtectedFeedbackStorageUsage(
-              stateDir,
-              storageEntryOverheadBytes,
-              assertCurrent,
-            )),
-            ...(await readProtectedAutomationResultStorageUsage(stateDir, assertCurrent)),
-            ...(await readProtectedAutomationLifecycleStorageUsage(stateDir, assertCurrent)),
-            ...(await runProtectedSharing(
-              stateDir,
-              "protectedSharing.storageUsage",
-              storageEntryOverheadBytes,
-              assertCurrent,
-            )),
-          ],
-        },
+        protectedStorageMeasurement({ chats, usersRoot, maxFileBytes, encryption, stateDir }),
         id("owner"),
         () => {},
         true,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import { promisify } from "node:util";
@@ -62,6 +62,14 @@ if (args[2] === "cron.update") {
   result = cleanup;
 }
 if (args[2] === "cron.runs") result = {entries:[{runAtMs:1,error:"job interrupted by gateway restart"}]};
+if (args[2] === "health") {
+  // Like the Gateway, quarantine a plugin whose host link names another runtime.
+  const link = path.join(state, "npm/node_modules/@fixture/plugin/node_modules/openclaw");
+  let linked = !fs.existsSync(path.dirname(link));
+  try { linked ||= fs.realpathSync(link) === fs.realpathSync(path.dirname(process.argv[1])); } catch {}
+  result = {ok:true, plugins:{unavailable: linked ? [] :
+    [{id:"fixture-plugin", diagnostic:{reason:"missing-openclaw-peer-link"}}]}};
+}
 console.log(JSON.stringify(result));
 `;
 }
@@ -332,4 +340,40 @@ test("schema-incompatible candidate is refused before selection or restart", asy
   );
   assert.equal(await readFile(f.launcher, "utf8"), f.launcherText);
   assert.equal((await calls(f.state)).filter((c) => c.args[1] === "restart").length, 0);
+});
+
+async function installLinkedPlugin(f: Awaited<ReturnType<typeof fixture>>) {
+  const plugin = path.join(f.state, "npm/node_modules/@fixture/plugin");
+  await mkdir(path.join(plugin, "node_modules"), { recursive: true });
+  await writeFile(
+    path.join(plugin, "package.json"),
+    JSON.stringify({
+      name: "@fixture/plugin",
+      version: "1.0.0",
+      peerDependencies: { openclaw: "*" },
+    }),
+  );
+  const link = path.join(plugin, "node_modules/openclaw");
+  await symlink(path.dirname(f.profile.runtime.cli), link);
+  return link;
+}
+
+test("personal activation moves plugin host links with the selected runtime", async () => {
+  const f = await fixture();
+  const link = await installLinkedPlugin(f);
+  const prepared = await prepareRelease(f.profile, f.manifest);
+  await activatePersonalRelease(f.profile, f.manifest, f.launcher, () => {});
+  assert.equal(await realpath(link), await realpath(path.dirname(prepared.cli)));
+
+  const failed = await fixture("fail");
+  const failedLink = await installLinkedPlugin(failed);
+  await prepareRelease(failed.profile, failed.manifest);
+  await assert.rejects(
+    activatePersonalRelease(failed.profile, failed.manifest, failed.launcher, () => {}),
+    /previous personal code recovered/,
+  );
+  assert.equal(
+    await realpath(failedLink),
+    await realpath(path.dirname(failed.profile.runtime.cli)),
+  );
 });

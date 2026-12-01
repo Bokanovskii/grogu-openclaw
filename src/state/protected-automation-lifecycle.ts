@@ -34,6 +34,7 @@ import { admitResults, protectedAutomationResultNotifies } from "./protected-aut
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationSharingStorageUsage } from "./protected-automation-sharing.js";
 import { storedDefinitionCharge } from "./protected-automation-storage-codec.js";
+import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
 
 type RunRow = Selectable<
@@ -604,6 +605,9 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
         charged_bytes: 0,
       }),
     );
+    if (command.kind === "refuse") {
+      recordProtectedAutomationUsage(db, { ...command, status: "skipped" });
+    }
     if (command.trigger === "scheduled") {
       const previous = chatRow(database, command.automationId)?.last_scheduled_at_ms ?? 0;
       executeSqliteQuerySync(
@@ -630,6 +634,12 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
         .where("id", "=", command.runId),
     );
   } else if (command.kind === "finish") {
+    const row = runRows(database, command.automationId).find(
+      (candidate) => candidate.id === command.runId,
+    );
+    if (!row) {
+      throw new Error("Protected automation finish lost its admitted run.");
+    }
     if (write.check) {
       executeSqliteQuerySync(
         db,
@@ -652,6 +662,12 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
         })
         .where("id", "=", command.runId),
     );
+    recordProtectedAutomationUsage(db, {
+      profileId: command.profileId,
+      trigger: row.trigger,
+      status: command.outcome.status,
+      now: command.now,
+    });
   } else {
     const row = runRows(database, command.automationId).find(
       (candidate) => candidate.id === command.runId,

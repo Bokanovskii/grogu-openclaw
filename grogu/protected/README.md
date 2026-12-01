@@ -1232,6 +1232,39 @@ sending another patch. Provisioning can remain committed when a later enable
 fails. The inspection result shows the authoritative automation and run state.
 No schema, retention, helper, or network permission changes are required.
 
+### Import the owner's personal Research topics
+
+`run research-import --json` copies the owner's own personal-Gateway Research
+topics into that member's encrypted Research **member** lane, once. It uses the
+same offline lock, member matching, and JSON stdin/stdout/stderr contract as
+`run automations --json`. Stop the protected listener first.
+
+The personal ledger belongs to another macOS user. First make a consistent
+read-only snapshot that the protected user can read, for example with
+`sqlite3 ~/.openclaw/research-topics/ledger.sqlite ".backup '/path/snapshot.sqlite'"`
+as the personal user, then pass its absolute path:
+
+```sh
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run research-import --json <<'JSON'
+{"email":"owner@example.test","sourceLedger":"/path/snapshot.sqlite","dryRun":true}
+JSON
+```
+
+The snapshot is opened immutable and read-only; a snapshot with a non-empty
+`-wal` or `-journal` sidecar is refused. Only `active` and
+`completion_pending` topics are read. Each becomes an `active` topic through the
+plugin's normal `add` request under the member's storage quota, keeping its id,
+title, brief, why, notes, priority, purpose, work state, completion rule,
+monitoring schedule, origin, notify bar, aliases, and tags. Personal session
+links, sources, completion destinations, and receipts are not copied. Nothing
+is shared, posted to Main, or sent to a model.
+
+The result is `{ dryRun, imported, exists, skipped }`. An id already present in
+the member lane is reported in `exists` and left unchanged, so rerunning is
+safe. A topic the schema rejects, or one already closed in Alcove, is listed in
+`skipped` with its reason. `dryRun` reports what would be imported and writes
+nothing. A failed write stops the run; rerun it after fixing the cause.
+
 ### Remove legacy `web_fetch` spill files
 
 Older runtimes saved truncated `web_fetch` output under each chat's
@@ -1594,9 +1627,11 @@ title is ready. The title request uses only a short excerpt from the current
 message and the same model and credential as the reply. It does not send files
 or chat history. Naming does not delay the reply. If Sparky cannot name the
 chat during the reply, it can try once after the reply finishes. If naming
-stays unavailable, a later message can try again. A chat read or list refresh
-shows the saved title. Manual names, existing chats, side chats, and automation
-chats do not get automatic titles.
+stays unavailable, a later message in the same server process can try again.
+Unfinished naming stops when the server restarts, so it never replaces a name
+saved meanwhile, even one that matches the starter title. Saved titles stay.
+A chat read or list refresh shows the saved title. Manual names, existing
+chats, side chats, and automation chats do not get automatic titles.
 
 With `X-Alcove-Capabilities: chat-title-work-v1`, `GET /chats/:id` can return
 `titleWork: true` beside `chat`. The marker applies only to the same signed-in
@@ -1747,17 +1782,21 @@ activity items can then include:
   no time.
 - `detail`: reviewed facts about the call, from one rule per tool:
 
-  | Tool                               | Fields                                                                   |
-  | ---------------------------------- | ------------------------------------------------------------------------ |
-  | `web_search`                       | `query` (up to 200 characters, redacted in the `tools` mode) and `count` |
-  | `sessions_search`, `memory_search` | `query` and `count`                                                      |
-  | `web_fetch`                        | `target` (the host only) and `httpStatus`                                |
-  | `browser_open`                     | `target`                                                                 |
-  | `skills_read`                      | `skill`                                                                  |
-  | `file`                             | `action`                                                                 |
+  | Tool                               | Fields                                                                                |
+  | ---------------------------------- | ------------------------------------------------------------------------------------- |
+  | `web_search`                       | `query` (up to 200 characters, redacted in the `tools` mode) and `count`              |
+  | `sessions_search`, `memory_search` | `query` and `count`                                                                   |
+  | `web_fetch`                        | `target` (the host only) and `httpStatus`                                             |
+  | `browser_open`                     | `target`                                                                              |
+  | `skills_read`                      | `skill`                                                                               |
+  | `file`                             | `action`, and `file` (the base name) after a create, update, rename, attach or detach |
 
   Any tool that never finished gets `failure: "interrupted"`. `count` is the exact
-  number of results the tool returned and is left out above 1,000.
+  number of results the tool returned and is left out above 1,000. A saved step
+  names its file only while the owner still has it: owner reads check each named
+  file and drop `file` once it is deleted. The file's id never reaches clients.
+  `file` also needs `activity-files-v1`, because clients that negotiated only
+  `activity-details-v1` validate `detail` strictly.
 
 Every field comes from the run's tool events or its existing transcript, so older
 chats get them too and no new data is stored. Specialist script steps get no
@@ -1772,8 +1811,8 @@ The projection never includes these:
 
 - raw arguments, results or error text;
 - paths, query strings or fragments;
-- file names, widget titles, memory text or attachment names. Their own owners
-  filter those for deletion and retention.
+- widget titles, memory text or attachment names. Their own owners filter those
+  for deletion and retention.
 
 ### Public automations
 
@@ -1983,9 +2022,12 @@ queue in each lane. Empty queues call no model and create no run or result.
 The scheduler plans the next check and records the skipped check in its log.
 Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
 `If-Match: version`. The client then rereads `/research`. Reconciliation preserves
-a saved pause across service restarts. Research uses admitted Sparky with medium
-reasoning and an isolated context. Its reserved creation identity, objective,
-deletion, publication, and generic authoring are not member-editable.
+a saved pause across service restarts. Research starts on admitted Sparky with
+medium reasoning and an isolated context. A member can change their own
+Research `model`, `fallbackModel`, and `thinking` through the same patch, for
+example to a server GitHub Copilot model they can use. Its reserved creation
+identity, objective, schedule, deletion, publication, and generic authoring are
+not member-editable.
 Each eligible lane runs through a separate native isolated child. The child
 starts without prior run-chat history and receives only its selected Research
 binding and current run controls. It saves its result in the stable read-only
@@ -2701,6 +2743,8 @@ models, transcripts, or shared views before it enables access.
 generation on macOS and Linux. The installation owner supplies a reviewed
 absolute executable, fixed arguments, an exact environment, a private state
 directory, and the exact allowed tool names. The connector copies these values.
+The expected provider catalog defaults to those names. A fixed mode can
+require a larger catalog without allowing calls to its other tools.
 It never reads process settings from a request. If the manifest omits
 `NODE_V8_COVERAGE`, the connector sets it to empty to block Node's automatic
 inheritance. Startup rejects extra, missing,
@@ -2762,7 +2806,7 @@ The operator file is a UTF-8 JSON object with exactly these fields:
 | `admissionDir`             | The absolute path to the host's private admission directory. Use one fixed path for all pilot generations.             |
 | `port`                     | A fixed operator-selected port on `127.0.0.1`.                                                                         |
 | `tls`                      | Absolute paths `ca`, `cert`, and `key`. They hold the runtime peer trust bundle, service certificate, and service key. |
-| `provider`                 | One of the exact provider shapes below. Both require absolute `command` and `stateDir` paths and explicit `env`.       |
+| `provider`                 | One of the exact provider shapes below. All require absolute `command` and `stateDir` paths and explicit `env`.        |
 
 - **Synthetic:** `{command, stateDir, env, args, tools}`. Supply fixed `args` and
   a unique, nonempty list of read-only `tools`. Each tool accepts only `{}`.
@@ -2776,6 +2820,27 @@ The operator file is a UTF-8 JSON object with exactly these fields:
   and `calendar_list_events` for a selected ID with a positive RFC 3339 window
   of at most 31 days and an optional integer limit from 1 to 100. It rejects
   invalid calls before provider dispatch.
+- **Seaglass:** `{mode: "seaglass-messages-only", command, stateDir, env, chatDbSource}`.
+  Point `command` at the reviewed Seaglass Messages-only artifact from
+  [the pinned source](https://github.com/Bokanovskii/seaglass/tree/b56b92dc3036884e294bb6dcb608503a8557d780).
+  Set `chatDbSource` to one operator-reviewed absolute path. The helper supplies no
+  arguments and sets `SEAGLASS_MCP_MODE=messages-only` and `SEAGLASS_CHAT_DB_SOURCE`
+  from the manifest. Do not set either variable in `env` or send a path in a request.
+  Startup requires exactly `recent_messages`, `get_conversation`, `search_messages`,
+  and `index_status`. Only the first two can reach the provider. The helper reports
+  search as unavailable and denies index status, sync, resources, and prompts.
+  Both reads take an optional integer `limit` from 1 to 100. `recent_messages`
+  accepts optional `since_ts`, `before_ts`, `offset`, `chat_id`, and `include_text`.
+  `get_conversation` requires `chat_id` and accepts optional `around_ts`. Timestamps
+  are finite Unix seconds or `null`. IDs are safe integers, with `null` also
+  accepted for the optional recent filter. An offset is a nonnegative safe
+  integer. `include_text` is boolean. Extra arguments are rejected.
+  The pinned provider limits each direct read reply to 24,576 bytes on stdio.
+  If a reply exceeds that limit, Seaglass returns a tool error. A later read
+  can use the same admission.
+  Before a live pilot, review the artifact and prove access to the chosen source
+  under the installed service identity. This pairing does not grant Messages or
+  Contacts permission or install Seaglass.
 
 The helper checks the provider's advertised tool names at startup but does not
 take its read policy from provider metadata.
@@ -2822,6 +2887,80 @@ the native launcher and review the immutable Node and source paths. That owner
 must also prove actual access controls, native permissions for both accounts,
 an authenticated call from the protected runtime, and cleanup under the installed
 identities. This source does not install or start a LaunchAgent, provider, or pilot.
+
+#### macOS handoff for one synthetic run
+
+The LaunchAgent definition is a property list, or plist. Its only label is
+`ai.openclaw.personal-mcp-pilot`. Use the reviewed `user/<SERVICE_UID>` domain,
+the macOS job scope for the non-root service account. Do not use the system or
+GUI domain. The plist does not select the account. Record the full domain and
+the target `<DOMAIN>/ai.openclaw.personal-mcp-pilot` with the artifact.
+
+Pin the Node binary and an immutable source snapshot of helper revision
+`8c6fb411dbfa6282c6491209611b67e339027ff2`. This revision includes both
+one-time admission and Apple Calendar mode. Include its reviewed loader and
+dependencies. Record the source revision, exact argument array, operator file
+digest, and fixed local `admissionDir`. Keep those records with the reviewed
+artifact. Do not use a moving checkout, symlinks, or paths that either runtime
+account can replace. Do not put credentials in the handoff.
+
+Use the reviewed, root-owned operator file as input. Render the plist to a
+review location outside any `LaunchAgents` directory:
+
+```sh
+python3 -B -I -S grogu/deploy/personal-mcp-launch-agent.py \
+  --domain "$REVIEWED_DOMAIN" --node "$PINNED_NODE" --source "$SOURCE" \
+  --config "$OPERATOR_FILE" --admission-dir "$REVIEWED_ADMISSION_DIR" > "$REVIEW_PLIST"
+plutil -lint -- "$REVIEW_PLIST"
+```
+
+The renderer compares the operator file's `serviceUid` and `admissionDir` to
+the handoff. It does not admit a run, inspect ownership, or pass calendar IDs
+in the job arguments. In Calendar mode, the helper reads the exact
+`provider.selectedCalendarIds` from the reviewed operator file. It uses that
+same list for provider arguments and the read policy. Review the selection in
+that file, not in the plist, and bind it to the handoff with the file digest.
+The output uses no shell and has no automatic start or rerun triggers. Do not
+use the output if rendering fails.
+
+Before any separately approved activation:
+
+1. Run the [host preflight](#personal-connections-pilot-host-preflight) under an approved observer.
+2. Make sure that the fixed local admission directory and the role permissions match the [helper requirements](#source-only-personal-mcp-service).
+3. Make sure that the operator file still matches the reviewed digest and that the Node and source paths remain immutable.
+4. Inspect the actual target domain with `launchctl print "$REVIEWED_DOMAIN"`.
+5. Make sure that neither the user nor GUI scope already contains the fixed label for that account.
+6. Make sure that the job will inherit no Node, dynamic loader, or TLS overrides.
+   Examples include `NODE_OPTIONS`, `NODE_PATH`, `NODE_V8_COVERAGE`, `DYLD_*`,
+   `NODE_EXTRA_CA_CERTS`, and `NODE_TLS_REJECT_UNAUTHORIZED`. The plist alone
+   does not prove a clean environment.
+
+If the domain is unavailable or any check fails, leave the pilot stopped.
+Keep the protected runtime and
+service keys separate. Do not give the service account access to the runtime
+key. Use only a synthetic provider, identity, and run for this proof.
+
+The host lifecycle owner can load the reviewed plist once with
+`launchctl bootstrap "$REVIEWED_DOMAIN" "$REVIEW_PLIST"`. With separate
+authorization to run the pilot, start the exact target once:
+`launchctl kickstart "$REVIEWED_TARGET"`. Do not use `kickstart -k`. It kills
+and restarts a job. Do not run the helper by hand before or after this attempt.
+If load or start has an uncertain result, inspect the target before any further action.
+
+Make sure that the expected process owns the listener. Prove one authorized
+synthetic operation with the protected runtime account's own credential. Make
+sure that a peer without that credential cannot reach the operation. Plist
+syntax, successful loading, and the helper's ready line do not prove this.
+
+Let the admission expire, or request `SIGTERM` for the exact target. Observe
+the job result and independently make sure that the child and listener stopped.
+After settlement, remove the loaded definition with
+`launchctl bootout "$REVIEWED_TARGET"`. If the result is exit `74`, `active`
+remains, or settlement is uncertain, block further launches. Do not treat
+unloading or a dead helper as proof of child or listener settlement. Follow
+the helper recovery procedure above. Keep every `used-*` marker and the same
+admission directory. Retire the operator file and generation even after a
+clean exit. A new run ID does not renew either one.
 
 ### Gmail sign-in admission (source only)
 
@@ -3660,6 +3799,50 @@ the service token or its Access policy, or run `test-client none` and restart.
 For owner-driven revocation, stop the listener before invoking
 `revoke-profile PROFILE_ID` and restart after it succeeds; the canonical denial
 survives the restart. `GET /healthz` reports listener readiness without user data.
+
+## Single-use access invites
+
+Only the configured owner can create, list or revoke an invite. The owner
+receives the link once. It contains a secret in the fragment, which browsers do
+not send in requests or referrers. Opening the link does not reserve it. The
+recipient must submit their email on the public setup page. Alcove allows only
+that address to sign in temporarily through the existing Cloudflare policy.
+The user must sign in with that address and finish setup in the same browser.
+Until that step, the private app denies access even if Cloudflare accepts the
+sign-in.
+
+New clients advertise `access-invites-v1`. An owner receives
+`capabilities.accessInvites` when the runtime recognizes the fixed helper's
+invite protocol. `GET` and `POST /api/protected/v1/admin/access-invites` list
+and create invites. `DELETE /api/protected/v1/admin/access-invites/:id` revokes
+an unused link. To remove an admitted member, use the existing People action.
+
+The public setup endpoints are `POST /request-access/api/invites/start`,
+`GET /request-access/api/invites/setup` and
+`POST /request-access/api/invites/cancel`. They use a short-lived HttpOnly
+cookie to resume setup without a secret in the navigation URL.
+`POST /api/protected/v1/access-invites/complete` accepts only a human verified by
+the current Cloudflare application and the same setup cookie. Wrong identities
+do not use the link. A second browser cannot take a reserved link or replay a
+claim. An expired or revoked link is unavailable, including while Cloudflare
+cleanup is still pending. The manual access request link is unchanged.
+
+Install the matching fixed helper before trying the invite flow. An older
+helper leaves it unavailable. Follow the
+[storage and rollback contract](../../docs/reference/database-schemas/storage-changes.md#protected-alcove-access-invites)
+before downgrading an installation with invites.
+
+Do not edit the dedicated Cloudflare allow policy while the writer is active.
+If an invite add loses its response while the address is present, the writer
+cannot prove ownership. It keeps the recovery barrier and does not delete the
+address. Revoke the invite, then ask the policy owner to verify the exact
+pending address against Cloudflare's policy history. If the owner confirms the
+address is only from the unsettled invite, remove that exact entry. Alcove
+observes the removal on its next policy sweep. If the address belongs to an
+independent grant, leave it in place. After revoking the invite, the configured
+owner can send `{"keepPolicyEntry":true}` to
+`POST /api/protected/v1/admin/access-invites/:id/reconcile` with the invite
+capability. This releases the fence without changing Cloudflare.
 
 ## Accounts and people
 

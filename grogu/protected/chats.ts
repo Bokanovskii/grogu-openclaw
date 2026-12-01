@@ -110,18 +110,20 @@ import {
   createWidgetChain,
   mergeActivityDetail,
   projectActivity,
+  projectFileOutcome,
   projectToolCallId,
   projectToolInput,
   projectToolOutcome,
   projectToolResult,
   projectScriptActivity,
   widgetIdPattern,
+  withActivityFile,
   type Widget,
 } from "./tool-events.js";
 
 export type ProtectedChatAuthority = { profileId: string; assertCurrent: () => void };
 
-export function hasPendingProtectedChatTitle(entry: SessionEntry): boolean {
+function hasPendingProtectedChatTitle(entry: SessionEntry): boolean {
   return (
     entry.protectedTitlePending === true &&
     !entry.protectedSideParentId &&
@@ -315,6 +317,21 @@ export function createProtectedChats(options: {
     storePath,
     sessionKey: `${prefix(authority.profileId)}${id}`,
   });
+  // Never recover eligibility from the persisted flag alone. A predecessor can
+  // rename a chat without clearing that flag, including to the same title.
+  const pendingTitleLeases = new Map<string, symbol>();
+  const registerTitleLease = (authority: ProtectedChatAuthority, entry: SessionEntry) => {
+    if (hasPendingProtectedChatTitle(entry)) {
+      pendingTitleLeases.set(
+        scope(authority, entry.sessionId).sessionKey,
+        Symbol("chat-title-lease"),
+      );
+    }
+  };
+  const automaticTitleLease = (authority: ProtectedChatAuthority, entry: SessionEntry) =>
+    hasPendingProtectedChatTitle(entry)
+      ? pendingTitleLeases.get(scope(authority, entry.sessionId).sessionKey)
+      : undefined;
   const removeFiles = async (profileId: string, sessionId: string, assertCurrent: () => void) => {
     const files = await createAuthorizedUserFiles({
       usersRoot: options.usersRoot,
@@ -685,7 +702,7 @@ export function createProtectedChats(options: {
             message.isError ? undefined : projectToolOutcome(message.toolName, message.details),
             interrupted ? { failure: "interrupted" } : undefined,
           );
-          activity.set(prior.id, {
+          const settled: ProtectedActivity = {
             ...prior,
             status: message.isError ? "failed" : "done",
             ...(script ? { script } : {}),
@@ -696,7 +713,13 @@ export function createProtectedChats(options: {
               ? { finishedAt: message.timestamp }
               : {}),
             ...(detail ? { detail } : {}),
-          });
+          };
+          activity.set(
+            prior.id,
+            message.isError
+              ? settled
+              : withActivityFile(settled, projectFileOutcome(message.toolName, message.details)),
+          );
         }
         if (!message.isError) {
           const projected = projectToolResult(message.toolName, message.details);
@@ -1122,6 +1145,7 @@ export function createProtectedChats(options: {
     scope,
     readEntry,
     prepareNewEntry,
+    automaticTitleLease,
     async admitFirstMessage(
       authority: ProtectedChatAuthority,
       entry: SessionEntry,
@@ -1143,6 +1167,8 @@ export function createProtectedChats(options: {
       if (!saved?.appended || !saved.sessionEntry) {
         throw new ProtectedError(409, "request_conflict", "Read the first turn before retrying.");
       }
+      authority.assertCurrent();
+      registerTitleLease(authority, saved.sessionEntry);
       return { recorder, entry: saved.sessionEntry };
     },
     list,
@@ -1808,6 +1834,7 @@ export function createProtectedChats(options: {
       if (!result.ok) {
         throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
       }
+      registerTitleLease(authority, result.entry);
       return { ...summary(result.entry), messages: [] };
     },
     /**
@@ -2125,17 +2152,20 @@ export function createProtectedChats(options: {
       version: string,
       title: string,
     ): Promise<ProtectedChatSummary> {
-      return updateMetadata(
+      const renamed = await updateMetadata(
         authority,
         id,
         version,
         { displayName: title, protectedTitlePending: false },
         new ProtectedError(412, "version_conflict", "This chat changed. Reload before renaming."),
       );
+      pendingTitleLeases.delete(scope(authority, id).sessionKey);
+      return renamed;
     },
     async saveAutomaticTitle(
       authority: ProtectedChatAuthority,
       original: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+      lease: symbol,
       title: string,
       signal?: AbortSignal,
     ) {
@@ -2150,11 +2180,11 @@ export function createProtectedChats(options: {
             target,
             (current) => {
               authority.assertCurrent();
-              return current.sessionId === original.sessionId &&
+              return automaticTitleLease(authority, current) === lease &&
+                current.sessionId === original.sessionId &&
                 current.lifecycleRevision === original.lifecycleRevision &&
                 current.createdVia === "plugin" &&
-                sessionCreatorProfileId(current.createdActor) === authority.profileId &&
-                hasPendingProtectedChatTitle(current)
+                sessionCreatorProfileId(current.createdActor) === authority.profileId
                 ? {
                     displayName: title,
                     protectedTitlePending: false,
@@ -2162,7 +2192,11 @@ export function createProtectedChats(options: {
                   }
                 : null;
             },
-            { workerGuard: { assertCurrent: authority.assertCurrent }, requireWriteSuccess: true },
+            {
+              workerGuard: { assertCurrent: authority.assertCurrent },
+              requireWriteSuccess: true,
+              onCommitted: () => pendingTitleLeases.delete(target.sessionKey),
+            },
           ),
       });
     },
@@ -2240,6 +2274,7 @@ export function createProtectedChats(options: {
             if (!result.deletedEntry) {
               throw conflict();
             }
+            pendingTitleLeases.delete(selectedTarget.sessionKey);
           }
         },
       });

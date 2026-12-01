@@ -166,8 +166,18 @@ async function main() {
     }
     return;
   }
-  if (action === "automations" && arg === "--json" && rest.length === 0) {
-    const { maintainProtectedAutomations } = await import("./maintain-automations.js");
+  if (
+    (action === "automations" || action === "research-import") &&
+    arg === "--json" &&
+    rest.length === 0
+  ) {
+    const operation: (
+      settings: ReturnType<typeof parseRuntimeSettings>,
+      input: unknown,
+    ) => Promise<unknown> =
+      action === "automations"
+        ? (await import("./maintain-automations.js")).maintainProtectedAutomations
+        : (await import("./maintain-research-import.js")).importProtectedResearchTopics;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {
@@ -177,7 +187,7 @@ async function main() {
         const buffer = Buffer.from(chunk);
         bytes += buffer.length;
         if (bytes > 64 * 1024) {
-          throw new MaintenanceRefused("Automation input exceeds 65536 bytes.");
+          throw new MaintenanceRefused("Maintenance input exceeds 65536 bytes.");
         }
         chunks.push(buffer);
       }
@@ -191,9 +201,7 @@ async function main() {
       if (settings.stateDir !== stateDir) {
         throw new MaintenanceRefused("Alcove config state directory mismatch.");
       }
-      const result = await withConsoleLogsRoutedToStderr(() =>
-        maintainProtectedAutomations(settings, input),
-      );
+      const result = await withConsoleLogsRoutedToStderr(() => operation(settings, input));
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } catch (error) {
       const failure = publicError(error);
@@ -883,7 +891,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

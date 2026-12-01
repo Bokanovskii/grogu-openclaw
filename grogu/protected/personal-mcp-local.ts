@@ -18,6 +18,7 @@ type OperatorManifest = {
   env: Readonly<Record<string, string>>;
   stateDir: string;
   tools: readonly string[];
+  catalog?: readonly string[];
 };
 
 const operationMs = 10_000;
@@ -45,7 +46,7 @@ export function createLocalPersonalMcpConnector(manifest: OperatorManifest, revo
   if (!isPlainObject(manifest)) {
     throw new LocalMcpUnavailableError("invalid operator manifest");
   }
-  const { command, args, env, stateDir, tools } = manifest;
+  const { command, args, env, stateDir, tools, catalog = tools } = manifest;
   if (
     !isFixedString(command) ||
     !path.isAbsolute(command) ||
@@ -61,12 +62,17 @@ export function createLocalPersonalMcpConnector(manifest: OperatorManifest, revo
     !Array.isArray(tools) ||
     tools.length === 0 ||
     ![...tools].every((name) => isFixedString(name) && name.length > 0) ||
-    new Set(tools).size !== tools.length
+    new Set(tools).size !== tools.length ||
+    !Array.isArray(catalog) ||
+    ![...catalog].every((name) => isFixedString(name) && name.length > 0) ||
+    new Set(catalog).size !== catalog.length ||
+    !tools.every((name) => catalog.includes(name))
   ) {
     throw new LocalMcpUnavailableError("invalid operator manifest");
   }
 
   const reviewedTools = new Set(tools);
+  const expectedCatalog = new Set(catalog);
   const transport = new OpenClawStdioClientTransport({
     command,
     args: [...args],
@@ -175,9 +181,9 @@ export function createLocalPersonalMcpConnector(manifest: OperatorManifest, revo
         const names = new Set(advertisedTools.map(({ name }) => name));
         if (
           nextCursor !== undefined ||
-          advertisedTools.length !== reviewedTools.size ||
-          names.size !== reviewedTools.size ||
-          [...names].some((name) => !reviewedTools.has(name))
+          advertisedTools.length !== expectedCatalog.size ||
+          names.size !== expectedCatalog.size ||
+          [...names].some((name) => !expectedCatalog.has(name))
         ) {
           throw new LocalMcpUnavailableError(
             "provider tool list does not match the operator manifest",

@@ -96,6 +96,7 @@ export async function runPersonalMcpService(
       {
         revoked: active,
         readTools: config.readTools,
+        unavailableTools: config.unavailableTools,
         connector,
       },
     );

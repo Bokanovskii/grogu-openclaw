@@ -6,6 +6,7 @@ import {
   applyActivityDurations,
   createToolTimer,
   mergeActivityDetail,
+  projectFileOutcome,
   projectScriptActivity,
   projectToolInput,
   projectToolOutcome,
@@ -196,5 +197,21 @@ void test("step outcomes report exact result counts and HTTP status only", () =>
   assert.deepEqual(
     mergeActivityDetail({ query: "q" }, { count: 2 }, undefined, { failure: "interrupted" }),
     { query: "q", count: 2, failure: "interrupted" },
+  );
+});
+
+void test("a file step names only the committed file's base name", () => {
+  const artifact = {
+    kind: "file",
+    id: "art_synthetic",
+    version: "1",
+    name: "nested/dir\\report.pdf",
+  };
+  const outcome = (details: unknown) => projectFileOutcome("file", details);
+  assert.equal(outcome({ deletedId: "art_synthetic", writeApplied: true }), undefined);
+  assert.equal(projectFileOutcome("web_fetch", { artifact, writeApplied: true }), undefined);
+  assert.equal(
+    outcome({ artifact: { ...artifact, kind: "widget" }, writeApplied: true }),
+    undefined,
   );
 });

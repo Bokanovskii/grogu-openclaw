@@ -225,26 +225,44 @@ Descriptions and resolved evidence use the existing secret redactor. Ordinary
 members cannot read other members' ratings, owner reports, report assets, or
 cross-user telemetry.
 
-Detailed telemetry currently covers protected chat turns and their observed
-model requests, not automation or other feature runs. It records proven member,
-agent, provider and model attribution, outcome, token/cache usage, supported
-reasoning-summary character counts, and observed timing. Missing measurements
-remain `null`; unattributed turns remain in totals. Routine telemetry does not
-capture prompts, assets, credentials, or hidden reasoning. Historical data is
-not reconstructed.
+Owner telemetry counts observed turns, model requests, and automation runs
+separately. A turn can make several model requests, but these counts do not
+include HTTP retries. The request store records the actual provider and model,
+the outcome, token and cache counts, and wall time where measured. A missing
+measurement is `null`, not zero. Older turn rows are unclassified because the
+same writer served both chats and automations. Automation run totals start at
+the recorded cutover and count terminal outcomes, including skips. No history
+is reconstructed. Routine telemetry excludes prompts, replies, files, private
+automation instructions, credentials, and hidden reasoning.
 
-Feedback/report tables are created lazily through the existing state worker.
-Reports and detailed telemetry expire after 90 days through native cleanup;
-their storage counts toward the existing quota. Chat deletion removes ratings
-and evidence references while retaining report descriptions/counts and
-content-free run metadata until expiry. Member removal also removes ratings,
-disables evidence, clears run references, and replaces the stored member label.
-No separate cleanup scheduler or external issue/analytics service is used.
+The existing state worker keeps usage metadata and report records without
+automatic expiry. Report evidence expires after 90 days, even if the chat
+still exists. Chat deletion or member removal revokes access sooner and removes
+ratings. The owner can still read the report description and its review status.
+Member removal clears turn references and replaces the stored member label.
+It moves automation counts into an unattributed total. Deleting an automation
+does not change its aggregate counts or extend the native retention of its
+results. Detailed telemetry and reports count toward existing storage limits.
+The automation projection stores at most six count rows per active member per
+UTC day, with no row per run. It uses no external service.
 
 The feedback client opts in with `X-Alcove-Capabilities: feedback-v1`; `/me`
 adds feedback and owner-only telemetry capabilities only for that opt-in.
-Existing clients retain their original `/me` shape. All `/admin/reports` and
-`/admin/telemetry` routes revalidate configured-owner authority server-side.
+Existing clients retain their original `/me` shape. Clients also sending
+`owner-usage-v2` receive the new report retention fields; configured owners
+receive `ownerUsageV2` and can request `days=all`. The All view uses UTC
+month or year buckets. Follow-up turn pages contain only detail rows and the
+next cursor. For large selections, the response includes the measurement
+count but leaves latency percentiles empty. The People view pages 25 owned
+automation definitions with schedule, current next check, and latest retained
+outcome. The latest retained outcome does not prove that earlier runs never
+happened. The owner report list pages 50 records. The server revalidates the
+configured owner for these reads.
+
+Protected shared-state schema 22 prevents old builds from reopening the
+database and applying their 90-day pruning rule. The startup worker updates
+the version markers without rewriting retained records. Only roll back to
+a compatible build that keeps these records.
 
 Full-chat reports additionally require `report-chat-v1` in that capability
 header and explicit `includeChat:true` alongside `includeEvidence:true`.

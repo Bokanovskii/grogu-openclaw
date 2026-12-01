@@ -1,0 +1,190 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { root } from "../../src/infra/fs-safe.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
+import { normalizeProtectedEmail } from "../../src/state/protected-admission.js";
+import { readVerifiedUserProfileDirectory } from "../../src/state/user-profile-reads.js";
+import { isProtectedAdmissionCurrent, listProtectedAdmissions } from "./admission-store.js";
+import { admitProtectedPhysicalAgentStorage } from "./agent-storage.js";
+import type { createProtectedAgentCatalog } from "./agents.js";
+import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
+import { createStorageAdmission } from "./capacity.js";
+import { createProtectedChats } from "./chats.js";
+import { ProtectedError } from "./errors.js";
+import { configureProtectedRuntimeWorkers } from "./runtime-workers.js";
+import { protectedMaxFileBytes, subjectPattern, type parseRuntimeSettings } from "./settings.js";
+import { acquireProtectedStateOwner } from "./state-owner.js";
+import {
+  captureProtectedStateWorkerContext,
+  prepareProtectedSharedState,
+} from "./state-worker-context.js";
+import { requireProtectedStorageEncryption } from "./storage-key.js";
+import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
+
+export function refuseMaintenance(code: string, message: string): never {
+  throw new ProtectedError(409, code, message);
+}
+
+/** Resolve one input email to a normalized member email or refuse before any state is opened. */
+export function maintenanceEmail(input: string) {
+  const email = normalizeProtectedEmail(input);
+  if (!email) {
+    refuseMaintenance("invalid_email", "Supply a valid member email.");
+  }
+  return email;
+}
+
+/**
+ * Runs one offline operation for exactly one active, bound member while the listener is stopped.
+ * The exclusive state owner substitutes for the listener; storage recovery settles before release.
+ */
+export async function withOfflineProtectedMember<T>(
+  settings: ReturnType<typeof parseRuntimeSettings>,
+  email: string,
+  purpose: string,
+  use: (member: {
+    profileId: string;
+    authority: { profileId: string; assertCurrent(): void; revalidate(): Promise<void> };
+    assertCurrent(): void;
+    revalidate(): Promise<void>;
+    recovery: ReturnType<typeof createProtectedAutomationStorageRecoveryOwner>;
+    openStorage(agentCatalog: ReturnType<typeof createProtectedAgentCatalog>): Promise<{
+      chats: ReturnType<typeof createProtectedChats>;
+      storage: ReturnType<typeof createStorageAdmission>;
+      limit(): ReturnType<typeof protectedStorageLimitFor>;
+    }>;
+  }) => Promise<T>,
+): Promise<T> {
+  const { stateDir } = settings;
+  const owner = await acquireProtectedStateOwner(stateDir);
+  if (!owner) {
+    refuseMaintenance("state_busy", `Stop the listener before ${purpose}.`);
+  }
+  let context: ReturnType<typeof captureProtectedStateWorkerContext> | undefined;
+  let encryption: ReturnType<typeof requireProtectedStorageEncryption> | undefined;
+  const recovery = createProtectedAutomationStorageRecoveryOwner(owner.assertCurrent);
+  try {
+    await configureProtectedRuntimeWorkers(fileURLToPath(new URL("../..", import.meta.url)));
+    owner.assertCurrent();
+    const storageEncryption = requireProtectedStorageEncryption();
+    encryption = storageEncryption;
+    const workerContext = captureProtectedStateWorkerContext(stateDir);
+    context = workerContext;
+    await prepareProtectedSharedState(stateDir, owner.assertCurrent);
+    const candidates = (await listProtectedAdmissions(stateDir)).filter(
+      (entry) => entry.email !== null && normalizeProtectedEmail(entry.email) === email,
+    );
+    owner.assertCurrent();
+    const [candidate] = candidates;
+    if (
+      candidates.length !== 1 ||
+      !candidate ||
+      candidate.status !== "approved" ||
+      candidate.issuer !== settings.accessIssuer ||
+      !candidate.profileId ||
+      !candidate.subject ||
+      !subjectPattern.test(candidate.subject)
+    ) {
+      refuseMaintenance(
+        "member_unavailable",
+        "Exactly one active, bound human member must match the email.",
+      );
+    }
+    const member = { ...candidate, profileId: candidate.profileId, subject: candidate.subject };
+    let profileCurrent: (() => boolean) | undefined;
+    const assertCurrent = () => {
+      owner.assertCurrent();
+      workerContext.admission.assertCurrent();
+      if (!profileCurrent?.()) {
+        refuseMaintenance(
+          "member_inactive",
+          "The member profile is unavailable or changed. Inspect again.",
+        );
+      }
+    };
+    const revalidate = async () => {
+      owner.assertCurrent();
+      const current = await isProtectedAdmissionCurrent(stateDir, member);
+      owner.assertCurrent();
+      if (!current) {
+        refuseMaintenance("member_inactive", "The member admission changed. Inspect again.");
+      }
+      const profiles = await readVerifiedUserProfileDirectory(
+        {
+          issuer: member.issuer,
+          subjects: [member.subject],
+          preferenceKey: "grogu.protected.directory",
+          after: null,
+          limit: 2,
+        },
+        { env: workerContext.environment },
+      );
+      owner.assertCurrent();
+      if (
+        profiles.people.length !== 1 ||
+        profiles.people[0]?.id !== member.profileId ||
+        profiles.nextCursor !== null ||
+        !profiles.isCurrent()
+      ) {
+        refuseMaintenance(
+          "member_inactive",
+          "The bound member profile is missing, revoked, or ambiguous.",
+        );
+      }
+      profileCurrent = profiles.isCurrent;
+      assertCurrent();
+    };
+    await revalidate();
+    return await use({
+      profileId: member.profileId,
+      authority: { profileId: member.profileId, assertCurrent, revalidate },
+      assertCurrent,
+      revalidate,
+      recovery,
+      async openStorage(agentCatalog) {
+        admitProtectedPhysicalAgentStorage(assertCurrent);
+        const chats = createProtectedChats({
+          stateDir,
+          agentCatalog,
+          maxChatsPerUser: 100,
+          maxFileBytes: protectedMaxFileBytes,
+          usersRoot: await root(path.join(stateDir, "users")),
+        });
+        const storage = createStorageAdmission({
+          ...protectedStorageMeasurement({
+            stateDir,
+            chats,
+            usersRoot: await root(path.join(stateDir, "users")),
+            maxFileBytes: protectedMaxFileBytes,
+            encryption: storageEncryption,
+          }),
+          limits: settings.storageLimits,
+        });
+        const limit = () =>
+          protectedStorageLimitFor(
+            settings,
+            { id: member.profileId, owner: member.subject === settings.ownerSubject },
+            assertCurrent,
+          );
+        return { chats, storage, limit };
+      },
+    });
+  } finally {
+    recovery.close();
+    try {
+      try {
+        await recovery.reconcile();
+      } finally {
+        if (context) {
+          await closeOpenClawStateDatabaseByPathAsync(context.admission.databasePath);
+        }
+        await closeOpenClawAgentDatabasesAsync(stateDir);
+      }
+      recovery.assertSettled();
+    } finally {
+      encryption?.dispose();
+      owner.release();
+    }
+  }
+}

@@ -2498,9 +2498,11 @@ and its evidence in the PR; do not require a separate approval for each
 implementation decision within that scope.
 
 Before changing public contracts, schemas, durability, retention, or permissions,
-open or link a maintainer discussion and record acceptance of the design. A
-schema-version bump always needs acceptance, but keeping the numeric version
-unchanged does not exempt a change to these contracts:
+open or link a maintainer discussion and record acceptance of the design.
+Within an accepted design, coordinate and document the schema-version increment.
+The increment does not need separate approval. It still needs the required
+review, release, and rollback checks. Keeping the numeric version unchanged
+does not exempt a change to these contracts:
 
 - a table, dedicated database, durable projection, persisted cache, index, or other schema representation
 - which data is canonical, derived, reconstructible, retained, deleted, exported, or visible after restart
@@ -2527,6 +2529,44 @@ When separate acceptance is required, the discussion should identify the owning 
 The checkpoint normally does not apply to a read-only query that preserves existing semantics, a bounded query-plan improvement with no material write/disk tradeoff, routine maintenance of an existing approved schema, or tests, generated baselines, and documentation that only follow an already accepted design. A mechanical migration or repair still links the decision that approved its persistent contract.
 
 For an urgent data-loss, security, or recovery fix, a maintainer may authorize a narrowly scoped exception before implementation. The appropriate public or private review record must capture the reason, temporary scope, rollback and validation plan, and any follow-up needed for the full design decision. The exception accelerates the design record; it does not waive review before merge.
+
+## Protected Alcove access invites
+
+The maintainer accepted recipient-entered email, one verified claim and the
+temporary sign-in design in the invite discussion on November 30, 2026. The
+protected admission worker owns the new additive `protected_access_invites`
+table. No shared schema version or fixed helper permission changes. A
+memory-only reservation cannot recover an unsettled Cloudflare change after a
+restart. The table stores only credential hashes, the pending email, expiry,
+policy ownership, and a short claim receipt. The admission row, not the invite,
+remains the source of membership.
+
+Alcove allows up to sixteen live invites. An invite expires after 24 hours.
+A setup reservation expires after 15 minutes or at link expiry, whichever is
+earlier. The worker clears abandoned setup data after policy cleanup. It keeps a
+claimed receipt for 24 hours, and an expired or revoked invite for at most a day
+past normal link expiry, unless the policy write still needs reconciliation. A
+cap of 64 rows bounds space even when cleanup cannot settle.
+
+The Cloudflare policy is a projection. The existing policy writer checks
+whether an exact email is present and records that fact before it adds the
+address. It shares the existing uncertain-write barrier with manual approvals.
+Cancellation, expiry, or revocation blocks claims immediately. Cleanup removes
+only the invite's temporary entry, not an earlier entry or a later approved
+membership. The helper confirms both the add response and its readback before
+the invite owns an entry. If a response is lost and the address is present,
+the worker keeps the barrier instead of guessing who added it. The operator
+must settle that email in the dedicated policy before changes resume. The
+worker consumes the invite and creates the ordinary admission
+in one transaction. Retry reads the settled claim and never creates another
+admission.
+
+The old binary cannot clean up temporary invite entries. Before rollback,
+stop creating invites, revoke any open ones, and confirm the policy queue has
+settled. Do not remove a pending barrier to force rollback. The fixed helper
+uses the same application, policy, account, and token as manual approval. The
+isolated test uses synthetic identities and a simulated Cloudflare policy. It
+does not prove the live edge flow or the installed helper.
 
 ## Preflight a target release
 

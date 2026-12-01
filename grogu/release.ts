@@ -12,6 +12,7 @@ import {
   writePrivateReceipt,
   type OperatorProfile,
 } from "./operator.js";
+import { relinkGroguPluginHost } from "./plugins.js";
 
 const execute = promisify(execFile);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -452,11 +453,44 @@ export async function activatePersonalRelease(
       JSON.parse(await readFile(path.join(path.dirname(cli), "package.json"), "utf8")),
     );
   requireCompatibleRelease(await metadata(previous.cli), await metadata(candidateCli));
-  const verifyServing = async (selectedProfile: OperatorProfile, buildId?: string) => {
+  const verifyServing = async (
+    selectedProfile: OperatorProfile,
+    buildId?: string,
+    requirePluginHostLinks = false,
+  ) => {
     const health = z
       .object({ ok: z.literal(true) })
       .passthrough()
       .parse(await callNative(selectedProfile, "health", {}, directory));
+    if (requirePluginHostLinks) {
+      const { plugins } = z
+        .object({
+          plugins: z
+            .object({
+              unavailable: z
+                .array(
+                  z
+                    .object({
+                      id: z.string(),
+                      diagnostic: z.object({ reason: z.string() }).passthrough().optional(),
+                    })
+                    .passthrough(),
+                )
+                .default([]),
+            })
+            .passthrough(),
+        })
+        .passthrough()
+        .parse(health);
+      const unlinked = plugins.unavailable.filter(
+        (plugin) => plugin.diagnostic?.reason === "missing-openclaw-peer-link",
+      );
+      if (unlinked.length > 0) {
+        throw new Error(
+          `Plugins started without their OpenClaw host link: ${unlinked.map((plugin) => plugin.id).join(", ")}`,
+        );
+      }
+    }
     if (buildId) {
       const serving = z
         .object({
@@ -590,7 +624,14 @@ export async function activatePersonalRelease(
     runningJobs,
   });
   const selectedText = previous.text.replace(previous.cli, candidateCli);
-  await select(previous.text, selectedText);
+  const relinkPrevious = () => relinkGroguPluginHost(profile, path.dirname(previous.cli));
+  try {
+    await relinkGroguPluginHost(profile, path.dirname(candidateCli));
+    await select(previous.text, selectedText);
+  } catch (error) {
+    await relinkPrevious();
+    throw error;
+  }
   try {
     // Old Gateways understand bounded aggregate waits, not user-only grace.
     // Bootstrap gives that old policy no meaningful automation drain window.
@@ -611,7 +652,7 @@ export async function activatePersonalRelease(
       directory,
     );
     assertCurrent();
-    await verifyServing(candidateProfile, preparation.buildId);
+    await verifyServing(candidateProfile, preparation.buildId, true);
     await refreshGroguStorageCleanupRuntime(candidateProfile, directory);
     const interruptedRuns: Array<{ jobId: string; runAtMs?: number; error: string }> = [];
     for (const job of runningJobs) {
@@ -673,6 +714,7 @@ export async function activatePersonalRelease(
       );
     }
     await select(selectedText, previous.text);
+    await relinkPrevious();
     await runNative(
       candidateProfile,
       [

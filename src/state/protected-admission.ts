@@ -20,6 +20,7 @@ import {
   retireProtectedAutomationMemberStorage,
 } from "./protected-automation-lifecycle-cleanup.js";
 import { removeProtectedMemberAutomationSharingRows } from "./protected-automation-sharing.js";
+import { removeProtectedAutomationMemberUsage } from "./protected-automation-usage.js";
 import type { ProtectedAutomationStorageUsage } from "./protected-automations.js";
 import { removeProtectedMemberFeedbackRows } from "./protected-feedback-reports.js";
 import type { ProtectedStoredDataRetirement } from "./protected-feedback.js";
@@ -39,6 +40,9 @@ export type ProtectedAccessRequest = {
   profileId?: string;
   policyState?: "pending" | "synced" | "failed" | "unknown";
 };
+
+// Membership revisions start at one. Zero fences a temporary invite policy change.
+export const protectedInvitePolicyRevision = 0;
 
 export type ProtectedAdmission = {
   id: string;
@@ -150,7 +154,7 @@ export function setProtectedRequestStatus(
     now: number;
     issuer: string;
   },
-): ProtectedAccessRequest | "admission_conflict" | undefined {
+): ProtectedAccessRequest | "admission_conflict" | "policy_busy" | undefined {
   ensureProtectedAdmissionSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -167,6 +171,19 @@ export function setProtectedRequestStatus(
       }
       if (row.status !== "open") {
         return undefined;
+      }
+      if (
+        input.status === "approved" &&
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely(db)
+            .selectFrom("protected_policy_barrier")
+            .select("id")
+            .where("revision", "=", protectedInvitePolicyRevision)
+            .where("email", "=", row.email),
+        ).rows[0]
+      ) {
+        return "policy_busy";
       }
       const existing =
         input.status === "approved"
@@ -599,6 +616,9 @@ export function removeProtectedAdmission(
             ].map((removed) => ({ removed })),
           ]
         : [];
+      if (profileId) {
+        removeProtectedAutomationMemberUsage(db, profileId);
+      }
       let retiredAutomations: ProtectedAutomationStorageUsage["entries"] = [];
       if (profileId && getAdmittedSqliteSchemaFacts(db)?.tables.has("protected_automations")) {
         retiredAutomations = retireProtectedAutomationMemberDefinitions(

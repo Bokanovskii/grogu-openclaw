@@ -2423,6 +2423,11 @@ export function createProtectedHttp(options: {
             profileAuthority.assertCurrent();
           }
         }
+        if (authoring && !authoring.automationId && storage) {
+          await chats.nameAutomationDraftFromRequest(authority, id, input.text, storage.charge);
+          await revalidate();
+          profileAuthority.assertCurrent();
+        }
         if (shutdown.signal.aborted || runs.has(id)) {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }

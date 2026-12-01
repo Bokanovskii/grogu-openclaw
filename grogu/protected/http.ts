@@ -34,6 +34,7 @@ import {
   PROTECTED_ACCESS_INVITES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+  PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
@@ -6230,8 +6231,16 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(403, "profile_mismatch", message);
         }
       };
+      const negotiatedForegroundGmail = () =>
+        isOwner &&
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY) &&
+        foregroundGmail?.available(profile.id)
+          ? foregroundGmail
+          : undefined;
       if (gmailRoute) {
-        if (!isOwner || identity.kind !== "human" || !foregroundGmail?.available(profile.id)) {
+        const gmail = negotiatedForegroundGmail();
+        if (!gmail) {
           return notFound();
         }
         requireProfile("Reload before using a personal connection.");
@@ -6247,7 +6256,7 @@ export function createProtectedHttp(options: {
           if (method === "POST" && !id) {
             const input = await body(request, false, 2048);
             await checkGrant(assertGmailGrant);
-            const { stream, done } = foregroundGmail.start(
+            const { stream, done } = gmail.start(
               login,
               {
                 signal: AbortSignal.any([request.signal, shutdown.signal]),
@@ -6265,11 +6274,11 @@ export function createProtectedHttp(options: {
           if (id && method === "POST" && approvalSuffix) {
             const answer = await body(request, false, 1024);
             await checkGrant(assertGmailGrant);
-            return foregroundGmail.answer(login, id, answer) ? noContent() : notFound();
+            return gmail.answer(login, id, answer) ? noContent() : notFound();
           }
           if (id && method === "DELETE" && !approvalSuffix) {
             await checkGrant(assertGmailGrant);
-            return foregroundGmail.cancel(login, id) ? noContent() : notFound();
+            return gmail.cancel(login, id) ? noContent() : notFound();
           }
           return notFound();
         } catch (error) {
@@ -6941,6 +6950,7 @@ export function createProtectedHttp(options: {
             ...(readPersonalConnectionsStatus ? { personalConnectionsStatus: true } : {}),
             ...(personalConnectionReadApproval ? { personalConnectionReadApproval: true } : {}),
             ...(negotiatedForegroundCalendar() ? { foregroundCalendarList: true } : {}),
+            ...(negotiatedForegroundGmail() ? { foregroundGmailSearch: true } : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),

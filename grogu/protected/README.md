@@ -2951,9 +2951,14 @@ bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
 ### Standalone Gmail search (synthetic only)
 
 The protected HTTP fixture can inject `syntheticForegroundGmailSearch` for one
-owner and one admitted connection. The installed runtime does not supply this
-source, register a connector, or advertise a capability. Without the source,
-the routes return `404` to otherwise authorized requests.
+owner and one admitted connection. Send
+`X-Alcove-Capabilities: foreground-gmail-search-v1` on `/me` and every Gmail
+request. `/me` advertises `capabilities.foregroundGmailSearch: true` only for
+the verified human owner of the live source. Without negotiation or eligibility,
+the flag is absent and the routes return `404` to otherwise authorized requests.
+The installed runtime does not supply this source or register a connector.
+Use the input, answer, and frame validators from
+`@openclaw/gateway-protocol/protected`.
 
 With the exact configured `Origin`, human owner login, and `x-grogu-profile`,
 send `POST /api/protected/v1/personal-connections/gmail-search` with
@@ -2966,7 +2971,8 @@ line. If the provider asks, the first object has `kind: "approval"`, an `id`,
 an `expiresAt`, and eligible original one-time `choices` with `value` and
 `label`. The same login can answer once with `{ choice }` at `POST
 .../gmail-search/:id/approval` or cancel at `DELETE .../gmail-search/:id`.
-Both return `204` when accepted. A denial never sends another provider call.
+Only `ALLOW_ONCE` and, when offered, `DENY_ONCE` are eligible. Both routes return
+`204` when accepted. A denial never sends another provider call.
 Disconnecting the original stream, logout, revocation, shutdown, or the
 deadline ends the action. The deadline is at most 60 seconds after the start.
 
@@ -2987,6 +2993,10 @@ Run the isolated boundary fixture with:
 bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
   --test-name-pattern='standalone foreground Gmail search'
 ```
+
+For a client fixture, set `OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE` to a new
+absolute output path. The test captures the projected `/me` flag, synthetic
+inputs, actual NDJSON, and selected response headers without login or provider data.
 
 ### Scheduled personal reads
 

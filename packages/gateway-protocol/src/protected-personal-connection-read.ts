@@ -6,6 +6,7 @@ export const PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY =
   "personal-connection-read-approval-v1";
 export const PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY = "foreground-calendar-list-v2";
 export const PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES = 8;
+export const PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY = "foreground-gmail-search-v1";
 
 export const ProtectedPersonalConnectionReadSchema = node({
   connectionId: id,
@@ -86,3 +87,92 @@ export const isProtectedForegroundCalendarListInput = (
   value: unknown,
 ): value is ProtectedForegroundCalendarListInput =>
   Value.Check(ProtectedForegroundCalendarListInputSchema, value);
+
+const gmailSearchMaxThreads = 10;
+const gmailSearchMaxTextLength = 256;
+const controlCharacter = "[\\x00-\\x1f\\x7f-\\x9f]";
+const withoutControls = `^(?![\\s\\S]*${controlCharacter})`;
+export const ProtectedForegroundGmailSearchInputSchema = node({
+  query: Type.String({
+    minLength: 1,
+    maxLength: gmailSearchMaxTextLength,
+    pattern: `${withoutControls}(?=[\\s\\S]*\\S)`,
+  }),
+  limit: Type.Integer({ minimum: 1, maximum: gmailSearchMaxThreads }),
+});
+export type ProtectedForegroundGmailSearchInput = Static<
+  typeof ProtectedForegroundGmailSearchInputSchema
+>;
+export const isProtectedForegroundGmailSearchInput = (
+  value: unknown,
+): value is ProtectedForegroundGmailSearchInput =>
+  // Keep the existing HTTP limit in UTF-16 code units.
+  Value.Check(ProtectedForegroundGmailSearchInputSchema, value) &&
+  value.query.length <= gmailSearchMaxTextLength;
+
+const allowOnce = Type.Literal("ALLOW_ONCE");
+const denyOnce = Type.Literal("DENY_ONCE");
+export const ProtectedForegroundGmailSearchAnswerSchema = node({
+  choice: Type.Union([allowOnce, denyOnce]),
+});
+export type ProtectedForegroundGmailSearchAnswer = Static<
+  typeof ProtectedForegroundGmailSearchAnswerSchema
+>;
+export const isProtectedForegroundGmailSearchAnswer = (
+  value: unknown,
+): value is ProtectedForegroundGmailSearchAnswer =>
+  Value.Check(ProtectedForegroundGmailSearchAnswerSchema, value);
+
+const gmailChoiceMaxLabelLength = 128;
+const gmailChoiceLabel = Type.String({
+  minLength: 1,
+  maxLength: gmailChoiceMaxLabelLength,
+  pattern: withoutControls,
+});
+const allowOnceChoice = node({ value: allowOnce, label: gmailChoiceLabel });
+const denyOnceChoice = node({ value: denyOnce, label: gmailChoiceLabel });
+const gmailSearchApproval = node({
+  kind: Type.Literal("approval"),
+  id: Type.String({ minLength: 36, maxLength: 36, pattern: "^[a-f0-9-]{36}$" }),
+  expiresAt,
+  choices: Type.Union([
+    Type.Tuple([allowOnceChoice]),
+    Type.Tuple([allowOnceChoice, denyOnceChoice]),
+    Type.Tuple([denyOnceChoice, allowOnceChoice]),
+  ]),
+});
+const gmailProviderApproval = Type.Union([
+  Type.Literal("not-requested"),
+  Type.Literal("allowed-once"),
+]);
+export type ProtectedForegroundGmailProviderApproval = Static<typeof gmailProviderApproval>;
+
+export const ProtectedForegroundGmailSearchFrameSchema = Type.Union([
+  gmailSearchApproval,
+  node({
+    kind: Type.Literal("result"),
+    providerApproval: gmailProviderApproval,
+    threads: Type.Array(
+      node({
+        subject: Type.Union([Type.String({ maxLength: gmailSearchMaxTextLength }), Type.Null()]),
+        messageCount: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+      }),
+      { maxItems: gmailSearchMaxThreads },
+    ),
+  }),
+  node({ kind: Type.Literal("denied") }),
+  node({ kind: Type.Literal("unavailable") }),
+]);
+export type ProtectedForegroundGmailSearchFrame = Static<
+  typeof ProtectedForegroundGmailSearchFrameSchema
+>;
+export const isProtectedForegroundGmailSearchFrame = (
+  value: unknown,
+): value is ProtectedForegroundGmailSearchFrame =>
+  Value.Check(ProtectedForegroundGmailSearchFrameSchema, value) &&
+  (value.kind === "approval"
+    ? value.choices.every(({ label }) => label.length <= gmailChoiceMaxLabelLength)
+    : value.kind !== "result" ||
+      value.threads.every(
+        ({ subject }) => subject === null || subject.length <= gmailSearchMaxTextLength,
+      ));

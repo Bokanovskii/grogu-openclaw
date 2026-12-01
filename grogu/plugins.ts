@@ -1,6 +1,13 @@
+import path from "node:path";
 import { z } from "zod";
 import { clearLoadInstalledPluginIndexInstallRecordsCache } from "../src/plugins/installed-plugin-index-record-reader.js";
 import { inspectPersistedInstalledPluginIndexInstallRecordsSync } from "../src/plugins/installed-plugin-index-record-state.js";
+import { loadInstalledPluginIndexInstallRecords } from "../src/plugins/installed-plugin-index-records.js";
+import { listManagedPluginNpmRootsSync } from "../src/plugins/npm-project-roots.js";
+import {
+  reconcileRegisteredOpenClawHostLinks,
+  relinkOpenClawPeerDependenciesInManagedNpmRoot,
+} from "../src/plugins/plugin-peer-link.js";
 import { createPrivateArtifactDirectory, runNative, type OperatorProfile } from "./operator.js";
 
 const requiredPlugins = [
@@ -213,4 +220,40 @@ export async function bootstrapGroguPlugins(
     }
   }
   return { applied: true, plugins: plans, privateReceipts: directory };
+}
+
+/**
+ * Points installed plugins' `openclaw` host links at the selected release before
+ * the native service starts it. The Gateway quarantines plugins whose link names
+ * another host, and only Doctor repairs them, after a later restart.
+ */
+export async function relinkGroguPluginHost(profile: OperatorProfile, hostRoot: string) {
+  const warnings: string[] = [];
+  const logger = { warn: (message: string) => warnings.push(message) };
+  const onPackageReadError = (error: unknown, packageDir: string) =>
+    warnings.push(`Could not inspect ${packageDir}: ${String(error)}`);
+  let skipped = 0;
+  for (const npmRoot of listManagedPluginNpmRootsSync(path.join(profile.stateDir, "npm"))) {
+    const result = await relinkOpenClawPeerDependenciesInManagedNpmRoot({
+      npmRoot,
+      hostRoot,
+      logger,
+      onPackageReadError,
+    });
+    skipped += result.skipped;
+  }
+  const registered = await reconcileRegisteredOpenClawHostLinks({
+    installRecords: await loadInstalledPluginIndexInstallRecords({ stateDir: profile.stateDir }),
+    extensionsDir: path.join(profile.stateDir, "extensions"),
+    mode: "repair",
+    hostRoot,
+    logger,
+    onPackageReadError,
+  });
+  skipped += registered.skipped;
+  if (skipped > 0 || warnings.length > 0) {
+    throw new Error(
+      `Plugin host links could not all be pointed at ${hostRoot}:\n${warnings.join("\n")}`,
+    );
+  }
 }

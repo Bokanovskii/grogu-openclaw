@@ -1582,6 +1582,79 @@ An earlier release owner does not write a generation record. A failed
 deployment it prepared cannot use `resume`. The command does not create missing
 records, certify a predecessor, or move saved state.
 
+### Recover the unrecorded legacy1668 failure
+
+The legacy1668 caller can leave an activated backend without a generation record.
+The supported incident is the failed `d6b90d448c914861125d3600006fbe70e2fbd7be`
+backend, archive SHA256
+`ab49f8d9584fc2ccc122ee30cada90a20a9f05f2a844b6bfb65b9e19327509ac`,
+with predecessor `8c46fa454c7003ff60a83457e7604b5ec843f0bf`.
+Its installed release helper must have SHA256
+`101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902`.
+This path does not claim that the failed deployment succeeded.
+
+Use the existing native bootstrap installer with `--install-legacy-recovery`.
+This is a root installation boundary, not an ordinary passwordless helper call.
+The current deployment owner must separately authorize and allocate this live step.
+Build `release.mjs` from the reviewed recovery source with the source banner above.
+Package it with the exact installed `entry.mjs` bytes, not a rebuilt entry.
+Record both installed module digests, the new release digest, the installer digest,
+and the two-file archive digest before installation.
+
+```sh
+sudo /bin/bash grogu/deploy/protected-release-bootstrap-macos.sh \
+  --install-legacy-recovery USER /absolute/private/legacy-recovery-entry.tar \
+  <archive SHA256> <full recovery source commit> \
+  <installed entry.mjs SHA256> <installed release.mjs SHA256> \
+  <same installed entry.mjs SHA256> <new release.mjs SHA256>
+```
+
+The installer requires the exact legacy helper and reviewed module pins.
+It requires native runtime status `113`, active entry maintenance, no runtime socket,
+and exactly `candidate.tar` and `previous/` in `releases/`.
+The installed and predecessor manifests must match the incident pins.
+The archive must match the incident digest.
+Fixed directories must have service ownership and no writable group or other permissions.
+Links at fixed paths and escaping links in retained staging are refused.
+The installer changes only `release.mjs` and the existing fixed release helper.
+It does not unload the entry, start runtime, or change launch definitions or sudoers.
+
+After installation, the deployment owner can allocate the explicit forward operation.
+Supply the separately qualified successor archive on standard input.
+The successor must include the feedback-index migration fix.
+Recovery source belongs in the standalone `release.mjs`, so its commit need not
+be added to the successor service archive.
+Record and qualify both artifacts as a pair.
+
+```sh
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
+  legacy1668-forward <full successor commit> <successor archive SHA256> \
+  < /absolute/private/successor.tar
+```
+
+The fixed helper takes the deployment lock and repeats the legacy checks.
+It hashes and renames the retained archive and predecessor staging into
+`release-quarantine/legacy1668-<timestamp>-<unique-id>/` under the service home.
+The quarantine directory has mode `0700`. Its new receipt has mode `0600`.
+The receipt records the failed archive digest and a content hash of the retained tree.
+This is new recovery evidence, never a reconstructed old generation record.
+The quarantine contains code and the transport archive, not copied member databases.
+Keep this incident evidence with its deployment owner until that owner settles it.
+
+The existing preparation owner admits the successor and writes its real generation record.
+Only the successor runs state admission because the installed failed code cannot admit state.
+The owner promotes the successor and retains failed B as `releases/previous/`.
+The helper starts only protected runtime through native control.
+Only successful readiness clears maintenance and retires the successor's preparation artifacts.
+The frontend, entry, tunnel, personal Gateway, native services, configuration,
+storage key, and member state stay in place.
+
+Any failure after quarantine starts retains the deployment lock and maintenance.
+Do not repeat the operation, remove its lock, or fabricate a generation record.
+Keep partial quarantine and installer staging for the current deployment owner.
+The native installer also retains its stage and lock after a partial replacement.
+Neither the installer nor this operation certifies rollback or repairs schemas itself.
+
 ### Member memory
 
 Grogu and Travel chats can save and search the signed-in member's memory. Notes

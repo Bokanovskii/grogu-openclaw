@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -318,8 +319,8 @@ void test("declared rollback preparation runs the fixed installed command before
 // A backend prepared and promoted through the owner whose start failed: service is the recorded
 // generation, previous is its predecessor, candidate.tar is the exact transport archive, the
 // runtime is stopped and the restarted entry holds maintenance.
-async function promotedGeneration(t: TestContext) {
-  const home = await fixture(t);
+async function promotedGeneration(t: TestContext, legacyEntry = false) {
+  const home = await realpath(await fixture(t));
   const service = path.join(home, "service");
   const releases = path.join(home, "releases");
   const source = path.join(home, "source");
@@ -389,7 +390,16 @@ async function promotedGeneration(t: TestContext) {
     initialMaintenance: true,
   });
   const entrySocket = path.join(home, "config/entry-control.sock");
-  const control = await createProtectedDeploymentControl(entrySocket, entry.control, "entry");
+  const control = await createProtectedDeploymentControl(
+    entrySocket,
+    async (action) => {
+      if (legacyEntry && action === "probe") {
+        throw new Error("Unknown release entry operation.");
+      }
+      return entry.control(action);
+    },
+    "entry",
+  );
   t.after(() => control.close());
   const release = createProtectedPreparedRelease(home);
   await release.prepare("backend", sourceCommit, sha256, Readable.from([bytes]));
@@ -422,6 +432,148 @@ async function promotedGeneration(t: TestContext) {
     entry: (action: string) => callProtectedDeploymentControl(entrySocket, action, "entry"),
   };
 }
+
+void test("legacy1668 failure without a journal quarantines exact staging and promotes only the successor", async (t) => {
+  const failed = await promotedGeneration(t, true);
+  await rm(failed.generationFile);
+  const { home, release, sourceCommit, sha256 } = failed;
+  await symlink("code", path.join(failed.releases, "previous/internal-code"));
+  for (const name of ["state", "secrets", "client"]) {
+    await mkdir(path.join(home, name), { mode: 0o700 });
+    await writeFile(path.join(home, name, "untouched"), `synthetic ${name}`);
+  }
+  const successor = "c".repeat(40);
+  const source = path.join(home, "source");
+  await writeFile(
+    path.join(source, "grogu-release.json"),
+    JSON.stringify({ kind: "backend", sourceCommit: successor }),
+  );
+  const archive = path.join(home, "successor.tar");
+  await createArchive({ file: archive, cwd: source }, [
+    "grogu-release.json",
+    "package.json",
+    "grogu",
+    "scripts",
+    "pnpm-lock.yaml",
+    "dist",
+  ]);
+  const bytes = await readFile(archive);
+  const nextSha256 = createHash("sha256").update(bytes).digest("hex");
+  // B's real failure is state admission. Candidate-only admission must not execute broken B.
+  await writeFile(
+    path.join(home, "runtime/node/bin/node"),
+    [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$HOME/calls"',
+      'case " $* " in *" release-check "*)',
+      ` if [ "$PWD" = "$HOME/service" ]; then echo SqliteSchemaMismatchError >&2; exit 1; fi;;`,
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  await assert.rejects(release.resumeCheck(sourceCommit, sha256));
+  await release.legacyCheck(sourceCommit, sha256, "a".repeat(40));
+  await release.legacyForward(
+    sourceCommit,
+    sha256,
+    "a".repeat(40),
+    successor,
+    nextSha256,
+    Readable.from([bytes]),
+  );
+  const [quarantineName] = await readdir(path.join(home, "release-quarantine"));
+  assert.ok(quarantineName);
+  assert.match(quarantineName, /^legacy1668-/u);
+  const quarantine = path.join(home, "release-quarantine", quarantineName);
+  assert.equal((await lstat(quarantine)).mode & 0o777, 0o700);
+  assert.deepEqual(await readFile(path.join(quarantine, "candidate.tar")), failed.bytes);
+  assert.equal(await readFile(path.join(quarantine, "previous/code"), "utf8"), "previous code");
+  const receipt = JSON.parse(await readFile(path.join(quarantine, "receipt.json"), "utf8"));
+  assert.equal(receipt.operation, "legacy1668-forward-recovery-v1");
+  assert.equal(receipt.transportSha256, sha256);
+  assert.match(receipt.previousTreeSha256, /^[a-f0-9]{64}$/u);
+  assert.equal((await lstat(path.join(quarantine, "receipt.json"))).mode & 0o777, 0o600);
+  assert.deepEqual(
+    JSON.parse(await readFile(failed.generationFile, "utf8")),
+    failed.record("prepared", {
+      sourceCommit: successor,
+      transportSha256: nextSha256,
+      predecessor: sourceCommit,
+    }),
+  );
+  assert.equal(
+    JSON.parse(await readFile(path.join(home, "service/grogu-release.json"), "utf8")).sourceCommit,
+    successor,
+  );
+  assert.equal(
+    JSON.parse(await readFile(path.join(home, "releases/previous/grogu-release.json"), "utf8"))
+      .sourceCommit,
+    sourceCommit,
+  );
+  assert.deepEqual(await failed.entry("status"), { status: "maintenance" });
+  const calls = await readFile(failed.calls, "utf8");
+  assert.ok(calls.includes(`${home}/releases/candidate/grogu/protected/maintain.ts release-check`));
+  assert.ok(!calls.includes(`${home}/service/grogu/protected/maintain.ts release-check`));
+  for (const name of ["state", "secrets", "client"]) {
+    assert.equal(await readFile(path.join(home, name, "untouched"), "utf8"), `synthetic ${name}`);
+  }
+  failed.runtime.ready = true;
+  await release.ready();
+  assert.deepEqual(await failed.entry("status"), { status: "ready" });
+  assert.deepEqual(await readFile(path.join(quarantine, "candidate.tar")), failed.bytes);
+  await assert.rejects(
+    release.legacyCheck(sourceCommit, sha256, "a".repeat(40)),
+    /unrecorded archive/u,
+  );
+});
+
+void test("legacy recovery rejects unrelated pins, journals, links, staging, sockets and writable paths without taking custody", async (t) => {
+  const failed = await promotedGeneration(t, true);
+  const { home, release, sourceCommit, sha256, generationFile } = failed;
+  await rm(generationFile);
+  const inspect = () => release.legacyCheck(sourceCommit, sha256, "a".repeat(40));
+  for (const pins of [
+    ["c".repeat(40), sha256, "a".repeat(40)],
+    [sourceCommit, "0".repeat(64), "a".repeat(40)],
+    [sourceCommit, sha256, "c".repeat(40)],
+  ] as const) {
+    await assert.rejects(release.legacyCheck(pins[0], pins[1], pins[2]), /differs/u);
+  }
+  for (const name of [
+    "generation.json",
+    "candidate",
+    "preflight-home",
+    "rollback-preparation.json",
+  ]) {
+    const file = path.join(failed.releases, name);
+    await writeFile(file, "other owner");
+    await assert.rejects(inspect(), /only the unrecorded/u);
+    await rm(file);
+  }
+  const socket = path.join(home, "config/runtime-control.sock");
+  await writeFile(socket, "retained socket");
+  await assert.rejects(inspect(), /retained runtime socket/u);
+  await rm(socket);
+  await chmod(failed.releases, 0o777);
+  await assert.rejects(inspect(), /service-owned/u);
+  await chmod(failed.releases, 0o700);
+  const previous = path.join(failed.releases, "previous");
+  await symlink(home, path.join(previous, "escape"));
+  await assert.rejects(inspect(), /escaping link/u);
+  await rm(path.join(previous, "escape"));
+  await rm(failed.archive);
+  await symlink(path.join(home, "backend.tar"), failed.archive);
+  await assert.rejects(inspect(), /unlinked paths/u);
+  await rm(failed.archive);
+  await writeFile(failed.archive, failed.bytes, { mode: 0o600 });
+  failed.runtime.ready = true;
+  await failed.entry("ready");
+  await assert.rejects(inspect(), /active entry maintenance/u);
+  await assert.rejects(lstat(path.join(home, "release-quarantine")), { code: "ENOENT" });
+  await assert.rejects(lstat(generationFile), { code: "ENOENT" });
+  assert.deepEqual(await readFile(failed.archive), failed.bytes);
+});
 
 void test("resume binds the generation that preparation recorded and retires only its archive", async (t) => {
   const generation = await promotedGeneration(t);

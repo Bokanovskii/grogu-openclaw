@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
@@ -8,10 +8,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
 import { createConnection, createServer as createTcpServer, type Server } from "node:net";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { connect } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { resolveSystemBin } from "../../src/infra/resolve-system-bin.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
@@ -197,6 +198,144 @@ const serviceFixture = String.raw`
 `;
 const recordProviderStart = '\nfs.appendFileSync("provider-starts", "start\\n");';
 
+async function foregroundCalendarHttp(t: TestContext, stateDir: string) {
+  const [
+    {
+      PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+      ProtectedForegroundCalendarChoicesSchema,
+      ProtectedForegroundCalendarListApprovalSchema,
+    },
+    { root },
+    { closeOpenClawStateDatabaseByPathAsync },
+    { resolveOpenClawStateSqlitePath },
+    { migrateProtectedSubjects },
+    { ProtectedError },
+    { createProtectedHttp },
+    { resolveProtectedProfile },
+    { createProtectedServer },
+  ] = await Promise.all([
+    import("@openclaw/gateway-protocol/protected"),
+    import("../../src/infra/fs-safe.js"),
+    import("../../src/state/openclaw-state-db-cache.js"),
+    import("../../src/state/openclaw-state-db.paths.js"),
+    import("./admission-store.js"),
+    import("./errors.js"),
+    import("./http.js"),
+    import("./identity.js"),
+    import("./server.js"),
+  ]);
+  const issuer = "https://access.example";
+  const origin = "https://alcove.example";
+  const owner = "00000000-0000-4000-8000-000000000001";
+  const member = "00000000-0000-4000-8000-000000000002";
+  const expiresAt = Date.now() + 120_000;
+  const identity = (subject: string, login: string) => ({
+    issuer,
+    subject,
+    kind: "human" as const,
+    sessionId: `${subject}:${login}`,
+    expiresAt,
+    assertCurrent() {},
+    async revalidate() {},
+  });
+  const usersDir = join(stateDir, "users");
+  await mkdir(usersDir, { mode: 0o700 });
+  const storageKey = join(stateDir, "storage.key");
+  await writeFile(storageKey, randomBytes(32), { flag: "wx", mode: 0o600 });
+  const oldKey = process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+  process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = storageKey;
+  t.after(() => {
+    if (oldKey === undefined) {
+      delete process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+    } else {
+      process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = oldKey;
+    }
+  });
+  const env = {
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_PROTECTED_STORAGE_KEY_FILE: storageKey,
+  };
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [owner, member] });
+  const primary = identity(owner, "primary");
+  const profile = (subject: string) =>
+    resolveProtectedProfile(identity(subject, "primary"), { env, assertCurrent() {} });
+  const ownerProfile = await profile(owner);
+  const memberProfile = await profile(member);
+  const usersRoot = await root(usersDir);
+  return {
+    profileId: ownerProfile.id,
+    sessionId: primary.sessionId,
+    choicesSchema: ProtectedForegroundCalendarChoicesSchema,
+    approvalSchema: ProtectedForegroundCalendarListApprovalSchema,
+    async listen(
+      localForegroundCalendarList: LocalForegroundCalendarList,
+      assertRetired: () => void,
+    ) {
+      const app = createProtectedHttp({
+        origin,
+        accessIssuer: issuer,
+        ownerSubject: owner,
+        directory: { issuer, allowedSubjects: [owner, member] },
+        stateDir,
+        usersRoot,
+        localForegroundCalendarList,
+        async verifyIdentity(incoming) {
+          const subject = incoming.headers.get("x-test-subject");
+          if (subject !== owner && subject !== member) {
+            throw new ProtectedError(401, "unauthorized", "Sign in.");
+          }
+          return identity(subject, incoming.headers.get("x-test-login") ?? "primary");
+        },
+        maxChatsPerUser: 3,
+        maxFileBytes: 1024,
+        turns: {
+          models: [],
+          async run() {
+            assert.fail("A foreground read cannot run a turn.");
+          },
+          async steer() {
+            assert.fail("A foreground read cannot steer a turn.");
+          },
+        },
+      });
+      const route = "/api/protected/v1/personal-connections/calendar-events";
+      const server = createProtectedServer(origin, async (incoming) => {
+        const response = await app.fetch(incoming);
+        if (new URL(incoming.url).pathname === `${route}/approval` && response.status === 200) {
+          assertRetired();
+        }
+        return response;
+      });
+      t.after(async () => {
+        await app.shutdown();
+        server.closeAllConnections();
+        await server[Symbol.asyncDispose]();
+        await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+      });
+      const port = await bind(server);
+      return (
+        suffix: string,
+        method: "GET" | "POST" | "DELETE",
+        body?: object,
+        login = "primary",
+      ) =>
+        fetch(`http://${HOST}:${port}${route}${suffix}`, {
+          method,
+          signal: AbortSignal.timeout(10_000),
+          headers: {
+            origin,
+            "x-alcove-capabilities": PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+            "x-grogu-profile": login === "member" ? memberProfile.id : ownerProfile.id,
+            "x-test-subject": login === "anonymous" ? "" : login === "member" ? member : owner,
+            "x-test-login": login,
+            ...(body && { "content-type": "application/json" }),
+          },
+          ...(body && { body: JSON.stringify(body) }),
+        });
+    },
+  };
+}
+
 test("foreground Calendar admits one exact approved action and retires its loopback helper before release", async (t) => {
   await withTestDir({ prefix: "foreground-calendar-rpc-" }, async (dir) => {
     const tls = certificates(dir);
@@ -222,10 +361,20 @@ test("foreground Calendar admits one exact approved action and retires its loopb
       "authority ends before dispatch",
       "authority ends before release",
       "uncertain retirement",
+      "HTTP owner allow",
+      "HTTP cancel during admission",
     ] as const) {
-      await t.test(mode, async () => {
+      const overHttp = mode.startsWith("HTTP ");
+      const skip =
+        overHttp && process.env.OPENCLAW_PROTECTED_ISOLATED_TEST !== "1"
+          ? "Run with test-http-isolated.sh"
+          : false;
+      await t.test(mode, { skip }, async (subtest) => {
         const stateDir = join(dir, mode);
         await mkdir(stateDir);
+        const http = overHttp ? await foregroundCalendarHttp(subtest, stateDir) : undefined;
+        const profileId = http?.profileId ?? "member";
+        const sessionId = http?.sessionId ?? "owner-session";
         const reservation = createTcpServer();
         const port = await bind(reservation);
         await reservation[Symbol.asyncDispose]();
@@ -235,6 +384,7 @@ test("foreground Calendar admits one exact approved action and retires its loopb
         const shutdown = new AbortController();
         const retirementStarted = Promise.withResolvers<void>();
         const retired = Promise.withResolvers<void>();
+        const confirmRetirement = Promise.withResolvers<void>();
         const allowPendingLaunch = Promise.withResolvers<void>();
         const admitted = Promise.withResolvers<AbortSignal>();
         type Binding = Parameters<LocalForegroundCalendarList["operator"]["admit"]>[0];
@@ -244,6 +394,7 @@ test("foreground Calendar admits one exact approved action and retires its loopb
         let pendingLaunch: Promise<boolean> | undefined;
         let launchFenced = false;
         let current = true;
+        let retirementConfirmed = false;
         const assertCurrent = () => {
           if (!current) {
             throw new Error("Member authority ended.");
@@ -280,18 +431,22 @@ test("foreground Calendar admits one exact approved action and retires its loopb
             service.then(() => assert.fail("Helper stopped before readiness.")),
           ]);
         }
-        const source = createForegroundCalendarList({
+        const localSource: LocalForegroundCalendarList = {
           id: "connector",
-          profileId: "member",
+          profileId,
           revoked: revoked.signal,
           selectedCalendars: [{ calendarId, label: "Personal" }],
           operator: {
-            sessionId: "owner-session",
+            sessionId,
             generation: "reviewed-generation",
             async admit(binding, signal) {
               admissions.push(binding);
               admitted.resolve(signal);
-              if (mode === "cancel admission" || mode === "revoke during admission") {
+              if (
+                mode === "cancel admission" ||
+                mode === "revoke during admission" ||
+                mode === "HTTP cancel during admission"
+              ) {
                 pendingLaunch = allowPendingLaunch.promise.then(async () => {
                   if (launchFenced) {
                     return false;
@@ -320,6 +475,10 @@ test("foreground Calendar admits one exact approved action and retires its loopb
               shutdown.abort();
               await pendingLaunch;
               await service;
+              if (mode === "HTTP owner allow") {
+                await confirmRetirement.promise;
+              }
+              retirementConfirmed = true;
               retired.resolve();
               if (mode === "authority ends before release") {
                 current = false;
@@ -329,7 +488,106 @@ test("foreground Calendar admits one exact approved action and retires its loopb
               }
             },
           },
-        });
+        };
+        if (http) {
+          try {
+            const send = await http.listen(localSource, () => {
+              assert.equal(retirementConfirmed, true);
+              assert.ok(existsSync(join(stateDir, "provider-stopped")));
+            });
+            const rejected = async (response: Response, status: number) => {
+              assert.equal(response.status, status);
+              assert.equal(response.headers.get("cache-control"), "no-store");
+              const text = await response.text();
+              assert.ok(!text.includes(event.title));
+              assert.ok(!text.includes(calendarId));
+            };
+            const choices = await send("/choices", "GET");
+            assert.equal(choices.status, 200);
+            assert.equal(choices.headers.get("cache-control"), "no-store");
+            const selection: unknown = await choices.json();
+            assert.ok(Value.Check(http.choicesSchema, selection));
+            const [choice] = selection.choices;
+            assert.ok(choice);
+            assert.deepEqual(selection.choices, [{ choiceId: choice.choiceId, label: "Personal" }]);
+            const { choiceId } = choice;
+            const prepared = await send("", "POST", { choiceId, ...window });
+            assert.equal(prepared.status, 201);
+            assert.equal(prepared.headers.get("cache-control"), "no-store");
+            const approval: unknown = await prepared.json();
+            assert.ok(Value.Check(http.approvalSchema, approval));
+            const { id, operation } = approval;
+            assert.deepEqual(operation, {
+              kind: "calendar_events",
+              calendarLabel: "Personal",
+              ...window,
+            });
+            const answer = (login?: string, answerId = id) =>
+              send("/approval", "POST", { id: answerId, decision: "allow_once" }, login);
+            if (mode === "HTTP owner allow") {
+              await rejected(await answer("anonymous"), 401);
+              await rejected(await answer("member"), 404);
+              await rejected(await answer("second"), 404);
+              await rejected(await answer("primary", randomUUID()), 403);
+            }
+            assert.deepEqual(admissions, []);
+            assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+            const completion = answer();
+            if (mode === "HTTP cancel during admission") {
+              const signal = await Promise.race([
+                admitted.promise,
+                completion.then((response) =>
+                  assert.fail(`Approval returned ${response.status} before admission.`),
+                ),
+              ]);
+              await rejected(await send(`/${id}`, "DELETE"), 204);
+              await rejected(await completion, 403);
+              await retirementStarted.promise;
+              assert.ok(signal.aborted);
+              allowPendingLaunch.resolve();
+              await retired.promise;
+              assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+            } else {
+              await Promise.race([
+                retirementStarted.promise,
+                completion.then((response) =>
+                  assert.fail(`Approval returned ${response.status} before retirement.`),
+                ),
+              ]);
+              confirmRetirement.resolve();
+              const response = await completion;
+              assert.equal(response.status, 200);
+              assert.equal(response.headers.get("cache-control"), "no-store");
+              assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
+              assert.deepEqual(JSON.parse(await response.text()), {
+                events: [event],
+                truncated: false,
+              });
+              assert.deepEqual(
+                JSON.parse(await readFile(join(stateDir, "calendar-calls"), "utf8")),
+                { name: "calendar_list_events", arguments: { calendarId, ...window } },
+              );
+            }
+            await rejected(await answer(), 404);
+            assert.deepEqual(admissions, [
+              {
+                profileId,
+                sessionId,
+                connectionId: "connector",
+                generation: "reviewed-generation",
+                runId: id,
+              },
+            ]);
+            assert.deepEqual(retirements, admissions);
+          } finally {
+            confirmRetirement.resolve();
+            allowPendingLaunch.resolve();
+            shutdown.abort();
+            await service;
+          }
+          return;
+        }
+        const source = createForegroundCalendarList(localSource);
         const authority = {
           profileId: "member",
           signal: new AbortController().signal,

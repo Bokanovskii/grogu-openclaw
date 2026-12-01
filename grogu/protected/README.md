@@ -2953,6 +2953,14 @@ cannot start and that any started helper has stopped. If it cannot confirm
 retirement, the application withholds the result and does not reuse the
 generation. This option does not install a launcher or pair a live provider.
 
+The isolated HTTP fixture exercises this option from Calendar choices through
+approval and loopback mTLS to a fake stdio provider. It checks that only the
+approving login gets the ID-free result after helper retirement, and that
+canceling pending admission prevents a late launch. Run it with
+`test-http-isolated.sh --file local-connection-rpc.test.ts --test-name-pattern='^foreground Calendar admits one exact approved action'`
+using the [isolated verification prerequisites](#isolated-verification). This
+does not qualify an installed connection or native provider.
+
 For paired synthetic fixtures, set `OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE` to
 a new absolute file path and run:
 

@@ -6,9 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import {
   isProtectedPersonalConnectionsStatus,
+  PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   ProtectedForegroundCalendarListApprovalSchema,
+  ProtectedMeSchema,
   ProtectedPersonalConnectionReadApprovalSchema,
   type ProtectedForegroundCalendarListApproval,
   type ProtectedMe,
@@ -514,7 +516,7 @@ void test("standalone foreground Calendar read binds one private result to the e
     profileId?: string;
     login?: string;
     originHeader?: string;
-    capability?: boolean;
+    capability?: string;
   };
   const request = (
     pathname: string,
@@ -525,7 +527,7 @@ void test("standalone foreground Calendar read binds one private result to the e
       profileId = subject === member ? memberProfile.id : otherProfile.id,
       login = "primary",
       originHeader = origin,
-      capability = true,
+      capability = PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
     }: CalendarFixtureCredentials = {},
   ) =>
     new Request(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
@@ -535,9 +537,11 @@ void test("standalone foreground Calendar read binds one private result to the e
         "x-test-subject": subject,
         "x-test-login": login,
         "x-grogu-profile": profileId,
-        ...(capability
-          ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY }
-          : {}),
+        ...(method === "GET"
+          ? { "x-alcove-capabilities": capability ? `profile-v1, ${capability}` : "profile-v1" }
+          : capability
+            ? { "x-alcove-capabilities": capability }
+            : {}),
         ...(data ? { "content-type": "application/json" } : {}),
       },
       ...(data ? { body: JSON.stringify(data) } : {}),
@@ -548,7 +552,15 @@ void test("standalone foreground Calendar read binds one private result to the e
     assert.equal(response.status, status, text);
     assert.ok(!text.includes(marker));
     assert.equal(calls, expectedCalls);
+    return text;
   };
+  const captureResponse = (response: Response, payload: unknown) => ({
+    status: response.status,
+    contentType: response.headers.get("content-type"),
+    cacheControl: response.headers.get("cache-control"),
+    body: payload,
+  });
+  let prepared: ReturnType<typeof captureResponse> | undefined;
   const prepare = async (login?: string) => {
     const response = await fetch(request(route, "POST", body, { login }));
     assert.equal(response.status, 201, await response.clone().text());
@@ -556,6 +568,7 @@ void test("standalone foreground Calendar read binds one private result to the e
     const approval: ProtectedForegroundCalendarListApproval = await response.json();
     assert.ok(Value.Check(ProtectedForegroundCalendarListApprovalSchema, approval));
     assert.deepEqual(approval.operation, { kind: "calendar_events", ...body });
+    prepared ??= captureResponse(response, approval);
     return approval.id;
   };
   const answer = (id: string, credentials?: CalendarFixtureCredentials, decision = "allow_once") =>
@@ -575,11 +588,28 @@ void test("standalone foreground Calendar read binds one private result to the e
     return { completion, signal, release: () => current.release.resolve(result) };
   };
 
+  const readMe = async (response: Response, expected?: true) => {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const me: unknown = await response.json();
+    assert.ok(Value.Check(ProtectedMeSchema, me));
+    assert.equal(me.capabilities?.foregroundCalendarList, expected);
+    assert.equal(me.capabilities?.personalConnectionReadApproval, undefined);
+    return captureResponse(response, {
+      capabilities: { foregroundCalendarList: me.capabilities?.foregroundCalendarList },
+    });
+  };
+  const me = await readMe(await fetch(request("/me", "GET")), true);
+  await readMe(await noAction.fetch(request("/me", "GET")));
   await rejected(await noAction.fetch(request(route, "POST", body)), 404, 0);
-  const me: ProtectedMe = await (await fetch(request("/me", "GET"))).json();
-  assert.equal(me.capabilities?.personalConnectionReadApproval, undefined);
-  await rejected(await fetch(request(route, "POST", body, { capability: false })), 404, 0);
-  await rejected(await fetch(request(route, "POST", body, { subject: other })), 404, 0);
+  for (const credentials of [
+    { capability: "" },
+    { capability: PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY },
+    { subject: other },
+  ]) {
+    await readMe(await fetch(request("/me", "GET", undefined, credentials)));
+    await rejected(await fetch(request(route, "POST", body, credentials)), 404, 0);
+  }
   await rejected(await fetch(request(route, "POST", body, { profileId: otherProfile.id })), 403, 0);
   await rejected(await fetch(request(route, "POST", body, { originHeader: issuer })), 403, 0);
   await rejected(await fetch(request(route, "POST", { ...body, tool: "calendar_status" })), 400, 0);
@@ -595,6 +625,9 @@ void test("standalone foreground Calendar read binds one private result to the e
     0,
   );
   const first = await prepare();
+  const legacy = { capability: PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY };
+  await rejected(await answer(first, legacy), 404, 0);
+  await rejected(await cancel(first, legacy), 404, 0);
   await rejected(await answer(first, { subject: other }), 404, 0);
   await rejected(await answer(first, { login: "second" }), 404, 0);
   await rejected(await cancel(first, { login: "second" }), 404, 0);
@@ -610,13 +643,16 @@ void test("standalone foreground Calendar read binds one private result to the e
   assert.equal(allowed.status, 200);
   assert.equal(allowed.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(allowed.headers.get("cache-control"), "no-store");
-  assert.equal(await allowed.text(), marker);
+  const allowedText = await allowed.text();
+  assert.equal(allowedText, marker);
   assert.equal(calls, 1);
-  await rejected(await answer(first), 404, 1);
+  const replay = await answer(first);
+  const replayError = await rejected(replay, 404, 1);
 
   const denied = await prepare();
   await rejected(await answer(first), 403, 1);
-  await rejected(await answer(denied, undefined, "deny"), 204, 1);
+  const denial = await answer(denied, undefined, "deny");
+  assert.equal(await rejected(denial, 204, 1), "");
   await rejected(await answer(denied), 404, 1);
   const expired = await prepare();
   const now = performance.now.bind(performance);
@@ -627,7 +663,8 @@ void test("standalone foreground Calendar read binds one private result to the e
     clock.mock.restore();
   }
   const canceled = await prepare();
-  assert.equal((await cancel(canceled)).status, 204);
+  const cancellation = await cancel(canceled);
+  assert.equal(await rejected(cancellation, 204, 1), "");
   await rejected(await answer(canceled), 404, 1);
   const unauthorizedAtDispatch = await prepare();
   grantCurrent = false;
@@ -656,7 +693,28 @@ void test("standalone foreground Calendar read binds one private result to the e
   await rejected(await revokedRead.completion, 403, 4);
   assert.ok(revokedRead.signal.aborted);
   revokedRead.release();
+  await readMe(await fetch(request("/me", "GET", undefined, { login: "second" })));
   await rejected(await fetch(request(route, "POST", body, { login: "second" })), 404, 4);
+
+  const fixture = process.env.OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE;
+  if (fixture) {
+    await writeFile(
+      fixture,
+      JSON.stringify(
+        {
+          me,
+          prepared,
+          allowed: captureResponse(allowed, allowedText),
+          denied: captureResponse(denial, null),
+          canceled: captureResponse(cancellation, null),
+          replay: captureResponse(replay, JSON.parse(replayError)),
+        },
+        null,
+        2,
+      ) + "\n",
+      { flag: "wx", mode: 0o600 },
+    );
+  }
 });
 
 for (const saveDrafts of [false, true]) {
@@ -851,6 +909,7 @@ for (const saveDrafts of [false, true]) {
     const activeSince = Date.now();
     const me: ProtectedMe = await (await call("/me", "GET", memberSubject)).json();
     assert.equal(me.capabilities?.personalConnectionReadApproval, source ? true : undefined);
+    assert.equal(me.capabilities?.foregroundCalendarList, undefined);
     if (source) {
       const ownerId = (await profile(ownerSubject)).id;
       const ownerMe: ProtectedMe = await (await call("/me", "GET", ownerSubject)).json();

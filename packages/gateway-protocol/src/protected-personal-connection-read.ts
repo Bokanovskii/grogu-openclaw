@@ -4,6 +4,7 @@ import { id, node } from "./protected-fields.js";
 
 export const PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY =
   "personal-connection-read-approval-v1";
+export const PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY = "foreground-calendar-list-v1";
 
 export const ProtectedPersonalConnectionReadSchema = node({
   connectionId: id,

@@ -27,6 +27,7 @@ export const protectedMeCapabilities = node({
   specialistRetry: Type.Optional(Type.Boolean()),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
   personalConnectionReadApproval: Type.Optional(Type.Literal(true)),
+  foregroundCalendarList: Type.Optional(Type.Literal(true)),
   conversations: Type.Optional(ProtectedConversationCapabilitiesSchema),
   attachments: Type.Optional(ProtectedAttachmentPolicySchema),
   scripts: Type.Optional(

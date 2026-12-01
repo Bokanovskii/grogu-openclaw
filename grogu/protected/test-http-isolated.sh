@@ -94,6 +94,7 @@ node --input-type=module -e '
     isProtectedPersonalConnectionRead: "function",
     isProtectedPersonalConnectionReadAnswer: "function",
     ProtectedPersonalConnectionReadApprovalSchema: "object",
+    PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY: "string",
     isProtectedForegroundCalendarListInput: "function",
     ProtectedForegroundCalendarListApprovalSchema: "object",
     ProtectedScriptActivitySchema: "object",
@@ -131,6 +132,7 @@ exec_command=(
   OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR="${OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR:-}"
   OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE="${OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE:-}"
   OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE="${OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE:-}"
+  OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE="${OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
   ${node_args[@]+"${node_args[@]}"}
   "${run_files[@]}"

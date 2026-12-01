@@ -281,6 +281,10 @@ import {
   settleFirstTurnFiles,
 } from "./first-turn-files.js";
 import {
+  createSyntheticForegroundGmailSearch,
+  type SyntheticForegroundGmailSearch,
+} from "./gmail-foreground-http.js";
+import {
   iconImageMime,
   iconPreference,
   isIconImage,
@@ -665,6 +669,7 @@ export function createProtectedHttp(options: {
   bindPrivatePersonalRead?: ReturnType<typeof createPersonalMcpBroker>["bindPrivateRead"];
   canApprovePrivatePersonalRead?: (profileId: string) => boolean;
   syntheticForegroundCalendarList?: SyntheticForegroundCalendarList;
+  syntheticForegroundGmailSearch?: SyntheticForegroundGmailSearch;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   readPersonalConnectionsStatus?: (
     profileId: string,
@@ -1015,6 +1020,9 @@ export function createProtectedHttp(options: {
   const foregroundCalendar = options.syntheticForegroundCalendarList
     ? createSyntheticForegroundCalendarList(options.syntheticForegroundCalendarList)
     : undefined;
+  const foregroundGmail = options.syntheticForegroundGmailSearch
+    ? createSyntheticForegroundGmailSearch(options.syntheticForegroundGmailSearch)
+    : undefined;
   // There is one synthetic connection, so one slot bounds both pending and in-flight work.
   let calendarAction:
     | {
@@ -1035,6 +1043,7 @@ export function createProtectedHttp(options: {
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
     foregroundCalendar?.forgetChoices(matches);
+    foregroundGmail?.abort(matches);
     if (calendarAction && matches(calendarAction)) {
       calendarAction.controller.abort();
     }
@@ -5334,6 +5343,9 @@ export function createProtectedHttp(options: {
         /^\/personal-connections\/calendar-events(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
       const calendarChoices =
         method === "GET" && pathname === "/personal-connections/calendar-events/choices";
+      const gmailRoute =
+        (method === "POST" || method === "DELETE") &&
+        /^\/personal-connections\/gmail-search(?:\/([a-f0-9-]{36})(\/approval)?)?$/u.exec(pathname);
       if (
         admitStorage &&
         assertStorageHostCurrent &&
@@ -5342,7 +5354,7 @@ export function createProtectedHttp(options: {
         // These routes either read data or hold a storage reservation through their writes.
         const meteredOrReadOnly =
           (connection !== null && (method === "POST" || method === "DELETE")) ||
-          Boolean(calendarRoute) ||
+          Boolean(calendarRoute || gmailRoute) ||
           (method === "POST" &&
             (pathname === "/chats" ||
               pathname === "/first-turns" ||
@@ -6218,6 +6230,52 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(403, "profile_mismatch", message);
         }
       };
+      if (gmailRoute) {
+        if (!isOwner || identity.kind !== "human" || !foregroundGmail?.available(profile.id)) {
+          return notFound();
+        }
+        requireProfile("Reload before using a personal connection.");
+        const assertGmailGrant = () => {
+          assertCurrent();
+          if (retiringProfiles.has(profile.id)) {
+            unauthorized();
+          }
+        };
+        const login = { profileId: profile.id, sessionHash: identity.sessionId };
+        const [, id, approvalSuffix] = gmailRoute;
+        try {
+          if (method === "POST" && !id) {
+            const input = await body(request, false, 2048);
+            await checkGrant(assertGmailGrant);
+            const { stream, done } = foregroundGmail.start(
+              login,
+              {
+                signal: AbortSignal.any([request.signal, shutdown.signal]),
+                expiresAt: identity.expiresAt,
+                assertCurrent: assertGmailGrant,
+                revalidate: checkGrant,
+              },
+              input,
+            );
+            void track(done);
+            return new Response(stream, {
+              headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" },
+            });
+          }
+          if (id && method === "POST" && approvalSuffix) {
+            const answer = await body(request, false, 1024);
+            await checkGrant(assertGmailGrant);
+            return foregroundGmail.answer(login, id, answer) ? noContent() : notFound();
+          }
+          if (id && method === "DELETE" && !approvalSuffix) {
+            await checkGrant(assertGmailGrant);
+            return foregroundGmail.cancel(login, id) ? noContent() : notFound();
+          }
+          return notFound();
+        } catch (error) {
+          return privatePersonalReadError(error);
+        }
+      }
       const negotiatedForegroundCalendar = () =>
         isOwner &&
         identity.kind === "human" &&

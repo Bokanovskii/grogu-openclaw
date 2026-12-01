@@ -2948,13 +2948,47 @@ bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
   --test-name-pattern='standalone foreground Calendar read'
 ```
 
-`gmail-foreground-read.ts` is an unwired prerequisite, not a protected route
-or a model tool. A future protected owner must supply the deliberate typed
-read, its exact member, session, run, connection, and Google account, and a
-synchronous check of that binding. The one-use action releases mail only to
-its private synchronous consumer while custody still holds the same grant.
-Google's opaque continuation stays in the adapter. A direct response means
-Google did not request approval, not that the member approved a Google form.
+### Standalone Gmail search (synthetic only)
+
+The protected HTTP fixture can inject `syntheticForegroundGmailSearch` for one
+owner and one admitted connection. The installed runtime does not supply this
+source, register a connector, or advertise a capability. Without the source,
+the routes return `404` to otherwise authorized requests.
+
+With the exact configured `Origin`, human owner login, and `x-grogu-profile`,
+send `POST /api/protected/v1/personal-connections/gmail-search` with
+`{ query, limit }`. The query is required and has at most 256 characters.
+The limit is an integer from 1 to 10. The request accepts no account, tool,
+or pagination fields. There is one action slot for the source.
+
+Keep the original no-store response stream open. It carries one JSON object per
+line. If the provider asks, the first object has `kind: "approval"`, an `id`,
+an `expiresAt`, and eligible original one-time `choices` with `value` and
+`label`. The same login can answer once with `{ choice }` at `POST
+.../gmail-search/:id/approval` or cancel at `DELETE .../gmail-search/:id`.
+Both return `204` when accepted. A denial never sends another provider call.
+Disconnecting the original stream, logout, revocation, shutdown, or the
+deadline ends the action. The deadline is at most 60 seconds after the start.
+
+The terminal object has `kind: "result"`, `providerApproval`, and `threads`
+with only `subject` (up to 256 characters) and `messageCount`. Missing values
+are `null`. `providerApproval: "not-requested"` means a direct result, not
+Google approval. The value `"allowed-once"` means that the read used the
+original provider form. Before release, the server revalidates the login and
+makes sure that the same Gmail grant is still current.
+A denied or failed action returns `kind: "denied"` or
+`kind: "unavailable"` without mail. The adapter keeps the opaque continuation
+private. The result is not persisted or sent to a conversation or model.
+This fixture does not test real Google access or consent.
+
+Run the isolated boundary fixture with:
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='standalone foreground Gmail search'
+```
+
+### Scheduled personal reads
 
 Scheduled personal reads are default-off. A private synthetic host injection
 matches the reviewed paused job, member, revision, connector, tool, and

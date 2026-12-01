@@ -287,7 +287,7 @@ function foregroundFixture() {
   let version = "grant-1";
   let account = foregroundBinding.googleAccountId;
   let current = { ...foregroundBinding };
-  let afterAdapter = () => {};
+  let revalidateDelivery = async () => {};
   const controller = new AbortController();
   const shown = Promise.withResolvers<Prompt>();
   const released: Array<Parameters<Foreground["releasePrivateResult"]>> = [];
@@ -318,16 +318,16 @@ function foregroundFixture() {
       verifyGoogleAccount: () => assert.fail("Unexpected Gmail sign-in"),
       refresh: () => assert.fail("Unexpected Gmail refresh"),
       revoke: () => assert.fail("Unexpected Google revocation request"),
-      execute: async (operation) => {
-        const result = await executeGmailMcpOperation(operation);
-        afterAdapter();
-        return result;
-      },
+      execute: executeGmailMcpOperation,
     }),
     action,
     assertCurrent: (binding) => {
       assert.deepEqual(binding, current);
       return undefined;
+    },
+    revalidate: async (assertCurrent) => {
+      assertCurrent();
+      await revalidateDelivery();
     },
     presentApproval: (prompt) => {
       shown.resolve(prompt);
@@ -348,7 +348,7 @@ function foregroundFixture() {
     replaceGrant: () => (version = "grant-2"),
     retireGrant: () => (version = "revoked"),
     changeRun: () => (current = { ...current, runId: "run-2" }),
-    onAdapterCompletion: (next: () => void) => (afterAdapter = next),
+    onDeliveryRevalidation: (next: typeof revalidateDelivery) => (revalidateDelivery = next),
   };
 }
 
@@ -457,10 +457,12 @@ test("deny, malformed, mismatched, canceled and replaced approvals cannot resume
   );
 });
 
-test("revocation after the provider reply but before custody releases blocks private data", async () => {
+test("revocation during delivery revalidation blocks private data under the old grant", async () => {
   reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
   const f = foregroundFixture();
-  f.onAdapterCompletion(f.retireGrant);
+  f.onDeliveryRevalidation(async () => {
+    f.retireGrant();
+  });
   const pending = assert.rejects(f.run(), /Gmail connection changed/);
   (await f.prompt).respond(foregroundBinding, "ALLOW_ONCE");
   await pending;

@@ -23,11 +23,13 @@ import { ProtectedAdminPeopleResponseSchema } from "../../packages/gateway-proto
 import { readSessionEntrySummariesInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { root } from "../../src/infra/fs-safe.js";
+import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
+import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { createProtectedHttp } from "./http.js";
 import { resolveProtectedProfile, type VerifiedProtectedIdentity } from "./identity.js";
 import {
@@ -395,6 +397,410 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       { flag: "wx", mode: 0o600 },
     );
   }
+});
+
+void test("standalone foreground Gmail search releases only the exact live private read", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-gmail-search-${randomUUID()}`);
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  const issuer = "https://access.example";
+  const origin = "https://alcove.example";
+  const member = randomUUID();
+  const other = randomUUID();
+  const expiresAt = Date.now() + 600_000;
+  let asyncSessionCurrent = true;
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [member, other] });
+  const identity = (subject: string, login = "primary"): VerifiedProtectedIdentity => ({
+    issuer,
+    subject,
+    kind: login === "development" ? "development" : "human",
+    sessionId: `${subject}:${login}`,
+    expiresAt,
+    assertCurrent() {
+      if (Date.now() >= expiresAt) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+    },
+    async revalidate() {
+      this.assertCurrent();
+      if (!asyncSessionCurrent) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+    },
+  });
+  const profile = async (subject: string) =>
+    (
+      await resolveProtectedProfile(identity(subject), {
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
+        },
+        assertCurrent() {},
+      })
+    ).id;
+  const memberProfile = await profile(member);
+  const otherProfile = await profile(other);
+  const connection = {
+    profileId: memberProfile,
+    connectionId: "synthetic-connection",
+    googleAccountId: "synthetic-subject",
+  };
+  const accessToken = "synthetic-access-token";
+  const requestState = '{"synthetic":"private-continuation"}';
+  const search = { query: "is:unread subject:exact", limit: 1 };
+  const choices = [
+    { value: "DENY_ONCE", label: "Provider: deny once" },
+    { value: "ALLOW_ONCE", label: "Provider: allow once" },
+  ];
+  const challenge = {
+    resultType: "input_required",
+    requestState,
+    inputRequests: {
+      approval_choice: {
+        method: "elicitation/create",
+        params: {
+          mode: "form",
+          message: "Synthetic provider prompt",
+          requestedSchema: {
+            type: "object",
+            required: ["approval_choice"],
+            properties: {
+              approval_choice: {
+                type: "string",
+                enum: ["DENY_ONCE", "ALLOW_TOOL_ALWAYS", "ALLOW_ONCE"],
+                enumNames: [choices[0]!.label, "Always allow", choices[1]!.label],
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const thread = {
+    id: "synthetic-thread-id",
+    messageCount: 2,
+    messages: [
+      { id: "synthetic-message-id", subject: "Synthetic subject", snippet: "Private snippet" },
+    ],
+  };
+  let threads = [thread];
+  let promptRequired = true;
+  let grantVersion: string | null = "synthetic-grant";
+  let googleAccountId = connection.googleAccountId;
+  let retireOnReply = false;
+  let heldReply:
+    | { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
+    | undefined;
+  const calls: { url: string; bearer: string | null; params: Record<string, unknown> }[] = [];
+  t.mock.module("../../src/infra/net/fetch-guard.js", {
+    exports: {
+      fetchWithSsrFGuard: async (options: GuardedFetchOptions) => {
+        options.beforeRequest?.();
+        const { id, params } = JSON.parse(String(options.init?.body));
+        calls.push({
+          url: options.url,
+          bearer: new Headers(options.init?.headers).get("authorization"),
+          params,
+        });
+        if (heldReply) {
+          heldReply.entered.resolve();
+          await heldReply.release.promise;
+        }
+        const result =
+          promptRequired && id === 1
+            ? challenge
+            : {
+                resultType: "complete",
+                structuredContent: { threads, nextPageToken: "synthetic-page-token" },
+              };
+        if (retireOnReply) {
+          grantVersion = null;
+        }
+        return { response: Response.json({ jsonrpc: "2.0", id, result }), release: async () => {} };
+      },
+    },
+  });
+  const { executeGmailMcpOperation } = await import("./gmail-mcp.js");
+  const connector = new AbortController();
+  let operationSignal: AbortSignal | undefined;
+  const custody = createGmailCredentialCustody({
+    store: {
+      read: async (slot) => {
+        assert.deepEqual(slot, { profileId: memberProfile, connectionId: connection.connectionId });
+        return {
+          version: "synthetic-grant",
+          googleAccountId,
+          credential: { accessToken, expiresAt },
+        };
+      },
+      assertCurrent: (_slot, version) => {
+        assert.equal(version, grantVersion);
+        return undefined;
+      },
+      compareAndSet: () => assert.fail("Search must not write a grant."),
+      assertGrantRetired: () => assert.fail("Search must not retire a grant."),
+    },
+    verifyGoogleAccount: () => assert.fail("Search must not sign in."),
+    refresh: () => assert.fail("Search must not refresh a grant."),
+    revoke: () => assert.fail("Search must not contact Google to revoke a grant."),
+    execute(operation) {
+      operationSignal = operation.signal;
+      return executeGmailMcpOperation(operation);
+    },
+  });
+  const options = {
+    origin,
+    accessIssuer: issuer,
+    ownerSubject: member,
+    directory: { issuer, allowedSubjects: [member, other] },
+    stateDir,
+    usersRoot: await root(usersDir),
+    verifyIdentity: async (request) => {
+      const subject = request.headers.get("x-test-subject");
+      if (subject !== member && subject !== other) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return identity(subject, request.headers.get("x-test-login") ?? undefined);
+    },
+    maxChatsPerUser: 3,
+    maxFileBytes: 1024,
+    turns: {
+      models: [],
+      async run() {
+        assert.fail("Gmail search must not run a turn.");
+      },
+      async steer() {
+        assert.fail("Gmail search must not steer a turn.");
+      },
+    },
+  } satisfies Parameters<typeof createProtectedHttp>[0];
+  const disabled = createProtectedHttp(options);
+  const app = createProtectedHttp({
+    ...options,
+    syntheticForegroundGmailSearch: { connection, custody, signal: connector.signal },
+  });
+  const server = createProtectedServer(origin, app.fetch);
+  t.after(async () => {
+    heldReply?.release.resolve();
+    connector.abort();
+    await app.shutdown();
+    await disabled.shutdown();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    await closeOpenClawStateDatabaseByPathAsync(
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
+    );
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const route = "/personal-connections/gmail-search";
+  type Credentials = {
+    subject?: string;
+    profileId?: string;
+    login?: string;
+    originHeader?: string;
+    signal?: AbortSignal;
+  };
+  const request = (
+    pathname: string,
+    method: "POST" | "DELETE",
+    data?: object,
+    credentials: Credentials = {},
+  ) => {
+    const {
+      subject = member,
+      profileId = subject === member ? memberProfile : otherProfile,
+      login = "primary",
+      originHeader = origin,
+      signal,
+    } = credentials;
+    return new Request(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
+      method,
+      headers: {
+        origin: originHeader,
+        "x-test-subject": subject,
+        "x-test-login": login,
+        "x-grogu-profile": profileId,
+        ...(data ? { "content-type": "application/json" } : {}),
+      },
+      ...(data ? { body: JSON.stringify(data) } : {}),
+      ...(signal ? { signal } : {}),
+    });
+  };
+  const answer = (id: string, choice = "ALLOW_ONCE", credentials?: Credentials) =>
+    fetch(request(`${route}/${id}/approval`, "POST", { choice }, credentials));
+  const cancel = (id: string, credentials?: Credentials) =>
+    fetch(request(`${route}/${id}`, "DELETE", undefined, credentials));
+  const privateResponse = async (response: Response, status: number) => {
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const raw = await response.text();
+    assert.doesNotMatch(
+      raw,
+      /synthetic-(access-token|subject|connection|page-token|thread-id)|private-continuation|Private snippet/,
+    );
+    return raw;
+  };
+  const open = async (credentials?: Credentials) => {
+    const response = await fetch(request(route, "POST", search, credentials));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
+    assert.ok(response.body);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let remaining = "";
+    const readLine = async (): Promise<unknown> => {
+      while (!remaining.includes("\n")) {
+        const { value } = await reader.read();
+        assert.ok(value, "Expected another private frame.");
+        remaining += value;
+      }
+      const end = remaining.indexOf("\n");
+      const line = remaining.slice(0, end);
+      remaining = remaining.slice(end + 1);
+      return JSON.parse(line);
+    };
+    const form = await readLine();
+    assert.ok(form && typeof form === "object" && "id" in form && typeof form.id === "string");
+    assert.ok("expiresAt" in form && typeof form.expiresAt === "number");
+    assert.deepEqual(form, { kind: "approval", id: form.id, expiresAt: form.expiresAt, choices });
+    return {
+      id: form.id,
+      async outcome(expected: object) {
+        assert.deepEqual(await readLine(), expected);
+        assert.equal(remaining, "");
+        assert.equal((await reader.read()).done, true);
+      },
+      reader,
+    };
+  };
+  const completed = {
+    kind: "result",
+    providerApproval: "allowed-once",
+    threads: [{ subject: thread.messages[0]!.subject, messageCount: 2 }],
+  };
+  const unavailable = { kind: "unavailable" };
+  await privateResponse(await disabled.fetch(request(route, "POST", search)), 404);
+  for (const [credentials, status] of [
+    [{ subject: other }, 404],
+    [{ profileId: otherProfile }, 403],
+    [{ originHeader: issuer }, 403],
+    [{ login: "development" }, 404],
+  ] as const) {
+    await privateResponse(await fetch(request(route, "POST", search, credentials)), status);
+  }
+  for (const invalid of [
+    { ...search, limit: 11 },
+    { ...search, tool: "get_thread" },
+  ]) {
+    await privateResponse(await fetch(request(route, "POST", invalid)), 400);
+  }
+  assert.equal(calls.length, 0);
+
+  const approved = await open();
+  await privateResponse(await answer(approved.id, "ALLOW_ONCE", { subject: other }), 404);
+  await privateResponse(await answer(approved.id, "ALLOW_ONCE", { login: "other" }), 404);
+  await privateResponse(await cancel(approved.id, { login: "other" }), 404);
+  await privateResponse(await answer(approved.id, "ALLOW_TOOL_ALWAYS"), 400);
+  await privateResponse(await fetch(request(route, "POST", search)), 409);
+  assert.equal(calls.length, 1);
+  await privateResponse(await answer(approved.id), 204);
+  await approved.outcome(completed);
+  await privateResponse(await answer(approved.id), 404);
+  const [first, second] = calls;
+  assert.ok(first && second);
+  assert.deepEqual(first.params.arguments, {
+    query: search.query,
+    pageSize: search.limit,
+    view: "THREAD_VIEW_MINIMAL",
+  });
+  assert.equal(first.params.name, "search_threads");
+  assert.equal(first.url, "https://gmailmcp.googleapis.com/mcp/v1");
+  assert.equal(first.bearer, `Bearer ${accessToken}`);
+  assert.deepEqual(second, {
+    ...first,
+    params: {
+      ...first.params,
+      requestState,
+      inputResponses: {
+        approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+      },
+    },
+  });
+
+  const denied = await open();
+  await privateResponse(await answer(denied.id, "DENY_ONCE"), 204);
+  await denied.outcome({ kind: "denied" });
+  const canceled = await open();
+  await privateResponse(await cancel(canceled.id), 204);
+  await canceled.outcome(unavailable);
+  const expired = await open();
+  const now = performance.now.bind(performance);
+  const clock = t.mock.method(performance, "now", () => now() + 60_001);
+  try {
+    await privateResponse(await answer(expired.id), 403);
+    await expired.outcome(unavailable);
+  } finally {
+    clock.mock.restore();
+  }
+  const disconnect = new AbortController();
+  const disconnected = await open({ signal: disconnect.signal });
+  assert.ok(operationSignal && !operationSignal.aborted);
+  const providerStopped = new Promise<void>((resolve) => {
+    operationSignal?.addEventListener("abort", () => resolve(), { once: true });
+  });
+  disconnect.abort();
+  await assert.rejects(disconnected.reader.read(), /abort/i);
+  await providerStopped;
+  await privateResponse(await answer(disconnected.id), 404);
+  const loggedOut = await open({ login: "logout" });
+  await privateResponse(await fetch(request("/logout", "POST", {}, { login: "logout" })), 204);
+  await loggedOut.outcome(unavailable);
+  await privateResponse(await answer(loggedOut.id, "ALLOW_ONCE", { login: "logout" }), 401);
+  assert.equal(calls.length, 7);
+
+  promptRequired = false;
+  googleAccountId = "other-synthetic-subject";
+  const wrongAccount = await privateResponse(await fetch(request(route, "POST", search)), 200);
+  assert.deepEqual(JSON.parse(wrongAccount), unavailable);
+  assert.equal(calls.length, 7);
+  googleAccountId = connection.googleAccountId;
+  const direct = await privateResponse(await fetch(request(route, "POST", search)), 200);
+  assert.deepEqual(JSON.parse(direct), { ...completed, providerApproval: "not-requested" });
+  heldReply = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+  const pending = fetch(request(route, "POST", search));
+  await Promise.race([
+    heldReply.entered.promise,
+    pending.then(({ status }) => assert.fail(`Search responded before the held reply: ${status}`)),
+  ]);
+  asyncSessionCurrent = false;
+  heldReply.release.resolve();
+  const invalidSession = await privateResponse(await pending, 200);
+  assert.deepEqual(JSON.parse(invalidSession), unavailable);
+  asyncSessionCurrent = true;
+  heldReply = undefined;
+  threads = [thread, thread];
+  const overflow = await privateResponse(await fetch(request(route, "POST", search)), 200);
+  assert.deepEqual(JSON.parse(overflow), unavailable);
+  threads = [thread];
+  retireOnReply = true;
+  const revokedGrant = await privateResponse(await fetch(request(route, "POST", search)), 200);
+  assert.deepEqual(JSON.parse(revokedGrant), unavailable);
+  grantVersion = "synthetic-grant";
+  retireOnReply = false;
+  promptRequired = true;
+  const revokedConnection = await open();
+  connector.abort();
+  await revokedConnection.outcome(unavailable);
+  await privateResponse(await answer(revokedConnection.id), 404);
+  assert.equal(calls.length, 12);
 });
 
 void test("standalone foreground Calendar read binds one private result to the exact login", async (t) => {

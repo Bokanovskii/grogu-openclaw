@@ -693,6 +693,58 @@ void test("pause and resume during an active isolated run keep its revision and 
   );
 });
 
+void test("a pause during the first manual run still supersedes an unsettled start", async (t) => {
+  const f = await fixture(t, { contextAccess: "isolated" });
+  const owner = authority(f.ownerId).admission;
+  const context = captureProtectedStateWorkerContext(f.stateDir);
+  const mutation = { profileId: f.ownerId, assertCurrent: () => {}, admitStorage: () => {} };
+  const created = await createProtectedAutomationWithAdmission(
+    context,
+    { profileId: f.ownerId, definition: { ...f.definition, name: "Never started" }, now: 20 },
+    mutation,
+  );
+  assert.equal(created.status, "created");
+  if (created.status !== "created") {
+    throw new Error("Synthetic draft was not created.");
+  }
+  const automationId = created.automation.id;
+  const runId = randomUUID();
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId },
+      owner,
+    );
+  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
+  assert.equal(
+    (
+      await write({
+        kind: "queue",
+        runId,
+        definitionRevision: 1,
+        contextAccess: "isolated",
+        trigger: "manual",
+        scheduledAtMs: 21,
+        now: 21,
+      })
+    ).status,
+    "committed",
+  );
+  const toggle = (expectedRevision: number, enabled: boolean, now: number) =>
+    patchProtectedAutomationWithAdmission(
+      context,
+      { profileId: f.ownerId, automationId, expectedRevision, enabled, now },
+      mutation,
+    );
+  // Creation recovery treats a disabled revision 1 as a start intent that never settled.
+  const resumed = await toggle(1, true, 22);
+  assert.equal(resumed.status, "updated");
+  assert.equal(resumed.status === "updated" && resumed.automation.definitionRevision, 2);
+  const paused = await toggle(2, false, 23);
+  assert.equal(paused.status, "updated");
+  assert.equal(paused.status === "updated" && paused.automation.definitionRevision, 2);
+});
+
 void test("isolated automation creation refuses identities with retained run history", async (t) => {
   const f = await fixture(t);
   const owner = authority(f.ownerId);

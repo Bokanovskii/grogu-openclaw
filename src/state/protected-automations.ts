@@ -513,8 +513,12 @@ export function patchProtectedAutomation(
       };
       // A queued or running run was admitted under this revision and rechecks it until delivery.
       // Pause or resume during that run keeps it, so the run finishes and repeats stay idempotent.
+      // Revision 1 is never-activated: creation recovery reads it as an unsettled start intent,
+      // so a member's pause there must still advance it and supersede that intent.
       const nextRevision =
-        definition || !activeRun ? input.expectedRevision + 1 : input.expectedRevision;
+        definition || !activeRun || input.expectedRevision === 1
+          ? input.expectedRevision + 1
+          : input.expectedRevision;
       requestSqliteWorkerOperationAdmission({
         stage: "transaction",
         facts: { ...admissionFacts, storage },

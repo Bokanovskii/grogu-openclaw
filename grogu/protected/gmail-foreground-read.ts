@@ -1,10 +1,10 @@
+import type { ProtectedForegroundGmailProviderApproval } from "@openclaw/gateway-protocol/protected";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
 
 type Execute = ReturnType<typeof createGmailCredentialCustody>["execute"];
 type Connection = Parameters<Execute>[0]["connection"];
 type Binding = Readonly<Connection & { sessionHash: string; runId: string }>;
-type ProviderApproval = "not-requested" | "allowed-once";
 type Result = Parameters<NonNullable<Parameters<Execute>[2]>["release"]>[0];
 type ApproveForm = Extract<AdmittedGmailMcpOperation, { mode: "foreground" }>["approveForm"];
 
@@ -30,7 +30,10 @@ export function prepareGmailForegroundRead({
     // Resolve the binding from the protected owner, never from the form or client body.
     respond: (serverBinding: Binding, choice: unknown) => void;
   }) => undefined;
-  releasePrivateResult: (result: Result, approval: ProviderApproval) => undefined;
+  releasePrivateResult: (
+    result: Result,
+    approval: ProtectedForegroundGmailProviderApproval,
+  ) => undefined;
 }) {
   const { profileId, connectionId, googleAccountId, sessionHash, runId } = action.binding;
   const binding = Object.freeze({ profileId, connectionId, googleAccountId, sessionHash, runId });
@@ -38,7 +41,7 @@ export function prepareGmailForegroundRead({
   const { signal } = action;
   let started = false;
   let prompted = false;
-  let approval: ProviderApproval = "not-requested";
+  let approval: ProtectedForegroundGmailProviderApproval = "not-requested";
 
   const approveForm: ApproveForm = (form) => {
     if (prompted) {

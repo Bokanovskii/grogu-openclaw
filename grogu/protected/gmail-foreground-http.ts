@@ -1,31 +1,27 @@
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
+import {
+  isProtectedForegroundGmailSearchAnswer,
+  isProtectedForegroundGmailSearchFrame,
+  isProtectedForegroundGmailSearchInput,
+  type ProtectedForegroundGmailSearchAnswer,
+  type ProtectedForegroundGmailSearchFrame,
+} from "@openclaw/gateway-protocol/protected";
 import { ProtectedError } from "./errors.js";
 import { prepareGmailForegroundRead } from "./gmail-foreground-read.js";
 
 type Read = Parameters<typeof prepareGmailForegroundRead>[0];
 type Prompt = Parameters<Read["presentApproval"]>[0];
 type Login = Pick<Read["action"]["binding"], "profileId" | "sessionHash">;
-type Choice = "ALLOW_ONCE" | "DENY_ONCE";
-type ChoiceLabel = { value: Choice; label: string };
-type Approval = { choices: ChoiceLabel[]; respond: Prompt["respond"] };
+type Choice = ProtectedForegroundGmailSearchAnswer["choice"];
+type Approval = {
+  choices: Extract<ProtectedForegroundGmailSearchFrame, { kind: "approval" }>["choices"];
+  respond: Prompt["respond"];
+};
 export type SyntheticForegroundGmailSearch = Readonly<{
   connection: Omit<Read["action"]["binding"], "sessionHash" | "runId">;
   custody: Read["custody"];
   signal: AbortSignal;
 }>;
-
-const searchInput = z.strictObject({
-  query: z
-    .string()
-    .min(1)
-    .max(256)
-    .refine((value) => /\S/u.test(value) && !/\p{Cc}/u.test(value)),
-  limit: z.number().int().min(1).max(10),
-});
-const searchAnswer = z.strictObject({
-  choice: z.enum(["ALLOW_ONCE", "DENY_ONCE"]),
-});
 
 export function createSyntheticForegroundGmailSearch(source: SyntheticForegroundGmailSearch) {
   const connection = Object.freeze({ ...source.connection });
@@ -67,11 +63,10 @@ export function createSyntheticForegroundGmailSearch(source: SyntheticForeground
       },
       input: unknown,
     ) {
-      const parsed = searchInput.safeParse(input);
-      if (!parsed.success) {
+      if (!isProtectedForegroundGmailSearchInput(input)) {
         throw invalid();
       }
-      const { query, limit } = parsed.data;
+      const { query, limit } = input;
       authority.assertCurrent();
       connectionSignal.throwIfAborted();
       if (active) {
@@ -89,8 +84,12 @@ export function createSyntheticForegroundGmailSearch(source: SyntheticForeground
       let output: ReadableStreamDefaultController<Uint8Array>;
       let approval: Approval | undefined;
       let ended = false;
-      const write = (value: object) => output.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
-      const finish = (value?: object, canceled = false) => {
+      const write = (value: ProtectedForegroundGmailSearchFrame) =>
+        output.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+      const finish = (
+        value?: Exclude<ProtectedForegroundGmailSearchFrame, { kind: "approval" }>,
+        canceled = false,
+      ) => {
         if (ended) {
           return false;
         }
@@ -152,25 +151,16 @@ export function createSyntheticForegroundGmailSearch(source: SyntheticForeground
         presentApproval({ form, respond }) {
           assertCurrent();
           const schema = form.params.requestedSchema.properties.approval_choice;
-          const choices = schema.enum.flatMap<ChoiceLabel>((value, index) => {
-            const label = schema.enumNames?.[index];
-            return (value === "ALLOW_ONCE" || value === "DENY_ONCE") &&
-              typeof label === "string" &&
-              label.length > 0 &&
-              label.length <= 128 &&
-              !/\p{Cc}/u.test(label)
-              ? [{ value, label }]
-              : [];
-          });
-          if (
-            choices.length !== schema.enum.length ||
-            new Set(choices.map(({ value }) => value)).size !== choices.length ||
-            !choices.some(({ value }) => value === "ALLOW_ONCE")
-          ) {
+          const choices = schema.enum.map((value, index) => ({
+            value,
+            label: schema.enumNames?.[index],
+          }));
+          const frame: unknown = { kind: "approval", id, expiresAt, choices };
+          if (!isProtectedForegroundGmailSearchFrame(frame) || frame.kind !== "approval") {
             throw unavailable();
           }
-          approval = { choices, respond };
-          write({ kind: "approval", id, expiresAt, choices });
+          approval = { choices: frame.choices, respond };
+          write(frame);
           return undefined;
         },
         releasePrivateResult(result, providerApproval) {
@@ -214,11 +204,10 @@ export function createSyntheticForegroundGmailSearch(source: SyntheticForeground
       if (!action) {
         return false;
       }
-      const answer = searchAnswer.safeParse(input);
-      if (!answer.success) {
+      if (!isProtectedForegroundGmailSearchAnswer(input)) {
         throw invalid();
       }
-      action.answer(answer.data.choice);
+      action.answer(input.choice);
       return true;
     },
     cancel(login: Login, id: string) {

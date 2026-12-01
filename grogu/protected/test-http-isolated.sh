@@ -98,6 +98,10 @@ node --input-type=module -e '
     ProtectedForegroundCalendarChoicesSchema: "object",
     isProtectedForegroundCalendarListInput: "function",
     ProtectedForegroundCalendarListApprovalSchema: "object",
+    PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY: "string",
+    isProtectedForegroundGmailSearchInput: "function",
+    isProtectedForegroundGmailSearchAnswer: "function",
+    isProtectedForegroundGmailSearchFrame: "function",
     ProtectedScriptActivitySchema: "object",
     isProtectedScriptActivity: "function",
   };
@@ -138,6 +142,7 @@ exec_command=(
   OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE="${OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE:-}"
   OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE="${OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE:-}"
   OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE="${OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE:-}"
+  OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE="${OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
   ${node_args[@]+"${node_args[@]}"}
   "${run_files[@]}"

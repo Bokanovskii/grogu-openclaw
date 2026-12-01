@@ -5,8 +5,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import {
+  isProtectedForegroundGmailSearchFrame,
   isProtectedPersonalConnectionsStatus,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+  PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   ProtectedForegroundCalendarChoicesSchema,
@@ -601,16 +603,18 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const route = "/personal-connections/gmail-search";
+  const capability = PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY;
   type Credentials = {
     subject?: string;
     profileId?: string;
     login?: string;
     originHeader?: string;
+    capabilities?: string;
     signal?: AbortSignal;
   };
   const request = (
     pathname: string,
-    method: "POST" | "DELETE",
+    method: "GET" | "POST" | "DELETE",
     data?: object,
     credentials: Credentials = {},
   ) => {
@@ -619,6 +623,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
       profileId = subject === member ? memberProfile : otherProfile,
       login = "primary",
       originHeader = origin,
+      capabilities = capability,
       signal,
     } = credentials;
     return new Request(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
@@ -628,6 +633,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
         "x-test-subject": subject,
         "x-test-login": login,
         "x-grogu-profile": profileId,
+        ...(capabilities ? { "x-alcove-capabilities": capabilities } : {}),
         ...(data ? { "content-type": "application/json" } : {}),
       },
       ...(data ? { body: JSON.stringify(data) } : {}),
@@ -638,15 +644,45 @@ void test("standalone foreground Gmail search releases only the exact live priva
     fetch(request(`${route}/${id}/approval`, "POST", { choice }, credentials));
   const cancel = (id: string, credentials?: Credentials) =>
     fetch(request(`${route}/${id}`, "DELETE", undefined, credentials));
+  const captureResponse = (response: Response) => ({
+    status: response.status,
+    headers: {
+      "cache-control": response.headers.get("cache-control"),
+      "content-type": response.headers.get("content-type"),
+      "x-content-type-options": response.headers.get("x-content-type-options"),
+      vary: response.headers.get("vary"),
+    },
+  });
+  const meRequest = ({ capabilities = capability, ...credentials }: Credentials = {}) =>
+    request("/me", "GET", undefined, {
+      ...credentials,
+      capabilities: capabilities ? `profile-v1, ${capabilities}` : "profile-v1",
+    });
+  const readMe = async (response: Response, expected?: true) => {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("vary"), "X-Alcove-Capabilities");
+    const me: unknown = await response.json();
+    assert.ok(Value.Check(ProtectedMeSchema, me));
+    assert.equal(me.capabilities?.foregroundGmailSearch, expected);
+    return {
+      ...captureResponse(response),
+      body: { capabilities: { foregroundGmailSearch: me.capabilities?.foregroundGmailSearch } },
+    };
+  };
   const privateResponse = async (response: Response, status: number) => {
     assert.equal(response.status, status);
     assert.equal(response.headers.get("cache-control"), "no-store");
     const raw = await response.text();
     assert.doesNotMatch(
       raw,
-      /synthetic-(access-token|subject|connection|page-token|thread-id)|private-continuation|Private snippet/,
+      /synthetic-(access-token|subject|connection|page-token|thread-id|message-id)|private-continuation|Private snippet/,
     );
     return raw;
+  };
+  const captureArm = async (response: Response, status: number) => {
+    await privateResponse(response, status);
+    return captureResponse(response);
   };
   const open = async (credentials?: Credentials) => {
     const response = await fetch(request(route, "POST", search, credentials));
@@ -656,20 +692,23 @@ void test("standalone foreground Gmail search releases only the exact live priva
     assert.ok(response.body);
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let remaining = "";
-    const readLine = async (): Promise<unknown> => {
+    let ndjson = "";
+    const readLine = async () => {
       while (!remaining.includes("\n")) {
         const { value } = await reader.read();
         assert.ok(value, "Expected another private frame.");
         remaining += value;
       }
       const end = remaining.indexOf("\n");
-      const line = remaining.slice(0, end);
+      const line = remaining.slice(0, end + 1);
       remaining = remaining.slice(end + 1);
-      return JSON.parse(line);
+      const frame: unknown = JSON.parse(line);
+      assert.ok(isProtectedForegroundGmailSearchFrame(frame));
+      ndjson += line;
+      return frame;
     };
     const form = await readLine();
-    assert.ok(form && typeof form === "object" && "id" in form && typeof form.id === "string");
-    assert.ok("expiresAt" in form && typeof form.expiresAt === "number");
+    assert.ok(form.kind === "approval");
     assert.deepEqual(form, { kind: "approval", id: form.id, expiresAt: form.expiresAt, choices });
     return {
       id: form.id,
@@ -677,6 +716,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
         assert.deepEqual(await readLine(), expected);
         assert.equal(remaining, "");
         assert.equal((await reader.read()).done, true);
+        return { ...captureResponse(response), ndjson };
       },
       reader,
     };
@@ -687,17 +727,30 @@ void test("standalone foreground Gmail search releases only the exact live priva
     threads: [{ subject: thread.messages[0]!.subject, messageCount: 2 }],
   };
   const unavailable = { kind: "unavailable" };
+  const me = await readMe(await fetch(meRequest()), true);
+  await readMe(await disabled.fetch(meRequest()));
   await privateResponse(await disabled.fetch(request(route, "POST", search)), 404);
+  const unsupported: Credentials[] = [
+    { capabilities: "" },
+    { capabilities: PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY },
+    { subject: other },
+    { login: "development" },
+  ];
+  for (const credentials of unsupported) {
+    await readMe(await fetch(meRequest(credentials)));
+    await privateResponse(await fetch(request(route, "POST", search, credentials)), 404);
+  }
   for (const [credentials, status] of [
-    [{ subject: other }, 404],
     [{ profileId: otherProfile }, 403],
     [{ originHeader: issuer }, 403],
-    [{ login: "development" }, 404],
   ] as const) {
     await privateResponse(await fetch(request(route, "POST", search, credentials)), status);
   }
   for (const invalid of [
     { ...search, limit: 11 },
+    { ...search, query: " \u00a0" },
+    { ...search, query: "unread\n" },
+    { ...search, query: "\u{1f916}".repeat(129) },
     { ...search, tool: "get_thread" },
   ]) {
     await privateResponse(await fetch(request(route, "POST", invalid)), 400);
@@ -705,15 +758,21 @@ void test("standalone foreground Gmail search releases only the exact live priva
   assert.equal(calls.length, 0);
 
   const approved = await open();
-  await privateResponse(await answer(approved.id, "ALLOW_ONCE", { subject: other }), 404);
+  for (const credentials of unsupported) {
+    await privateResponse(await answer(approved.id, "ALLOW_ONCE", credentials), 404);
+    await privateResponse(await cancel(approved.id, credentials), 404);
+  }
   await privateResponse(await answer(approved.id, "ALLOW_ONCE", { login: "other" }), 404);
   await privateResponse(await cancel(approved.id, { login: "other" }), 404);
-  await privateResponse(await answer(approved.id, "ALLOW_TOOL_ALWAYS"), 400);
+  const invalidAnswerResponse = await captureArm(
+    await answer(approved.id, "ALLOW_TOOL_ALWAYS"),
+    400,
+  );
   await privateResponse(await fetch(request(route, "POST", search)), 409);
   assert.equal(calls.length, 1);
-  await privateResponse(await answer(approved.id), 204);
-  await approved.outcome(completed);
-  await privateResponse(await answer(approved.id), 404);
+  const allow = await captureArm(await answer(approved.id), 204);
+  const approvedStream = await approved.outcome(completed);
+  const replay = await captureArm(await answer(approved.id), 404);
   const [first, second] = calls;
   assert.ok(first && second);
   assert.deepEqual(first.params.arguments, {
@@ -736,11 +795,11 @@ void test("standalone foreground Gmail search releases only the exact live priva
   });
 
   const denied = await open();
-  await privateResponse(await answer(denied.id, "DENY_ONCE"), 204);
-  await denied.outcome({ kind: "denied" });
+  const deny = await captureArm(await answer(denied.id, "DENY_ONCE"), 204);
+  const deniedStream = await denied.outcome({ kind: "denied" });
   const canceled = await open();
-  await privateResponse(await cancel(canceled.id), 204);
-  await canceled.outcome(unavailable);
+  const cancellation = await captureArm(await cancel(canceled.id), 204);
+  const canceledStream = await canceled.outcome(unavailable);
   const expired = await open();
   const now = performance.now.bind(performance);
   const clock = t.mock.method(performance, "now", () => now() + 60_001);
@@ -772,8 +831,13 @@ void test("standalone foreground Gmail search releases only the exact live priva
   assert.deepEqual(JSON.parse(wrongAccount), unavailable);
   assert.equal(calls.length, 7);
   googleAccountId = connection.googleAccountId;
-  const direct = await privateResponse(await fetch(request(route, "POST", search)), 200);
-  assert.deepEqual(JSON.parse(direct), { ...completed, providerApproval: "not-requested" });
+  const directResponse = await fetch(request(route, "POST", search));
+  assert.equal(directResponse.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
+  const direct = await privateResponse(directResponse, 200);
+  const directFrame: unknown = JSON.parse(direct);
+  assert.ok(isProtectedForegroundGmailSearchFrame(directFrame));
+  assert.deepEqual(directFrame, { ...completed, providerApproval: "not-requested" });
+  assert.ok(direct.endsWith("\n"));
   heldReply = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
   const pending = fetch(request(route, "POST", search));
   await Promise.race([
@@ -800,7 +864,36 @@ void test("standalone foreground Gmail search releases only the exact live priva
   connector.abort();
   await revokedConnection.outcome(unavailable);
   await privateResponse(await answer(revokedConnection.id), 404);
+  await privateResponse(await cancel(revokedConnection.id), 404);
+  await privateResponse(await fetch(request(route, "POST", search)), 404);
+  await readMe(await fetch(meRequest()));
   assert.equal(calls.length, 12);
+
+  const fixture = process.env.OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE;
+  if (fixture) {
+    await writeFile(
+      fixture,
+      JSON.stringify(
+        {
+          capability,
+          me,
+          start: { path: `/api/protected/v1${route}`, method: "POST", body: search },
+          arms: {
+            answer: { path: `/api/protected/v1${route}/:id/approval`, method: "POST" },
+            cancel: { path: `/api/protected/v1${route}/:id`, method: "DELETE" },
+          },
+          approved: { stream: approvedStream, answer: { choice: "ALLOW_ONCE" }, response: allow },
+          direct: { ...captureResponse(directResponse), ndjson: direct },
+          denied: { stream: deniedStream, answer: { choice: "DENY_ONCE" }, response: deny },
+          canceled: { stream: canceledStream, response: cancellation },
+          errors: { invalidAnswer: invalidAnswerResponse, replay },
+        },
+        null,
+        2,
+      ) + "\n",
+      { flag: "wx", mode: 0o600 },
+    );
+  }
 });
 
 void test("standalone foreground Calendar read binds one private result to the exact login", async (t) => {

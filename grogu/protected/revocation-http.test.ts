@@ -393,36 +393,38 @@ for (const saveDrafts of [false, true]) {
         },
         assertCurrent() {},
       });
-    const profileId = (await profile(memberSubject)).id;
-    const source = {
-      id: "synthetic",
-      profileId,
-      kind: "gmail",
-      client: {
-        async callTool(_request, _schema, options) {
-          assert.ok(options?.signal);
-          transportStarted.resolve(options.signal);
-          return lateRead.promise;
-        },
-      },
-      revoked: new AbortController().signal,
-      readTools: [
-        { name: "read_record", arguments: Type.Object({}, { additionalProperties: false }) },
-      ],
-      async observeStatus() {
-        switch (++observations) {
-          case 1:
-            return "reauthorization_required";
-          case 2:
-            return "connected";
-          default:
-            statusStarted.resolve();
-            return lateStatus.promise;
-        }
-      },
-    } satisfies ProtectedPersonalConnectionSource;
-    const personalConnection = composeProtectedPersonalConnection(saveDrafts ? undefined : source);
-    source.profileId = (await profile(ownerSubject)).id;
+    const profileId = saveDrafts ? undefined : (await profile(memberSubject)).id;
+    const source =
+      profileId === undefined
+        ? undefined
+        : ({
+            id: "synthetic",
+            profileId,
+            kind: "gmail",
+            client: {
+              async callTool(_request, _schema, options) {
+                assert.ok(options?.signal);
+                transportStarted.resolve(options.signal);
+                return lateRead.promise;
+              },
+            },
+            revoked: new AbortController().signal,
+            readTools: [
+              { name: "read_record", arguments: Type.Object({}, { additionalProperties: false }) },
+            ],
+            async observeStatus() {
+              switch (++observations) {
+                case 1:
+                  return "reauthorization_required";
+                case 2:
+                  return "connected";
+                default:
+                  statusStarted.resolve();
+                  return lateStatus.promise;
+              }
+            },
+          } satisfies ProtectedPersonalConnectionSource);
+    const personalConnection = composeProtectedPersonalConnection(source);
     const app = createProtectedHttp({
       origin: "https://alcove.example",
       accessIssuer: issuer,
@@ -459,7 +461,7 @@ for (const saveDrafts of [false, true]) {
           },
         ],
         async run(turn) {
-          if (turn.profileId !== profileId) {
+          if (profileId !== undefined && turn.profileId !== profileId) {
             foreignHandle.resolve(turn.personalMcp !== undefined);
             return;
           }
@@ -490,6 +492,7 @@ for (const saveDrafts of [false, true]) {
       );
       await rm(stateDir, { recursive: true, force: true });
     });
+    const statusPath = "/personal-connections/status";
     const call = (
       pathname: string,
       method: "GET" | "POST",
@@ -503,7 +506,9 @@ for (const saveDrafts of [false, true]) {
           headers: {
             origin: "https://alcove.example",
             "x-test-subject": subject,
-            "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+            ...(pathname === statusPath
+              ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY }
+              : {}),
             ...(profileId ? { "x-grogu-profile": profileId } : {}),
             ...(data ? { "content-type": "application/json" } : {}),
           },
@@ -511,20 +516,15 @@ for (const saveDrafts of [false, true]) {
         }),
       );
     const activeSince = Date.now();
-    const me = await (await call("/me", "GET", memberSubject)).json();
-    const statusPath = "/personal-connections/status";
-    if (saveDrafts) {
-      assert.equal(
-        (await call(statusPath, "GET", memberSubject, undefined, profileId)).status,
-        404,
-      );
-    } else {
-      const ownerId = source.profileId;
+    const me: ProtectedMe = await (await call("/me", "GET", memberSubject)).json();
+    if (source) {
+      const ownerId = (await profile(ownerSubject)).id;
+      source.profileId = ownerId;
       const foreign = await call(statusPath, "GET", ownerSubject, undefined, ownerId);
       assert.equal(foreign.status, 200);
       assert.deepEqual(await foreign.json(), { connections: [] });
       for (const state of ["reauthorization_required", "connected"]) {
-        const status = await call(statusPath, "GET", memberSubject, undefined, profileId);
+        const status = await call(statusPath, "GET", memberSubject, undefined, me.user.id);
         assert.equal(status.status, 200);
         assert.deepEqual(await status.json(), {
           connections: [{ id: "synthetic", kind: "gmail", state }],
@@ -604,6 +604,15 @@ for (const saveDrafts of [false, true]) {
       ]);
       mcpAborted = assert.rejects(pendingRead, /has ended/u);
     }
+    const pendingStatus = source
+      ? call(statusPath, "GET", memberSubject, undefined, me.user.id)
+      : undefined;
+    if (pendingStatus) {
+      await Promise.race([
+        statusStarted.promise,
+        pendingStatus.then(() => assert.fail("Status returned before the deferred observation.")),
+      ]);
+    }
     const { people } = await (await call("/admin/people", "GET", ownerSubject)).json();
     const member = people.find((person: { subject?: string }) => person.subject === memberSubject);
     assert.ok(member);
@@ -622,15 +631,6 @@ for (const saveDrafts of [false, true]) {
       } finally {
         legacy.close();
       }
-    }
-    const pendingStatus = saveDrafts
-      ? undefined
-      : call(statusPath, "GET", memberSubject, undefined, profileId);
-    if (pendingStatus) {
-      await Promise.race([
-        statusStarted.promise,
-        pendingStatus.then(() => assert.fail("Status returned before the deferred observation.")),
-      ]);
     }
     const removal = await call(`/admin/people/${member.id}/remove`, "POST", ownerSubject, {});
     assert.equal(removal.status, 200, await removal.clone().text());

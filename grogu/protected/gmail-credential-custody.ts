@@ -3,6 +3,7 @@ import type { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 
 type AcceptCredential = Parameters<typeof createGmailOAuthAdmission>[0]["acceptCredential"];
 type Credential = Parameters<AcceptCredential>[0]["credential"];
+type SignInProof = Parameters<AcceptCredential>[0]["signInProof"];
 type Connection = Readonly<{ profileId: string; connectionId: string; googleAccountId: string }>;
 type Slot = Pick<Connection, "profileId" | "connectionId">;
 type Authority = Readonly<{
@@ -63,7 +64,9 @@ function accessGrant({ accessToken, expiresAt }: Credential): Credential {
 /** Source only. Authority and Google subject verification come from protected server owners. */
 export function createGmailCredentialCustody(deps: {
   store: EncryptedStore;
-  verifyGoogleAccount: (input: LiveOperation & { credential: Credential }) => Promise<string>;
+  verifyGoogleAccount: (
+    input: LiveOperation & { credential: Credential; signInProof?: SignInProof },
+  ) => Promise<string>;
   // No refresh token is accepted here. A future admitted refresh owner supplies only access grants.
   refresh: (input: LiveOperation & { connection: Connection }) => Promise<Credential | null>;
   // Resolve only after provider acknowledgment; check authority just before sending.
@@ -146,13 +149,14 @@ export function createGmailCredentialCustody(deps: {
     admission: ReturnType<typeof admit>,
     live: LiveOperation,
     credential: Credential,
+    signInProof?: SignInProof,
   ) {
     live.assertCurrent();
     if (!isUsable(credential)) {
       throw new Error("Gmail access grant is invalid or expired.");
     }
     const account = await boundary("Gmail account could not be verified.", () =>
-      deps.verifyGoogleAccount({ ...live, credential }),
+      deps.verifyGoogleAccount({ ...live, credential, signInProof }),
     );
     if (account !== admission.connection.googleAccountId) {
       throw new Error("Gmail connection does not match the admitted account.");
@@ -169,6 +173,7 @@ export function createGmailCredentialCustody(deps: {
         signal: callbackSignal,
         assertCurrent: assertCallback,
         credential: received,
+        signInProof,
       }) => {
         if (
           owner.profileId !== admission.slot.profileId ||
@@ -189,7 +194,7 @@ export function createGmailCredentialCustody(deps: {
           }
           throw new Error("Gmail sign-in is no longer authorized.");
         };
-        await verify(admission, { signal, assertCurrent }, credential);
+        await verify(admission, { signal, assertCurrent }, credential, signInProof);
         await commit(admission, version, { credential }, assertCurrent);
       };
     },

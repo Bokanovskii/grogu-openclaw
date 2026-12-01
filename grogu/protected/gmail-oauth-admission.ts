@@ -3,7 +3,8 @@ import { generateHexPkceVerifierChallenge } from "../../src/plugin-sdk/oauth-uti
 
 const AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
-const SCOPE = "https://www.googleapis.com/auth/gmail.messages.readonly";
+const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.messages.readonly";
+const SCOPES = ["openid", "email", GMAIL_SCOPE];
 const TTL_MS = 5 * 60_000;
 const MAX_ACTIVE = 24;
 
@@ -17,12 +18,25 @@ type Authority = Owner &
   }>;
 type LiveOperation = Readonly<{ signal: AbortSignal; assertCurrent: () => void }>;
 type Credential = Readonly<{ accessToken: string; expiresAt: number }>;
+type SignInProof = Readonly<{ idToken: string; nonce: string }>;
 type Flow = {
   owner: Owner;
+  nonce: string;
   verifier: string | undefined;
   expiresAt: number;
   controller: AbortController;
 };
+
+function hasExactScopes(scope: string) {
+  const granted = new Set(
+    scope
+      .split(" ")
+      .map((value) =>
+        value === "https://www.googleapis.com/auth/userinfo.email" ? "email" : value,
+      ),
+  );
+  return granted.size === SCOPES.length && SCOPES.every((value) => granted.has(value));
+}
 
 function unavailable() {
   return new Error("Gmail sign-in is no longer available. Start again.");
@@ -61,10 +75,11 @@ export function createGmailOAuthAdmission(params: {
         code: string;
         codeVerifier: string;
       }>,
-  ) => Promise<Credential & Readonly<{ scope: string }>>;
+  ) => Promise<Credential & Readonly<{ scope: string; idToken: string }>>;
   // The custody owner must check live authority at the actual write, after any awaited work.
   acceptCredential: (
-    request: LiveOperation & Readonly<{ owner: Owner; credential: Credential }>,
+    request: LiveOperation &
+      Readonly<{ owner: Owner; credential: Credential; signInProof: SignInProof }>,
   ) => Promise<void>;
 }) {
   const { clientId, redirectUri } = params.operator;
@@ -122,6 +137,7 @@ export function createGmailOAuthAdmission(params: {
       const { verifier, challenge } = generateHexPkceVerifierChallenge();
       const flow: Flow = {
         owner: Object.freeze({ profileId, sessionHash }),
+        nonce: randomBytes(32).toString("base64url"),
         verifier,
         expiresAt: Date.now() + TTL_MS,
         controller: new AbortController(),
@@ -131,11 +147,12 @@ export function createGmailOAuthAdmission(params: {
         client_id: clientId,
         redirect_uri: redirectUri,
         response_type: "code",
-        scope: SCOPE,
+        scope: SCOPES.join(" "),
         access_type: "online",
         code_challenge: challenge,
         code_challenge_method: "S256",
         state,
+        nonce: flow.nonce,
       }).toString();
       const end = () => retire(state, flow);
       const timer = setTimeout(end, TTL_MS);
@@ -180,7 +197,7 @@ export function createGmailOAuthAdmission(params: {
         await revalidate(authority);
         assertCurrent();
         try {
-          const { accessToken, expiresAt, scope } = await exchange({
+          const { accessToken, expiresAt, scope, idToken } = await exchange({
             tokenEndpoint: TOKEN_ENDPOINT,
             clientId,
             redirectUri,
@@ -193,7 +210,10 @@ export function createGmailOAuthAdmission(params: {
           await revalidate(authority);
           assertCurrent();
           if (
-            scope !== SCOPE ||
+            typeof scope !== "string" ||
+            !hasExactScopes(scope) ||
+            typeof idToken !== "string" ||
+            !idToken ||
             typeof accessToken !== "string" ||
             !/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken) ||
             !Number.isSafeInteger(expiresAt) ||
@@ -204,6 +224,7 @@ export function createGmailOAuthAdmission(params: {
           await acceptCredential({
             owner: flow.owner,
             credential: { accessToken, expiresAt },
+            signInProof: { idToken, nonce: flow.nonce },
             signal,
             assertCurrent,
           });

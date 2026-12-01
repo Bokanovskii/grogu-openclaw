@@ -315,7 +315,10 @@ export function createProtectedChats(options: {
   const pendingTitleLeases = new Map<string, symbol>();
   const registerTitleLease = (authority: ProtectedChatAuthority, entry: SessionEntry) => {
     if (hasPendingProtectedChatTitle(entry)) {
-      pendingTitleLeases.set(scope(authority, entry.sessionId).sessionKey, Symbol());
+      pendingTitleLeases.set(
+        scope(authority, entry.sessionId).sessionKey,
+        Symbol("chat-title-lease"),
+      );
     }
   };
   const automaticTitleLease = (authority: ProtectedChatAuthority, entry: SessionEntry) =>

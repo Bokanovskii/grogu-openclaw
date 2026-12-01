@@ -59,6 +59,10 @@ export function createProtectedReleaseEntry(options: {
       if (action === "status") {
         return status();
       }
+      if (action === "probe") {
+        // Reports runtime readiness without clearing maintenance, so a release can settle first.
+        return { maintenance, runtime: (await runtimeReady()) ? "ready" : "unavailable" };
+      }
       throw new Error("Unknown release entry operation.");
     },
     async fetch(request: Request): Promise<Response> {

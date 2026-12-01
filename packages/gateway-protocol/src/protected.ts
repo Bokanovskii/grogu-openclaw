@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedActivitySchema } from "./protected-activity.js";
 import {
   ProtectedAttachmentInputSchema,
   ProtectedAttachmentSchema,
@@ -30,7 +31,6 @@ import {
   ProtectedModelFallbackReasonSchema,
   ProtectedModelAccountGrantPartySchema,
 } from "./protected-model-accounts.js";
-import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 import {
   ProtectedTurnProgressEventSchema,
@@ -38,6 +38,7 @@ import {
 } from "./protected-turn-events.js";
 
 export * from "./protected-access-invites.js";
+export * from "./protected-activity.js";
 export * from "./protected-automation.js";
 export * from "./protected-conversations.js";
 export * from "./protected-files.js";
@@ -147,20 +148,6 @@ export const ProtectedWidgetSchema = node({
   title: Type.String(),
   // The earlier widget of the same artifact in this chat (same title), when there is one.
   replaces: Type.Optional(id),
-});
-export const ProtectedActivitySchema = node({
-  id,
-  kind: Type.Union([
-    Type.Literal("search"),
-    Type.Literal("fetch"),
-    Type.Literal("widget"),
-    Type.Literal("tool"),
-  ]),
-  label: Type.String({ maxLength: 200 }),
-  status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
-  script: Type.Optional(ProtectedScriptActivitySchema),
-  // Only for activity-timing-v1 clients; set only when the runtime timed start and result.
-  durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,
@@ -627,7 +614,6 @@ export type ProtectedReturnSideChatResponse = Static<typeof ProtectedReturnSideC
 export type ProtectedDeleteChatResponse = Static<typeof ProtectedDeleteChatResponseSchema>;
 export type ProtectedChatStorage = Static<typeof ProtectedChatStorageSchema>;
 export type ProtectedMessage = Static<typeof ProtectedMessageSchema>;
-export type ProtectedActivity = Static<typeof ProtectedActivitySchema>;
 export type ProtectedModel = Static<typeof ProtectedModelSchema>;
 export type ProtectedMe = Static<typeof ProtectedMeSchema>;
 export type ProtectedAutomationCatalog = Static<typeof ProtectedAutomationCatalogSchema>;

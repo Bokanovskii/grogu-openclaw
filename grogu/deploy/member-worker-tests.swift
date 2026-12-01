@@ -199,6 +199,7 @@ for language in ["bash", "python", "node", "browser"] {
       "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
     ]))
 }
+let run = try ControlRequest(json(executeObject))
 for change in [
   ["jobId": "not-a-uuid"], ["language": "/bin/sh"], ["language": "Browser"],
   ["language": "browser", "profile": "browser"],
@@ -515,3 +516,48 @@ precondition(!startup.admitted)
 let rebooted = WorkerStartup(now: 0)
 precondition(rebooted.bootId != startup.bootId)
 print("Live clock binding, measured skew, cold/ready/deadline and stale boot proofs passed.")
+
+let sharingNames: [gid_t: String] = [701: "com.apple.sharepoint.group.1", 80: "admin"]
+let noDirectMembers: (gid_t) -> [String] = { _ in [] }
+try admitWorkerGroups(
+  [498, 12, 61, 701, 100], primary: 498, groupName: { sharingNames[$0] },
+  directMembers: noDirectMembers)
+try admitWorkerGroups([498], primary: 498, groupName: { _ in nil }, directMembers: noDirectMembers)
+expectRefusal {
+  try admitWorkerGroups([498, 12], primary: 550, groupName: { _ in nil }, directMembers: noDirectMembers)
+}
+for extra: gid_t in [0, 20, 80, 550] {
+  expectRefusal {
+    try admitWorkerGroups(
+      [498, 12, extra], primary: 498, groupName: { sharingNames[$0] },
+      directMembers: noDirectMembers)
+  }
+}
+expectRefusal {
+  try admitWorkerGroups(
+    [498, 701], primary: 498, groupName: { sharingNames[$0] },
+    directMembers: { $0 == 701 ? ["groguMemberWorker"] : [] })
+}
+print("Worker group admission accepts implicit macOS groups and refuses granted groups.")
+
+// The networkless guest clock free-runs; admit bounded drift after ten minutes.
+let laterSent = HostClockSample(unixNs: epoch + 600_000_000_000, monotonicNs: 601_000_000_000)
+let laterReceived = HostClockSample(
+  unixNs: epoch + 600_000_000_100, monotonicNs: 601_000_000_100)
+for offset in [50_000_000, -50_000_000] {
+  bootReadyReply["readbackUnixTimeNs"] = epoch + 600_000_000_000 + offset
+  _ = try readyExchange.validate(json(bootReadyReply), sent: laterSent, received: laterReceived)
+}
+for offset in [80_000_000, -80_000_000] {
+  bootReadyReply["readbackUnixTimeNs"] = epoch + 600_000_000_000 + offset
+  expectRefusal {
+    _ = try readyExchange.validate(json(bootReadyReply), sent: laterSent, received: laterReceived)
+  }
+}
+let gib: Int64 = 1024 * 1024 * 1024
+try admitDiskReservation(size: diskBytes, allocated: diskBytes, available: gib)
+try admitDiskReservation(size: diskBytes, allocated: 2 * gib, available: 7 * gib)
+expectRefusal { try admitDiskReservation(size: diskBytes, allocated: 2 * gib, available: 7 * gib - 1) }
+expectRefusal { try admitDiskReservation(size: diskBytes - 1, allocated: diskBytes, available: 100 * gib) }
+expectRefusal { try admitDiskReservation(size: diskBytes, allocated: diskBytes, available: gib - 1) }
+print("Bounded guest clock drift and host-backed disk reservation proofs passed.")

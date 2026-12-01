@@ -2969,7 +2969,7 @@ bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
   --test-name-pattern='standalone foreground Calendar read'
 ```
 
-### Standalone recent Messages read (synthetic only)
+### Standalone recent Messages read (source only)
 
 The installed runtime does not register a source for this read. With a fixture
 source, send `X-Alcove-Capabilities: foreground-recent-messages-v1` on `/me` and
@@ -2997,6 +2997,13 @@ addresses, attachment data, and native paging state. Malformed or out-of-scope
 replies return `403 read_unavailable` with no message data. The action does not
 send the data to a chat, a model, storage, or notifications.
 
+The opt-in `localForegroundRecentMessages` source uses the same operator
+admission and retirement as foreground Calendar. It is bound to the exact
+human login, connector generation, and approval ID. Only approval can start
+the helper, and only confirmed retirement can release the metadata. The
+installed entry point does not supply this source. Do not configure it
+together with `syntheticForegroundRecentMessages`.
+
 The loopback fixture uses an admitted fake shaped from the
 [pinned Messages-only source](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L343-L401).
 It does not start Seaglass, open Messages, or enable provider access.
@@ -3004,6 +3011,14 @@ It does not start Seaglass, open Messages, or enable provider access.
 ```sh
 bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
   --test-name-pattern='standalone foreground recent Messages'
+```
+
+The local Messages HTTP cases share the Calendar loopback mTLS and fake stdio
+fixture. These cases do not qualify a live provider or installed pairing.
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file local-connection-rpc.test.ts \
+  --test-name-pattern='^foreground Calendar admits one exact approved action'
 ```
 
 ### Standalone Gmail search (synthetic only)

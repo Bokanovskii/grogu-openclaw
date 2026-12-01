@@ -24,8 +24,8 @@ import {
   projectAppleCalendarEvents,
 } from "./personal-mcp-calendar-policy.js";
 import {
-  createForegroundCalendarAdmission,
-  type ForegroundCalendarOperator,
+  createForegroundPersonalReadAdmission,
+  type ForegroundPersonalReadOperator,
 } from "./personal-mcp-foreground-admission.js";
 import {
   projectSeaglassRecentMessages,
@@ -44,10 +44,11 @@ export type PersonalMcpConnector = {
   readTools: readonly PersonalMcpReadTool[];
   syntheticForeground?: ProtectedPersonalConnectionReadApproval["provider"];
 };
-type LocalCalendarConnector = Omit<PersonalMcpConnector, "client" | "syntheticForeground"> & {
+type LocalForegroundConnector = Omit<PersonalMcpConnector, "client" | "syntheticForeground"> & {
   client?: never;
   syntheticForeground?: never;
-  admission: ReturnType<typeof createForegroundCalendarAdmission>;
+  admission: ReturnType<typeof createForegroundPersonalReadAdmission>;
+  provider: "calendar" | "seaglass";
 };
 
 export type ObservedPersonalConnection = ConnectionStatus & { revoked?: AbortSignal };
@@ -79,28 +80,48 @@ type ForegroundCalendarSelection = Readonly<
 export type SyntheticForegroundCalendarList = ForegroundCalendarSelection &
   Readonly<Pick<PersonalMcpConnector, "client">>;
 export type LocalForegroundCalendarList = ForegroundCalendarSelection &
-  Readonly<{ operator: ForegroundCalendarOperator }>;
+  Readonly<{ operator: ForegroundPersonalReadOperator }>;
 
 export type SyntheticForegroundRecentMessages = Readonly<
   Pick<PersonalMcpConnector, "id" | "profileId" | "client" | "revoked">
 >;
+export type LocalForegroundRecentMessages = Omit<SyntheticForegroundRecentMessages, "client"> &
+  Readonly<{ operator: ForegroundPersonalReadOperator }>;
 
-export function createSyntheticForegroundRecentMessages(source: SyntheticForegroundRecentMessages) {
-  const { id, profileId, client, revoked } = source;
+export function createForegroundRecentMessages(
+  source: SyntheticForegroundRecentMessages | LocalForegroundRecentMessages,
+) {
+  const { id, profileId, revoked } = source;
+  const transport =
+    "operator" in source
+      ? {
+          admission: createForegroundPersonalReadAdmission(profileId, id, source.operator),
+          provider: "seaglass" as const,
+        }
+      : { client: source.client, syntheticForeground: "seaglass" as const };
+  const { admission } = transport;
   const broker = createPersonalMcpBroker([
     {
       id,
       profileId,
-      client,
       revoked,
       readTools: [seaglassRecentMessagesTool],
-      syntheticForeground: "seaglass",
+      ...transport,
     },
   ]);
+  const available = (member: string, sessionId: string) =>
+    member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
   return {
-    available: (member: string) => member === profileId && !revoked.aborted,
-    prepare(authority: RunAuthority, input: ProtectedForegroundRecentMessagesInput) {
-      const read = broker.bindPrivateRead(authority);
+    available,
+    prepare(
+      authority: RunAuthority,
+      sessionId: string,
+      input: ProtectedForegroundRecentMessagesInput,
+    ) {
+      if (!available(authority.profileId, sessionId) || (admission && !admission.canPrepare())) {
+        throw unavailable();
+      }
+      const read = broker.bindPrivateRead(authority, sessionId);
       if (!read) {
         throw unavailable();
       }
@@ -166,7 +187,10 @@ export function createForegroundCalendarList(
   }
   const transport =
     "operator" in source
-      ? { admission: createForegroundCalendarAdmission(profileId, id, source.operator) }
+      ? {
+          admission: createForegroundPersonalReadAdmission(profileId, id, source.operator),
+          provider: "calendar" as const,
+        }
       : { client: source.client, syntheticForeground: "calendar" as const };
   const { admission } = transport;
   const broker = createPersonalMcpBroker([
@@ -333,13 +357,13 @@ export function snapshotPersonalMcpReadTools(tools: readonly PersonalMcpReadTool
 
 /** The operator supplies already-connected, account-bound clients and fixed local read contracts. */
 export function createPersonalMcpBroker(
-  connectors: readonly (PersonalMcpConnector | LocalCalendarConnector)[],
+  connectors: readonly (PersonalMcpConnector | LocalForegroundConnector)[],
 ) {
-  type BoundConnector = (PersonalMcpConnector | LocalCalendarConnector) & {
+  type BoundConnector = (PersonalMcpConnector | LocalForegroundConnector) & {
     contracts: Map<string, ObjectArguments>;
   };
   const privateProvider = (connection: BoundConnector) =>
-    "admission" in connection ? "calendar" : connection.syntheticForeground;
+    "admission" in connection ? connection.provider : connection.syntheticForeground;
   const members = new Map<string, Map<string, BoundConnector>>();
   const clientOwners = new Map<PersonalMcpConnector["client"], string>();
   for (const connector of connectors) {
@@ -460,7 +484,10 @@ export function createPersonalMcpBroker(
             !provider ||
             ("admission" in connection &&
               (connection.admission.sessionId !== sessionId ||
-                operation.tool !== appleCalendarEventListTool ||
+                operation.tool !==
+                  (connection.provider === "calendar"
+                    ? appleCalendarEventListTool
+                    : seaglassRecentMessagesTool.name) ||
                 !projectText))
           ) {
             throw unavailable();

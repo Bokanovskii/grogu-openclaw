@@ -23,8 +23,13 @@ import {
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { bindLocalPersonalMcpRun, createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
+import { seaglassRecentMessagesTool } from "./personal-mcp-seaglass-policy.js";
 import { runPersonalMcpService } from "./personal-mcp-service.js";
-import { createForegroundCalendarList, type LocalForegroundCalendarList } from "./personal-mcp.js";
+import {
+  createForegroundCalendarList,
+  type LocalForegroundCalendarList,
+  type LocalForegroundRecentMessages,
+} from "./personal-mcp.js";
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
@@ -198,12 +203,14 @@ const serviceFixture = String.raw`
 `;
 const recordProviderStart = '\nfs.appendFileSync("provider-starts", "start\\n");';
 
-async function foregroundCalendarHttp(t: TestContext, stateDir: string) {
+async function foregroundReadHttp(t: TestContext, stateDir: string) {
   const [
     {
       PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+      PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
       ProtectedForegroundCalendarChoicesSchema,
       ProtectedForegroundCalendarListApprovalSchema,
+      ProtectedForegroundRecentMessagesApprovalSchema,
     },
     { root },
     { closeOpenClawStateDatabaseByPathAsync },
@@ -267,10 +274,12 @@ async function foregroundCalendarHttp(t: TestContext, stateDir: string) {
     sessionId: primary.sessionId,
     choicesSchema: ProtectedForegroundCalendarChoicesSchema,
     approvalSchema: ProtectedForegroundCalendarListApprovalSchema,
+    messagesApprovalSchema: ProtectedForegroundRecentMessagesApprovalSchema,
     async listen(
-      localForegroundCalendarList: LocalForegroundCalendarList,
+      source: LocalForegroundCalendarList | LocalForegroundRecentMessages,
       assertRetired: () => void,
     ) {
+      const calendar = "selectedCalendars" in source;
       const app = createProtectedHttp({
         origin,
         accessIssuer: issuer,
@@ -278,7 +287,9 @@ async function foregroundCalendarHttp(t: TestContext, stateDir: string) {
         directory: { issuer, allowedSubjects: [owner, member] },
         stateDir,
         usersRoot,
-        localForegroundCalendarList,
+        ...(calendar
+          ? { localForegroundCalendarList: source }
+          : { localForegroundRecentMessages: source }),
         async verifyIdentity(incoming) {
           const subject = incoming.headers.get("x-test-subject");
           if (subject !== owner && subject !== member) {
@@ -298,7 +309,7 @@ async function foregroundCalendarHttp(t: TestContext, stateDir: string) {
           },
         },
       });
-      const route = "/api/protected/v1/personal-connections/calendar-events";
+      const route = `/api/protected/v1/personal-connections/${calendar ? "calendar-events" : "recent-messages"}`;
       const server = createProtectedServer(origin, async (incoming) => {
         const response = await app.fetch(incoming);
         if (new URL(incoming.url).pathname === `${route}/approval` && response.status === 200) {
@@ -324,7 +335,9 @@ async function foregroundCalendarHttp(t: TestContext, stateDir: string) {
           signal: AbortSignal.timeout(10_000),
           headers: {
             origin,
-            "x-alcove-capabilities": PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+            "x-alcove-capabilities": calendar
+              ? PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY
+              : PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
             "x-grogu-profile": login === "member" ? memberProfile.id : ownerProfile.id,
             "x-test-subject": login === "anonymous" ? "" : login === "member" ? member : owner,
             "x-test-login": login,
@@ -336,7 +349,7 @@ async function foregroundCalendarHttp(t: TestContext, stateDir: string) {
   };
 }
 
-test("foreground Calendar admits one exact approved action and retires its loopback helper before release", async (t) => {
+test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", async (t) => {
   await withTestDir({ prefix: "foreground-calendar-rpc-" }, async (dir) => {
     const tls = certificates(dir);
     const calendarId = "fixture-native-calendar";
@@ -350,6 +363,15 @@ test("foreground Calendar admits one exact approved action and retires its loopb
     const readTools = createAppleCalendarReadPolicy([calendarId]).filter(
       ({ name }) => name === "calendar_list_events",
     );
+    const messagesInput = { sinceTs: 1_799_000_000, beforeTs: 1_799_000_060, limit: 1 };
+    const nativeMessage = {
+      message_id: 12345,
+      chat_id: 54321,
+      ts: messagesInput.beforeTs - 0.125,
+      is_from_me: false,
+      sender: "synthetic@example.invalid",
+      has_attachment: true,
+    };
     for (const mode of [
       "allow",
       "wrong receipt",
@@ -363,8 +385,12 @@ test("foreground Calendar admits one exact approved action and retires its loopb
       "uncertain retirement",
       "HTTP owner allow",
       "HTTP cancel during admission",
+      "HTTP Messages owner allow",
+      "HTTP Messages cancel during admission",
     ] as const) {
       const overHttp = mode.startsWith("HTTP ");
+      const messages = mode.startsWith("HTTP Messages ");
+      const cancelHttp = overHttp && mode.endsWith("cancel during admission");
       const skip =
         overHttp && process.env.OPENCLAW_PROTECTED_ISOLATED_TEST !== "1"
           ? "Run with test-http-isolated.sh"
@@ -372,7 +398,7 @@ test("foreground Calendar admits one exact approved action and retires its loopb
       await t.test(mode, { skip }, async (subtest) => {
         const stateDir = join(dir, mode);
         await mkdir(stateDir);
-        const http = overHttp ? await foregroundCalendarHttp(subtest, stateDir) : undefined;
+        const http = overHttp ? await foregroundReadHttp(subtest, stateDir) : undefined;
         const profileId = http?.profileId ?? "member";
         const sessionId = http?.sessionId ?? "owner-session";
         const reservation = createTcpServer();
@@ -412,16 +438,31 @@ test("foreground Calendar admits one exact approved action and retires its loopb
                 command: process.execPath,
                 args: ["-e", serviceFixture],
                 env: {
-                  FIXTURE_TOOL: "calendar_list_events",
+                  FIXTURE_TOOL: messages ? "recent_messages" : "calendar_list_events",
                   FIXTURE_CAPTURE: "1",
-                  FIXTURE_REPLY: JSON.stringify({
-                    events: [{ ...event, calendarId, id: "fixture-native-event" }],
-                    truncated: false,
-                  }),
+                  FIXTURE_REPLY: JSON.stringify(
+                    messages
+                      ? {
+                          source: "live_chat_db",
+                          observed_at_ts: messagesInput.beforeTs + 60,
+                          newest_source_ts: nativeMessage.ts,
+                          since_ts: messagesInput.sinceTs,
+                          before_ts: messagesInput.beforeTs,
+                          limit: messagesInput.limit,
+                          offset: 0,
+                          has_more: true,
+                          next_offset: 1,
+                          messages: [nativeMessage],
+                        }
+                      : {
+                          events: [{ ...event, calendarId, id: "fixture-native-event" }],
+                          truncated: false,
+                        },
+                  ),
                 },
                 stateDir,
               },
-              readTools,
+              readTools: messages ? [seaglassRecentMessagesTool] : readTools,
             },
             shutdown.signal,
             ready.resolve,
@@ -431,22 +472,17 @@ test("foreground Calendar admits one exact approved action and retires its loopb
             service.then(() => assert.fail("Helper stopped before readiness.")),
           ]);
         }
-        const localSource: LocalForegroundCalendarList = {
+        const source: LocalForegroundRecentMessages = {
           id: "connector",
           profileId,
           revoked: revoked.signal,
-          selectedCalendars: [{ calendarId, label: "Personal" }],
           operator: {
             sessionId,
             generation: "reviewed-generation",
             async admit(binding, signal) {
               admissions.push(binding);
               admitted.resolve(signal);
-              if (
-                mode === "cancel admission" ||
-                mode === "revoke during admission" ||
-                mode === "HTTP cancel during admission"
-              ) {
+              if (mode === "cancel admission" || mode === "revoke during admission" || cancelHttp) {
                 pendingLaunch = allowPendingLaunch.promise.then(async () => {
                   if (launchFenced) {
                     return false;
@@ -475,7 +511,7 @@ test("foreground Calendar admits one exact approved action and retires its loopb
               shutdown.abort();
               await pendingLaunch;
               await service;
-              if (mode === "HTTP owner allow") {
+              if (overHttp && !cancelHttp) {
                 await confirmRetirement.promise;
               }
               retirementConfirmed = true;
@@ -489,9 +525,13 @@ test("foreground Calendar admits one exact approved action and retires its loopb
             },
           },
         };
+        const calendarSource: LocalForegroundCalendarList = {
+          ...source,
+          selectedCalendars: [{ calendarId, label: "Personal" }],
+        };
         if (http) {
           try {
-            const send = await http.listen(localSource, () => {
+            const send = await http.listen(messages ? source : calendarSource, () => {
               assert.equal(retirementConfirmed, true);
               assert.ok(existsSync(join(stateDir, "provider-stopped")));
             });
@@ -501,30 +541,48 @@ test("foreground Calendar admits one exact approved action and retires its loopb
               const text = await response.text();
               assert.ok(!text.includes(event.title));
               assert.ok(!text.includes(calendarId));
+              if (messages) {
+                assert.ok(!text.includes(nativeMessage.sender));
+                assert.ok(!text.includes(String(nativeMessage.message_id)));
+                assert.ok(!text.includes(String(nativeMessage.chat_id)));
+              }
             };
-            const choices = await send("/choices", "GET");
-            assert.equal(choices.status, 200);
-            assert.equal(choices.headers.get("cache-control"), "no-store");
-            const selection: unknown = await choices.json();
-            assert.ok(Value.Check(http.choicesSchema, selection));
-            const [choice] = selection.choices;
-            assert.ok(choice);
-            assert.deepEqual(selection.choices, [{ choiceId: choice.choiceId, label: "Personal" }]);
-            const { choiceId } = choice;
-            const prepared = await send("", "POST", { choiceId, ...window });
+            const requestInput = async () => {
+              if (messages) {
+                return messagesInput;
+              }
+              const choices = await send("/choices", "GET");
+              assert.equal(choices.status, 200);
+              assert.equal(choices.headers.get("cache-control"), "no-store");
+              const selection: unknown = await choices.json();
+              assert.ok(Value.Check(http.choicesSchema, selection));
+              const [choice] = selection.choices;
+              assert.ok(choice);
+              assert.deepEqual(selection.choices, [
+                { choiceId: choice.choiceId, label: "Personal" },
+              ]);
+              return { choiceId: choice.choiceId, ...window };
+            };
+            const prepared = await send("", "POST", await requestInput());
             assert.equal(prepared.status, 201);
             assert.equal(prepared.headers.get("cache-control"), "no-store");
             const approval: unknown = await prepared.json();
-            assert.ok(Value.Check(http.approvalSchema, approval));
+            assert.ok(
+              Value.Check(messages ? http.messagesApprovalSchema : http.approvalSchema, approval),
+            );
             const { id, operation } = approval;
-            assert.deepEqual(operation, {
-              kind: "calendar_events",
-              calendarLabel: "Personal",
-              ...window,
-            });
+            assert.deepEqual(
+              operation,
+              messages
+                ? { kind: "recent_messages", ...messagesInput }
+                : { kind: "calendar_events", calendarLabel: "Personal", ...window },
+            );
             const answer = (login?: string, answerId = id) =>
               send("/approval", "POST", { id: answerId, decision: "allow_once" }, login);
-            if (mode === "HTTP owner allow") {
+            if (!cancelHttp) {
+              if (messages) {
+                await rejected(await send("", "POST", messagesInput, "second"), 404);
+              }
               await rejected(await answer("anonymous"), 401);
               await rejected(await answer("member"), 404);
               await rejected(await answer("second"), 404);
@@ -533,7 +591,7 @@ test("foreground Calendar admits one exact approved action and retires its loopb
             assert.deepEqual(admissions, []);
             assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
             const completion = answer();
-            if (mode === "HTTP cancel during admission") {
+            if (cancelHttp) {
               const signal = await Promise.race([
                 admitted.promise,
                 completion.then((response) =>
@@ -559,16 +617,32 @@ test("foreground Calendar admits one exact approved action and retires its loopb
               assert.equal(response.status, 200);
               assert.equal(response.headers.get("cache-control"), "no-store");
               assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
-              assert.deepEqual(JSON.parse(await response.text()), {
-                events: [event],
-                truncated: false,
-              });
+              assert.deepEqual(
+                JSON.parse(await response.text()),
+                messages
+                  ? { messages: [{ ts: nativeMessage.ts, isFromMe: false }], hasMore: true }
+                  : { events: [event], truncated: false },
+              );
               assert.deepEqual(
                 JSON.parse(await readFile(join(stateDir, "calendar-calls"), "utf8")),
-                { name: "calendar_list_events", arguments: { calendarId, ...window } },
+                messages
+                  ? {
+                      name: "recent_messages",
+                      arguments: {
+                        since_ts: messagesInput.sinceTs,
+                        before_ts: messagesInput.beforeTs,
+                        limit: messagesInput.limit,
+                        offset: 0,
+                        include_text: false,
+                      },
+                    }
+                  : { name: "calendar_list_events", arguments: { calendarId, ...window } },
               );
             }
             await rejected(await answer(), 404);
+            if (messages) {
+              await rejected(await send("", "POST", messagesInput), 403);
+            }
             assert.deepEqual(admissions, [
               {
                 profileId,
@@ -587,16 +661,16 @@ test("foreground Calendar admits one exact approved action and retires its loopb
           }
           return;
         }
-        const source = createForegroundCalendarList(localSource);
+        const calendar = createForegroundCalendarList(calendarSource);
         const authority = {
           profileId: "member",
           signal: new AbortController().signal,
           assertCurrent,
           revalidate: async () => assertCurrent(),
         };
-        const choices = source.choices("member", "owner-session");
+        const choices = calendar.choices("member", "owner-session");
         const input = { ...window, choiceId: choices.choices[0]!.choiceId };
-        const prepare = () => source.prepare(authority, "owner-session", input);
+        const prepare = () => calendar.prepare(authority, "owner-session", input);
         const released: (string | null)[] = [];
         const delivery = {
           signal: requestAbort.signal,
@@ -613,10 +687,14 @@ test("foreground Calendar admits one exact approved action and retires its loopb
         };
         try {
           if (mode === "allow") {
-            assert.throws(() => source.prepare(authority, "other-session", input), /unavailable/);
+            assert.throws(() => calendar.prepare(authority, "other-session", input), /unavailable/);
             assert.throws(
               () =>
-                source.prepare({ ...authority, profileId: "other-member" }, "owner-session", input),
+                calendar.prepare(
+                  { ...authority, profileId: "other-member" },
+                  "owner-session",
+                  input,
+                ),
               /unavailable/,
             );
             const denied = prepare();

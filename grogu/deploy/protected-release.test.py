@@ -191,6 +191,30 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             )
             self.assertEqual(result.stdout, "original action:run\n")
 
+    def test_retirement_refuses_unknown_dispatch_before_writing_helper(self):
+        source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
+        generation = source.split("<<'RETIRED_MAINTAIN'\n", 1)[1].split("\nRETIRED_MAINTAIN\n", 1)[0]
+        dispatch = 'case "${1-}" in\n  *) exit 0 ;;\nesac\n'
+        for name, body in (
+            ("missing", "#!/bin/sh\nexit 0\n"),
+            ("ambiguous", "#!/bin/sh\n" + dispatch + dispatch),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                original, retired = root / "original", root / "retired"
+                original.write_text(body)
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-", str(original), str(retired)],
+                    input=generation, text=True, capture_output=True, check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    "Installed maintenance dispatch differs from the reviewed predecessor.",
+                    result.stderr,
+                )
+                self.assertEqual(original.read_text(), body)
+                self.assertFalse(retired.exists())
+
 
 class EntryUpgradeFixture:
     def __init__(self, root, fault="", source=None):

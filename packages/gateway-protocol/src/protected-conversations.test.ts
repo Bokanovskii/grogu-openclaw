@@ -7,7 +7,7 @@ import {
   ProtectedTopicOutcomesResponseSchema,
 } from "./protected-conversations.js";
 
-test("reply and Close requests cannot supply destination sessions or bypass confirmation", () => {
+void test("reply and Close requests cannot supply destination sessions or bypass confirmation", () => {
   const reply = {
     requestId: "member-operation",
     resultId: "result",
@@ -34,7 +34,7 @@ test("reply and Close requests cannot supply destination sessions or bypass conf
   );
 });
 
-test("outcome pages preserve manual closure without a fabricated alert and bound page size", () => {
+void test("outcome pages preserve manual closure without a fabricated alert and bound page size", () => {
   const outcome = {
     id: "outcome",
     topicId: "goal",

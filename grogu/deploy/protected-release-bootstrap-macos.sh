@@ -186,6 +186,23 @@ case "${1-}" in
     "$HELPERS/$LABEL-control" start runtime
     prepared ready
     ;;
+  resume)
+    [ "$#" -eq 3 ] || exit 64
+    runtime=0
+    "$HELPERS/$LABEL-control" status runtime >/dev/null 2>&1 || runtime=$?
+    case "$runtime" in
+      0) prepared resume-settle "$2" "$3" ;;
+      113)
+        prepared resume-check "$2" "$3"
+        "$HELPERS/$LABEL-control" start runtime
+        prepared resume "$2" "$3"
+        ;;
+      *)
+        echo "Runtime control status is unknown. Maintenance and the record remain." >&2
+        exit 75
+        ;;
+    esac
+    ;;
   ready)
     [ "$#" -eq 1 ] || exit 64
     for artifact in "$HOME/releases/candidate" "$HOME/releases/candidate.tar" "$HOME/releases/preflight-home"; do
@@ -298,7 +315,10 @@ try:
         expected = digest(stage / name)
         if actual != expected and not (
             name == "release"
-            and actual == "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c"
+            and actual in {
+                "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c",
+                "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902",
+            }
         ):
             raise ValueError("Installed entry helpers differ from reviewed predecessors.")
     plist = Path(f"/Library/LaunchDaemons/{label}.entry.plist")
@@ -318,6 +338,9 @@ try:
         file = home / "releases" / name
         if file.exists() or file.is_symlink():
             raise ValueError("A backend candidate requires its deployment owner before entry upgrade.")
+    generation = home / "releases/generation.json"
+    if generation.exists() or generation.is_symlink():
+        raise ValueError("A recorded backend generation requires its deployment owner before entry upgrade.")
     with tarfile.open(stage / "entry.tar", "r:") as bundle:
         entries = []
         for item in bundle:

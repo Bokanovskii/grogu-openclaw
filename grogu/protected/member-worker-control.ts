@@ -4,7 +4,11 @@ import process from "node:process";
 import { ProtectedError } from "./errors.js";
 import type { MemberWorkerControl } from "./member-worker-contract.js";
 
-const endpoint = "/private/var/db/ai.grogu.member-worker.sock";
+// launchd creates the socket only where the worker account (498) may create files.
+// That directory is root-owned, worker-group writable, and traversable by the client.
+const endpointDirectory = "/private/var/db/ai.grogu.member-worker-socket";
+const endpoint = `${endpointDirectory}/control.sock`;
+const workerGroup = 498;
 const frameLimit = 96 * 1024;
 const phaseMilliseconds = 5000;
 const responseMilliseconds = 3 * phaseMilliseconds;
@@ -24,6 +28,16 @@ async function inspectEndpoint(uid: number, gid: number, assertCurrent: () => vo
           if (!directory.isDirectory() || directory.uid !== 0 || (directory.mode & 0o022) !== 0) {
             unavailable("The script worker endpoint has unconfirmed directory custody.");
           }
+        }
+        const socketDirectory = await lstat(endpointDirectory);
+        assertCurrent();
+        if (
+          !socketDirectory.isDirectory() ||
+          socketDirectory.uid !== 0 ||
+          socketDirectory.gid !== workerGroup ||
+          (socketDirectory.mode & 0o7777) !== 0o731
+        ) {
+          unavailable("The script worker endpoint has unconfirmed directory custody.");
         }
         const stat = await lstat(endpoint);
         assertCurrent();

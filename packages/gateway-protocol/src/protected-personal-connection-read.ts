@@ -4,7 +4,8 @@ import { id, node } from "./protected-fields.js";
 
 export const PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY =
   "personal-connection-read-approval-v1";
-export const PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY = "foreground-calendar-list-v1";
+export const PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY = "foreground-calendar-list-v2";
+export const PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES = 8;
 
 export const ProtectedPersonalConnectionReadSchema = node({
   connectionId: id,
@@ -48,8 +49,22 @@ export const ProtectedCalendarEventListFields = {
   end: calendarInstant,
   limit: Type.Integer({ minimum: 1, maximum: 100, default: 50 }),
 };
+const calendarChoiceId = Type.String({ pattern: "^[a-f0-9]{32}$" });
+const calendarLabel = Type.String({ minLength: 1, maxLength: 80 });
+const expiresAt = ProtectedPersonalConnectionReadApprovalSchema.properties.expiresAt;
+
+export const ProtectedForegroundCalendarChoicesSchema = node({
+  expiresAt,
+  choices: Type.Array(node({ choiceId: calendarChoiceId, label: calendarLabel }), {
+    minItems: 1,
+    maxItems: PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES,
+  }),
+});
+export type ProtectedForegroundCalendarChoices = Static<
+  typeof ProtectedForegroundCalendarChoicesSchema
+>;
 export const ProtectedForegroundCalendarListInputSchema = node({
-  calendarId: id,
+  choiceId: calendarChoiceId,
   ...ProtectedCalendarEventListFields,
 });
 export type ProtectedForegroundCalendarListInput = Static<
@@ -57,10 +72,11 @@ export type ProtectedForegroundCalendarListInput = Static<
 >;
 export const ProtectedForegroundCalendarListApprovalSchema = node({
   id,
-  expiresAt: ProtectedPersonalConnectionReadApprovalSchema.properties.expiresAt,
+  expiresAt,
   operation: node({
     kind: Type.Literal("calendar_events"),
-    ...ProtectedForegroundCalendarListInputSchema.properties,
+    calendarLabel,
+    ...ProtectedCalendarEventListFields,
   }),
 });
 export type ProtectedForegroundCalendarListApproval = Static<

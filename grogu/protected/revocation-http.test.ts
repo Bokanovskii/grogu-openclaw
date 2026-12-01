@@ -9,6 +9,7 @@ import {
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  ProtectedForegroundCalendarChoicesSchema,
   ProtectedForegroundCalendarListApprovalSchema,
   ProtectedMeSchema,
   ProtectedPersonalConnectionReadApprovalSchema,
@@ -31,7 +32,9 @@ import { createProtectedHttp } from "./http.js";
 import { resolveProtectedProfile, type VerifiedProtectedIdentity } from "./identity.js";
 import {
   composeProtectedPersonalConnection,
+  createSyntheticForegroundCalendarList,
   type ProtectedPersonalConnectionSource,
+  type SyntheticForegroundCalendarList,
 } from "./personal-mcp.js";
 import { createProtectedServer } from "./server.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
@@ -430,8 +433,12 @@ void test("standalone foreground Calendar read binds one private result to the e
   const otherProfile = await profile(other);
   const connector = new AbortController();
   const marker = "Synthetic private event";
-  const body = {
-    calendarId: "selected",
+  const nativeId = "synthetic-native-id-2";
+  const selectedCalendars = [
+    { calendarId: "synthetic-native-id-1", label: "Personal" },
+    { calendarId: nativeId, label: "Family plans" },
+  ];
+  const window = {
     start: "2026-11-30T00:00:00Z",
     end: "2026-12-01T00:00:00Z",
     limit: 3,
@@ -440,6 +447,7 @@ void test("standalone foreground Calendar read binds one private result to the e
   const options = {
     origin,
     accessIssuer: issuer,
+    ownerSubject: member,
     directory: { issuer, allowedSubjects: [member, other] },
     stateDir,
     usersRoot: await root(usersDir),
@@ -469,32 +477,53 @@ void test("standalone foreground Calendar read binds one private result to the e
     release: Promise.withResolvers<typeof result>(),
   });
   let held: ReturnType<typeof holdResult> | undefined;
-  const app = createProtectedHttp({
-    ...options,
-    syntheticForegroundCalendarList: {
-      id: "synthetic_calendar",
-      profileId: memberProfile.id,
-      selectedCalendarIds: [body.calendarId],
-      revoked: connector.signal,
-      client: {
-        async callTool(operation, _schema, callOptions) {
-          ++calls;
-          assert.deepEqual(operation, { name: "calendar_list_events", arguments: body });
-          assert.ok(callOptions?.signal);
-          if (held) {
-            held.entered.resolve(callOptions.signal);
-            return await held.release.promise;
-          }
-          return result;
-        },
+  const source = {
+    id: "synthetic_calendar",
+    profileId: memberProfile.id,
+    selectedCalendars,
+    revoked: connector.signal,
+    client: {
+      async callTool(operation, _schema, callOptions) {
+        ++calls;
+        assert.deepEqual(operation, {
+          name: "calendar_list_events",
+          arguments: { calendarId: nativeId, ...window },
+        });
+        assert.ok(callOptions?.signal);
+        if (held) {
+          held.entered.resolve(callOptions.signal);
+          return await held.release.promise;
+        }
+        return result;
       },
     },
-  });
+  } satisfies SyntheticForegroundCalendarList;
+  for (const duplicate of [
+    { calendarId: nativeId, label: "Work" },
+    { calendarId: "synthetic-native-id-3", label: "family plans" },
+    { calendarId: "synthetic-native-id-3", label: `Leaked ${nativeId}` },
+  ]) {
+    assert.throws(() =>
+      createSyntheticForegroundCalendarList({
+        ...source,
+        selectedCalendars: [selectedCalendars[1]!, duplicate],
+      }),
+    );
+  }
+  const optionsWithCalendar: Parameters<typeof createProtectedHttp>[0] = {
+    ...options,
+    syntheticForegroundCalendarList: source,
+  };
+  const app = createProtectedHttp(optionsWithCalendar);
+  const replacement = createProtectedHttp(optionsWithCalendar);
+  const nonOwner = createProtectedHttp({ ...optionsWithCalendar, ownerSubject: other });
   const server = createProtectedServer(origin, app.fetch);
   t.after(async () => {
     held?.release.resolve(result);
     await app.shutdown();
     await noAction.shutdown();
+    await replacement.shutdown();
+    await nonOwner.shutdown();
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeAllConnections();
@@ -511,6 +540,7 @@ void test("standalone foreground Calendar read binds one private result to the e
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const route = "/personal-connections/calendar-events";
+  const choicesRoute = `${route}/choices`;
   type CalendarFixtureCredentials = {
     subject?: string;
     profileId?: string;
@@ -551,6 +581,9 @@ void test("standalone foreground Calendar read binds one private result to the e
     const text = await response.text();
     assert.equal(response.status, status, text);
     assert.ok(!text.includes(marker));
+    for (const { calendarId } of selectedCalendars) {
+      assert.ok(!text.includes(calendarId));
+    }
     assert.equal(calls, expectedCalls);
     return text;
   };
@@ -560,15 +593,41 @@ void test("standalone foreground Calendar read binds one private result to the e
     cacheControl: response.headers.get("cache-control"),
     body: payload,
   });
-  let prepared: ReturnType<typeof captureResponse> | undefined;
+  const listChoices = async (login?: string) => {
+    const response = await fetch(request(choicesRoute, "GET", undefined, { login }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const payload: unknown = await response.json();
+    assert.ok(Value.Check(ProtectedForegroundCalendarChoicesSchema, payload));
+    assert.deepEqual(
+      payload.choices.map(({ label }) => label),
+      ["Personal", "Family plans"],
+    );
+    assert.equal(new Set(payload.choices.map(({ choiceId }) => choiceId)).size, 2);
+    return {
+      requestBody: { choiceId: payload.choices[1]!.choiceId, ...window },
+      capture: captureResponse(response, payload),
+    };
+  };
+  let prepared:
+    | {
+        request: Awaited<ReturnType<typeof listChoices>>["requestBody"];
+        response: ReturnType<typeof captureResponse>;
+      }
+    | undefined;
   const prepare = async (login?: string) => {
-    const response = await fetch(request(route, "POST", body, { login }));
+    const { requestBody } = await listChoices(login);
+    const response = await fetch(request(route, "POST", requestBody, { login }));
     assert.equal(response.status, 201, await response.clone().text());
     assert.equal(response.headers.get("cache-control"), "no-store");
     const approval: ProtectedForegroundCalendarListApproval = await response.json();
     assert.ok(Value.Check(ProtectedForegroundCalendarListApprovalSchema, approval));
-    assert.deepEqual(approval.operation, { kind: "calendar_events", ...body });
-    prepared ??= captureResponse(response, approval);
+    assert.deepEqual(approval.operation, {
+      kind: "calendar_events",
+      calendarLabel: "Family plans",
+      ...window,
+    });
+    prepared ??= { request: requestBody, response: captureResponse(response, approval) };
     return approval.id;
   };
   const answer = (id: string, credentials?: CalendarFixtureCredentials, decision = "allow_once") =>
@@ -600,25 +659,48 @@ void test("standalone foreground Calendar read binds one private result to the e
     });
   };
   const me = await readMe(await fetch(request("/me", "GET")), true);
+  const stale = await listChoices();
+  const now = performance.now.bind(performance);
+  const choiceClock = t.mock.method(performance, "now", () => now() + 120_001);
+  try {
+    await rejected(await fetch(request(route, "POST", stale.requestBody)), 403, 0);
+  } finally {
+    choiceClock.mock.restore();
+  }
+  const selection = await listChoices();
+  const body = selection.requestBody;
   await readMe(await noAction.fetch(request("/me", "GET")));
+  await readMe(await nonOwner.fetch(request("/me", "GET")));
+  await rejected(await noAction.fetch(request(choicesRoute, "GET")), 404, 0);
+  await rejected(await nonOwner.fetch(request(choicesRoute, "GET")), 404, 0);
   await rejected(await noAction.fetch(request(route, "POST", body)), 404, 0);
+  const replacementChoices = await replacement.fetch(request(choicesRoute, "GET"));
+  assert.equal(replacementChoices.status, 200);
+  await replacementChoices.body?.cancel();
+  await rejected(await replacement.fetch(request(route, "POST", body)), 403, 0);
   for (const credentials of [
     { capability: "" },
+    { capability: "foreground-calendar-list-v1" },
     { capability: PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY },
     { subject: other },
   ]) {
     await readMe(await fetch(request("/me", "GET", undefined, credentials)));
+    await rejected(await fetch(request(choicesRoute, "GET", undefined, credentials)), 404, 0);
     await rejected(await fetch(request(route, "POST", body, credentials)), 404, 0);
   }
   await rejected(await fetch(request(route, "POST", body, { profileId: otherProfile.id })), 403, 0);
   await rejected(await fetch(request(route, "POST", body, { originHeader: issuer })), 403, 0);
   await rejected(await fetch(request(route, "POST", { ...body, tool: "calendar_status" })), 400, 0);
   await rejected(await fetch(request(route, "POST", { ...body, limit: 101 })), 400, 0);
+  await rejected(await fetch(request(route, "POST", { ...window, calendarId: nativeId })), 400, 0);
+  await rejected(await fetch(request(route, "POST", { ...body, calendarId: nativeId })), 400, 0);
   await rejected(
-    await fetch(request(route, "POST", { ...body, calendarId: "unselected" })),
+    await fetch(request(route, "POST", { ...body, choiceId: randomBytes(16).toString("hex") })),
     403,
     0,
   );
+  const second = await listChoices("second");
+  await rejected(await fetch(request(route, "POST", body, { login: "second" })), 403, 0);
   await rejected(
     await fetch(request(route, "POST", { ...body, end: "2027-01-02T00:00:00Z" })),
     403,
@@ -631,7 +713,11 @@ void test("standalone foreground Calendar read binds one private result to the e
   await rejected(await answer(first, { subject: other }), 404, 0);
   await rejected(await answer(first, { login: "second" }), 404, 0);
   await rejected(await cancel(first, { login: "second" }), 404, 0);
-  await rejected(await fetch(request(route, "POST", body, { login: "second" })), 409, 0);
+  await rejected(
+    await fetch(request(route, "POST", second.requestBody, { login: "second" })),
+    409,
+    0,
+  );
   await rejected(
     await fetch(
       request(`${route}/approval`, "POST", { id: first, decision: "allow_once", ...body }),
@@ -655,7 +741,6 @@ void test("standalone foreground Calendar read binds one private result to the e
   assert.equal(await rejected(denial, 204, 1), "");
   await rejected(await answer(denied), 404, 1);
   const expired = await prepare();
-  const now = performance.now.bind(performance);
   const clock = t.mock.method(performance, "now", () => now() + 60_001);
   try {
     await rejected(await answer(expired), 403, 1);
@@ -694,6 +779,7 @@ void test("standalone foreground Calendar read binds one private result to the e
   assert.ok(revokedRead.signal.aborted);
   revokedRead.release();
   await readMe(await fetch(request("/me", "GET", undefined, { login: "second" })));
+  await rejected(await fetch(request(choicesRoute, "GET", undefined, { login: "second" })), 404, 4);
   await rejected(await fetch(request(route, "POST", body, { login: "second" })), 404, 4);
 
   const fixture = process.env.OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE;
@@ -703,6 +789,7 @@ void test("standalone foreground Calendar read binds one private result to the e
       JSON.stringify(
         {
           me,
+          choices: selection.capture,
           prepared,
           allowed: captureResponse(allowed, allowedText),
           denied: captureResponse(denial, null),

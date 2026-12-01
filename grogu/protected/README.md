@@ -2889,25 +2889,34 @@ revocation; they must never reuse this foreground approval.
 ### Standalone Calendar event list (synthetic only)
 
 The protected HTTP fixture can inject `syntheticForegroundCalendarList` for one
-member and selected calendars. The installed runtime does not supply it or
-register a connector or model tool. This path needs no chat, model, or turn stream.
+owner. The source supplies one to eight reviewed pairs of display labels and
+already selected native calendar IDs. It must not enumerate calendars. Duplicate
+IDs, labels that match after case and Unicode normalization, and labels that
+contain a selected native ID are rejected. The installed runtime does not supply
+this source or register a connector or model tool.
 
-Send `X-Alcove-Capabilities: foreground-calendar-list-v1` on `GET /api/protected/v1/me`
-and every action request. `/me` returns `capabilities.foregroundCalendarList: true`
-only for the human member with the configured, unrevoked synthetic source. With
-no eligible source or no matching negotiation, `/me` omits the flag and the
-action is unavailable (`404` for an otherwise authorized request). Chat approval
-negotiation does not enable this action. The flag does not disclose calendar IDs
-or provide a member-facing way to select a calendar.
+Send `X-Alcove-Capabilities: foreground-calendar-list-v2` on `GET /api/protected/v1/me`
+and every action request. The flag `capabilities.foregroundCalendarList` is `true`
+only for the signed-in human owner with the matching, unrevoked synthetic
+source. Without this source and negotiation, the flag is absent and the routes
+return `404` to otherwise authorized requests. The v1 standalone capability and
+the separate chat approval capability do not enable these routes.
 
-With that capability, the exact `x-grogu-profile`, and
-configured `Origin`, send `POST /api/protected/v1/personal-connections/calendar-events`
-with `{ calendarId, start, end, limit }`. The calendar must be in the injected
-selection, the event window must be positive and no longer than 31 days, and the
-limit is required (1–100). The no-store `201` disclosure is
-`{ id, expiresAt, operation: { kind: "calendar_events", calendarId, start, end, limit } }`.
-Present that operation before asking for approval. There can be only one pending
-or in-flight action for the connection.
+With the v2 capability and exact `x-grogu-profile` header, send
+`GET /api/protected/v1/personal-connections/calendar-events/choices`. The no-store
+response is `{ expiresAt, choices: [{ choiceId, label }] }`. The random choice
+IDs work only for that login and source instance, for up to two minutes.
+The source keeps at most eight login lists and drops the oldest if it needs room.
+Fetch choices again if a choice is no longer available.
+
+With the same login, headers, and configured `Origin`, send
+`POST /api/protected/v1/personal-connections/calendar-events` with
+`{ choiceId, start, end, limit }`. The window must be positive and no longer than
+31 days. The limit is required (1–100). The no-store `201` disclosure is
+`{ id, expiresAt, operation: { kind: "calendar_events", calendarLabel, start, end, limit } }`.
+Present the returned label, dates, and limit before asking for approval.
+Only the broker receives the native ID for the selected calendar. The request
+does not accept a native ID or label. Only one action can be pending or in flight.
 
 The same human sign-in session sends `POST` to the route with `/approval`
 appended, using the existing `{ id, decision }` answer. Denial returns `204`;
@@ -2917,6 +2926,11 @@ Approval is single-use and expires after 60 seconds. Logout, member revocation,
 connector revocation, shutdown, answer disconnect, and deadlines prevent dispatch
 or release as applicable; cancellation cannot undo an already dispatched read.
 Neither approval nor result is saved to a conversation or persisted by this action.
+
+The synthetic result is fixture text, not a native Calendar event. Native
+Calendar events include native calendar IDs. Before connecting a native
+provider, the result must pass through a bounded, typed projection that removes
+native IDs before release. Do not send native event data through this text path.
 
 For paired synthetic fixtures, set `OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE` to
 a new absolute file path and run:

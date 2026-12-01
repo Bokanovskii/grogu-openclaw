@@ -2757,6 +2757,10 @@ and Gmail cannot enable the route. An admitted member sending
 `capabilities.personalConnectionReadApproval: true` on
 `GET /api/protected/v1/me` only for that member's available synthetic source.
 This capability does not mean a given run or tool is eligible.
+Only the injected fixture supplies the operation in this slice. Status and turn
+events do not advertise tools or arguments. Do not infer operations from model
+text or expose a general-purpose tool editor; a member-facing action needs its
+own typed, reviewed operation source.
 
 1. Use the `runId` from the originating turn stream's `start` event. While
    that stream is open, send
@@ -2782,9 +2786,18 @@ No provider result or provider form enters the approval, chat, model input,
 storage, sharing, notifications, or logs.
 
 Alcove must pair against the exact built protocol archive and isolated
-HTTP fixture before enabling a private approval UI. This synthetic contract
-does not authorize any Google operation. A Gmail integration must bind the
-account credential and live authority to the exact operation, preserve Google's
+HTTP fixture before enabling a private approval UI. To capture the actual
+responses, set `OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE` to a new absolute
+file path and run:
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='removal denies and interrupts the person.*legacy store'
+```
+
+The synthetic contract does not authorize any Google operation. A Gmail
+integration must bind the account credential and live authority to the exact
+operation, preserve Google's
 original `McpElicitationHandler` choices and continuation state, and revalidate
 before resumption and result release. Synthetic answers cannot substitute for
 a Google form. Scheduled operations require separate grant admission and

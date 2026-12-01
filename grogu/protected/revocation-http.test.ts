@@ -660,6 +660,16 @@ for (const saveDrafts of [false, true]) {
       );
     const privatePath = (runId: string) => `/chats/${chatId}/runs/${runId}/private-connection-read`;
     const readInput = { connectionId: "synthetic", tool: "read_record", arguments: { id: "fake" } };
+    const approvalCapture = source
+      ? process.env.OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE
+      : undefined;
+    let approvalFixture: object | undefined;
+    const captureResponse = (response: Response, body: unknown) => ({
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+      cacheControl: response.headers.get("cache-control"),
+      body,
+    });
     const prepare = async (runId: string, sessionId?: string) => {
       const response = await call(
         privatePath(runId),
@@ -676,7 +686,10 @@ for (const saveDrafts of [false, true]) {
       assert.deepEqual(challenge.operation, readInput);
       assert.equal(challenge.provider, "calendar");
       assert.ok(challenge.expiresAt > Date.now() && challenge.expiresAt <= Date.now() + 60_000);
-      return { id: challenge.id, decision: "allow_once" };
+      return {
+        answer: { id: challenge.id, decision: "allow_once" },
+        prepared: captureResponse(response, challenge),
+      };
     };
     if (source) {
       const foreground = await startTurn();
@@ -696,7 +709,7 @@ for (const saveDrafts of [false, true]) {
       const foregroundRun: string = start.runId;
       const route = privatePath(foregroundRun);
       const answerPath = `${route}/approval`;
-      const answer = await prepare(foregroundRun);
+      const { answer, prepared } = await prepare(foregroundRun);
       const legacy = await call(
         route,
         "POST",
@@ -739,10 +752,22 @@ for (const saveDrafts of [false, true]) {
       assert.equal(released.status, 200, await released.clone().text());
       assert.equal(released.headers.get("cache-control"), "no-store");
       assert.equal(released.headers.get("content-type"), "text/plain; charset=utf-8");
-      assert.equal(await released.text(), privateMarker);
+      const result = await released.text();
+      assert.equal(result, privateMarker);
       const replay = await call(answerPath, "POST", memberSubject, answer, me.user.id);
       assert.equal(replay.status, 403);
-      assert.doesNotMatch(await replay.text(), /synthetic-(owner-only|removed)-/u);
+      const replayBody = await replay.text();
+      assert.doesNotMatch(replayBody, /synthetic-(owner-only|removed)-/u);
+      if (approvalCapture) {
+        approvalFixture = {
+          capabilities: {
+            personalConnectionReadApproval: me.capabilities?.personalConnectionReadApproval,
+          },
+          prepare: { request: readInput, response: prepared },
+          answer: { request: answer, response: captureResponse(released, result) },
+          replay: captureResponse(replay, JSON.parse(replayBody)),
+        };
+      }
       assert.equal(readCalls, 1);
       const stop = await call(
         `/chats/${chatId}/runs/${foregroundRun}/stop`,
@@ -764,7 +789,7 @@ for (const saveDrafts of [false, true]) {
       const logoutTurn = await startTurn(logoutSession);
       assert.equal(logoutTurn.status, 200);
       const logoutRun = await started.promise;
-      const logoutAnswer = await prepare(logoutRun, logoutSession);
+      const { answer: logoutAnswer } = await prepare(logoutRun, logoutSession);
       assert.equal(
         (await call("/logout", "POST", memberSubject, {}, me.user.id, logoutSession)).status,
         204,
@@ -790,7 +815,7 @@ for (const saveDrafts of [false, true]) {
           `${privatePath(runId)}/approval`,
           "POST",
           memberSubject,
-          await prepare(runId),
+          (await prepare(runId)).answer,
           me.user.id,
         )
       : call(privatePath(runId), "POST", memberSubject, readInput, me.user.id);
@@ -888,5 +913,11 @@ for (const saveDrafts of [false, true]) {
     assert.equal(usage.daily[0]?.missingUsage, interruptedTurns);
     assert.equal(usage.daily[0]?.missingMessages, interruptedTurns);
     assert.doesNotMatch(JSON.stringify(usage), /Synthetic turn/u);
+    if (approvalCapture && approvalFixture) {
+      await writeFile(approvalCapture, JSON.stringify(approvalFixture, null, 2) + "\n", {
+        flag: "wx",
+        mode: 0o600,
+      });
+    }
   });
 }

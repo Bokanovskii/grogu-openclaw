@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { on, once } from "node:events";
-import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
@@ -924,6 +924,7 @@ void test("local connection RPC authenticates both peers and bounds calls over l
 
 const syntheticProvider = String.raw`
   const fs = require("node:fs");
+  const { createConnection } = require("node:net");
   const input = require("node:readline").createInterface({ input: process.stdin });
   const reply = (id, result) =>
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
@@ -942,7 +943,7 @@ const syntheticProvider = String.raw`
       fs.appendFileSync("calls", params.arguments.value + "\n");
       if (params.arguments.value === "hold") {
         pending = id;
-        fs.writeFileSync("entered", "");
+        createConnection(Number(process.argv[1]), "${HOST}").end();
         return;
       }
       reply(id, {
@@ -965,6 +966,8 @@ for (const end of ["cancel", "revoke", "release"] as const) {
     async (t) => {
       await withTestDir({ prefix: "personal-mcp-rpc-" }, async (dir) => {
         const tls = certificates(dir);
+        await using providerReady = createTcpServer((socket) => socket.end());
+        const readyPort = await bind(providerReady);
         const reservation = createTcpServer();
         const port = await bind(reservation);
         await reservation[Symbol.asyncDispose]();
@@ -994,7 +997,7 @@ for (const end of ["cancel", "revoke", "release"] as const) {
           ...createLocalPersonalMcpConnector(
             {
               command: process.execPath,
-              args: ["-e", syntheticProvider],
+              args: ["-e", syntheticProvider, String(readyPort)],
               env: {},
               stateDir: dir,
               tools: ["read_record"],
@@ -1085,36 +1088,30 @@ for (const end of ["cancel", "revoke", "release"] as const) {
           assert.equal(readFileSync(join(dir, "calls"), "utf8"), "record\nraw\n");
         }
 
-        const watcher = watch(dir, { signal: t.signal });
-        try {
-          const entered = (async () => {
-            for await (const [, file] of on(watcher, "change", { signal: t.signal })) {
-              if (file === "entered") {
-                return;
-              }
-            }
-          })();
-          const pending = handle.read(binding.connectionId, "read_record", {
-            value: "hold",
-          });
-          await Promise.race([
-            entered,
-            pending.then(() => assert.fail("The call returned before cancellation or revocation.")),
-          ]);
-          const rejected = assert.rejects(pending, /has ended/);
-          (end === "cancel" ? run : revoked).abort();
-          await rejected;
-          const signal = await ended.promise;
-          if (end === "cancel") {
-            assert.ok(signal.aborted, "The service saw the client disconnect over loopback.");
-          }
-          await assert.rejects(connector.call("read_record", '{"value":"reuse"}'), /not available/);
-          await connector.stop();
-          assert.equal(readFileSync(join(dir, "stopped"), "utf8"), "late reply attempted");
-          await assert.rejects(connector.start(), /generation cannot start/);
-        } finally {
-          watcher.close();
+        const entered = once(providerReady, "connection", { signal: t.signal });
+        const pending = handle.read(binding.connectionId, "read_record", {
+          value: "hold",
+        });
+        await Promise.race([
+          entered,
+          pending.then(() => assert.fail("The call returned before cancellation or revocation.")),
+        ]);
+        await providerReady[Symbol.asyncDispose]();
+        assert.equal(
+          readFileSync(join(dir, "calls"), "utf8"),
+          end === "cancel" ? "record\nraw\nhold\n" : "hold\n",
+        );
+        const rejected = assert.rejects(pending, /has ended/);
+        (end === "cancel" ? run : revoked).abort();
+        await rejected;
+        const signal = await ended.promise;
+        if (end === "cancel") {
+          assert.ok(signal.aborted, "The service saw the client disconnect over loopback.");
         }
+        await assert.rejects(connector.call("read_record", '{"value":"reuse"}'), /not available/);
+        await connector.stop();
+        assert.equal(readFileSync(join(dir, "stopped"), "utf8"), "late reply attempted");
+        await assert.rejects(connector.start(), /generation cannot start/);
       });
     },
   );

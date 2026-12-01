@@ -40,6 +40,10 @@ import {
 } from "../../src/agents/sessions/transcript-write-budget.js";
 import { retireTransientSubagentRun } from "../../src/agents/subagents/registry/subagent-registry-transient-recovery.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import {
+  boundConversationTitleSource,
+  normalizeConversationTitle,
+} from "../../src/auto-reply/reply/conversation-title.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import {
   createSessionEntryWithTranscript,
@@ -174,6 +178,23 @@ export function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft
     throw new ProtectedError(500, "invalid_draft", "The stored automation draft cannot be read.");
   }
   return value;
+}
+
+export const blankAutomationDraftName = "New automation";
+
+/** A local name for an unnamed automation draft from the member's first request; no model call. */
+export function automationNameFromRequest(text: string): string | null {
+  const source = boundConversationTitleSource(text);
+  if (!source || source.startsWith("/")) {
+    return null;
+  }
+  const title = normalizeConversationTitle(source)?.replace(/[\s.,;:!?]+$/u, "");
+  return title ? title.charAt(0).toUpperCase() + title.slice(1) : null;
+}
+
+function requestNameOf(entry: SessionEntry): string | undefined {
+  const value = entry.pluginExtensions?.[AUTOMATIONS_CHAT_PLUGIN_ID]?.requestName;
+  return typeof value === "string" ? value : undefined;
 }
 
 function draftBytes(snapshot: ProtectedAuthoringDraft | undefined) {
@@ -2088,12 +2109,17 @@ export function createProtectedChats(options: {
       }
       const snapshot = { draft, draftRevision };
       charge(Math.max(0, draftBytes(snapshot) - draftBytes(previous)));
+      // A name derived from the first request is a placeholder until the draft names itself.
+      const derived = requestNameOf(current);
       await updateMetadata(
         authority,
         id,
         String(current.updatedAt),
         {
-          ...(current.displayName === (previous?.draft.name ?? "New automation")
+          ...(current.displayName === (previous?.draft.name ?? blankAutomationDraftName) ||
+          (derived !== undefined &&
+            current.displayName === derived &&
+            draft.name !== blankAutomationDraftName)
             ? { displayName: draft.name }
             : {}),
           pluginExtensions: draftExtension(current.pluginExtensions, snapshot),
@@ -2101,6 +2127,45 @@ export function createProtectedChats(options: {
         draftMismatch(),
       );
       return snapshot;
+    },
+    /** Names a still-unnamed automation draft from its first request; a member's name is kept. */
+    async nameAutomationDraftFromRequest(
+      authority: ProtectedChatAuthority,
+      id: string,
+      text: string,
+      charge: (bytes: number) => void,
+    ) {
+      const current = await readEntry(authority, id);
+      const name = automationNameFromRequest(text);
+      if (
+        !name ||
+        current.protectedAuthoringKind !== "automation" ||
+        current.protectedAutomationId ||
+        requestNameOf(current) !== undefined ||
+        (readAuthoringDraft(current)?.draft.name ?? blankAutomationDraftName) !==
+          blankAutomationDraftName ||
+        current.displayName !== blankAutomationDraftName
+      ) {
+        return;
+      }
+      charge(Buffer.byteLength(name) * 2);
+      const extensions = current.pluginExtensions;
+      await updateMetadata(
+        authority,
+        id,
+        String(current.updatedAt),
+        {
+          displayName: name,
+          pluginExtensions: {
+            ...extensions,
+            [AUTOMATIONS_CHAT_PLUGIN_ID]: {
+              ...extensions?.[AUTOMATIONS_CHAT_PLUGIN_ID],
+              requestName: name,
+            },
+          },
+        },
+        draftMismatch(),
+      );
     },
     /** Binds an unsaved authoring chat to its first saved automation; idempotent, never rebinds. */
     async bindAutomation(

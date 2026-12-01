@@ -135,6 +135,52 @@ void test("an automatic title uses the current owned chat and never replaces a m
   await assert.rejects(reopened.read(authority, deleting.id), { code: "not_found" });
 });
 
+void test("an unnamed automation draft is named from its first request until it names itself", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "draft-owner", assertCurrent() {} };
+  const charge = () => {};
+  const blank = await chats.create(authority, "New automation", undefined, { kind: "automation" });
+  await chats.nameAutomationDraftFromRequest(
+    authority,
+    blank.id,
+    "check the trail conditions near Mount Si every morning.",
+    charge,
+  );
+  assert.equal(
+    (await chats.read(authority, blank.id)).title,
+    "Check the trail conditions near Mount Si every morning",
+  );
+  await chats.nameAutomationDraftFromRequest(authority, blank.id, "Something else", charge);
+  assert.equal(
+    (await chats.read(authority, blank.id)).title,
+    "Check the trail conditions near Mount Si every morning",
+  );
+  const draft = (name: string) => ({
+    name,
+    instructions: "Check the trail.",
+    whenToNotify: "When closed.",
+    agentId: "grogu",
+    model: { provider: "sparky" as const, id: "qwen3.8-flash-next" },
+    schedule: { kind: "every" as const, everyMs: 3_600_000 },
+  });
+  await chats.checkpointDraft(authority, blank.id, null, draft("New automation"), charge);
+  assert.equal(
+    (await chats.read(authority, blank.id)).title,
+    "Check the trail conditions near Mount Si every morning",
+  );
+  await chats.checkpointDraft(authority, blank.id, "1", draft("Mount Si trail watch"), charge);
+  assert.equal((await chats.read(authority, blank.id)).title, "Mount Si trail watch");
+
+  const named = await chats.create(authority, "My own name", undefined, { kind: "automation" });
+  await chats.nameAutomationDraftFromRequest(authority, named.id, "Watch flight prices", charge);
+  assert.equal((await chats.read(authority, named.id)).title, "My own name");
+  const command = await chats.create(authority, "New automation", undefined, {
+    kind: "automation",
+  });
+  await chats.nameAutomationDraftFromRequest(authority, command.id, "/help", charge);
+  assert.equal((await chats.read(authority, command.id)).title, "New automation");
+});
+
 void test("a fresh title owner cannot overwrite names changed by the predecessor writer", async (t) => {
   const chats = await createChats(t);
   const authority = { profileId: "rollback-title-owner", assertCurrent() {} };

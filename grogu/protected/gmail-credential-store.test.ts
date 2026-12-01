@@ -141,8 +141,13 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   const beforeNoop = await readFile(authorityPath);
   assert.equal(await write(second, version), null);
   assert.deepEqual(await readFile(authorityPath), beforeNoop);
-  const databaseStat = await stat(database);
-  await utimes(database, databaseStat.atime, new Date(databaseStat.mtimeMs - 60_000));
+  const databaseStat = await stat(database, { bigint: true });
+  const future = new Date(Number(databaseStat.mtimeMs) + 60_000);
+  await utimes(database, databaseStat.atime, future);
+  const drifted = await stat(database, { bigint: true });
+  assert.equal(drifted.ino, databaseStat.ino);
+  assert.equal(drifted.birthtimeNs, databaseStat.birthtimeNs);
+  assert.notEqual(drifted.mtimeNs, databaseStat.mtimeNs);
   assert.throws(() => store.assertCurrent(first, version), /authority is unavailable/u);
   assert.deepEqual(await store.read(first), { ...grant, version });
   store.assertCurrent(first, version);

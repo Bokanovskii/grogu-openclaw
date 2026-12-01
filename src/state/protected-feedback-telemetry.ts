@@ -140,6 +140,7 @@ export type AdminTelemetryQuery = {
   now: number;
   days: 1 | 7 | 30 | 90 | "all";
   extended?: boolean;
+  includeRequestCoverage?: boolean;
   member?: string;
   feature?: string;
   provider?: string;

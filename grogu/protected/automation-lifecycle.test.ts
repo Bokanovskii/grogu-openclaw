@@ -37,6 +37,7 @@ import {
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationLifecycleStorageUsage,
   readProtectedAutomationRunChat,
+  readProtectedAutomationCountsByProfile,
   readProtectedAutomationUsage,
   writeProtectedAutomationLifecycle,
   writeProtectedAutomationLifecycleForOwner,
@@ -1330,6 +1331,10 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
   assert.deepEqual(inventory.items[0]?.schedule, f.definition.schedule);
   assert.equal(inventory.items[0]?.lastRun?.status, "succeeded");
   assert.equal(inventory.items[0]?.lastRun?.trigger, "manual");
+  assert.deepEqual(
+    await readProtectedAutomationCountsByProfile(f.stateDir, owner.admission.assertCurrent),
+    [{ profileId: f.ownerId, total: 1, active: 0 }],
+  );
   assert.doesNotMatch(
     JSON.stringify(inventory),
     /instructions|privateFinalText|sessionKey|"resultId"/u,

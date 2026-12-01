@@ -123,10 +123,25 @@ void test("usage survives the report evidence deadline and still counts each run
     days: 90,
   });
   assert.equal(expiredTelemetry.totals.runs, 0);
-  const all = await listProtectedTelemetry(stateDir, { now: expiryNow, days: "all" });
+  const all = await listProtectedTelemetry(stateDir, {
+    now: expiryNow,
+    days: "all",
+    includeRequestCoverage: true,
+  });
   assert.equal(all.totals.runs, 1);
   assert.ok("providerRequests" in all);
   assert.equal(all.providerRequests.total, 1);
+  assert.equal(all.providerRequests.sinceAt, start);
+  const filtered = await listProtectedTelemetry(stateDir, {
+    now: expiryNow,
+    days: 1,
+    extended: true,
+    includeRequestCoverage: true,
+    provider: "unattributed",
+  });
+  assert.ok("providerRequests" in filtered);
+  assert.equal(filtered.providerRequests.total, 0);
+  assert.equal(filtered.providerRequests.sinceAt, start);
   assert.equal(all.providerRequests.cacheReadTokens.total, 0);
   const page = await readProtectedTelemetryPage(stateDir, {
     now: expiryNow,

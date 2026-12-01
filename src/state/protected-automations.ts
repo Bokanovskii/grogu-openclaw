@@ -240,37 +240,35 @@ export function readProtectedAutomationStorageUsage(
   };
 }
 
-export function selectOwnedAutomationRows(db: DatabaseSync, profileId: string) {
-  return (
-    typedDatabase(db)
-      .selectFrom("protected_automations as automation")
-      .leftJoin("protected_automation_members as member", (join) =>
-        join
-          .onRef("member.automation_id", "=", "automation.id")
-          .on("member.profile_id", "=", profileId),
-      )
-      .where((expression) =>
-        expression.exists(
-          expression
-            .selectFrom("protected_admissions as admission")
-            .select("admission.id")
-            .where("admission.profile_id", "=", profileId)
-            .where("admission.status", "=", "approved"),
-        ),
-      )
-      .where((expression) =>
-        expression.exists(
-          expression
-            .selectFrom("protected_admissions as owner_admission")
-            .select("owner_admission.id")
-            .whereRef("owner_admission.profile_id", "=", "automation.central_owner_profile_id")
-            .where("owner_admission.status", "=", "approved"),
-        ),
-      )
-      // Definitions are private even when legacy publication and follow rows still exist.
-      .where("automation.central_owner_profile_id", "=", profileId)
-      .where("member.role", "=", "owner")
-  );
+export function selectOwnedAutomationRows(db: DatabaseSync, profileId?: string) {
+  const owned = typedDatabase(db)
+    .selectFrom("protected_automations as automation")
+    // Definitions are private even when legacy publication and follow rows still exist.
+    .innerJoin("protected_automation_members as member", (join) =>
+      join
+        .onRef("member.automation_id", "=", "automation.id")
+        .onRef("member.profile_id", "=", "automation.central_owner_profile_id")
+        .on("member.role", "=", "owner"),
+    )
+    .where((expression) =>
+      expression.exists(
+        expression
+          .selectFrom("protected_admissions as admission")
+          .select("admission.id")
+          .whereRef("admission.profile_id", "=", "automation.central_owner_profile_id")
+          .where("admission.status", "=", "approved"),
+      ),
+    );
+  return profileId === undefined
+    ? owned
+    : owned.where("automation.central_owner_profile_id", "=", profileId);
+}
+
+export function selectOwnedAutomationCounts(db: DatabaseSync, profileId?: string) {
+  return selectOwnedAutomationRows(db, profileId).select(({ fn }) => [
+    fn.countAll<number>().as("total"),
+    fn.countAll<number>().filterWhere("automation.enabled", "=", 1).as("active"),
+  ]);
 }
 
 function selectOwnedAutomations(

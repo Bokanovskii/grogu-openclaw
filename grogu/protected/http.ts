@@ -187,6 +187,7 @@ import {
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationInterruptedRunForOwner,
   readProtectedAutomationRunChat,
+  readProtectedAutomationCountsByProfile,
   readProtectedAutomationUsage,
   writeProtectedAutomationLifecycle,
   writeProtectedAutomationLifecycleForOwner,
@@ -373,6 +374,7 @@ const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
 const firstTurnCapability = "first-turn-v1";
 const ownerUsageCapability = "owner-usage-v2";
+const ownerUsageCoverageCapability = "owner-usage-coverage-v1";
 
 function assertRunChatWritable(
   entry: { protectedAutomationRunId?: string },
@@ -5165,6 +5167,8 @@ export function createProtectedHttp(options: {
       const feedbackCapability = hasClientCapability(request.headers, "feedback-v1");
       const ownerUsage =
         feedbackCapability && hasClientCapability(request.headers, ownerUsageCapability);
+      const ownerUsageCoverage =
+        ownerUsage && hasClientCapability(request.headers, ownerUsageCoverageCapability);
       const reportChatCapability =
         feedbackCapability && hasClientCapability(request.headers, "report-chat-v1");
       const sharingCapability = hasClientCapability(request.headers, "sharing-v1");
@@ -5344,6 +5348,27 @@ export function createProtectedHttp(options: {
         }
         await revalidate();
         const people = await listProtectedAdmissions(options.stateDir);
+        if (ownerUsageCoverage) {
+          const counts = await readProtectedAutomationCountsByProfile(
+            options.stateDir,
+            assertCurrent,
+          );
+          await revalidate();
+          const byProfile = new Map(counts.map((row) => [row.profileId, row]));
+          return json({
+            people: people.map((person) => {
+              const row = person.profileId ? byProfile.get(person.profileId) : undefined;
+              const total = row?.total ?? 0;
+              const active = row?.active ?? 0;
+              return Object.assign(person, {
+                automationCounts:
+                  person.profileId && person.status === "approved"
+                    ? { total, active, paused: total - active }
+                    : null,
+              });
+            }),
+          });
+        }
         assertCurrent();
         return json({ people });
       }
@@ -5799,6 +5824,7 @@ export function createProtectedHttp(options: {
           now: Date.now(),
           days,
           ...(ownerUsage ? { extended: true } : {}),
+          ...(ownerUsageCoverage ? { includeRequestCoverage: true } : {}),
           ...(member !== undefined ? { member } : {}),
           ...(feature !== undefined ? { feature } : {}),
           ...(provider !== undefined ? { provider } : {}),

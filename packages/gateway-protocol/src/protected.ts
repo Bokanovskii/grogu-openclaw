@@ -451,6 +451,16 @@ export const ProtectedAdminPersonSchema = node({
   profileId: Type.Optional(id),
   lastActiveAt: Type.Optional(Type.Integer({ minimum: 0 })),
   status: Type.Union([Type.Literal("approved"), Type.Literal("removed")]),
+  automationCounts: Type.Optional(
+    Type.Union([
+      node({
+        total: Type.Integer({ minimum: 0 }),
+        active: Type.Integer({ minimum: 0 }),
+        paused: Type.Integer({ minimum: 0 }),
+      }),
+      Type.Null(),
+    ]),
+  ),
   revision: Type.Integer({ minimum: 1 }),
   policyState: Type.Optional(
     Type.Union([

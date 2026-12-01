@@ -4,6 +4,7 @@ import {
   readProtectedAutomationOwnerInbox,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationRunChat,
+  readProtectedAutomationUsage,
   readProtectedIsolatedAutomationRunChat,
   readProtectedAutomationInterruptedRun,
 } from "./protected-automation-lifecycle-read.js";
@@ -26,6 +27,10 @@ export const protectedAutomationLifecycleOperations = {
     input: Parameters<typeof readProtectedAutomationLifecycle>[1],
     { open },
   ) => readProtectedAutomationLifecycle(open(), input),
+  "protectedAutomationLifecycle.usage": (
+    input: Parameters<typeof readProtectedAutomationUsage>[1],
+    { open },
+  ) => readProtectedAutomationUsage(open(), input),
   "protectedAutomationLifecycle.inbox": (
     input: Parameters<typeof readProtectedAutomationOwnerInbox>[1],
     { open },

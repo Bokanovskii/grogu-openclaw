@@ -37,6 +37,7 @@ import {
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationLifecycleStorageUsage,
   readProtectedAutomationRunChat,
+  readProtectedAutomationUsage,
   writeProtectedAutomationLifecycle,
   writeProtectedAutomationLifecycleForOwner,
   readProtectedAutomationInterruptedRunForOwner,
@@ -61,6 +62,7 @@ import { createStorageAdmission, storageEntryOverheadBytes } from "./capacity.js
 import { createProtectedChats } from "./chats.js";
 import {
   readProtectedFeedbackStorageUsage,
+  listProtectedTelemetry,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
 import { runProtectedSharing } from "./sharing-store.js";
@@ -1025,6 +1027,7 @@ void test("restores scheduled failure backoff and ignores manual or replaced run
 
 void test("paused automations allow manual lifecycle runs but refuse scheduled runs", async (t) => {
   const f = await fixture(t);
+  const now = Date.now();
   const owner = authority(f.ownerId);
   const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
     writeProtectedAutomationLifecycle(
@@ -1041,8 +1044,8 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
       definitionRevision: f.revision,
       contextAccess: "member",
       trigger: "scheduled",
-      scheduledAtMs: 10,
-      now: 10,
+      scheduledAtMs: now + 10,
+      now: now + 10,
     }),
     queuedAdmission(f.revision, "member"),
   );
@@ -1054,7 +1057,7 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
       expectedRevision: f.revision,
       definition: f.definition,
       enabled: false,
-      now: 11,
+      now: now + 11,
     },
     { profileId: f.ownerId, assertCurrent: () => {}, admitStorage: () => {} },
   );
@@ -1063,14 +1066,14 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
     throw new Error("Synthetic automation was not paused.");
   }
   const chatId = randomUUID();
-  assert.deepEqual(await write({ kind: "start", runId: scheduledRunId, chatId, now: 12 }), {
+  assert.deepEqual(await write({ kind: "start", runId: scheduledRunId, chatId, now: now + 12 }), {
     status: "disabled",
   });
   assert.deepEqual(
     await write({
       kind: "finish",
       runId: scheduledRunId,
-      now: 12,
+      now: now + 12,
       outcome: { status: "skipped", errorCode: "automation_disabled" },
     }),
     { status: "committed" },
@@ -1080,8 +1083,8 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
     runId: randomUUID(),
     definitionRevision: paused.automation.definitionRevision,
     contextAccess: "member" as const,
-    scheduledAtMs: 13,
-    now: 13,
+    scheduledAtMs: now + 13,
+    now: now + 13,
   };
   assert.deepEqual(await write({ ...queue, trigger: "scheduled" }), { status: "disabled" });
   assert.deepEqual(
@@ -1091,7 +1094,7 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
   assert.deepEqual(await write({ ...queue, runId: randomUUID(), trigger: "manual" }), {
     status: "busy",
   });
-  assert.deepEqual(await write({ kind: "start", runId: queue.runId, chatId, now: 14 }), {
+  assert.deepEqual(await write({ kind: "start", runId: queue.runId, chatId, now: now + 14 }), {
     status: "committed",
   });
   const result = await commitProtectedAutomationFinishedResult(
@@ -1103,7 +1106,7 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
       jobId: f.automationId,
       runId: queue.runId,
       runAtMs: queue.scheduledAtMs,
-      completedAtMs: 15,
+      completedAtMs: now + 15,
       automationName: f.definition.name,
       privateFinalText: "Synthetic paused-run result.",
       notify: true,
@@ -1115,21 +1118,84 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
   if (result.status !== "created") {
     throw new Error("Synthetic paused-run result was not created.");
   }
-  assert.deepEqual(
-    await write({
-      kind: "finish",
-      runId: queue.runId,
-      now: 15,
-      outcome: { status: "succeeded", resultId: result.id },
-    }),
-    { status: "committed" },
-  );
+  const finish = {
+    kind: "finish" as const,
+    runId: queue.runId,
+    now: now + 15,
+    outcome: { status: "succeeded" as const, resultId: result.id },
+  };
+  assert.deepEqual(await write(finish), { status: "committed" });
+  assert.deepEqual(await write(finish), { status: "unchanged" });
   const automation = await readOwnedProtectedAutomationStorageRecord(
     f.stateDir,
     f.automationId,
     owner.admission,
   );
   assert.equal(automation?.enabled, false);
+  const telemetry = await listProtectedTelemetry(f.stateDir, {
+    now: now + 20,
+    days: "all",
+    feature: "automation",
+    member: f.ownerId,
+  });
+  assert.ok("automation" in telemetry);
+  assert.deepEqual(telemetry.automation.totals, {
+    completed: 2,
+    succeeded: 1,
+    failed: 0,
+    skipped: 1,
+    scheduled: 1,
+    manual: 1,
+  });
+  assert.equal(telemetry.totals.runs, 0, "native invocations are not observed model turns");
+  const inventory = await readProtectedAutomationUsage(
+    f.stateDir,
+    { profileId: f.ownerId },
+    owner.admission.assertCurrent,
+  );
+  assert.equal(inventory.total, 1);
+  assert.equal(inventory.paused, 1);
+  assert.deepEqual(inventory.items[0]?.schedule, f.definition.schedule);
+  assert.equal(inventory.items[0]?.lastRun?.status, "succeeded");
+  assert.equal(inventory.items[0]?.lastRun?.trigger, "manual");
+  assert.doesNotMatch(
+    JSON.stringify(inventory),
+    /instructions|privateFinalText|sessionKey|"resultId"/u,
+  );
+  assert.deepEqual(
+    await writeProtectedAutomationLifecycle(
+      f.stateDir,
+      {
+        kind: "remove",
+        profileId: f.ownerId,
+        automationId: f.automationId,
+        expectedRevision: paused.automation.definitionRevision,
+      },
+      { ...owner.admission, retireDefinition() {} },
+    ),
+    { status: "committed" },
+  );
+  const member = (await listProtectedAdmissions(f.stateDir)).find(
+    (admission) => admission.profileId === f.ownerId,
+  );
+  assert.ok(member);
+  const filtered = { now: now + 20, days: "all" as const, member: f.ownerId };
+  const afterAutomationRemoval = await listProtectedTelemetry(f.stateDir, filtered);
+  assert.ok("automation" in afterAutomationRemoval);
+  assert.equal(afterAutomationRemoval.automation.totals?.completed, 2);
+  await removeProtectedAdmission(
+    f.stateDir,
+    { id: member.id, issuer, ownerSubject: f.operatorSubject },
+    () => {},
+    () => {},
+    () => {},
+  );
+  const afterMemberRemoval = await listProtectedTelemetry(f.stateDir, filtered);
+  const system = await listProtectedTelemetry(f.stateDir, { now: now + 20, days: "all" });
+  assert.ok("automation" in afterMemberRemoval);
+  assert.ok("automation" in system);
+  assert.equal(afterMemberRemoval.automation.totals?.completed, 0);
+  assert.equal(system.automation.totals?.completed, 2);
 });
 
 void test("worker-backed lifecycle admission, sealed-result delivery, retention and quota settlement", async (t) => {

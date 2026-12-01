@@ -12,7 +12,7 @@ import {
   resolveOpenClawRegisteredAgentDatabasePath,
   resolveOpenClawStateDirForDatabasePath,
 } from "../state/openclaw-state-db.paths.js";
-import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "../state/openclaw-state-protected-marker.js";
+import { isProtectedSharedStateSchemaVersion } from "../state/openclaw-state-protected-marker.js";
 import { inspectStateDatabaseSchema } from "../state/openclaw-state-schema-preflight.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -87,7 +87,7 @@ export function readSharedDatabaseVersion(
 }
 
 function inspectUpdateProtectedState(database: DatabaseSync, pathname: string, version: number) {
-  if (version !== PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+  if (!isProtectedSharedStateSchemaVersion(version)) {
     return undefined;
   }
   const inspection = inspectStateDatabaseSchema(database, {
@@ -103,9 +103,7 @@ function inspectUpdateProtectedState(database: DatabaseSync, pathname: string, v
       `Protected shared-state inspection failed: ${pathname}`,
     );
   }
-  return !inspection.schemas.incompatible.length &&
-    !inspection.schemas.indeterminate.length &&
-    !inspection.schemas.pendingMigrations?.length
+  return !inspection.schemas.incompatible.length && !inspection.schemas.indeterminate.length
     ? { kind: "state" as const, personalVersion: OPENCLAW_STATE_SCHEMA_VERSION }
     : undefined;
 }

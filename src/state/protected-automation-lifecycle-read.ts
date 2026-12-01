@@ -1,4 +1,5 @@
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { readProtectedAutomationLifecycleForOwner } from "./protected-automation-lifecycle-access.js";
 import { admit, typed, runRows, chatRow } from "./protected-automation-lifecycle.js";
@@ -11,7 +12,102 @@ import { readProtectedAutomationCheck } from "./protected-automation-pacing.js";
 import { isOwner, protectedAutomationResultNotifies } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationFollowerGrant } from "./protected-automation-sharing.js";
-import { readProtectedAutomation } from "./protected-automations.js";
+import {
+  parseProtectedAutomationDefinition,
+  readProtectedAutomation,
+  selectOwnedAutomationRows,
+} from "./protected-automations.js";
+
+const usagePageSize = 25;
+
+/** The HTTP admission owner authorizes this read; only metadata leaves the worker. */
+export function readProtectedAutomationUsage(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; cursor?: string },
+) {
+  const { db } = database;
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (!schema) {
+    throw new Error("Protected automation usage requires an admitted database.");
+  }
+  if (!schema.tables.has("protected_automations")) {
+    return { total: 0, active: 0, paused: 0, items: [], nextCursor: null };
+  }
+  const owned = selectOwnedAutomationRows(db, input.profileId);
+  const counts = executeSqliteQuerySync(
+    db,
+    owned.select(({ fn }) => [
+      fn.countAll<number>().as("total"),
+      fn.countAll<number>().filterWhere("automation.enabled", "=", 1).as("active"),
+    ]),
+  ).rows[0]!;
+  const selection = owned
+    .select([
+      "automation.id",
+      "automation.definition_json",
+      "automation.pacing_min_ms",
+      "automation.pacing_max_ms",
+      "automation.definition_revision",
+      "automation.enabled",
+    ])
+    .orderBy("automation.id")
+    .limit(usagePageSize + 1);
+  const rows = executeSqliteQuerySync(
+    db,
+    input.cursor ? selection.where("automation.id", ">", input.cursor) : selection,
+  ).rows;
+  const page = rows.slice(0, usagePageSize);
+  const k = typed(db);
+  const latest =
+    page.length && schema.tables.has("protected_automation_run_lifecycle")
+      ? executeSqliteQuerySync(
+          db,
+          k
+            .selectFrom("protected_automation_run_lifecycle")
+            .select([
+              "automation_id as automationId",
+              "trigger",
+              "status",
+              "scheduled_at_ms as scheduledAtMs",
+              "queued_at_ms as queuedAtMs",
+              "started_at_ms as startedAtMs",
+              "finished_at_ms as finishedAtMs",
+              "error_code as errorCode",
+            ])
+            .where(
+              "sequence",
+              "in",
+              k
+                .selectFrom("protected_automation_run_lifecycle")
+                .select(({ fn }) => fn.max("sequence").as("last"))
+                .where("profile_id", "=", input.profileId)
+                .where(
+                  "automation_id",
+                  "in",
+                  page.map((row) => row.id),
+                )
+                .groupBy("automation_id"),
+            ),
+        ).rows
+      : [];
+  const lastRuns = new Map(latest.map(({ automationId, ...run }) => [automationId, run] as const));
+  return {
+    ...counts,
+    paused: counts.total - counts.active,
+    items: page.map((row) => {
+      const { name, schedule } = parseProtectedAutomationDefinition(db, row);
+      return {
+        id: row.id,
+        version: String(row.definition_revision),
+        enabled: row.enabled === 1,
+        name,
+        schedule,
+        lastRun: lastRuns.get(row.id) ?? null,
+      };
+    }),
+    nextCursor: rows.length > page.length ? page.at(-1)!.id : null,
+  };
+}
 
 function dto(
   row: ReturnType<typeof runRows>[number],

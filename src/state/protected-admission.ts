@@ -20,6 +20,7 @@ import {
   retireProtectedAutomationMemberStorage,
 } from "./protected-automation-lifecycle-cleanup.js";
 import { removeProtectedMemberAutomationSharingRows } from "./protected-automation-sharing.js";
+import { removeProtectedAutomationMemberUsage } from "./protected-automation-usage.js";
 import type { ProtectedAutomationStorageUsage } from "./protected-automations.js";
 import { removeProtectedMemberFeedbackRows } from "./protected-feedback-reports.js";
 import type { ProtectedStoredDataRetirement } from "./protected-feedback.js";
@@ -598,6 +599,9 @@ export function removeProtectedAdmission(
             ].map((removed) => ({ removed })),
           ]
         : [];
+      if (profileId) {
+        removeProtectedAutomationMemberUsage(db, profileId);
+      }
       let retiredAutomations: ProtectedAutomationStorageUsage["entries"] = [];
       if (profileId && getAdmittedSqliteSchemaFacts(db)?.tables.has("protected_automations")) {
         retiredAutomations = retireProtectedAutomationMemberDefinitions(

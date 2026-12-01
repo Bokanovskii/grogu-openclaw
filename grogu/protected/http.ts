@@ -110,9 +110,10 @@ import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationRunError } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
-import { protectedFeedbackRetentionMs } from "../../src/state/protected-feedback.js";
+import { protectedFeedbackRetentionMs, uuidPattern } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
+import { parseProtectedUsageCursor } from "../../src/state/protected-usage-cursor.js";
 import { userModelAccountGrantStorageBytes } from "../../src/state/user-model-account-grants.js";
 import {
   getCanonicalUserPreferences,
@@ -179,6 +180,7 @@ import {
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationInterruptedRunForOwner,
   readProtectedAutomationRunChat,
+  readProtectedAutomationUsage,
   writeProtectedAutomationLifecycle,
   writeProtectedAutomationLifecycleForOwner,
   type ProtectedAutomationLifecycleAuthority,
@@ -250,6 +252,7 @@ import {
   listProtectedFeedback,
   listProtectedFeedbackReports,
   listProtectedTelemetry,
+  readProtectedTelemetryPage,
   readProtectedFeedbackReport,
   readProtectedFeedbackStorageUsage,
   removeProtectedChatFeedback,
@@ -334,7 +337,11 @@ import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
-import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
+import {
+  listProtectedUsage,
+  listProtectedUsageHistory,
+  recordProtectedUsage,
+} from "./usage-store.js";
 import { buildProtectedWidgetMeasurementDocument } from "./widget-measurement.js";
 
 const base = "/api/protected/v1";
@@ -352,6 +359,7 @@ const automationPacingCapability = "automations-pacing-v1";
 const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
 const firstTurnCapability = "first-turn-v1";
+const ownerUsageCapability = "owner-usage-v2";
 
 function assertRunChatWritable(
   entry: { protectedAutomationRunId?: string },
@@ -3772,6 +3780,7 @@ export function createProtectedHttp(options: {
               profileId: profile.id,
               memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
               createdAt: Date.now(),
+              origin: context.automationRunId ? "automation" : "chat",
               agentId: selectedAgent.id,
               status:
                 outcome === "complete"
@@ -5110,6 +5119,8 @@ export function createProtectedHttp(options: {
         options.ownerSubject !== undefined &&
         identity.subject === options.ownerSubject;
       const feedbackCapability = hasClientCapability(request.headers, "feedback-v1");
+      const ownerUsage =
+        feedbackCapability && hasClientCapability(request.headers, ownerUsageCapability);
       const reportChatCapability =
         feedbackCapability && hasClientCapability(request.headers, "report-chat-v1");
       const sharingCapability = hasClientCapability(request.headers, "sharing-v1");
@@ -5276,6 +5287,18 @@ export function createProtectedHttp(options: {
         if (!isOwner) {
           throw new ProtectedError(403, "owner_required", "Owner access is required.");
         }
+        const usageParams = new URL(request.url).searchParams;
+        const cursorValues = ownerUsage ? usageParams.getAll("automationCursor") : [];
+        const range = ownerUsage ? usageParams.getAll("days") : [];
+        const automationCursor = cursorValues[0];
+        if (
+          cursorValues.length > 1 ||
+          range.length > 1 ||
+          (range.length === 1 && range[0] !== "all" && range[0] !== "90") ||
+          (automationCursor !== undefined && !uuidPattern.test(automationCursor))
+        ) {
+          return invalid();
+        }
         await revalidate();
         const people = await listProtectedAdmissions(options.stateDir);
         const person = people.find((entry) => entry.id === usagePerson[1]);
@@ -5285,6 +5308,10 @@ export function createProtectedHttp(options: {
         const daily = person.profileId
           ? await listProtectedUsage(options.stateDir, person.profileId, Date.now())
           : [];
+        const usageHistory =
+          range[0] === "all" && person.profileId
+            ? await listProtectedUsageHistory(options.stateDir, person.profileId, Date.now())
+            : null;
         const storage = person.profileId
           ? await measureProtectedStorage(
               storageMeasurement,
@@ -5293,6 +5320,20 @@ export function createProtectedHttp(options: {
               false,
             )
           : undefined;
+        const automationUsage =
+          ownerUsage && person.profileId && person.status === "approved"
+            ? await readProtectedAutomationUsage(
+                options.stateDir,
+                {
+                  profileId: person.profileId,
+                  ...(automationCursor !== undefined
+                    ? { cursor: automationCursor.toLowerCase() }
+                    : {}),
+                },
+                assertCurrent,
+              )
+            : undefined;
+        await revalidate();
         assertCurrent();
         return json({
           daily,
@@ -5300,6 +5341,27 @@ export function createProtectedHttp(options: {
           approximateStorageBytes: storage?.personalBytes ?? null,
           lastActiveAt: person.lastActiveAt ?? null,
           lastChatActivityAt: storage?.lastChatActivityAt ?? null,
+          ...(range[0] === "all" ? { usageHistory } : {}),
+          ...(ownerUsage
+            ? {
+                automations: automationUsage
+                  ? {
+                      ...automationUsage,
+                      items: automationUsage.items.map(({ version, name, ...item }) => {
+                        const next =
+                          item.enabled && automationSchedulerStarted
+                            ? automationScheduler.nextCheck(item.id, version)
+                            : null;
+                        return Object.assign(item, {
+                          name: redactFeedbackText(name),
+                          state: item.enabled ? "active" : "paused",
+                          nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
+                        });
+                      }),
+                    }
+                  : { total: null, active: null, paused: null, items: [], nextCursor: null },
+              }
+            : {}),
         });
       }
       const storageLimitPerson = /^\/admin\/people\/([a-f0-9-]{36})\/storage-limit$/u.exec(
@@ -5367,22 +5429,30 @@ export function createProtectedHttp(options: {
         }
         const url = new URL(request.url);
         const statusValues = url.searchParams.getAll("status");
+        const cursorValues = url.searchParams.getAll("cursor");
+        const cursor = cursorValues[0] ? parseProtectedUsageCursor(cursorValues[0]) : null;
         if (
-          [...url.searchParams.keys()].some((key) => key !== "status") ||
+          [...url.searchParams.keys()].some(
+            (key) => key !== "status" && !(ownerUsage && key === "cursor"),
+          ) ||
           statusValues.length > 1 ||
+          cursorValues.length > 1 ||
+          (cursorValues.length === 1 && !cursor) ||
           (statusValues[0] !== undefined && statusValues[0] !== "open" && statusValues[0] !== "all")
         ) {
           return invalid();
         }
         await revalidate();
-        const result = await listProtectedFeedbackReports(
-          options.stateDir,
-          statusValues[0] === "all" ? "all" : "open",
-        );
+        const result = await listProtectedFeedbackReports(options.stateDir, {
+          status: statusValues[0] === "all" ? "all" : "open",
+          now: Date.now(),
+          ...(ownerUsage ? { allTime: cursor ? { cursor } : {} } : {}),
+        });
         await revalidate();
         return json({
           reports: result.reports.map(feedbackReportSummary),
           openCount: result.openCount,
+          ...(ownerUsage ? { nextCursor: result.nextCursor } : {}),
         });
       }
       const adminReportChat = /^\/admin\/reports\/([^/]+)\/chat$/u.exec(pathname);
@@ -5407,9 +5477,6 @@ export function createProtectedHttp(options: {
         await revalidate();
         if (!report) {
           return notFound();
-        }
-        if (report.createdAt + protectedFeedbackRetentionMs <= Date.now()) {
-          return json({ chat: { state: "expired" } });
         }
         if (report.evidence !== "available") {
           return json({ chat: { state: report.evidence } });
@@ -5439,9 +5506,6 @@ export function createProtectedHttp(options: {
           if (!current) {
             return notFound();
           }
-          if (current.createdAt + protectedFeedbackRetentionMs <= Date.now()) {
-            return json({ chat: { state: "expired" } });
-          }
           if (current.evidence !== "available") {
             return json({ chat: { state: current.evidence } });
           }
@@ -5455,12 +5519,9 @@ export function createProtectedHttp(options: {
           if (!current) {
             return notFound();
           }
-          if (current.createdAt + protectedFeedbackRetentionMs <= Date.now()) {
-            return json({ chat: { state: "expired" } });
-          }
           return json({
             chat: {
-              state: current.evidence === "member_removed" ? "member_removed" : "deleted",
+              state: current.evidence === "available" ? "deleted" : current.evidence,
             },
           });
         }
@@ -5486,6 +5547,13 @@ export function createProtectedHttp(options: {
             return invalid();
           }
           await revalidate();
+          if (!ownerUsage) {
+            const existing = await readProtectedFeedbackReport(options.stateDir, reportId);
+            await revalidate();
+            if (!existing || existing.createdAt <= Date.now() - protectedFeedbackRetentionMs) {
+              return notFound();
+            }
+          }
           const updated = await setProtectedFeedbackReportStatus(
             options.stateDir,
             reportId,
@@ -5501,7 +5569,10 @@ export function createProtectedHttp(options: {
         await revalidate();
         const report = await readProtectedFeedbackReport(options.stateDir, reportId);
         await revalidate();
-        if (!report) {
+        if (
+          !report ||
+          (!ownerUsage && report.createdAt <= Date.now() - protectedFeedbackRetentionMs)
+        ) {
           return json({ error: "not_found" }, 404);
         }
         let evidence:
@@ -5518,7 +5589,7 @@ export function createProtectedHttp(options: {
                 origin: "sent" | "produced";
               }>;
             }
-          | { state: "deleted" | "member_removed" };
+          | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
         if (report.evidence === "available") {
           try {
@@ -5527,6 +5598,23 @@ export function createProtectedHttp(options: {
               report.chatId,
             );
             await revalidate();
+            const current = await readProtectedFeedbackReport(options.stateDir, reportId);
+            await revalidate();
+            if (!current) {
+              return notFound();
+            }
+            if (current.evidence !== "available") {
+              return json({
+                report: {
+                  ...feedbackReportSummary(current),
+                  description: redactFeedbackText(current.description).slice(0, 2000),
+                  chatId: ownerUsage ? null : current.chatId,
+                  responseId: ownerUsage ? null : current.responseId,
+                  metrics: null,
+                  evidence: { state: current.evidence },
+                },
+              });
+            }
             const responseIndex = chat.messages.findIndex(
               (message) =>
                 message.id === report.responseId &&
@@ -5578,9 +5666,12 @@ export function createProtectedHttp(options: {
           report: {
             ...summary,
             description: redactFeedbackText(report.description).slice(0, 2000),
-            chatId: report.chatId,
-            responseId: report.responseId,
-            metrics: report.metrics,
+            chatId: ownerUsage && evidenceState !== "available" ? null : report.chatId,
+            responseId: ownerUsage && evidenceState !== "available" ? null : report.responseId,
+            metrics:
+              ownerUsage && evidenceState !== "available" && report.metrics
+                ? { ...report.metrics, chatId: null, responseId: null }
+                : report.metrics,
             evidence,
           },
         });
@@ -5603,63 +5694,56 @@ export function createProtectedHttp(options: {
         }
         const rawDays = url.searchParams.get("days") ?? "7";
         const days =
-          rawDays === "1"
-            ? 1
-            : rawDays === "7"
-              ? 7
-              : rawDays === "30"
-                ? 30
-                : rawDays === "90"
-                  ? 90
-                  : null;
+          ownerUsage && rawDays === "all"
+            ? "all"
+            : rawDays === "1"
+              ? 1
+              : rawDays === "7"
+                ? 7
+                : rawDays === "30"
+                  ? 30
+                  : rawDays === "90"
+                    ? 90
+                    : null;
         const member = url.searchParams.get("member") ?? undefined;
         const feature = url.searchParams.get("feature") ?? undefined;
         const provider = url.searchParams.get("provider") ?? undefined;
         const model = url.searchParams.get("model") ?? undefined;
         const cursor = url.searchParams.get("cursor") ?? undefined;
-        const validCursor = (value: string) => {
-          if (!/^[A-Za-z0-9_-]{1,128}$/u.test(value)) {
-            return false;
-          }
-          const decoded = Buffer.from(value, "base64url").toString("utf8");
-          const split = decoded.indexOf(":");
-          const at = Number(decoded.slice(0, split));
-          const id = decoded.slice(split + 1);
-          return (
-            split > 0 &&
-            Number.isSafeInteger(at) &&
-            at >= 0 &&
-            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(id) &&
-            Buffer.from(decoded, "utf8").toString("base64url") === value
-          );
-        };
         if (
           days === null ||
           (member !== undefined &&
             !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(
               member,
             )) ||
-          (feature !== undefined && feature !== "chat") ||
+          (feature !== undefined &&
+            feature !== "chat" &&
+            !(ownerUsage && (feature === "automation" || feature === "unclassified"))) ||
           (provider !== undefined &&
             provider !== "unattributed" &&
             !/^[a-z][a-z0-9._-]{0,63}$/iu.test(provider)) ||
           (model !== undefined &&
             model !== "unattributed" &&
             !/^[a-z][a-z0-9._-]{0,63}\/.{1,128}$/iu.test(model)) ||
-          (cursor !== undefined && !validCursor(cursor))
+          (cursor !== undefined && !parseProtectedUsageCursor(cursor))
         ) {
           return invalid();
         }
         await revalidate();
-        const result = await listProtectedTelemetry(options.stateDir, {
+        const input = {
           now: Date.now(),
           days,
+          ...(ownerUsage ? { extended: true } : {}),
           ...(member !== undefined ? { member } : {}),
           ...(feature !== undefined ? { feature } : {}),
           ...(provider !== undefined ? { provider } : {}),
           ...(model !== undefined ? { model } : {}),
           ...(cursor !== undefined ? { cursor } : {}),
-        });
+        } satisfies Parameters<typeof listProtectedTelemetry>[1];
+        const result =
+          ownerUsage && cursor
+            ? await readProtectedTelemetryPage(options.stateDir, input)
+            : await listProtectedTelemetry(options.stateDir, input);
         await revalidate();
         return json(result);
       }
@@ -6344,13 +6428,13 @@ export function createProtectedHttp(options: {
           }
         }
         const disclosure =
-          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes, and keeps daily message counts, token totals, model names, and error counts for up to 90 days. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.";
+          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.";
         return profileJson({
           user: profileCapability
             ? accountUser(profile.displayName, await readAccountIcon())
             : { id: profile.id, displayName: profile.displayName ?? "User" },
           disclosure: feedbackCapability
-            ? `${disclosure} If you submit a feedback report, it includes the prompt and response, their sources and widgets, files created during that turn, and request metadata by reference.${reportChatCapability ? " If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads." : ""} Report descriptions${reportChatCapability ? " and full-chat references" : ""} are encrypted at rest. Reports and detailed per-turn metadata are kept for 90 days. Deleting a chat or removing a member removes ratings and makes report evidence unavailable; the report description remains visible to the admin until expiry.`
+            ? `${disclosure} If you submit a feedback report, it links to the prompt and response, their sources and widgets, files created during that turn, and request metadata.${reportChatCapability ? " If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads." : ""} Report descriptions${reportChatCapability ? " and full-chat references" : ""} are encrypted at rest. Reports and detailed per-turn metadata do not expire. Report evidence expires after 90 days. Chat deletion or member removal makes evidence unavailable sooner and removes ratings. The admin can still read the report description.`
             : disclosure,
           models: options.turns.models.map((model) => {
             const value = withThinking(model);
@@ -6383,6 +6467,10 @@ export function createProtectedHttp(options: {
             openaiConnect: options.providerRelay !== undefined,
             admin: isOwner,
             ...(feedbackCapability ? { feedback: true, telemetry: isOwner } : {}),
+            ...(ownerUsage
+              ? { reportRecordRetention: "no_expiry", reportEvidenceRetentionDays: 90 }
+              : {}),
+            ...(ownerUsage && isOwner ? { ownerUsageV2: true } : {}),
             ...(reportChatCapability ? { reportChat: true } : {}),
             ...(sharingCapability ? { sharing: identity.kind !== "development" } : {}),
             ...(supportsSideChats(request) ? { sideChats: true } : {}),

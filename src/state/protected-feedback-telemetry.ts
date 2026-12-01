@@ -3,18 +3,24 @@ import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
+import { readProtectedAutomationUsageTotals } from "./protected-automation-usage.js";
 import { readProtectedReportChatStoredData } from "./protected-feedback-chat.js";
+import {
+  protectedUsageMaxPercentileSamples,
+  readProtectedProviderRequestTotals,
+} from "./protected-feedback-request-usage.js";
 import {
   ensureProtectedFeedbackSchema,
   protectedFeedbackDayMs,
   protectedFeedbackRetentionDays,
+  protectedFeedbackRetentionMs,
   toRun,
-  uuidPattern,
   type FeedbackDatabase,
   type ProtectedModelRequestMetadata,
   type ProtectedStoredDataEntry,
   type ProtectedTelemetryRun,
 } from "./protected-feedback.js";
+import { parseProtectedUsageCursor } from "./protected-usage-cursor.js";
 
 export function readProtectedResponseFeedbackStoredData(
   db: DatabaseSync,
@@ -132,7 +138,8 @@ export function readProtectedFeedbackStoredData(
 
 export type AdminTelemetryQuery = {
   now: number;
-  days: 1 | 7 | 30 | 90;
+  days: 1 | 7 | 30 | 90 | "all";
+  extended?: boolean;
   member?: string;
   feature?: string;
   provider?: string;
@@ -237,24 +244,306 @@ function cursorValue(cursor: string | undefined) {
   if (cursor === undefined) {
     return undefined;
   }
-  try {
-    const decoded = Buffer.from(cursor, "base64url").toString("utf8");
-    const split = decoded.indexOf(":");
-    const at = Number(decoded.slice(0, split));
-    const id = decoded.slice(split + 1);
-    if (
-      split < 1 ||
-      !Number.isSafeInteger(at) ||
-      at < 0 ||
-      !uuidPattern.test(id) ||
-      Buffer.from(decoded, "utf8").toString("base64url") !== cursor
-    ) {
-      throw new Error();
-    }
-    return { at, id };
-  } catch {
+  const parsed = parseProtectedUsageCursor(cursor);
+  if (!parsed) {
     throw new Error("Protected telemetry cursor is invalid.");
   }
+  return parsed;
+}
+
+const observedFeature = sql<string>`coalesce(origin, 'unclassified')`;
+
+function selectProtectedExtendedTelemetry(
+  database: OpenClawStateDatabase,
+  input: AdminTelemetryQuery,
+) {
+  const { db } = database;
+  const k = getNodeSqliteKysely<FeedbackDatabase>(db);
+  const rangeStart =
+    input.days === "all"
+      ? null
+      : Date.parse(
+          new Date(input.now - (input.days - 1) * protectedFeedbackDayMs)
+            .toISOString()
+            .slice(0, 10),
+        );
+  let filtered = k.selectFrom("protected_feedback_runs").where("created_at", "<=", input.now);
+  if (rangeStart !== null) {
+    filtered = filtered.where("created_at", ">=", rangeStart);
+  }
+  if (input.member) {
+    filtered = filtered.where("profile_id", "=", input.member);
+  }
+
+  if (input.feature) {
+    filtered = filtered.where(observedFeature, "=", input.feature);
+  }
+  const eligible = filtered;
+  if (input.provider === "unattributed") {
+    filtered = filtered.where("provider", "is", null);
+  } else if (input.provider) {
+    filtered = filtered.where("provider", "=", input.provider);
+  }
+  if (input.model === "unattributed") {
+    filtered = filtered.where((eb) => eb.or([eb("provider", "is", null), eb("model", "is", null)]));
+  } else if (input.model) {
+    filtered = filtered.where((eb) =>
+      eb.or([
+        eb("model", "=", input.model!),
+        sql<boolean>`provider || '/' || model = ${input.model}`,
+      ]),
+    );
+  }
+  return { db, rangeStart, eligible, filtered };
+}
+
+function readProtectedTelemetryPage(
+  db: DatabaseSync,
+  filtered: ReturnType<typeof selectProtectedExtendedTelemetry>["filtered"],
+  input: AdminTelemetryQuery,
+) {
+  const cursor = cursorValue(input.cursor);
+  const pageQuery = filtered
+    .selectAll()
+    .orderBy("created_at", "desc")
+    .orderBy("id", "desc")
+    .limit(51);
+  const rows = executeSqliteQuerySync(
+    db,
+    cursor
+      ? pageQuery.where(sql<boolean>`(created_at, id) < (${cursor.at}, ${cursor.id})`)
+      : pageQuery,
+  ).rows;
+  const page = rows.slice(0, 50);
+  const last = page.at(-1);
+  return {
+    runs: page.map((row) => ({
+      ...toPublicRun({ ...toRun(row), ratingUp: 0, ratingDown: 0, reportCount: 0 }),
+      feature: row.origin ?? "unclassified",
+      ...(row.created_at <= input.now - protectedFeedbackRetentionMs
+        ? { chatId: null, responseId: null }
+        : {}),
+    })),
+    nextCursor:
+      last && rows.length > page.length
+        ? Buffer.from(`${last.created_at}:${last.id}`, "utf8").toString("base64url")
+        : null,
+  };
+}
+
+export function listProtectedAdminTelemetryPage(
+  database: OpenClawStateDatabase,
+  input: AdminTelemetryQuery,
+) {
+  ensureProtectedFeedbackSchema(database);
+  const { db, filtered } = selectProtectedExtendedTelemetry(database, input);
+  return { pageOnly: true as const, ...readProtectedTelemetryPage(db, filtered, input) };
+}
+
+function listExtendedProtectedAdminTelemetry(
+  database: OpenClawStateDatabase,
+  input: AdminTelemetryQuery,
+) {
+  const { db, rangeStart, eligible, filtered } = selectProtectedExtendedTelemetry(database, input);
+  const aggregate = filtered.select(({ fn }) => [
+    fn.countAll<number>().as("runs"),
+    fn.countAll<number>().filterWhere("status", "=", "failed").as("errors"),
+    fn.countAll<number>().filterWhere("status", "=", "stopped").as("stopped"),
+    fn.count<number>("profile_id").distinct().as("members"),
+    sql<number>`count(*) filter (where exists (
+        select 1 from protected_response_feedback as rating
+        where rating.profile_id = protected_feedback_runs.profile_id
+          and rating.chat_id = protected_feedback_runs.chat_id
+          and rating.response_id = protected_feedback_runs.response_id
+          and rating.rating = 'up'
+      ))`.as("ratingsUp"),
+    sql<number>`count(*) filter (where exists (
+        select 1 from protected_response_feedback as rating
+        where rating.profile_id = protected_feedback_runs.profile_id
+          and rating.chat_id = protected_feedback_runs.chat_id
+          and rating.response_id = protected_feedback_runs.response_id
+          and rating.rating = 'down'
+      ))`.as("ratingsDown"),
+    sql<number>`count(*) filter (where exists (
+      select 1 from protected_feedback_reports as report
+      where report.run_id = protected_feedback_runs.id
+    ) or exists (
+      select 1 from protected_feedback_reports as report
+      where report.profile_id = protected_feedback_runs.profile_id
+        and report.chat_id = protected_feedback_runs.chat_id
+        and report.response_id = protected_feedback_runs.response_id
+        and report.run_id is null
+    ))`.as("reports"),
+    fn.min<number | null>("created_at").as("first"),
+    fn.sum<number | null>("input_tokens").as("inputTokens"),
+    fn.count<number>("input_tokens").as("measuredInput"),
+    fn.sum<number | null>("output_tokens").as("outputTokens"),
+    fn.count<number>("output_tokens").as("measuredOutput"),
+    fn.sum<number | null>("cache_read_tokens").as("cacheReadTokens"),
+    fn.count<number>("cache_read_tokens").as("measuredCacheRead"),
+    fn.sum<number | null>("cache_write_tokens").as("cacheWriteTokens"),
+    fn.count<number>("cache_write_tokens").as("measuredCacheWrite"),
+    fn.sum<number | null>("reasoning_summary_chars").as("reasoningSummaryChars"),
+    fn.count<number>("reasoning_summary_chars").as("measuredReasoning"),
+    fn.count<number>("first_output_ms").as("measuredFirstOutput"),
+    fn.count<number>("first_visible_ms").as("measuredFirstVisible"),
+    fn.count<number>("completion_ms").as("measuredCompletion"),
+  ]);
+  const aggregateRow = executeSqliteQuerySync(db, aggregate).rows[0]!;
+  type Aggregate = typeof aggregateRow;
+  const latency = (
+    column: "first_output_ms" | "first_visible_ms" | "completion_ms",
+    measured: number,
+  ) => {
+    const percentile = (fraction: number) =>
+      measured > 0 && measured <= protectedUsageMaxPercentileSamples
+        ? (executeSqliteQuerySync(
+            db,
+            filtered
+              .select(column)
+              .where(column, "is not", null)
+              .orderBy(column)
+              .limit(1)
+              .offset(Math.ceil(measured * fraction) - 1),
+          ).rows[0]?.[column] ?? null)
+        : null;
+    return { p50: percentile(0.5), p95: percentile(0.95), measured };
+  };
+  const toMetrics = (row: Aggregate) => ({
+    runs: row.runs,
+    errors: row.errors,
+    stopped: row.stopped,
+    members: row.members,
+    ratingsUp: row.ratingsUp,
+    ratingsDown: row.ratingsDown,
+    reports: row.reports,
+    inputTokens: { total: row.inputTokens, measured: row.measuredInput },
+    outputTokens: { total: row.outputTokens, measured: row.measuredOutput },
+    cacheReadTokens: { total: row.cacheReadTokens, measured: row.measuredCacheRead },
+    cacheWriteTokens: { total: row.cacheWriteTokens, measured: row.measuredCacheWrite },
+    reasoningSummaryChars: { total: row.reasoningSummaryChars, measured: row.measuredReasoning },
+    firstOutputMs: { p50: null, p95: null, measured: row.measuredFirstOutput },
+    firstVisibleMs: { p50: null, p95: null, measured: row.measuredFirstVisible },
+    completionMs: { p50: null, p95: null, measured: row.measuredCompletion },
+  });
+  const start = aggregateRow.first === null ? null : new Date(aggregateRow.first);
+  const end = new Date(input.now);
+  const bucket =
+    rangeStart !== null
+      ? "day"
+      : start &&
+          (end.getUTCFullYear() - start.getUTCFullYear()) * 12 +
+            end.getUTCMonth() -
+            start.getUTCMonth() >=
+            120
+        ? "year"
+        : "month";
+  const format = bucket === "year" ? "%Y-01-01" : bucket === "month" ? "%Y-%m-01" : "%Y-%m-%d";
+  const bucketKey = sql<string>`strftime(${format}, created_at / 1000, 'unixepoch')`;
+  const observations = executeSqliteQuerySync(
+    db,
+    filtered
+      .select(bucketKey.as("period"))
+      .select(({ fn }) => [
+        fn.countAll<number>().as("runs"),
+        fn.countAll<number>().filterWhere("status", "=", "failed").as("errors"),
+        fn.sum<number | null>("input_tokens").as("inputTokens"),
+        fn.count<number>("input_tokens").as("measuredInput"),
+        fn.sum<number | null>("output_tokens").as("outputTokens"),
+        fn.count<number>("output_tokens").as("measuredOutput"),
+      ])
+      .groupBy("period")
+      .orderBy("period"),
+  ).rows.map((row) => ({
+    startAt: Date.parse(`${row.period}T00:00:00Z`),
+    runs: row.runs,
+    errors: row.errors,
+    inputTokens: row.measuredInput === row.runs ? row.inputTokens : null,
+    outputTokens: row.measuredOutput === row.runs ? row.outputTokens : null,
+  }));
+  const byStart = new Map(observations.map((row) => [row.startAt, row]));
+  const series =
+    rangeStart === null || input.days === "all"
+      ? observations
+      : Array.from({ length: input.days }, (_, i) => {
+          const startAt = rangeStart + i * protectedFeedbackDayMs;
+          return (
+            byStart.get(startAt) ?? {
+              startAt,
+              runs: 0,
+              errors: 0,
+              inputTokens: null,
+              outputTokens: null,
+            }
+          );
+        });
+  const truncatedGroups: string[] = [];
+  const group = (dimension: string, key: ReturnType<typeof sql<string>>, label = key) => {
+    const groupRows = executeSqliteQuerySync(
+      db,
+      aggregate
+        .select([key.as("key"), label.as("label")])
+        .groupBy("key")
+        .orderBy("key")
+        .limit(201),
+    ).rows;
+    if (groupRows.length === 201) {
+      truncatedGroups.push(dimension);
+    }
+    return groupRows
+      .slice(0, 200)
+      .map((row) => ({ key: row.key, label: row.label, metrics: toMetrics(row) }));
+  };
+  return {
+    generatedAt: input.now,
+    retentionDays: null,
+    days: input.days,
+    range: { startAt: rangeStart ?? aggregateRow.first, endAt: input.now + 1, bucket },
+    totals: {
+      ...toMetrics(aggregateRow),
+      firstOutputMs: latency("first_output_ms", aggregateRow.measuredFirstOutput),
+      firstVisibleMs: latency("first_visible_ms", aggregateRow.measuredFirstVisible),
+      completionMs: latency("completion_ms", aggregateRow.measuredCompletion),
+    },
+    daily:
+      bucket === "day"
+        ? series.map(({ startAt, ...point }) => ({
+            day: new Date(startAt).toISOString().slice(0, 10),
+            ...point,
+          }))
+        : [],
+    series,
+    groups: {
+      feature: group(
+        "feature",
+        observedFeature,
+        sql<string>`case ${observedFeature} when 'chat' then 'Chat' when 'automation' then 'Automation' else 'Unclassified' end`,
+      ),
+      member: group(
+        "member",
+        sql<string>`profile_id`,
+        sql<string>`coalesce(max(nullif(member_label, '')), 'Member')`,
+      ),
+      provider: group("provider", sql<string>`coalesce(provider, 'unattributed')`),
+      model: group("model", sql<string>`coalesce(provider || '/' || model, 'unattributed')`),
+    },
+    truncatedGroups,
+    ...readProtectedTelemetryPage(db, filtered, input),
+    features: [
+      { id: "chat", label: "Chat" },
+      { id: "automation", label: "Automation" },
+      { id: "unclassified", label: "Unclassified" },
+    ],
+    automation: readProtectedAutomationUsageTotals(db, {
+      startAt: rangeStart,
+      endAt: input.now + 1,
+      ...(input.member ? { member: input.member } : {}),
+      filteredOut: Boolean(
+        input.provider || input.model || (input.feature && input.feature !== "automation"),
+      ),
+    }),
+    providerRequests: readProtectedProviderRequestTotals(db, eligible.select("id"), input),
+  };
 }
 
 export function listProtectedAdminTelemetry(
@@ -262,6 +551,9 @@ export function listProtectedAdminTelemetry(
   input: AdminTelemetryQuery,
 ) {
   ensureProtectedFeedbackSchema(database);
+  if (input.extended || input.days === "all") {
+    return listExtendedProtectedAdminTelemetry(database, input);
+  }
   const startDay = new Date(input.now - (input.days - 1) * protectedFeedbackDayMs)
     .toISOString()
     .slice(0, 10);

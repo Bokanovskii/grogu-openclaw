@@ -2498,9 +2498,11 @@ and its evidence in the PR; do not require a separate approval for each
 implementation decision within that scope.
 
 Before changing public contracts, schemas, durability, retention, or permissions,
-open or link a maintainer discussion and record acceptance of the design. A
-schema-version bump always needs acceptance, but keeping the numeric version
-unchanged does not exempt a change to these contracts:
+open or link a maintainer discussion and record acceptance of the design.
+Within an accepted design, coordinate and document the schema-version increment.
+The increment does not need separate approval. It still needs the required
+review, release, and rollback checks. Keeping the numeric version unchanged
+does not exempt a change to these contracts:
 
 - a table, dedicated database, durable projection, persisted cache, index, or other schema representation
 - which data is canonical, derived, reconstructible, retained, deleted, exported, or visible after restart

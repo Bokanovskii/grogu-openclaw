@@ -1034,6 +1034,7 @@ export function createProtectedHttp(options: {
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
+    foregroundCalendar?.forgetChoices(matches);
     if (calendarAction && matches(calendarAction)) {
       calendarAction.controller.abort();
     }
@@ -5326,6 +5327,8 @@ export function createProtectedHttp(options: {
       const calendarRoute =
         (method === "POST" || method === "DELETE") &&
         /^\/personal-connections\/calendar-events(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
+      const calendarChoices =
+        method === "GET" && pathname === "/personal-connections/calendar-events/choices";
       if (
         admitStorage &&
         assertStorageHostCurrent &&
@@ -6211,12 +6214,13 @@ export function createProtectedHttp(options: {
         }
       };
       const negotiatedForegroundCalendar = () =>
+        isOwner &&
         identity.kind === "human" &&
         hasClientCapability(request.headers, PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY) &&
         foregroundCalendar?.available(profile.id)
           ? foregroundCalendar
           : undefined;
-      if (calendarRoute) {
+      if (calendarRoute || calendarChoices) {
         const calendar = negotiatedForegroundCalendar();
         if (!calendar) {
           return notFound();
@@ -6234,8 +6238,14 @@ export function createProtectedHttp(options: {
             request.signal.throwIfAborted();
           });
         };
-        const suffix = calendarRoute[1];
+        const suffix = calendarRoute ? calendarRoute[1] : undefined;
         try {
+          if (calendarChoices) {
+            await revalidateCalendar();
+            assertCalendarGrant();
+            request.signal.throwIfAborted();
+            return json(calendar.choices(profile.id, identity.sessionId));
+          }
           if (method === "POST" && !suffix) {
             const input = await body(request, false, 1024);
             if (!isProtectedForegroundCalendarListInput(input)) {
@@ -6258,6 +6268,7 @@ export function createProtectedHttp(options: {
                 assertCurrent: assertCalendarGrant,
                 revalidate: () => checkGrant(assertCalendarGrant),
               },
+              identity.sessionId,
               input,
             );
             calendarAction = {

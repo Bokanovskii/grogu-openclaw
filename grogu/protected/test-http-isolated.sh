@@ -95,6 +95,7 @@ node --input-type=module -e '
     isProtectedPersonalConnectionReadAnswer: "function",
     ProtectedPersonalConnectionReadApprovalSchema: "object",
     PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY: "string",
+    ProtectedForegroundCalendarChoicesSchema: "object",
     isProtectedForegroundCalendarListInput: "function",
     ProtectedForegroundCalendarListApprovalSchema: "object",
     ProtectedScriptActivitySchema: "object",
@@ -106,6 +107,10 @@ node --input-type=module -e '
   if (missing.length) {
     console.error(`Stale protected HTTP test protocol artifact: ${missing.join(", ")}`);
     console.error("Run pnpm --dir packages/gateway-protocol build before this fixture.");
+    process.exitCode = 1;
+  }
+  if (protocol.PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY !== "foreground-calendar-list-v2") {
+    console.error("Build the v2 foreground Calendar protocol before running this fixture.");
     process.exitCode = 1;
   }
 '

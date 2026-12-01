@@ -1,12 +1,15 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { toUSVString } from "node:util";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import type {
-  ProtectedForegroundCalendarListApproval,
-  ProtectedForegroundCalendarListInput,
-  ProtectedPersonalConnectionRead,
-  ProtectedPersonalConnectionReadAnswer,
-  ProtectedPersonalConnectionReadApproval,
-  ProtectedPersonalConnectionsStatus,
+import {
+  PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES,
+  type ProtectedForegroundCalendarChoices,
+  type ProtectedForegroundCalendarListApproval,
+  type ProtectedForegroundCalendarListInput,
+  type ProtectedPersonalConnectionRead,
+  type ProtectedPersonalConnectionReadAnswer,
+  type ProtectedPersonalConnectionReadApproval,
+  type ProtectedPersonalConnectionsStatus,
 } from "@openclaw/gateway-protocol/protected";
 import type { TObject } from "typebox";
 import { Memory } from "typebox/system";
@@ -54,27 +57,117 @@ type ReadDelivery = {
 
 export type SyntheticForegroundCalendarList = Readonly<
   Pick<Connector, "id" | "profileId" | "client" | "revoked"> & {
-    selectedCalendarIds: readonly string[];
+    selectedCalendars: readonly Readonly<{ calendarId: string; label: string }>[];
   }
 >;
 
+const calendarChoiceMs = 120_000;
+const maxCalendarChoiceSessions = 8;
+
 export function createSyntheticForegroundCalendarList(source: SyntheticForegroundCalendarList) {
-  const { id, profileId, client, revoked, selectedCalendarIds } = source;
+  const { id, profileId, client, revoked, selectedCalendars } = source;
+  const invalidSelection = () => new Error("Invalid reviewed Calendar selection.");
+  if (
+    !selectedCalendars.length ||
+    selectedCalendars.length > PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES
+  ) {
+    throw invalidSelection();
+  }
+  const selection = selectedCalendars.map(({ calendarId, label }) => ({ calendarId, label }));
+  const ids = selection.map(({ calendarId }) => calendarId);
+  if (ids.some((nativeId) => !nativeId || nativeId.length > 1024)) {
+    throw invalidSelection();
+  }
+  const labels = new Set<string>();
+  for (const { label } of selection) {
+    const key = label.normalize("NFKC").toLowerCase();
+    if (
+      !key.trim() ||
+      label !== label.trim() ||
+      label.length > 80 ||
+      toUSVString(label) !== label ||
+      /[\p{Cc}\p{Cf}]/u.test(label) ||
+      labels.has(key) ||
+      ids.some((nativeId) => label.includes(nativeId))
+    ) {
+      throw invalidSelection();
+    }
+    labels.add(key);
+  }
   const broker = createPersonalMcpBroker([
     {
       id,
       profileId,
       client,
       revoked,
-      readTools: createAppleCalendarReadPolicy(selectedCalendarIds).filter(
+      readTools: createAppleCalendarReadPolicy(ids).filter(
         ({ name }) => name === appleCalendarEventListTool,
       ),
       syntheticForeground: "calendar",
     },
   ]);
+  // Snapshots only exist within this immutable source generation.
+  const snapshots = new Map<
+    string,
+    {
+      deadline: number;
+      expiresAt: number;
+      choices: ReadonlyMap<string, (typeof selection)[number]>;
+    }
+  >();
+  const available = (member: string) => member === profileId && !revoked.aborted;
+  const prune = (now: number) => {
+    for (const [sessionHash, snapshot] of snapshots) {
+      if (snapshot.deadline <= now) {
+        snapshots.delete(sessionHash);
+      }
+    }
+  };
   return {
-    available: (member: string) => member === profileId && !revoked.aborted,
-    prepare(authority: RunAuthority, input: ProtectedForegroundCalendarListInput) {
+    available,
+    forgetChoices(matches: (scope: { profileId: string; sessionHash: string }) => boolean) {
+      for (const sessionHash of snapshots.keys()) {
+        if (matches({ profileId, sessionHash })) {
+          snapshots.delete(sessionHash);
+        }
+      }
+    },
+    choices(member: string, sessionHash: string): ProtectedForegroundCalendarChoices {
+      if (!available(member)) {
+        throw unavailable();
+      }
+      const now = performance.now();
+      prune(now);
+      let snapshot = snapshots.get(sessionHash);
+      if (!snapshot) {
+        if (snapshots.size >= maxCalendarChoiceSessions) {
+          const oldest = snapshots.keys().next();
+          if (!oldest.done) {
+            snapshots.delete(oldest.value);
+          }
+        }
+        snapshot = {
+          deadline: now + calendarChoiceMs,
+          expiresAt: Date.now() + calendarChoiceMs,
+          choices: new Map(selection.map((entry) => [randomBytes(16).toString("hex"), entry])),
+        };
+        snapshots.set(sessionHash, snapshot);
+      }
+      return {
+        expiresAt: snapshot.expiresAt,
+        choices: Array.from(snapshot.choices, ([choiceId, { label }]) => ({ choiceId, label })),
+      };
+    },
+    prepare(
+      authority: RunAuthority,
+      sessionHash: string,
+      { choiceId, start, end, limit }: ProtectedForegroundCalendarListInput,
+    ) {
+      prune(performance.now());
+      const selected = snapshots.get(sessionHash)?.choices.get(choiceId);
+      if (!selected || !available(authority.profileId)) {
+        throw unavailable();
+      }
       const read = broker.bindPrivateRead(authority);
       if (!read) {
         throw unavailable();
@@ -82,12 +175,12 @@ export function createSyntheticForegroundCalendarList(source: SyntheticForegroun
       const { approval, signal } = read.prepare({
         connectionId: id,
         tool: appleCalendarEventListTool,
-        arguments: input,
+        arguments: { calendarId: selected.calendarId, start, end, limit },
       });
       const disclosure: ProtectedForegroundCalendarListApproval = {
         id: approval.id,
         expiresAt: approval.expiresAt,
-        operation: { kind: "calendar_events", ...input },
+        operation: { kind: "calendar_events", calendarLabel: selected.label, start, end, limit },
       };
       return { disclosure, signal, complete: read.complete };
     },

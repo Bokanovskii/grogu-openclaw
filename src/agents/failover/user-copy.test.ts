@@ -47,6 +47,14 @@ describe("failover user copy", () => {
     ).toBeUndefined();
   });
 
+  it("says a closed provider admission budget is not a short break", () => {
+    const raw =
+      '429 {"error":{"code":"prefill_budget_exceeded","message":"The request is larger than the model\'s current admission budget; split or shorten it and retry."}}';
+    expect(renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw })).toBe(
+      "⚠️ The AI service isn't accepting new requests right now. Try again later, or choose another model.",
+    );
+  });
+
   it("renders transient copy from the classified reason", () => {
     const raw = "429 Too Many Requests: model overloaded";
     expect(renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw })).toBe(

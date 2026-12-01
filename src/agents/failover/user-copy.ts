@@ -42,6 +42,11 @@ const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 const OVERLOADED_ERROR_USER_MESSAGE =
   "The AI service is temporarily overloaded. Please try again in a moment.";
+// Some providers refuse all admission for a key while their budget is closed; even a tiny
+// request is refused, so neither retrying soon nor shortening the prompt helps.
+const PROVIDER_ADMISSION_CLOSED_RE = /\bprefill_budget_exceeded\b|\bcurrent admission budget\b/i;
+const PROVIDER_ADMISSION_CLOSED_USER_MESSAGE =
+  "⚠️ The AI service isn't accepting new requests right now. Try again later, or choose another model.";
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
   /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again in\b|\bresets?\b|\bplan\b|\bquota\b/i;
@@ -121,6 +126,9 @@ export function renderRateLimitOrOverloadedCopy(params: {
   const raw = params.raw ?? "";
   if (MODEL_CAPACITY_ERROR_RE.test(raw)) {
     return MODEL_CAPACITY_ERROR_USER_MESSAGE;
+  }
+  if (PROVIDER_ADMISSION_CLOSED_RE.test(raw)) {
+    return PROVIDER_ADMISSION_CLOSED_USER_MESSAGE;
   }
   if (params.reason === "overloaded") {
     return OVERLOADED_ERROR_USER_MESSAGE;

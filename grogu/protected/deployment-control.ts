@@ -7,7 +7,7 @@ import { memberWorkerAcceptanceControlMs } from "./member-worker-acceptance.js";
 const acceptanceAction = "member-worker-acceptance";
 const actionsByTarget = {
   runtime: ["drain", acceptanceAction],
-  entry: ["begin", "ready", "status"],
+  entry: ["begin", "ready", "status", "probe"],
 };
 type DeploymentControlTarget = keyof typeof actionsByTarget;
 

@@ -3,8 +3,10 @@ import CryptoKit
 import Darwin
 import Foundation
 import Virtualization
+import os
 
 let diskBytes: Int64 = 8 * 1024 * 1024 * 1024
+let workerLog = Logger(subsystem: "ai.grogu.member-worker", category: "worker")
 let request = Data("grogu-prototype-health-v1\n".utf8)
 let response = Data("noble-arm64-networkless-v1\n".utf8)
 
@@ -178,6 +180,8 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
     finishing = true
     exitCode = code
     self.message = message
+    // launchd discards worker stderr; unified logging keeps the bounded failure reason.
+    workerLog.error("Worker finishing with \(code, privacy: .public): \(message, privacy: .public)")
     interruptIO()
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
       FileHandle.standardError.write(

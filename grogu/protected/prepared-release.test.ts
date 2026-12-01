@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rm,
   symlink,
@@ -64,6 +65,10 @@ void test("prepared release controls the entry while runtime operations remain i
   assert.deepEqual(await callProtectedDeploymentControl(entrySocket, "status", "entry"), {
     status: "maintenance",
   });
+  assert.deepEqual(await callProtectedDeploymentControl(entrySocket, "probe", "entry"), {
+    maintenance: true,
+    runtime: "ready",
+  });
   await release.ready();
   assert.deepEqual(await callProtectedDeploymentControl(entrySocket, "status", "entry"), {
     status: "ready",
@@ -71,7 +76,7 @@ void test("prepared release controls the entry while runtime operations remain i
   for (const action of ["drain", "member-worker-acceptance"]) {
     await assert.rejects(callProtectedDeploymentControl(entrySocket, action), /refused/u);
   }
-  for (const action of ["begin", "ready", "status"]) {
+  for (const action of ["begin", "ready", "status", "probe"]) {
     await assert.rejects(
       callProtectedDeploymentControl(runtimeSocket, action, "entry"),
       /refused/u,
@@ -308,4 +313,298 @@ void test("declared rollback preparation runs the fixed installed command before
   assert.deepEqual(record.receipt, receipt);
   assert.equal((await lstat(receiptFile)).mode & 0o777, 0o600);
   assert.equal(await readFile(path.join(service, "code"), "utf8"), "previous code");
+});
+
+// A backend prepared and promoted through the owner whose start failed: service is the recorded
+// generation, previous is its predecessor, candidate.tar is the exact transport archive, the
+// runtime is stopped and the restarted entry holds maintenance.
+async function promotedGeneration(t: TestContext) {
+  const home = await fixture(t);
+  const service = path.join(home, "service");
+  const releases = path.join(home, "releases");
+  const source = path.join(home, "source");
+  const node = path.join(home, "runtime/node/bin/node");
+  for (const directory of [service, path.dirname(node), path.join(source, "grogu/protected")]) {
+    await mkdir(directory, { recursive: true });
+  }
+  for (const directory of [path.join(source, "scripts"), path.join(source, "dist")]) {
+    await mkdir(directory);
+  }
+  await mkdir(path.join(home, "config"), { mode: 0o700 });
+  const predecessor = "a".repeat(40);
+  const sourceCommit = "b".repeat(40);
+  await writeFile(
+    path.join(service, "grogu-release.json"),
+    JSON.stringify({ kind: "backend", sourceCommit: predecessor }),
+  );
+  await writeFile(path.join(service, "code"), "previous code");
+  await writeFile(
+    path.join(source, "grogu-release.json"),
+    JSON.stringify({ kind: "backend", sourceCommit }),
+  );
+  await writeFile(
+    path.join(source, "package.json"),
+    JSON.stringify({
+      version: "synthetic",
+      packageManager: "pnpm@12.15.0+synthetic",
+      openclaw: { schemaVersions: { state: 1, agent: 1 }, updateAdmissionProtocol: 1 },
+    }),
+  );
+  for (const file of [
+    "grogu/protected/main.ts",
+    "grogu/protected/maintain.ts",
+    "scripts/tsx.mjs",
+    "pnpm-lock.yaml",
+    "dist/grogu-maint.js",
+  ]) {
+    await writeFile(path.join(source, file), "synthetic");
+  }
+  const transport = path.join(home, "backend.tar");
+  await createArchive({ file: transport, cwd: source }, [
+    "grogu-release.json",
+    "package.json",
+    "grogu",
+    "scripts",
+    "pnpm-lock.yaml",
+    "dist",
+  ]);
+  const bytes = await readFile(transport);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  // release-check refuses while the synthetic listener owns state.
+  await writeFile(
+    node,
+    [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$HOME/calls"',
+      'case " $* " in *" release-check "*) [ ! -e "$HOME/listener" ] || exit 1;; esac',
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  const runtime = { ready: false };
+  const entry = createProtectedReleaseEntry({
+    origin: "https://entry.invalid",
+    runtimeUrl: "http://127.0.0.1:1",
+    fetch: async () => Response.json({ ready: runtime.ready }),
+    initialMaintenance: true,
+  });
+  const entrySocket = path.join(home, "config/entry-control.sock");
+  const control = await createProtectedDeploymentControl(entrySocket, entry.control, "entry");
+  t.after(() => control.close());
+  const release = createProtectedPreparedRelease(home);
+  await release.prepare("backend", sourceCommit, sha256, Readable.from([bytes]));
+  await release.activate();
+  const calls = path.join(home, "calls");
+  await writeFile(calls, "");
+  const record = (phase: string, overrides: Record<string, unknown> = {}) => ({
+    schemaVersion: 1,
+    operation: "backend-generation-v1",
+    kind: "backend",
+    sourceCommit,
+    transportSha256: sha256,
+    predecessor,
+    phase,
+    ...overrides,
+  });
+  return {
+    home,
+    releases,
+    bytes,
+    sourceCommit,
+    sha256,
+    runtime,
+    record,
+    release,
+    archive: path.join(releases, "candidate.tar"),
+    generationFile: path.join(releases, "generation.json"),
+    calls,
+    releaseCheck: `--import ${service}/scripts/tsx.mjs ${service}/grogu/protected/maintain.ts release-check\n`,
+    entry: (action: string) => callProtectedDeploymentControl(entrySocket, action, "entry"),
+  };
+}
+
+void test("resume binds the generation that preparation recorded and retires only its archive", async (t) => {
+  const generation = await promotedGeneration(t);
+  const { release, sourceCommit, sha256 } = generation;
+  assert.deepEqual(
+    JSON.parse(await readFile(generation.generationFile, "utf8")),
+    generation.record("prepared"),
+  );
+  assert.equal((await lstat(generation.generationFile)).mode & 0o777, 0o600);
+  assert.deepEqual((await readdir(generation.releases)).toSorted(), [
+    "candidate.tar",
+    "generation.json",
+    "previous",
+  ]);
+  await assert.rejects(
+    release.prepare("backend", "c".repeat(40), "0".repeat(64), Readable.from(["next"])),
+    /unsettled backend generation/u,
+  );
+  assert.deepEqual(await readFile(generation.archive), generation.bytes);
+  await assert.rejects(release.resume(sourceCommit, sha256), /Run resume-check/u);
+
+  await release.resumeCheck(sourceCommit, sha256);
+  assert.deepEqual(
+    JSON.parse(await readFile(generation.generationFile, "utf8")),
+    generation.record("checked"),
+  );
+  assert.equal(await readFile(generation.calls, "utf8"), generation.releaseCheck);
+  // A stopped rerun keeps the same record.
+  await release.resumeCheck(sourceCommit, sha256);
+  assert.deepEqual(
+    JSON.parse(await readFile(generation.generationFile, "utf8")),
+    generation.record("checked"),
+  );
+
+  generation.runtime.ready = true;
+  await release.resume(sourceCommit, sha256);
+  assert.deepEqual((await readdir(generation.releases)).toSorted(), ["previous"]);
+  assert.equal(
+    await readFile(path.join(generation.releases, "previous/code"), "utf8"),
+    "previous code",
+  );
+  assert.deepEqual(await generation.entry("status"), { status: "ready" });
+});
+
+void test("normal backend ready settles the record and failed admission records nothing", async (t) => {
+  const generation = await promotedGeneration(t);
+  const { release } = generation;
+  generation.runtime.ready = true;
+  await release.ready();
+  assert.deepEqual((await readdir(generation.releases)).toSorted(), ["previous"]);
+  assert.deepEqual(await generation.entry("status"), { status: "ready" });
+  await assert.rejects(
+    release.prepare(
+      "backend",
+      "c".repeat(40),
+      generation.sha256,
+      Readable.from([generation.bytes]),
+    ),
+    /source revision/u,
+  );
+  assert.deepEqual((await readdir(generation.releases)).toSorted(), ["previous"]);
+});
+
+void test("resume fails closed without the exact recorded generation and keeps maintenance", async (t) => {
+  const generation = await promotedGeneration(t);
+  const { release, sourceCommit, sha256 } = generation;
+  const prepared = await readFile(generation.generationFile, "utf8");
+  const unchanged = async (content: string) => {
+    assert.equal(await readFile(generation.generationFile, "utf8"), content);
+    assert.deepEqual(await readFile(generation.archive), generation.bytes);
+    assert.deepEqual(await generation.entry("status"), { status: "maintenance" });
+  };
+  const refuses = async (source: string, error: RegExp) => {
+    await assert.rejects(release.resumeCheck(source, sha256), error);
+    await assert.rejects(release.resume(source, sha256), error);
+    await assert.rejects(release.resumeSettle(source, sha256), error);
+  };
+  await assert.rejects(release.resumeCheck("short", sha256), /full reviewed source/u);
+  // A wrong archive pair: another digest or source than the recorded generation.
+  await assert.rejects(
+    release.resumeCheck(sourceCommit, "0".repeat(64)),
+    /different or invalid generation record/u,
+  );
+  await refuses("c".repeat(40), /different or invalid generation record/u);
+  await writeFile(generation.archive, "replacement archive");
+  await refuses(sourceCommit, /archive differs/u);
+  await writeFile(generation.archive, generation.bytes);
+  await mkdir(path.join(generation.releases, "candidate"));
+  await refuses(sourceCommit, /partial release staging/u);
+  await rm(path.join(generation.releases, "candidate"), { recursive: true });
+  await writeFile(path.join(generation.home, "listener"), "");
+  await assert.rejects(release.resumeCheck(sourceCommit, sha256));
+  await rm(path.join(generation.home, "listener"));
+  generation.runtime.ready = true;
+  await assert.rejects(release.resumeCheck(sourceCommit, sha256), /stopped runtime/u);
+  generation.runtime.ready = false;
+  await unchanged(prepared);
+
+  for (const [content, error] of [
+    ["{}", /different or invalid generation record/u],
+    [
+      JSON.stringify(generation.record("prepared", { transportSha256: "0".repeat(64) })),
+      /different or invalid generation record/u,
+    ],
+    [JSON.stringify(generation.record("ready")), /different or invalid generation record/u],
+    [
+      JSON.stringify(generation.record("prepared", { predecessor: "c".repeat(40) })),
+      /retained previous release differs/u,
+    ],
+  ] as const) {
+    await writeFile(generation.generationFile, content);
+    await refuses(sourceCommit, error);
+    await unchanged(content);
+  }
+  await writeFile(
+    generation.generationFile,
+    JSON.stringify(generation.record("prepared", { sourceCommit: "c".repeat(40) })),
+  );
+  await refuses("c".repeat(40), /not the exact promoted generation/u);
+
+  // A promotion without a record, such as one prepared by an older owner, is never adopted.
+  await rm(generation.generationFile);
+  await refuses(sourceCommit, /No prepared generation record/u);
+  await assert.rejects(lstat(generation.generationFile), { code: "ENOENT" });
+  assert.deepEqual(await readFile(generation.archive), generation.bytes);
+
+  await writeFile(generation.generationFile, JSON.stringify(generation.record("checked")));
+  generation.runtime.ready = true;
+  await generation.entry("ready");
+  await assert.rejects(release.resume(sourceCommit, sha256), /Maintenance is not active/u);
+  await assert.rejects(release.resumeSettle(sourceCommit, sha256), /Only a retired generation/u);
+  generation.runtime.ready = false;
+  await assert.rejects(release.resumeCheck(sourceCommit, sha256), /active maintenance/u);
+  assert.deepEqual(
+    JSON.parse(await readFile(generation.generationFile, "utf8")),
+    generation.record("checked"),
+  );
+});
+
+void test("an interrupted resume continues by phase and settles a healthy runtime in place", async (t) => {
+  const generation = await promotedGeneration(t);
+  const { release, sourceCommit, sha256 } = generation;
+  await release.resumeCheck(sourceCommit, sha256);
+  await rm(generation.archive);
+  await assert.rejects(
+    release.resumeCheck(sourceCommit, sha256),
+    /missing without a retirement record/u,
+  );
+  await assert.rejects(
+    release.resume(sourceCommit, sha256),
+    /missing without a retirement record/u,
+  );
+
+  // Interrupted while stopped after the archive was retired: the stopped sequence finishes it.
+  await writeFile(generation.generationFile, JSON.stringify(generation.record("retiring")));
+  await assert.rejects(release.resumeSettle(sourceCommit, sha256), /cleared maintenance/u);
+  await release.resumeCheck(sourceCommit, sha256);
+  assert.deepEqual(
+    JSON.parse(await readFile(generation.generationFile, "utf8")),
+    generation.record("retiring"),
+  );
+  generation.runtime.ready = true;
+  await assert.rejects(release.resumeSettle(sourceCommit, sha256), /cleared maintenance/u);
+  await release.resume(sourceCommit, sha256);
+  await assert.rejects(lstat(generation.generationFile), { code: "ENOENT" });
+  assert.deepEqual(await generation.entry("status"), { status: "ready" });
+
+  // Interrupted after maintenance cleared: only resume-settle applies, without a stop or check.
+  await writeFile(generation.generationFile, JSON.stringify(generation.record("retiring")));
+  await writeFile(generation.calls, "");
+  await assert.rejects(release.resumeCheck(sourceCommit, sha256), /active maintenance/u);
+  await assert.rejects(release.resume(sourceCommit, sha256), /Maintenance is not active/u);
+  generation.runtime.ready = false;
+  await assert.rejects(release.resumeSettle(sourceCommit, sha256), /ready runtime/u);
+  generation.runtime.ready = true;
+  await writeFile(generation.archive, generation.bytes);
+  await assert.rejects(release.resumeSettle(sourceCommit, sha256), /Only a retired generation/u);
+  await writeFile(generation.generationFile, JSON.stringify(generation.record("checked")));
+  await assert.rejects(release.resumeSettle(sourceCommit, sha256), /Only a retired generation/u);
+  await rm(generation.archive);
+  await writeFile(generation.generationFile, JSON.stringify(generation.record("retiring")));
+  await release.resumeSettle(sourceCommit, sha256);
+  assert.deepEqual((await readdir(generation.releases)).toSorted(), ["previous"]);
+  assert.equal(await readFile(generation.calls, "utf8"), "");
+  assert.deepEqual(await generation.entry("status"), { status: "ready" });
 });

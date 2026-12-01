@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import { createWidgetHost } from "./src/protected-host.ts";
 
 // oxlint-disable unicorn/require-post-message-target-origin -- MessagePort does not accept a target origin.
-test("ready fires once for the matching resource on the private sandbox channel", async (t) => {
+void test("ready fires once for the matching resource on the private sandbox channel", async (t) => {
   const dom = new JSDOM("<iframe></iframe><iframe></iframe>", { url: "https://example.test/" });
   const previousWindow = globalThis.window;
   globalThis.window = dom.window;
@@ -87,7 +87,7 @@ test("ready fires once for the matching resource on the private sandbox channel"
   assert.equal(readyCount, 1);
 });
 
-test("disposed hosts ignore a late resource-loaded event", async (t) => {
+void test("disposed hosts ignore a late resource-loaded event", async (t) => {
   const dom = new JSDOM("<iframe></iframe>", { url: "https://example.test/" });
   const previousWindow = globalThis.window;
   globalThis.window = dom.window;

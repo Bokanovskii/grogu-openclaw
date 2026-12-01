@@ -6,8 +6,24 @@ async function main() {
   if (!home || !path.isAbsolute(home) || process.getuid?.() === 0) {
     throw new Error("Prepared releases require the isolated service account.");
   }
-  const [action, kind, sourceCommit, sha256, ...extra] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const [action, kind, sourceCommit, sha256, ...extra] = args;
   const release = createProtectedPreparedRelease(home);
+  if (action === "resume-check" || action === "resume" || action === "resume-settle") {
+    // The exact generation is only the full source commit and transport SHA256.
+    const [, resumeSource, resumeSha256, ...resumeExtra] = args;
+    if (!resumeSource || !resumeSha256 || resumeExtra.length) {
+      throw new Error("Unknown prepared release operation.");
+    }
+    if (action === "resume-check") {
+      await release.resumeCheck(resumeSource, resumeSha256);
+    } else if (action === "resume") {
+      await release.resume(resumeSource, resumeSha256);
+    } else {
+      await release.resumeSettle(resumeSource, resumeSha256);
+    }
+    return;
+  }
   if (
     action === "prepare" &&
     (kind === "backend" || kind === "frontend") &&

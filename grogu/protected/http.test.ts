@@ -170,6 +170,10 @@ void test("Protected turns load skills on request and retain credentials during 
     messages: Array<{ role: string; content?: unknown }>;
     tools?: Array<{ function: { name: string } }>;
   }> = [];
+  const requestedPdfBytes = Buffer.from(
+    "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n\u00ff",
+    "latin1",
+  );
   let overflow = false;
   let blockedAttachmentKey: { entered: () => void; wait: Promise<void> } | undefined;
   let blockedAutomation: { entered: () => void; wait: Promise<void> } | undefined;
@@ -340,13 +344,13 @@ void test("Protected turns load skills on request and retain credentials during 
             message.tool_calls ?? [],
         )
         .filter((tool: { function: { name: string } }) => tool.function.name === "file");
+      const requestedFiles = JSON.stringify(body.messages[lastUser]?.content).includes(
+        "Save a requested text file and PDF",
+      );
       const saveFile =
         !summary &&
-        (isolatedFileProof ||
-          JSON.stringify(body.messages[lastUser]?.content).includes(
-            "Save a requested text file",
-          )) &&
-        fileCalls.length < (isolatedFileProof ? 3 : 1);
+        (isolatedFileProof || requestedFiles) &&
+        fileCalls.length < (isolatedFileProof ? 3 : 2);
       if (proposeCheck) {
         proposedNextCheck = true;
       }
@@ -384,13 +388,20 @@ void test("Protected turns load skills on request and retain credentials during 
                             ? { action: "list", scope: "library" }
                             : isolatedFileProof && fileCalls.length === 2
                               ? { action: "read", id: ordinaryFileId }
-                              : {
-                                  action: "create",
-                                  filename: "requested.txt",
-                                  encoding: "utf8",
-                                  content: "requested\r\nsaved",
-                                  ...(isolatedFileProof ? { attachToChat: false } : {}),
-                                },
+                              : requestedFiles && fileCalls.length === 1
+                                ? {
+                                    action: "create",
+                                    filename: "requested.pdf",
+                                    encoding: "base64",
+                                    content: requestedPdfBytes.toString("base64"),
+                                  }
+                                : {
+                                    // Matches what models send after provider schema flattening.
+                                    action: "create",
+                                    filename: "requested.txt",
+                                    content: "requested\r\nsaved",
+                                    ...(isolatedFileProof ? { attachToChat: false } : {}),
+                                  },
                         ),
                       }
                     : readAttachment
@@ -746,7 +757,7 @@ void test("Protected turns load skills on request and retain credentials during 
   const requestedFile = await call(`/chats/${chat.id}/turns`, {
     method: "POST",
     headers: fileHeaders,
-    body: '{"provider":"sparky","text":"Save a requested text file"}',
+    body: '{"provider":"sparky","text":"Save a requested text file and PDF"}',
   });
   const fileTrace = await requestedFile.text();
   assert.match(fileTrace, /"type":"done"/u);
@@ -755,13 +766,18 @@ void test("Protected turns load skills on request and retain credentials during 
     .filter(Boolean)
     .map((line) => JSON.parse(line))
     .filter((event) => event.type === "file");
-  assert.equal(fileEvents.length, 1, fileTrace);
+  assert.equal(fileEvents.length, 2, fileTrace);
   const ordinaryFileId = fileEvents[0].file.id;
   const requestedDownload = await call(`/artifacts/${fileEvents[0].file.id}/download`, {
     headers: { ...fileHeaders, "if-match": fileEvents[0].file.version },
   });
   assert.equal(requestedDownload.status, 200, await requestedDownload.clone().text());
   assert.equal(await requestedDownload.text(), "requested\r\nsaved");
+  const pdfDownload = await call(`/artifacts/${fileEvents[1].file.id}/download`, {
+    headers: { ...fileHeaders, "if-match": fileEvents[1].file.version },
+  });
+  assert.equal(pdfDownload.status, 200, await pdfDownload.clone().text());
+  assert.deepEqual(Buffer.from(await pdfDownload.arrayBuffer()), requestedPdfBytes);
   const legacyHistory = await (await call(`/chats/${chat.id}`)).json();
   assert.ok(
     legacyHistory.chat.messages.every(

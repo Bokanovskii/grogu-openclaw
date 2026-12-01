@@ -9,7 +9,10 @@ func launchActivateSocket(
 ) -> Int32
 
 let workerBase = "/private/var/db/ai.grogu.member-worker"
-let workerSocket = "/private/var/db/ai.grogu.member-worker.sock"
+// launchd binds the socket only where this account may create files, so the endpoint
+// lives in a root-owned, worker-group-writable directory the protected client can traverse.
+let workerSocketDirectory = "/private/var/db/ai.grogu.member-worker-socket"
+let workerSocket = workerSocketDirectory + "/control.sock"
 let workerVersion = "member-worker-private-v1"
 let workerUID: uid_t = 498
 let guestPort: UInt32 = 4051
@@ -107,16 +110,30 @@ func openCustodyDirectory(_ path: String) throws -> Int32 {
   }
 }
 
+// Guest discards release host blocks, so require exact capacity plus enough host space to
+// back every unallocated byte above a fixed floor instead of a permanently full allocation.
+let diskFreeFloorBytes: Int64 = 1024 * 1024 * 1024
+
+func admitDiskReservation(size: Int64, allocated: Int64, available: Int64) throws {
+  try require(
+    size == diskBytes && allocated >= 0 && available >= 0
+      && available - diskFreeFloorBytes >= max(0, diskBytes - allocated),
+    "The borrowed disk must keep its 8 GiB capacity backed by host space.")
+}
+
 func borrowDisk(_ state: Int32) throws -> Int32 {
   let fd = openat(state, "disk.img", O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
   try require(fd >= 0, "The installer-owned disk is absent.")
   do {
     try inspectResource(fd, owner: workerUID, group: workerUID, mode: 0o600, directory: false)
     var info = stat()
+    var volume = statfs()
     try require(
-      fstat(fd, &info) == 0 && info.st_size == diskBytes
-        && Int64(info.st_blocks) * 512 >= diskBytes,
-      "The borrowed disk must retain its complete 8 GiB reservation.")
+      fstat(fd, &info) == 0 && fstatfs(fd, &volume) == 0,
+      "Cannot inspect the borrowed disk reservation.")
+    try admitDiskReservation(
+      size: Int64(info.st_size), allocated: Int64(info.st_blocks) * 512,
+      available: Int64(volume.f_bavail) * Int64(volume.f_bsize))
     try require(flock(fd, LOCK_EX | LOCK_NB) == 0, "Another worker owns this disk.")
     return fd
   } catch {
@@ -143,17 +160,21 @@ func activatedListener(identity: PeerIdentity) throws -> Int32 {
     let bound = withUnsafeMutablePointer(to: &address) {
       $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
     }
-    let path = withUnsafePointer(to: &address.sun_path) {
-      $0.withMemoryRebound(to: CChar.self, capacity: 104) { String(cString: $0) }
-    }
     var kind: Int32 = 0
-    var listening: Int32 = 0
     var kindLength = socklen_t(MemoryLayout<Int32>.size)
+    var directory = stat()
+    try require(
+      lstat(workerSocketDirectory, &directory) == 0 && directory.st_mode & S_IFMT == S_IFDIR
+        && directory.st_uid == 0 && directory.st_gid == workerUID
+        && directory.st_mode & 0o7777 == 0o731,
+      "The activated endpoint directory differs from fixed custody.")
     var info = stat()
     try require(
-      bound == 0 && address.sun_family == AF_UNIX && path == workerSocket
+      // launchd binds in a private temporary directory and renames the socket into place,
+      // so the bound name never equals the fixed path; the root-owned plist defines it.
+      // Darwin has no SO_ACCEPTCONN getsockopt; SockPassive makes launchd pass a listener.
+      bound == 0 && address.sun_family == AF_UNIX
         && getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &kindLength) == 0 && kind == SOCK_STREAM
-        && getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &kindLength) == 0 && listening == 1
         && lstat(workerSocket, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
         && info.st_uid == identity.uid && info.st_gid == identity.gid
         && info.st_mode & 0o777 == 0o600,
@@ -164,6 +185,51 @@ func activatedListener(identity: PeerIdentity) throws -> Int32 {
     close(fd)
     throw error
   }
+}
+
+// launchd initgroups places every local account in these computed macOS groups:
+// everyone (12), localaccounts (61), _lpoperator (100), which nests both, and
+// File Sharing groups that nest everyone. None grants account-specific access.
+let implicitAccountGroups: Set<gid_t> = [12, 61, 100]
+let implicitSharingGroupPrefix = "com.apple.sharepoint.group."
+
+func admitWorkerGroups(
+  _ groups: [gid_t], primary: gid_t, groupName: (gid_t) -> String?,
+  directMembers: (gid_t) -> [String]
+) throws {
+  try require(
+    primary == workerUID && groups.contains(workerUID),
+    "The worker requires its fixed primary group.")
+  for group in groups where group != workerUID && !implicitAccountGroups.contains(group) {
+    try require(
+      groupName(group)?.hasPrefix(implicitSharingGroupPrefix) == true
+        && !directMembers(group).contains("groguMemberWorker"),
+      "The worker cannot acquire supplemental groups.")
+  }
+}
+
+func currentWorkerGroups() throws -> [gid_t] {
+  let count = getgroups(0, nil)
+  try require(count > 0 && count <= 64, "The worker cannot inspect its groups.")
+  var groups = [gid_t](repeating: 0, count: Int(count))
+  let actual = getgroups(count, &groups)
+  try require(actual > 0 && actual <= count, "The worker cannot inspect its groups.")
+  return Array(groups.prefix(Int(actual)))
+}
+
+func nativeGroupName(_ group: gid_t) -> String? {
+  guard let record = getgrgid(group), let name = record.pointee.gr_name else { return nil }
+  return String(cString: name)
+}
+
+func nativeDirectMembers(_ group: gid_t) -> [String] {
+  guard let record = getgrgid(group), var member = record.pointee.gr_mem else { return [] }
+  var names: [String] = []
+  while let name = member.pointee {
+    names.append(String(cString: name))
+    member += 1
+  }
+  return names
 }
 
 struct ControlRequest {
@@ -573,8 +639,11 @@ final class WorkerService: VMOwner {
             DispatchQueue.main.async { self.complete(client) }
           } catch {
             // Never replay a possibly executed job. Destroy the VM on uncertain settlement.
+            let reason = error.localizedDescription
             DispatchQueue.main.async {
-              self.finish(code: 70, message: "Guest exchange or job settlement is unconfirmed.")
+              self.finish(
+                code: 70,
+                message: "Guest exchange or job settlement is unconfirmed (\(request.op)): \(reason)")
             }
           }
         }
@@ -643,10 +712,9 @@ final class WorkerService: VMOwner {
             && getuid() == workerUID && geteuid() == workerUID && getgid() == workerUID
             && getegid() == workerUID && VZVirtualMachine.isSupported,
           "The worker requires its fixed unprivileged arm64 service identity.")
-        var group: gid_t = 0
-        try require(
-          getgroups(1, &group) == 1 && group == workerUID,
-          "The worker cannot acquire supplemental groups.")
+        try admitWorkerGroups(
+          currentWorkerGroups(), primary: getegid(), groupName: nativeGroupName,
+          directMembers: nativeDirectMembers)
         let base = try openCustodyDirectory(workerBase)
         defer { close(base) }
         try inspectResource(base, owner: 0, group: workerUID, mode: 0o750, directory: true)
@@ -688,6 +756,7 @@ final class WorkerService: VMOwner {
         DispatchQueue.main.async { service.run() }
         withExtendedLifetime((service, signals)) { dispatchMain() }
       } catch {
+        workerLog.error("Worker refused: \(error.localizedDescription, privacy: .public)")
         FileHandle.standardError.write(Data("Worker refused: \(error.localizedDescription)\n".utf8))
         exit(69)
       }

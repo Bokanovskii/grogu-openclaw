@@ -110,12 +110,14 @@ import {
   createWidgetChain,
   mergeActivityDetail,
   projectActivity,
+  projectFileOutcome,
   projectToolCallId,
   projectToolInput,
   projectToolOutcome,
   projectToolResult,
   projectScriptActivity,
   widgetIdPattern,
+  withActivityFile,
   type Widget,
 } from "./tool-events.js";
 
@@ -685,7 +687,7 @@ export function createProtectedChats(options: {
             message.isError ? undefined : projectToolOutcome(message.toolName, message.details),
             interrupted ? { failure: "interrupted" } : undefined,
           );
-          activity.set(prior.id, {
+          const settled: ProtectedActivity = {
             ...prior,
             status: message.isError ? "failed" : "done",
             ...(script ? { script } : {}),
@@ -696,7 +698,13 @@ export function createProtectedChats(options: {
               ? { finishedAt: message.timestamp }
               : {}),
             ...(detail ? { detail } : {}),
-          });
+          };
+          activity.set(
+            prior.id,
+            message.isError
+              ? settled
+              : withActivityFile(settled, projectFileOutcome(message.toolName, message.details)),
+          );
         }
         if (!message.isError) {
           const projected = projectToolResult(message.toolName, message.details);

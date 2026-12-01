@@ -258,6 +258,46 @@ export function projectToolOutcome(name: unknown, details: unknown) {
   }
 }
 
+// Saved and live rows keep the artifact behind a file name server-side, so reads can drop
+// the name once the file is deleted. The id never reaches clients.
+const activityFileIds = new WeakMap<ProtectedActivity, string>();
+
+/** The changed file's base name and artifact id, from a committed file mutation result. */
+export function projectFileOutcome(name: unknown, details: unknown) {
+  if (
+    name !== "file" ||
+    !Value.Check(ProtectedFileMutationResponseSchema, details) ||
+    details.artifact.kind !== "file"
+  ) {
+    return undefined;
+  }
+  const file = details.artifact.name.split(/[/\\]/u).at(-1)?.trim().slice(0, 255);
+  return file ? { file, fileId: details.artifact.id } : undefined;
+}
+
+export function withActivityFile(
+  activity: ProtectedActivity,
+  outcome: ReturnType<typeof projectFileOutcome>,
+) {
+  if (outcome) {
+    activity.detail = { ...activity.detail, file: outcome.file };
+    activityFileIds.set(activity, outcome.fileId);
+  }
+  return activity;
+}
+
+function copyActivityFile(from: ProtectedActivity, to: ProtectedActivity) {
+  const fileId = activityFileIds.get(from);
+  if (fileId) {
+    activityFileIds.set(to, fileId);
+  }
+  return to;
+}
+
+export function activityFileId(activity: ProtectedActivity) {
+  return activity.detail?.file === undefined ? undefined : activityFileIds.get(activity);
+}
+
 export function mergeActivityDetail(
   ...details: (ProtectedActivityDetail | undefined)[]
 ): ProtectedActivityDetail | undefined {
@@ -325,7 +365,7 @@ export function applyActivityDurations(
       typeof durationMs === "number" &&
       Number.isSafeInteger(durationMs) &&
       durationMs >= 0
-      ? { ...item, durationMs }
+      ? copyActivityFile(item, { ...item, durationMs })
       : item;
   });
 }

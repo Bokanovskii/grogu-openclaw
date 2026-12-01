@@ -592,6 +592,90 @@ void test("protected chunks publish without remote access work and stop at local
     assert.equal(legacy.length, 4);
     assert.ok(legacy.every((item) => Value.Check(preDetailsActivity, item)));
   });
+  await t.test("a file step names its file only while the owner still has it", async () => {
+    const member = await setup("activity-file");
+    let created: { id: string; version: string } | undefined;
+    run = async (turn) => {
+      const append = (message: object) =>
+        appendTranscriptMessage(
+          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+          { message },
+        );
+      const action = created
+        ? { action: "delete" as const, id: created.id, expectedVersion: created.version }
+        : {
+            action: "create" as const,
+            filename: "report.pdf",
+            encoding: "utf8" as const,
+            content: "Synthetic report",
+          };
+      const callId = created ? "call_file_delete" : "call_file_create";
+      const result = await turn.fileActions?.execute(action);
+      if (!created) {
+        assert.ok(Value.Check(ProtectedFileMutationResponseSchema, result));
+        created = { id: result.artifact.id, version: result.artifact.version };
+      }
+      await append({ role: "user", content: turn.input.text, timestamp: Date.now() });
+      await append({
+        role: "assistant",
+        provider: "sparky",
+        model: "synthetic",
+        api: "openai-completions",
+        content: [{ type: "toolCall", id: callId, name: "file", arguments: action }],
+        usage: { input: 1, output: 1 },
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+      });
+      await append({
+        role: "toolResult",
+        toolCallId: callId,
+        toolName: "file",
+        content: [],
+        details: result,
+        isError: false,
+        timestamp: Date.now(),
+      });
+      await append({
+        role: "assistant",
+        provider: "sparky",
+        model: "synthetic",
+        api: "openai-completions",
+        content: "Synthetic reply",
+        usage: { input: 1, output: 1 },
+        stopReason: "stop",
+        timestamp: Date.now(),
+      });
+    };
+    const turn = () =>
+      call("activity-file", `${member.route}/turns`, {
+        method: "POST",
+        headers: { "x-grogu-profile": member.profileId },
+        body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
+      }).then((reply) => reply.text());
+    const details = async () =>
+      (
+        await (
+          await call("activity-file", member.route, {
+            headers: {
+              "x-grogu-profile": member.profileId,
+              "x-alcove-capabilities": "activity-details-v1",
+            },
+          })
+        ).json()
+      ).chat.messages
+        .flatMap((message: { activity?: ProtectedActivity[] }) => message.activity ?? [])
+        .map((item: ProtectedActivity) => [item.id, item.detail]);
+    assert.match(await turn(), /"type":"done"/u);
+    assert.deepEqual(await details(), [
+      ["call_file_create", { action: "create", file: "report.pdf" }],
+    ]);
+    // Deleting the file removes its name from every earlier step; the action stays.
+    assert.match(await turn(), /"type":"done"/u);
+    assert.deepEqual(await details(), [
+      ["call_file_create", { action: "create" }],
+      ["call_file_delete", { action: "delete" }],
+    ]);
+  });
   await t.test(
     "measured step durations reach only activity-timing clients, live and saved",
     async () => {

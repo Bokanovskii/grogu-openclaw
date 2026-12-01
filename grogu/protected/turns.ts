@@ -134,6 +134,7 @@ import {
   createToolTimer,
   mergeActivityDetail,
   projectActivity,
+  projectFileOutcome,
   projectToolInput,
   projectToolOutcome,
   projectToolCallId,
@@ -141,6 +142,7 @@ import {
   projectScriptActivity,
   type Source,
   type Widget,
+  withActivityFile,
 } from "./tool-events.js";
 import { createTurnProgress } from "./turn-progress.js";
 import { protectedTurnRuntimeInput } from "./turn-runtime.js";
@@ -1258,6 +1260,9 @@ export function createCanonicalProtectedTurns(options: {
             );
             if (detail) {
               activity.detail = detail;
+            }
+            if (data.phase === "result" && data.isError !== true) {
+              withActivityFile(activity, projectFileOutcome(data.name, result?.details));
             }
           }
           const script =

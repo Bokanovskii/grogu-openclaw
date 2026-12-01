@@ -323,6 +323,7 @@ import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage
 import {
   activityDetailsCapability,
   activityDurations,
+  activityFileId,
   activityTimingCapability,
   createWidgetChain,
   widgetIdPattern,
@@ -6027,6 +6028,43 @@ export function createProtectedHttp(options: {
                 withoutActivityDetails(activity);
               }
             }
+          }
+        } else {
+          // A step names a file only while the owner still has it.
+          const named = chat.messages.flatMap((message) =>
+            (message.activity ?? []).flatMap((activity) => {
+              const fileId = activityFileId(activity);
+              return fileId ? [{ activity, fileId }] : [];
+            }),
+          );
+          if (named.length) {
+            await files(
+              async (owned) => {
+                const present = new Map<string, boolean>();
+                for (const { activity, fileId } of named) {
+                  if (!present.has(fileId)) {
+                    try {
+                      await memberArtifacts.resolve(artifactScope(owned, id, owner), fileId);
+                      present.set(fileId, true);
+                    } catch (error) {
+                      if (!(error instanceof ProtectedError && error.status === 404)) {
+                        throw error;
+                      }
+                      present.set(fileId, false);
+                    }
+                  }
+                  if (!present.get(fileId) && activity.detail) {
+                    delete activity.detail.file;
+                    if (!Object.keys(activity.detail).length) {
+                      delete activity.detail;
+                    }
+                  }
+                }
+              },
+              owner.assertCurrent,
+              request.signal,
+              owner.profileId,
+            );
           }
         }
         if (

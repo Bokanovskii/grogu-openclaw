@@ -410,6 +410,185 @@ void test("protected chunks publish without remote access work and stop at local
     }
     assert.deepEqual(offered, [false, true]);
   });
+  await t.test("step details reach only the owner's activity-details clients", async () => {
+    const member = await setup("activity-details");
+    // The activity shape before step details: installed strict clients accept only this.
+    const preDetailsActivity = Type.Object(
+      Object.fromEntries(
+        Object.entries(ProtectedActivitySchema.properties).filter(
+          ([key]) => !["tool", "finishedAt", "detail"].includes(key),
+        ),
+      ),
+      { additionalProperties: false },
+    );
+    const finishedAt = 1_800_000_000_123;
+    let turnCount = 0;
+    run = async (turn) => {
+      turnCount++;
+      const searchId = `call_search_${turnCount}`;
+      const fetchId = `call_fetch_${turnCount}`;
+      const append = (message: object) =>
+        appendTranscriptMessage(
+          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+          { message },
+        );
+      await append({ role: "user", content: turn.input.text, timestamp: Date.now() });
+      await turn.activity({
+        id: searchId,
+        kind: "search",
+        label: "Searching the web",
+        status: "running",
+        tool: "Web search",
+        detail: { query: "weather in Seattle" },
+      });
+      await turn.activity({
+        id: searchId,
+        kind: "search",
+        label: "Searching the web",
+        status: "done",
+        tool: "Web search",
+        finishedAt,
+        detail: { query: "weather in Seattle", count: 2 },
+      });
+      await append({
+        role: "assistant",
+        provider: "sparky",
+        model: "synthetic",
+        api: "openai-completions",
+        content: [
+          {
+            type: "toolCall",
+            id: searchId,
+            name: "web_search",
+            arguments: { query: "weather in Seattle" },
+          },
+          {
+            type: "toolCall",
+            id: fetchId,
+            name: "web_fetch",
+            arguments: { url: "https://docs.example.com/private/path?token=synthetic" },
+          },
+        ],
+        usage: { input: 10, output: 2 },
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+      });
+      await append({
+        role: "toolResult",
+        toolCallId: searchId,
+        toolName: "web_search",
+        content: [],
+        details: {
+          results: [
+            { title: "One", url: "https://example.com/one" },
+            { title: "Two", url: "https://example.com/two" },
+          ],
+        },
+        isError: false,
+        timestamp: finishedAt,
+      });
+      await append({
+        role: "toolResult",
+        toolCallId: fetchId,
+        toolName: "web_fetch",
+        content: [{ type: "text", text: "Tool result missing." }],
+        details: { openclawSyntheticMissingToolResult: true },
+        isError: true,
+        timestamp: finishedAt + 5,
+      });
+      await append({
+        role: "assistant",
+        provider: "sparky",
+        model: "synthetic",
+        api: "openai-completions",
+        content: "Synthetic reply",
+        usage: { input: 12, output: 3 },
+        stopReason: "stop",
+        timestamp: Date.now(),
+      });
+    };
+    for (const negotiated of [false, true]) {
+      const turnResponse = await call("activity-details", `${member.route}/turns`, {
+        method: "POST",
+        headers: {
+          "x-grogu-profile": member.profileId,
+          ...(negotiated ? { "x-alcove-capabilities": "activity-details-v1" } : {}),
+        },
+        body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
+      });
+      const events = (await turnResponse.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(events.at(-1)?.type, "done");
+      const activity = events.filter((event) => event.type === "activity");
+      assert.equal(activity.length, 2);
+      assert.ok(events.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+      if (negotiated) {
+        assert.deepEqual(
+          activity.map(({ tool, finishedAt: at, detail }) => ({ tool, at, detail })),
+          [
+            { tool: "Web search", at: undefined, detail: { query: "weather in Seattle" } },
+            {
+              tool: "Web search",
+              at: finishedAt,
+              detail: { query: "weather in Seattle", count: 2 },
+            },
+          ],
+        );
+      } else {
+        for (const { type, ...item } of activity) {
+          assert.equal(type, "activity");
+          assert.ok(Value.Check(preDetailsActivity, item), JSON.stringify(item));
+        }
+      }
+    }
+    const read = async (capabilities?: string) =>
+      (
+        await (
+          await call("activity-details", member.route, {
+            headers: {
+              "x-grogu-profile": member.profileId,
+              ...(capabilities ? { "x-alcove-capabilities": capabilities } : {}),
+            },
+          })
+        ).json()
+      ).chat.messages.flatMap(
+        (message: { activity?: ProtectedActivity[] }) => message.activity ?? [],
+      ) as ProtectedActivity[];
+    // Saved rows are rebuilt from the transcript, so details need no receipt or new storage.
+    const owned = await read("activity-details-v1");
+    assert.equal(owned.length, 4);
+    for (const turn of [1, 2]) {
+      assert.deepEqual(
+        owned.find((item) => item.id === `call_search_${turn}`),
+        {
+          id: `call_search_${turn}`,
+          kind: "search",
+          label: "Searching the web",
+          status: "done",
+          tool: "Web search",
+          finishedAt,
+          detail: { query: "weather in Seattle", count: 2 },
+        },
+      );
+      assert.deepEqual(
+        owned.find((item) => item.id === `call_fetch_${turn}`),
+        {
+          id: `call_fetch_${turn}`,
+          kind: "fetch",
+          label: "Fetching a source",
+          status: "failed",
+          tool: "Web page",
+          detail: { target: "docs.example.com", failure: "interrupted" },
+        },
+      );
+    }
+    assert.doesNotMatch(JSON.stringify(owned), /private|token/u);
+    const legacy = await read();
+    assert.equal(legacy.length, 4);
+    assert.ok(legacy.every((item) => Value.Check(preDetailsActivity, item)));
+  });
   await t.test(
     "measured step durations reach only activity-timing clients, live and saved",
     async () => {
@@ -417,7 +596,7 @@ void test("protected chunks publish without remote access work and stop at local
       const legacyActivity = Type.Object(
         Object.fromEntries(
           Object.entries(ProtectedActivitySchema.properties).filter(
-            ([key]) => key !== "durationMs",
+            ([key]) => !["durationMs", "tool", "finishedAt", "detail"].includes(key),
           ),
         ),
         { additionalProperties: false },

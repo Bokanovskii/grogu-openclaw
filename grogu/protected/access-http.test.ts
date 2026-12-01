@@ -45,6 +45,7 @@ void test("one verified setup wins an invite; cleanup only changes invite-owned 
   const owner = "invite-test-owner";
   const member = "invite-test-member";
   const subject = "invite-test-new";
+  const expiresAt = Date.now() + 2 * 24 * 60 * 60_000;
   const allowed = new Set([owner, member]);
   const newEmail = "new@example.invalid";
   const abandonedEmail = "abandoned@example.invalid";
@@ -78,7 +79,6 @@ void test("one verified setup wins an invite; cleanup only changes invite-owned 
     if (!sub) {
       throw new ProtectedError(401, "unauthorized", "Sign in.");
     }
-    const expiresAt = Date.now() + 60_000;
     return {
       issuer,
       kind: "human" as const,

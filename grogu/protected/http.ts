@@ -289,6 +289,7 @@ import {
   createManagedResearchOwner,
   assertMemberAutomationEditable,
   isManagedResearchAutomation,
+  managedResearchMemberPatchKeys,
   managedResearchRequestId,
 } from "./managed-research.js";
 import { createProtectedMemberArtifacts } from "./member-artifacts.js";
@@ -8170,7 +8171,7 @@ export function createProtectedHttp(options: {
         }
         if (
           isManagedResearchAutomation(profile.id, automationMatch[1]!) &&
-          Object.keys(patch).some((key) => key !== "enabled")
+          Object.keys(patch).some((key) => !managedResearchMemberPatchKeys.has(key))
         ) {
           assertMemberAutomationEditable(profile.id, automationMatch[1]!);
         }

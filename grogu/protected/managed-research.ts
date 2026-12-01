@@ -10,6 +10,13 @@ import { protectedConversationId } from "./automation-conversations.js";
 import { ProtectedError } from "./errors.js";
 
 export const managedResearchRequestId = "system-managed-research";
+/** Members choose their own Research model and pause it; its objective and identity stay host-owned. */
+export const managedResearchMemberPatchKeys: ReadonlySet<string> = new Set([
+  "enabled",
+  "model",
+  "fallbackModel",
+  "thinking",
+]);
 export const managedResearchId = (profileId: string) =>
   protectedConversationId(profileId, `automation-create:${managedResearchRequestId}`);
 export const isManagedResearchAutomation = (profileId: string, automationId: string) =>

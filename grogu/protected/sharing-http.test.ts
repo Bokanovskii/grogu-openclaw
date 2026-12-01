@@ -1005,6 +1005,26 @@ void test("protected producers admit bounded intake into separate native Researc
       }),
     );
   }
+  const ownerResearch = await ok(await invoke("owner", "/research"));
+  const researchRoute = `/automations/${ownerResearch.automationId}`;
+  const { automation: beforeChoice } = await ok(await invoke("owner", researchRoute));
+  const refused = await invoke("owner", researchRoute, {
+    method: "PATCH",
+    headers: { "if-match": beforeChoice.version },
+    body: { name: "Renamed Research" },
+  });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).error.code, "research_managed");
+  await ok(
+    await invoke("owner", researchRoute, {
+      method: "PATCH",
+      headers: { "if-match": beforeChoice.version },
+      body: { model: { provider: "sparky", id: "synthetic" }, thinking: "low" },
+    }),
+  );
+  const { automation: afterChoice } = await ok(await invoke("owner", researchRoute));
+  assert.equal(afterChoice.thinking, "low");
+  assert.equal(afterChoice.name, beforeChoice.name);
   const catalog = await ok(await invoke("owner", "/automations/catalog"));
   for (const lane of ["member", "isolated"] as const) {
     const { automation } = await ok(

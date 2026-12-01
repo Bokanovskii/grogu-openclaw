@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -41,6 +41,7 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   const saved = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
   const database = resolveOpenClawStateSqlitePath(env);
+  const authorityPath = path.join(home, "gmail-recovery-authority.v1");
   let owner = await acquireProtectedStateOwner(stateDir);
   let store: ReturnType<typeof createProtectedGmailCredentialStore>;
   t.after(async () => {
@@ -137,7 +138,16 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   store.assertCurrent(first, version);
   assert.throws(() => store.assertCurrent(first, null), /obsolete/u);
   assert.equal(await store.read(second), undefined);
+  const beforeNoop = await readFile(authorityPath);
   assert.equal(await write(second, version), null);
+  assert.deepEqual(await readFile(authorityPath), beforeNoop);
+  const databaseStat = await stat(database);
+  await utimes(database, databaseStat.atime, new Date(databaseStat.mtimeMs - 60_000));
+  assert.throws(() => store.assertCurrent(first, version), /authority is unavailable/u);
+  assert.deepEqual(await store.read(first), { ...grant, version });
+  store.assertCurrent(first, version);
+  assert.equal(await store.read(second), undefined);
+  store.assertCurrent(second, null);
   assert.throws(() => store.assertCurrent(second, version), /obsolete/u);
 
   let authorityChecks = 0;
@@ -256,7 +266,6 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
     retired.close();
   }
 
-  const authorityPath = path.join(home, "gmail-recovery-authority.v1");
   const authority = await readFile(authorityPath);
   const unavailable = /recovery authority is missing or invalid/u;
   await unlink(authorityPath);

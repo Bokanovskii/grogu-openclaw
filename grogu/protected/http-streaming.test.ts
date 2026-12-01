@@ -611,6 +611,14 @@ void test("protected chunks publish without remote access work and stop at local
           };
       const callId = created ? "call_file_delete" : "call_file_create";
       const result = await turn.fileActions?.execute(action);
+      await turn.activity({
+        id: callId,
+        kind: "tool",
+        label: "Working on a file",
+        status: "done",
+        tool: "File",
+        detail: created ? { action: "delete" } : { action: "create", file: "report.pdf" },
+      });
       if (!created) {
         assert.ok(Value.Check(ProtectedFileMutationResponseSchema, result));
         created = { id: result.artifact.id, version: result.artifact.version };
@@ -646,31 +654,45 @@ void test("protected chunks publish without remote access work and stop at local
         timestamp: Date.now(),
       });
     };
-    const turn = () =>
+    const turn = (capabilities: string) =>
       call("activity-file", `${member.route}/turns`, {
         method: "POST",
-        headers: { "x-grogu-profile": member.profileId },
+        headers: { "x-grogu-profile": member.profileId, "x-alcove-capabilities": capabilities },
         body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
       }).then((reply) => reply.text());
-    const details = async () =>
+    const liveDetail = (lines: string) =>
+      lines
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((event) => event.type === "activity")
+        .map((event) => event.detail);
+    const details = async (capabilities = "activity-details-v1,activity-files-v1") =>
       (
         await (
           await call("activity-file", member.route, {
             headers: {
               "x-grogu-profile": member.profileId,
-              "x-alcove-capabilities": "activity-details-v1",
+              "x-alcove-capabilities": capabilities,
             },
           })
         ).json()
       ).chat.messages
         .flatMap((message: { activity?: ProtectedActivity[] }) => message.activity ?? [])
         .map((item: ProtectedActivity) => [item.id, item.detail]);
-    assert.match(await turn(), /"type":"done"/u);
+    // A client that negotiated only activity-details-v1 never sees the name, live or saved.
+    assert.deepEqual(liveDetail(await turn("activity-details-v1")), [{ action: "create" }]);
     assert.deepEqual(await details(), [
       ["call_file_create", { action: "create", file: "report.pdf" }],
     ]);
+    // Installed activity-details-v1 clients validate `detail` strictly and never see names.
+    assert.deepEqual(await details("activity-details-v1"), [
+      ["call_file_create", { action: "create" }],
+    ]);
     // Deleting the file removes its name from every earlier step; the action stays.
-    assert.match(await turn(), /"type":"done"/u);
+    assert.deepEqual(liveDetail(await turn("activity-details-v1,activity-files-v1")), [
+      { action: "delete" },
+    ]);
     assert.deepEqual(await details(), [
       ["call_file_create", { action: "create" }],
       ["call_file_delete", { action: "delete" }],

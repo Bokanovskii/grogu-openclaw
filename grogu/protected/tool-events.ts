@@ -149,6 +149,8 @@ export function projectActivity(
 }
 
 export const activityDetailsCapability = "activity-details-v1";
+// Separate because installed activity-details-v1 clients validate `detail` strictly.
+export const activityFilesCapability = "activity-files-v1";
 
 /** The member-facing tool name; tools without a reviewed name have none. */
 export function activityToolName(name: unknown): string | undefined {
@@ -292,6 +294,24 @@ function copyActivityFile(from: ProtectedActivity, to: ProtectedActivity) {
     activityFileIds.set(to, fileId);
   }
   return to;
+}
+
+export function detailWithoutFileName(detail: ProtectedActivityDetail | undefined) {
+  if (detail?.file === undefined) {
+    return detail;
+  }
+  const rest = { ...detail };
+  delete rest.file;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
+export function withoutActivityFileName(activity: ProtectedActivity) {
+  const detail = detailWithoutFileName(activity.detail);
+  if (detail) {
+    activity.detail = detail;
+  } else {
+    delete activity.detail;
+  }
 }
 
 export function activityFileId(activity: ProtectedActivity) {

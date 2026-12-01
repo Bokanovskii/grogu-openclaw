@@ -324,10 +324,13 @@ import {
   activityDetailsCapability,
   activityDurations,
   activityFileId,
+  activityFilesCapability,
   activityTimingCapability,
   createWidgetChain,
+  detailWithoutFileName,
   widgetIdPattern,
   withoutActivityDetails,
+  withoutActivityFileName,
   withoutOwnerActivityDetails,
   type Widget,
 } from "./tool-events.js";
@@ -3488,12 +3491,18 @@ export function createProtectedHttp(options: {
                         request.headers,
                         activityDetailsCapability,
                       );
+                      const shownDetail = hasClientCapability(
+                        request.headers,
+                        activityFilesCapability,
+                      )
+                        ? detail
+                        : detailWithoutFileName(detail);
                       send({
                         type: "activity",
                         ...legacy,
                         ...(details && tool ? { tool } : {}),
                         ...(details && finishedAt !== undefined ? { finishedAt } : {}),
-                        ...(details && detail ? { detail } : {}),
+                        ...(details && shownDetail ? { detail: shownDetail } : {}),
                         ...(hasClientCapability(request.headers, "member-scripts-v1") && script
                           ? { script }
                           : {}),
@@ -6027,6 +6036,12 @@ export function createProtectedHttp(options: {
               } else {
                 withoutActivityDetails(activity);
               }
+            }
+          }
+        } else if (!hasClientCapability(request.headers, activityFilesCapability)) {
+          for (const message of chat.messages) {
+            for (const activity of message.activity ?? []) {
+              withoutActivityFileName(activity);
             }
           }
         } else {

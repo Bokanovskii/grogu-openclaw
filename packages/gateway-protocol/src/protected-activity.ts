@@ -24,7 +24,7 @@ export const ProtectedActivityDetailSchema = node({
   // The exact number of results the tool returned; absent rather than capped.
   count: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000 })),
   httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
-  // The base name of the file the step changed; removed once that file is gone.
+  // activity-files-v1 only: the changed file's base name, removed once that file is gone.
   file: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })),
   failure: Type.Optional(Type.Literal("interrupted")),
 });

@@ -1760,6 +1760,8 @@ activity items can then include:
   number of results the tool returned and is left out above 1,000. A saved step
   names its file only while the owner still has it: owner reads check each named
   file and drop `file` once it is deleted. The file's id never reaches clients.
+  `file` also needs `activity-files-v1`, because clients that negotiated only
+  `activity-details-v1` validate `detail` strictly.
 
 Every field comes from the run's tool events or its existing transcript, so older
 chats get them too and no new data is stored. Specialist script steps get no

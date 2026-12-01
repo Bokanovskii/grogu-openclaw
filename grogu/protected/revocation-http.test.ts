@@ -394,13 +394,13 @@ for (const saveDrafts of [false, true]) {
         },
         assertCurrent() {},
       });
-    const profileId = saveDrafts ? undefined : (await profile(memberSubject)).id;
+    const boundProfileId = saveDrafts ? undefined : (await profile(memberSubject)).id;
     const source =
-      profileId === undefined
+      boundProfileId === undefined
         ? undefined
         : ({
             id: "synthetic",
-            profileId,
+            profileId: boundProfileId,
             kind: "gmail",
             client: {
               async callTool(_request, _schema, options) {
@@ -462,7 +462,7 @@ for (const saveDrafts of [false, true]) {
           },
         ],
         async run(turn) {
-          if (profileId !== undefined && turn.profileId !== profileId) {
+          if (boundProfileId !== undefined && turn.profileId !== boundProfileId) {
             foreignHandle.resolve(turn.personalMcp !== undefined);
             return;
           }

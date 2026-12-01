@@ -10,6 +10,7 @@ test_files=(
   grogu/protected/revocation-http.test.ts
   grogu/protected/sharing-http.test.ts
 )
+selectable_test_files=("${test_files[@]}" grogu/protected/local-connection-rpc.test.ts)
 
 selects() {
   [[ "$1" == "$2" || "$1" == "${2##*/}" ]]
@@ -42,19 +43,19 @@ run_files=("${test_files[@]}")
 if [[ ${#selected[@]} -gt 0 ]]; then
   for name in "${selected[@]}"; do
     known=0
-    for file in "${test_files[@]}"; do
+    for file in "${selectable_test_files[@]}"; do
       if selects "$name" "$file"; then
         known=1
       fi
     done
     if [[ $known -eq 0 ]]; then
       echo "Unknown protected HTTP test file: $name" >&2
-      printf 'Choose one of: %s\n' "${test_files[*]}" >&2
+      printf 'Choose one of: %s\n' "${selectable_test_files[*]}" >&2
       exit 2
     fi
   done
   run_files=()
-  for file in "${test_files[@]}"; do
+  for file in "${selectable_test_files[@]}"; do
     for name in "${selected[@]}"; do
       if selects "$name" "$file"; then
         run_files+=("$file")

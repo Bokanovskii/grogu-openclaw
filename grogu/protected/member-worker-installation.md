@@ -83,7 +83,9 @@ if the job's own account could create files in the socket's parent directory.
 In root-only `/private/var/db` it refuses with `159: Sandbox restriction`. The parent is
 therefore a dedicated directory owned by `root:groguMemberWorker` with mode `0731`.
 The worker group can create entries in it, and the protected client can only traverse it.
-The socket itself has mode `0600`.
+The socket itself has mode `0600`. launchd binds it in a private temporary directory
+and then renames it into place, so the worker does not compare the descriptor's bound
+name with the fixed path. It checks the descriptor type and the fixed path's custody.
 `replace-worker` creates this directory and rewrites a legacy definition that used
 `/private/var/db/ai.grogu.member-worker.sock`. `stop` accepts either definition.
 Only the existing `groguProtected` account owns socket access.

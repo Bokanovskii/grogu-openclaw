@@ -9,6 +9,7 @@ import {
 } from "./openclaw-state-db.js";
 import {
   ensureProtectedAdmissionSchema,
+  protectedInvitePolicyRevision,
   type ProtectedAdmissionDatabase,
 } from "./protected-admission.js";
 
@@ -93,9 +94,15 @@ export function retryProtectedPolicy(
       }
       const barrier = executeSqliteQuerySync(
         db,
-        queries.selectFrom("protected_policy_barrier").select(["email"]).where("id", "=", 1),
+        queries
+          .selectFrom("protected_policy_barrier")
+          .select(["email", "revision"])
+          .where("id", "=", 1),
       ).rows[0];
-      if (barrier && barrier.email !== admission.email) {
+      if (
+        barrier &&
+        (barrier.revision === protectedInvitePolicyRevision || barrier.email !== admission.email)
+      ) {
         return false;
       }
       const updated = executeSqliteQuerySync(

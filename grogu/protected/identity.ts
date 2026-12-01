@@ -19,6 +19,10 @@ export type VerifiedProtectedIdentity = {
 };
 
 export type ProtectedIdentityVerifier = (request: Request) => Promise<VerifiedProtectedIdentity>;
+export type VerifiedProtectedSetupIdentity = VerifiedProtectedIdentity & {
+  kind: "human";
+  email: string;
+};
 
 /** Answers the test client's fresh Access proof. Only Access can supply its assertion. */
 export const protectedAccessProofPath = "/api/protected/v1/access-proof";
@@ -81,6 +85,7 @@ export function createCloudflareAccessVerifier(options: {
   fetchImpl?: typeof fetch;
   now?: () => number;
 }): ProtectedIdentityVerifier & {
+  verifySetupIdentity: (request: Request) => Promise<VerifiedProtectedSetupIdentity>;
   answerProof: (request: Request) => Promise<Response>;
   invalidateSubject: (subject: string) => void;
   startKeyRefresh: () => () => void;
@@ -186,7 +191,7 @@ export function createCloudflareAccessVerifier(options: {
       expiresAt: claims.exp * 1000,
     };
   };
-  const verifier: ProtectedIdentityVerifier = async (request) => {
+  const verifyRequest = async (request: Request, mode: "member" | "setup") => {
     try {
       let token = request.headers.get("cf-access-jwt-assertion");
       if (token === null) {
@@ -202,6 +207,9 @@ export function createCloudflareAccessVerifier(options: {
       }
       const verified = await verifyToken(token);
       const { testClient, expiresAt } = verified;
+      if (testClient && mode === "setup") {
+        return denied();
+      }
       const subject = testClient ? protectedTestClientSubject(testClient) : verified.subject;
       const clientSecret = request.headers.get(testClientSecretHeader);
       if (
@@ -220,7 +228,11 @@ export function createCloudflareAccessVerifier(options: {
       };
       const assertCurrent = () => {
         assertTokenCurrent();
-        if (!testClient && !options.isAllowed({ issuer: issuer.origin, subject })) {
+        if (
+          mode === "member" &&
+          !testClient &&
+          !options.isAllowed({ issuer: issuer.origin, subject })
+        ) {
           denied();
         }
       };
@@ -295,7 +307,15 @@ export function createCloudflareAccessVerifier(options: {
             : typeof identity.email_address === "string"
               ? identity.email_address
               : undefined;
-        if (!testClient && email && options.bindVerifiedIdentity) {
+        if (mode === "setup") {
+          if (
+            !email ||
+            (lastRemoteRevalidationEmail !== undefined && lastRemoteRevalidationEmail !== email)
+          ) {
+            denied();
+          }
+          remoteEmail = email;
+        } else if (email && options.bindVerifiedIdentity) {
           remoteEmail = email;
           const allowed = options.isAllowed({ issuer: issuer.origin, subject });
           if (!allowed) {
@@ -320,7 +340,8 @@ export function createCloudflareAccessVerifier(options: {
       return {
         issuer: issuer.origin,
         subject,
-        kind: testClient ? "development" : "human",
+        kind: testClient ? ("development" as const) : ("human" as const),
+        ...(mode === "setup" ? { email: lastRemoteRevalidationEmail } : {}),
         // A test client session follows its credential generation, not each short-lived assertion.
         // Its record never expires, so logout lasts until the credential rotates.
         expiresAt: testClient ? Number.MAX_SAFE_INTEGER : expiresAt,
@@ -360,7 +381,15 @@ export function createCloudflareAccessVerifier(options: {
       return denied();
     }
   };
+  const verifier: ProtectedIdentityVerifier = (request) => verifyRequest(request, "member");
   return Object.assign(verifier, {
+    async verifySetupIdentity(request: Request): Promise<VerifiedProtectedSetupIdentity> {
+      const identity = await verifyRequest(request, "setup");
+      if (identity.kind !== "human" || identity.email === undefined) {
+        return denied();
+      }
+      return { ...identity, kind: identity.kind, email: identity.email };
+    },
     answerProof,
     startKeyRefresh() {
       const timer = setInterval(() => {

@@ -122,6 +122,35 @@ void test("the test client proves its credential through a fresh Access request"
   assert.notEqual(rotated.sessionId, first.sessionId);
 });
 
+void test("setup verifies a new human without admitting them to member routes", async () => {
+  const subject = "new-invitee";
+  const email = "invitee@example.invalid";
+  const verified = createCloudflareAccessVerifier({
+    issuer,
+    audience,
+    origin,
+    testClientId,
+    isAllowed: () => false,
+    bindVerifiedIdentity: async () => assert.fail("Setup must never bind membership."),
+    fetchImpl: async (url) =>
+      url === `${issuer}/cdn-cgi/access/certs`
+        ? Response.json({ keys: [jwk] })
+        : Response.json({ user_uuid: subject, email }),
+  });
+  const request = serviceRequest(token({ sub: subject }));
+  const setup = await verified.verifySetupIdentity(request);
+  assert.equal(setup.subject, subject);
+  assert.equal(setup.email, email);
+  await assert.rejects(verified(request), { status: 401 });
+  await assert.rejects(verified.verifySetupIdentity(serviceRequest(serviceToken())), {
+    status: 401,
+  });
+  await assert.rejects(
+    verified.verifySetupIdentity(serviceRequest(token({ sub: subject, aud: "other-audience" }))),
+    { status: 401 },
+  );
+});
+
 void test("the test client is denied without every proof requirement", async () => {
   const stale = () =>
     Response.json({ challenge: "x".repeat(43) }, { headers: { "cache-control": "no-store" } });

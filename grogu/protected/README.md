@@ -3441,6 +3441,50 @@ For owner-driven revocation, stop the listener before invoking
 `revoke-profile PROFILE_ID` and restart after it succeeds; the canonical denial
 survives the restart. `GET /healthz` reports listener readiness without user data.
 
+## Single-use access invites
+
+Only the configured owner can create, list or revoke an invite. The owner
+receives the link once. It contains a secret in the fragment, which browsers do
+not send in requests or referrers. Opening the link does not reserve it. The
+recipient must submit their email on the public setup page. Alcove allows only
+that address to sign in temporarily through the existing Cloudflare policy.
+The user must sign in with that address and finish setup in the same browser.
+Until that step, the private app denies access even if Cloudflare accepts the
+sign-in.
+
+New clients advertise `access-invites-v1`. An owner receives
+`capabilities.accessInvites` when the runtime recognizes the fixed helper's
+invite protocol. `GET` and `POST /api/protected/v1/admin/access-invites` list
+and create invites. `DELETE /api/protected/v1/admin/access-invites/:id` revokes
+an unused link. To remove an admitted member, use the existing People action.
+
+The public setup endpoints are `POST /request-access/api/invites/start`,
+`GET /request-access/api/invites/setup` and
+`POST /request-access/api/invites/cancel`. They use a short-lived HttpOnly
+cookie to resume setup without a secret in the navigation URL.
+`POST /api/protected/v1/access-invites/complete` accepts only a human verified by
+the current Cloudflare application and the same setup cookie. Wrong identities
+do not use the link. A second browser cannot take a reserved link or replay a
+claim. An expired or revoked link is unavailable, including while Cloudflare
+cleanup is still pending. The manual access request link is unchanged.
+
+Install the matching fixed helper before trying the invite flow. An older
+helper leaves it unavailable. Follow the
+[storage and rollback contract](../../docs/reference/database-schemas/storage-changes.md#protected-alcove-access-invites)
+before downgrading an installation with invites.
+
+Do not edit the dedicated Cloudflare allow policy while the writer is active.
+If an invite add loses its response while the address is present, the writer
+cannot prove ownership. It keeps the recovery barrier and does not delete the
+address. Revoke the invite, then ask the policy owner to verify the exact
+pending address against Cloudflare's policy history. If the owner confirms the
+address is only from the unsettled invite, remove that exact entry. Alcove
+observes the removal on its next policy sweep. If the address belongs to an
+independent grant, leave it in place. After revoking the invite, the configured
+owner can send `{"keepPolicyEntry":true}` to
+`POST /api/protected/v1/admin/access-invites/:id/reconcile` with the invite
+capability. This releases the fence without changing Cloudflare.
+
 ## Accounts and people
 
 `GET /api/protected/v1/account` returns the signed-in person's profile and

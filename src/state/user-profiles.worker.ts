@@ -12,6 +12,7 @@ import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabaseOptions,
 } from "./openclaw-state-db.js";
+import { runProtectedInviteOperation, type InviteOperation } from "./protected-access-invites.js";
 import {
   editProtectedAccessRequest,
   listProtectedAccessRequests,
@@ -378,6 +379,8 @@ export const userProfileOperations = {
     input: { issuer: string; email: string; subject: string; now: number },
     { open },
   ) => bindProtectedAdmission(open(), input),
+  "protectedAccess.invite": (input: InviteOperation, { open }) =>
+    runProtectedInviteOperation(open(), input),
   "protectedAccess.listAdmissions": (_input: undefined, { open }) =>
     listProtectedAdmissions(open()),
   "protectedAccess.isAdmissionCurrent": (

@@ -23,6 +23,7 @@ import {
   isProtectedFileAction,
   isProtectedPersonalConnectionsStatus,
   PROTECTED_FILES_CAPABILITY,
+  PROTECTED_ACCESS_INVITES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
@@ -136,6 +137,7 @@ import {
   parseTopicDeliveryContext,
   type HostResultPost,
 } from "../plugins/research-topics/member-publication.schema.js";
+import type { createProtectedAccessInvites } from "./access-invites.js";
 import {
   editProtectedAccessRequest,
   isProtectedAdmissionCurrent,
@@ -596,6 +598,7 @@ export function createProtectedHttp(options: {
   isPolicyInFlight?: (id: string) => boolean;
   getPolicyStatus?: () => Promise<{ blocked: boolean; blockedPersonId?: string }>;
   verifyIdentity: ProtectedIdentityVerifier;
+  accessInvites?: ReturnType<typeof createProtectedAccessInvites>;
   directory: { issuer: string; allowedSubjects: readonly string[] };
   answerAccessProof?: (request: Request) => Promise<Response>;
   usersRoot: Parameters<typeof measureProtectedStorage>[0]["usersRoot"];
@@ -4979,6 +4982,15 @@ export function createProtectedHttp(options: {
       if (path === publicBase || path.startsWith(`${publicBase}/`)) {
         limitPublicApi(request);
       }
+      if (options.accessInvites && path.startsWith(`${publicBase}/invites/`)) {
+        return (
+          (await options.accessInvites.public(
+            request,
+            path.slice(`${publicBase}/invites`.length),
+            () => body(request),
+          )) ?? notFound()
+        );
+      }
       if (path === `${publicBase}/status` && method === "GET") {
         const receipt = accessReceipt(request);
         if (!receipt) {
@@ -5081,6 +5093,17 @@ export function createProtectedHttp(options: {
       }
       if (path === publicBase || path.startsWith(`${publicBase}/`)) {
         return notFound();
+      }
+      if (pathname === "/access-invites/complete" && method === "POST") {
+        return options.accessInvites
+          ? await options.accessInvites.complete(request, (sessionId) => {
+              request.signal.throwIfAborted();
+              shutdown.signal.throwIfAborted();
+              if (revokedSessions.has(sessionId)) {
+                unauthorized();
+              }
+            })
+          : notFound();
       }
       const identity = await options.verifyIdentity(request);
       timing.at("identityVerified");
@@ -5197,6 +5220,27 @@ export function createProtectedHttp(options: {
       }
       const storageLimit = (assert: () => void) =>
         storageLimitFor({ id: profile.id, owner: isOwner }, assert);
+      const adminInvite = /^\/admin\/access-invites(?:\/([a-f0-9-]{36})(\/reconcile)?)?$/u.exec(
+        pathname,
+      );
+      if (adminInvite && options.accessInvites) {
+        if (!isOwner || identity.kind !== "human") {
+          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        }
+        if (!hasClientCapability(request.headers, PROTECTED_ACCESS_INVITES_CAPABILITY)) {
+          return notFound();
+        }
+        await revalidate();
+        return (
+          (await options.accessInvites.admin(
+            request,
+            adminInvite[1],
+            adminInvite[2] !== undefined,
+            assertCurrent,
+            () => body(request),
+          )) ?? notFound()
+        );
+      }
       if (pathname === "/admin/push/key" && method === "GET") {
         if (!isOwner) {
           throw new ProtectedError(403, "owner_required", "Owner access is required.");
@@ -5674,6 +5718,13 @@ export function createProtectedHttp(options: {
             409,
             "admission_conflict",
             "This person was removed or belongs to a different Access issuer.",
+          );
+        }
+        if (requestStatus === "policy_busy") {
+          throw new ProtectedError(
+            409,
+            "policy_busy",
+            "Sign-in access is changing. Try approving again shortly.",
           );
         }
         if (!requestStatus) {
@@ -6359,6 +6410,12 @@ export function createProtectedHttp(options: {
             copilotConnect: options.providerRelay !== undefined,
             openaiConnect: options.providerRelay !== undefined,
             admin: isOwner,
+            ...(options.accessInvites &&
+            isOwner &&
+            identity.kind === "human" &&
+            hasClientCapability(request.headers, PROTECTED_ACCESS_INVITES_CAPABILITY)
+              ? { accessInvites: true }
+              : {}),
             ...(feedbackCapability ? { feedback: true, telemetry: isOwner } : {}),
             ...(reportChatCapability ? { reportChat: true } : {}),
             ...(sharingCapability ? { sharing: identity.kind !== "development" } : {}),

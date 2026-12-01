@@ -31,6 +31,7 @@ export const FIRST_USE_STATE_TABLES = [
   "user_profile_access_sessions",
   "user_profile_access_denials",
   "protected_access_requests",
+  "protected_access_invites",
   "protected_admissions",
   "protected_admission_migrations",
   "protected_policy_sync",

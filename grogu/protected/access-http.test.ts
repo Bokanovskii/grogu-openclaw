@@ -14,6 +14,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../src/state/openclaw-state-worker-store.js";
+import { createProtectedAccessInvites } from "./access-invites.js";
 import {
   addProtectedSubject,
   bindProtectedAdmission,
@@ -32,6 +33,267 @@ import { createProtectedHttp } from "./http.js";
 import { createProtectedPolicySync, type ProtectedPolicyResult } from "./policy-sync.js";
 import { createProtectedStaticClient } from "./static-client.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
+
+void test("one verified setup wins an invite; cleanup only changes invite-owned policy entries", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-invites-${randomUUID()}`);
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  const scope = await useTestStorageKey(t, stateDir);
+  scope.defer(() => rm(stateDir, { recursive: true, force: true }));
+  const origin = "https://alcove.example";
+  const issuer = "https://access.example";
+  const owner = "invite-test-owner";
+  const member = "invite-test-member";
+  const subject = "invite-test-new";
+  const allowed = new Set([owner, member]);
+  const newEmail = "new@example.invalid";
+  const abandonedEmail = "abandoned@example.invalid";
+  const borrowedEmail = "prelisted@example.invalid";
+  const edge = new Set<string>();
+  let loseWriteResponse = false;
+  const policy = createProtectedPolicySync(
+    stateDir,
+    async () => assert.fail("Unexpected manual policy write."),
+    async (operation) => {
+      if (operation.action === "adding") {
+        if (operation.email === borrowedEmail) {
+          edge.add(operation.email);
+          return "borrowed";
+        }
+        edge.add(operation.email);
+        return loseWriteResponse ? undefined : "owned";
+      } else if (operation.action === "removing") {
+        edge.delete(operation.email);
+        return "absent";
+      }
+      if (!edge.has(operation.email)) {
+        return "absent";
+      }
+      return operation.action === "inspect" ? "present" : undefined;
+    },
+  );
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [owner, member] });
+  const trusted = (request: Request) => {
+    const sub = request.headers.get("x-test-subject");
+    if (!sub) {
+      throw new ProtectedError(401, "unauthorized", "Sign in.");
+    }
+    const expiresAt = Date.now() + 60_000;
+    return {
+      issuer,
+      kind: "human" as const,
+      subject: sub,
+      expiresAt,
+      sessionId: `session-${sub}`,
+      assertCurrent() {},
+      async revalidate() {},
+    };
+  };
+  const inviteRoutes = createProtectedAccessInvites({
+    stateDir,
+    accessIssuer: issuer,
+    ownerSubject: owner,
+    triggerPolicy: policy.trigger,
+    policyStatus: policy.getStatus,
+    onClaim: (sub) => {
+      allowed.add(sub);
+    },
+    verifySetupIdentity: async (request) => {
+      const email = request.headers.get("x-test-verified-email");
+      if (!email || !edge.has(email)) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return { ...trusted(request), email };
+    },
+  });
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: issuer,
+    directory: {
+      issuer,
+      get allowedSubjects() {
+        return [...allowed];
+      },
+    },
+    ownerSubject: owner,
+    stateDir,
+    usersRoot: await root(usersDir),
+    accessInvites: inviteRoutes,
+    onPolicyChanged: policy.trigger,
+    getPolicyStatus: policy.getStatus,
+    verifyIdentity: async (request) => {
+      const identity = trusted(request);
+      if (!allowed.has(identity.subject)) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return identity;
+    },
+    maxChatsPerUser: 3,
+    maxFileBytes: 1024,
+    turns: {
+      models: [],
+      async run() {
+        assert.fail("Admission cannot start a model.");
+      },
+      async steer() {
+        assert.fail("Admission cannot steer a model.");
+      },
+    },
+  });
+  scope.defer(async () => {
+    await policy.stop();
+    await app.shutdown();
+    await closeOpenClawStateDatabaseByPathAsync(
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
+    );
+  });
+  const api = "/api/protected/v1";
+  const admin = `${api}/admin/access-invites`;
+  const publicApi = "/request-access/api/invites";
+  const complete = `${api}/access-invites/complete`;
+  const call = (
+    pathname: string,
+    method: string,
+    {
+      sub,
+      email,
+      cookie,
+      body,
+      legacy,
+    }: { sub?: string; email?: string; cookie?: string; body?: object; legacy?: boolean } = {},
+  ) =>
+    app.fetch(
+      new Request(`${origin}${pathname}`, {
+        method,
+        headers: {
+          origin,
+          ...(legacy ? {} : { "X-Alcove-Capabilities": "access-invites-v1" }),
+          ...(sub ? { "x-test-subject": sub } : {}),
+          ...(email ? { "x-test-verified-email": email } : {}),
+          ...(cookie ? { cookie } : {}),
+          ...(body ? { "content-type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
+  const mint = async () => {
+    const res = await call(admin, "POST", { sub: owner, body: {} });
+    assert.equal(res.status, 201);
+    const { invite, url } = await res.json();
+    assert.match(url, /^\/request-access#invite=[\w-]{43}$/u);
+    return { id: invite.id as string, token: url.split("=")[1] as string };
+  };
+  const reserve = (token: string, email: string, attempt: string) =>
+    call(`${publicApi}/start`, "POST", { body: { token, email, attemptKey: attempt.repeat(43) } });
+  const getCookie = (res: Response) => {
+    const value = res.headers.get("set-cookie");
+    assert.match(value ?? "", /HttpOnly; Secure; SameSite=Lax/u);
+    return value!.split(";")[0]!;
+  };
+
+  assert.equal((await call(admin, "POST", { sub: member, body: {} })).status, 403);
+  assert.equal((await call(admin, "GET", { sub: owner, legacy: true })).status, 404);
+  const invite = await mint();
+  assert.equal((await call(`${publicApi}/start`, "GET")).status, 404);
+  assert.equal(edge.has(newEmail), false);
+  const first = await reserve(invite.token, newEmail, "a");
+  assert.equal(first.status, 202);
+  const cookie = getCookie(first);
+  assert.equal((await reserve(invite.token, borrowedEmail, "b")).status, 409);
+  await policy.trigger();
+  assert.equal(
+    (await (await call(`${publicApi}/setup`, "GET", { cookie })).json()).status,
+    "ready",
+  );
+  assert.equal((await call(`${api}/me`, "GET", { sub: subject, cookie })).status, 401);
+  const wrongEmail = "other@example.invalid";
+  edge.add(wrongEmail);
+  assert.equal(
+    (await call(complete, "POST", { sub: subject, email: wrongEmail, cookie })).status,
+    403,
+  );
+  const claims = await Promise.all([
+    call(complete, "POST", { sub: subject, email: newEmail, cookie }),
+    call(complete, "POST", { sub: subject, email: newEmail, cookie }),
+  ]);
+  assert.deepEqual(
+    claims.map((claim) => claim.status),
+    [200, 200],
+  );
+  assert.equal(
+    (await listProtectedAdmissions(stateDir)).filter((row) => row.email === newEmail).length,
+    1,
+  );
+  assert.equal(
+    (await (await call(`${api}/me`, "GET", { sub: subject })).json()).capabilities.admin,
+    false,
+  );
+  assert.equal((await reserve(invite.token, borrowedEmail, "b")).status, 410);
+  assert.equal((await call(`${admin}/${invite.id}`, "DELETE", { sub: owner })).status, 409);
+
+  const canceled = await mint();
+  const borrowed = await reserve(canceled.token, borrowedEmail, "c");
+  assert.equal(borrowed.status, 202);
+  await policy.trigger();
+  assert.equal(
+    (await call(`${publicApi}/cancel`, "POST", { cookie: getCookie(borrowed) })).status,
+    204,
+  );
+  await policy.trigger();
+  assert.equal(edge.has(borrowedEmail), true);
+
+  const owned = await reserve(canceled.token, abandonedEmail, "d");
+  assert.equal(owned.status, 202);
+  await policy.trigger();
+  assert.equal(edge.has(abandonedEmail), true);
+  assert.equal(
+    (await call(`${publicApi}/cancel`, "POST", { cookie: getCookie(owned) })).status,
+    204,
+  );
+  await policy.trigger();
+  assert.equal(edge.has(abandonedEmail), false);
+  loseWriteResponse = true;
+  const abandoned = await reserve(canceled.token, abandonedEmail, "e");
+  assert.equal(abandoned.status, 202);
+  await policy.trigger();
+  assert.equal(
+    (await call(`${publicApi}/setup`, "GET", { cookie: getCookie(abandoned) })).status,
+    503,
+  );
+  assert.equal((await call(`${admin}/${canceled.id}`, "DELETE", { sub: owner })).status, 204);
+  await policy.trigger();
+  assert.equal(edge.has(abandonedEmail), true, "No proof that the invite owns this entry.");
+  assert.equal((await policy.getStatus()).blocked, true);
+  assert.equal(
+    (
+      await call(complete, "POST", {
+        sub: subject,
+        email: borrowedEmail,
+        cookie: getCookie(abandoned),
+      })
+    ).status,
+    410,
+  );
+  const reconcile = `${admin}/${canceled.id}/reconcile`;
+  assert.equal(
+    (await call(reconcile, "POST", { sub: member, body: { keepPolicyEntry: true } })).status,
+    403,
+  );
+  assert.equal(
+    (await call(reconcile, "POST", { sub: owner, body: { keepPolicyEntry: true } })).status,
+    204,
+  );
+  await policy.trigger();
+  assert.equal((await policy.getStatus()).blocked, false);
+  assert.equal(edge.has(abandonedEmail), true);
+
+  const soon = await mint();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 24 * 60 * 60_000 + 1 });
+  assert.equal((await reserve(soon.token, abandonedEmail, "f")).status, 410);
+  const ownerList = await call(admin, "GET", { sub: owner });
+  assert.equal(ownerList.status, 200);
+  assert.equal((await ownerList.text()).includes(invite.token), false);
+});
 
 void test("startup admits pre-automation state before creating automation storage", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-automation-upgrade-${randomUUID()}`);

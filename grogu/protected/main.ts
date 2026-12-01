@@ -134,7 +134,8 @@ async function main() {
   const { closeProtectedServer } = await import("./server-close.js");
   const admissionStore = await import("./admission-store.js");
   const { startProtectedUsageRetention } = await import("./usage-retention.js");
-  const { createProtectedPolicySync } = await import("./policy-sync.js");
+  const { createProtectedInviteAwarePolicySync, supportsProtectedInvitePolicy } =
+    await import("./policy-sync.js");
   await admissionStore.migrateProtectedSubjects(stateDir, {
     subjects: allowedSubjects,
     issuer: accessIssuer,
@@ -158,7 +159,9 @@ async function main() {
       .filter((admission) => admission.status === "approved" && admission.subject)
       .map((admission) => admission.subject!),
   );
-  const policySync = createProtectedPolicySync(stateDir);
+  const invitePolicySupported =
+    settings.ownerSubject !== undefined && (await supportsProtectedInvitePolicy());
+  const policySync = createProtectedInviteAwarePolicySync(stateDir, invitePolicySupported);
   const verifyIdentity = createCloudflareAccessVerifier({
     issuer: accessIssuer,
     audience: accessAudience,
@@ -216,6 +219,20 @@ async function main() {
     broker: scripts,
     assertCurrent: () => stateOwner.assertCurrent(),
   });
+  const accessInvites =
+    invitePolicySupported && settings.ownerSubject
+      ? (await import("./access-invites.js")).createProtectedAccessInvites({
+          stateDir,
+          accessIssuer,
+          ownerSubject: settings.ownerSubject,
+          triggerPolicy: policySync.trigger,
+          policyStatus: policySync.getStatus,
+          verifySetupIdentity: verifyIdentity.verifySetupIdentity,
+          onClaim: (subject) => {
+            allowed.add(subject);
+          },
+        })
+      : undefined;
   const app = createProtectedHttp({
     origin,
     stateDir,
@@ -228,6 +245,7 @@ async function main() {
     onPolicyChanged: policySync.trigger,
     isPolicyInFlight: policySync.isInFlight,
     getPolicyStatus: policySync.getStatus,
+    accessInvites,
     usersRoot,
     directory: {
       issuer: accessIssuer,

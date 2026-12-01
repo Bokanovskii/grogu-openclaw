@@ -103,7 +103,7 @@ if [ "$mode" = install-policy-helper ] || [ "$mode" = update-policy-helper ]; th
         exit 77
       }
   done
-  echo "8b1876aaa8bd11e5a18592bc6369b95f1d55184c29bcb9960a8acbe692a3d4d8  $helper_input" |
+  echo "da71aa352c2a74e3e19ec97ec64e75f476c20e507f8ada77802fa6dedc2fe6d7  $helper_input" |
     /usr/bin/shasum -a 256 -c - >/dev/null || {
       echo "Policy helper source does not match the reviewed installer." >&2; exit 65;
     }
@@ -124,14 +124,21 @@ if [ "$mode" = install-policy-helper ] || [ "$mode" = update-policy-helper ]; th
       [ "$(stat -f '%l' "$installed")" = 1 ] || {
         echo "The installed policy helper is not the expected root-owned file." >&2; exit 77;
       }
-    echo "76a94aa66caea08759a535a2e9c4e594dc4574c30d703e49016108fd5ab04b4b  $installed" |
-      /usr/bin/shasum -a 256 -c - >/dev/null || {
+    installed_digest="$(/usr/bin/shasum -a 256 "$installed")"
+    case "${installed_digest%% *}" in
+      da71aa352c2a74e3e19ec97ec64e75f476c20e507f8ada77802fa6dedc2fe6d7)
+        echo "The reviewed policy helper is already installed."
+        exit 0 ;;
+      76a94aa66caea08759a535a2e9c4e594dc4574c30d703e49016108fd5ab04b4b|\
+      8b1876aaa8bd11e5a18592bc6369b95f1d55184c29bcb9960a8acbe692a3d4d8) ;;
+      *)
         echo "The installed policy helper does not match the previous release." >&2; exit 65;
-      }
+        ;;
+    esac
     staged_helper="$(mktemp "$helpers/.grogu-policy-update.XXXXXX")"
     trap '/bin/rm -f "$staged_helper"' EXIT
     /usr/bin/install -o root -g wheel -m 644 "$helper_input" "$staged_helper"
-    echo "8b1876aaa8bd11e5a18592bc6369b95f1d55184c29bcb9960a8acbe692a3d4d8  $staged_helper" |
+    echo "da71aa352c2a74e3e19ec97ec64e75f476c20e507f8ada77802fa6dedc2fe6d7  $staged_helper" |
       /usr/bin/shasum -a 256 -c - >/dev/null || {
         echo "Policy helper source changed during staging." >&2; exit 65;
       }

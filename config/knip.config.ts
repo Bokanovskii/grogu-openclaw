@@ -407,6 +407,9 @@ const rootEntries = [
   "{openclaw,docker-entrypoint}.mjs!",
   // update-command-node-runtime-resolution loads this package-root module by absolute URL.
   "node-runtime-recovery.mjs!",
+  // The protected macOS deployment launches these two executables by path.
+  "grogu/protected/main.ts!",
+  "grogu/protected/maintain.ts!",
   "src/index.ts!",
   "src/entry.ts!",
   // Startup metadata renders source help through a generated child module's file-URL import.
@@ -822,6 +825,8 @@ const config = {
         "apps/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "config/**/*.{ts,mts,cts}!",
         "docs/**/*.js!",
+        // Analyze named imports from these Protected runtime consumers without rooting them.
+        "grogu/protected/{automation-scheduler,automations-store,capacity,chats,http,maintain-automations,model-accounts,storage-limit-route,storage-measurement,turns}.ts!",
         "security/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "skills/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "src/**/*.ts!",

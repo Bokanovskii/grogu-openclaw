@@ -17,7 +17,6 @@ import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-d
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../src/state/openclaw-state-worker-store.js";
 import {
-  bindProtectedAutomationJobWithAdmission,
   createProtectedAutomationWithAdmission,
   patchProtectedAutomationWithAdmission,
 } from "../../src/state/protected-automation-operations.js";
@@ -29,6 +28,7 @@ import type {
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { addProtectedSubject, bindProtectedProfile } from "./admission-store.js";
+import { bindProtectedAutomationJobWithAdmission } from "./automation-binding.test-support.js";
 import {
   readProtectedAutomationStorageUsage,
   createProtectedAutomationRecord,

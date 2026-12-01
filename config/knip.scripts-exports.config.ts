@@ -31,6 +31,9 @@ const repositoryToolEntries = [
   "security/opengrep/compile-rules.mjs!",
   "skills/meme-maker/scripts/meme.mjs!",
   "scripts/check-openclaw-package-tarball.mts!",
+  // The owning CLI tests launch these scripts as subprocesses.
+  "scripts/full-release-candidate-reuse.mjs!",
+  "scripts/mantis/finalize-request-proof.mts!",
 ] as const;
 
 const config = {

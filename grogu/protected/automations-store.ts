@@ -324,7 +324,7 @@ export async function createProtectedAutomationRecord(
   }
 }
 
-export async function patchProtectedAutomationRecord(
+async function patchProtectedAutomationRecord(
   stateDir: string,
   input: {
     profileId: string;

@@ -11,13 +11,13 @@ import {
 import { readSessionTransientLifetime } from "./session-transient-lifetime.js";
 import type { SessionEntry, TransientSessionLifetime } from "./types.js";
 
-export type TransientSessionRecoveryScope = {
+type TransientSessionRecoveryScope = {
   agentId: string;
   env: NodeJS.ProcessEnv;
   storePath: string;
 };
 
-export type TransientSessionRecoveryResult = { deleted: number; skipped: number };
+type TransientSessionRecoveryResult = { deleted: number; skipped: number };
 
 type RecoveryChild = {
   sessionKey: string;

@@ -1,4 +1,3 @@
-import type { McpElicitationHandler } from "../../src/agents/mcp-client-elicitation.js";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
 
@@ -6,13 +5,15 @@ type Execute = ReturnType<typeof createGmailCredentialCustody>["execute"];
 type Connection = Parameters<Execute>[0]["connection"];
 type Binding = Readonly<Connection & { sessionHash: string; runId: string }>;
 type ProviderApproval = "not-requested" | "allowed-once";
-type Result = Parameters<NonNullable<Parameters<Execute>[2]>>[0];
+type Result = Parameters<NonNullable<Parameters<Execute>[2]>["release"]>[0];
+type ApproveForm = Extract<AdmittedGmailMcpOperation, { mode: "foreground" }>["approveForm"];
 
-/** Unwired prerequisite: only a protected owner can supply a deliberate action and live authority. */
+/** Only a protected owner can supply a deliberate action and live authority. */
 export function prepareGmailForegroundRead({
   custody,
   action,
   assertCurrent,
+  revalidate,
   presentApproval,
   releasePrivateResult,
 }: {
@@ -23,8 +24,9 @@ export function prepareGmailForegroundRead({
     signal: AbortSignal;
   }>;
   assertCurrent: (binding: Binding) => undefined;
+  revalidate: (assertCurrent: () => undefined) => Promise<void>;
   presentApproval: (prompt: {
-    form: Parameters<McpElicitationHandler>[0];
+    form: Parameters<ApproveForm>[0];
     // Resolve the binding from the protected owner, never from the form or client body.
     respond: (serverBinding: Binding, choice: unknown) => void;
   }) => undefined;
@@ -38,12 +40,12 @@ export function prepareGmailForegroundRead({
   let prompted = false;
   let approval: ProviderApproval = "not-requested";
 
-  const approveForm: McpElicitationHandler = (form) => {
+  const approveForm: ApproveForm = (form) => {
     if (prompted) {
       throw new Error("Gmail read already requested approval.");
     }
     prompted = true;
-    const answer = Promise.withResolvers<Awaited<ReturnType<McpElicitationHandler>>>();
+    const answer = Promise.withResolvers<Awaited<ReturnType<ApproveForm>>>();
     let answered = false;
     presentApproval({
       form,
@@ -75,10 +77,14 @@ export function prepareGmailForegroundRead({
       throw new Error("Gmail foreground action already used.");
     }
     started = true;
+    const assertAction = () => assertCurrent(binding);
     const outcome = await custody.execute(
-      { connection: binding, sessionHash, signal, assertCurrent: () => assertCurrent(binding) },
+      { connection: binding, sessionHash, signal, assertCurrent: assertAction },
       { mode: "foreground", request, approveForm },
-      (result) => releasePrivateResult(result, approval),
+      {
+        revalidate: () => revalidate(assertAction),
+        release: (result) => releasePrivateResult(result, approval),
+      },
     );
     return outcome.kind;
   };

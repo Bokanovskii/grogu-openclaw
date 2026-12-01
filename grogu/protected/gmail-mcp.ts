@@ -103,6 +103,11 @@ const approvalChallenge = z.object({
 });
 
 type GmailMcpRequest = z.infer<typeof requestSchema>;
+type GmailApprovalHandler = (
+  form: z.infer<typeof approvalChallenge>["inputRequests"]["approval_choice"] & {
+    signal: AbortSignal;
+  },
+) => ReturnType<McpElicitationHandler>;
 
 /** The broker supplies a credential and live authority bound to this exact operation. */
 export type AdmittedGmailMcpOperation = Readonly<{
@@ -112,7 +117,7 @@ export type AdmittedGmailMcpOperation = Readonly<{
   assertCurrent: () => undefined;
 }> &
   (
-    | { readonly mode: "foreground"; readonly approveForm: McpElicitationHandler }
+    | { readonly mode: "foreground"; readonly approveForm: GmailApprovalHandler }
     | { readonly mode: "unattended" }
   );
 

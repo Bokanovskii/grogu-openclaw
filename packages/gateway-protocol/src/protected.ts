@@ -63,6 +63,7 @@ export {
 } from "./protected-fields.js";
 export * from "./protected-specialists.js";
 export * from "./protected-model-accounts.js";
+export * from "./protected-model-defaults.js";
 export {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,

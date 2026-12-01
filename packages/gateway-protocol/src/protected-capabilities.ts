@@ -7,6 +7,7 @@ import { ProtectedServerModelAccountCapabilitiesSchema } from "./protected-model
 
 export const protectedMeCapabilities = node({
   modelAccounts: Type.Optional(ProtectedServerModelAccountCapabilitiesSchema),
+  modelDefaults: Type.Optional(Type.Literal(true)),
   copilotConnect: Type.Boolean(),
   openaiConnect: Type.Boolean(),
   admin: Type.Boolean(),

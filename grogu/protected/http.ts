@@ -14,6 +14,11 @@ import {
   isProtectedAccountIcon,
   isProtectedAccountName,
   isProtectedDirectorySettings,
+  isProtectedAutomationModelDefault,
+  isProtectedChatModelDefault,
+  isProtectedModelDefaultsPatch,
+  PROTECTED_MODEL_DEFAULTS_CAPABILITY,
+  type ProtectedModelDefaults,
   isProtectedRenew,
   isProtectedReturnSideChat,
   isProtectedSteer,
@@ -338,6 +343,8 @@ const base = "/api/protected/v1";
 const commonHeaders = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const maxBodyBytes = 48_000;
 const directoryPreference = "grogu.protected.directory";
+const chatModelDefaultPreference = "grogu.protected.model-default.chat";
+const automationModelDefaultPreference = "grogu.protected.model-default.automation";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
 const automationsChatCapability = "automations-chat-v1";
 const automationsAuthoringCapability = "automations-authoring-v1";
@@ -6356,6 +6363,9 @@ export function createProtectedHttp(options: {
                   },
                 }
               : {}),
+            ...(hasClientCapability(request.headers, PROTECTED_MODEL_DEFAULTS_CAPABILITY)
+              ? { modelDefaults: true }
+              : {}),
             copilotConnect: options.providerRelay !== undefined,
             openaiConnect: options.providerRelay !== undefined,
             admin: isOwner,
@@ -6929,6 +6939,80 @@ export function createProtectedHttp(options: {
         }
         assertCurrent();
         return json({ directory: input });
+      }
+      if (
+        pathname === "/account/model-defaults" &&
+        (method === "GET" || method === "PUT") &&
+        hasClientCapability(request.headers, PROTECTED_MODEL_DEFAULTS_CAPABILITY)
+      ) {
+        const keys = [chatModelDefaultPreference, automationModelDefaultPreference];
+        if (method === "PUT") {
+          const input = await body(request);
+          if (!isProtectedModelDefaultsPatch(input)) {
+            return invalid();
+          }
+          await revalidate();
+          if (input.automation) {
+            const { thinking, ...wanted } = input.automation;
+            const catalog = await memberAutomationCatalog(request, {
+              profileId: profile.id,
+              assertCurrent,
+              revalidate,
+            });
+            // Only a model this member's scheduler can run now; never substitute another source.
+            if (
+              !catalog?.capabilities.automations.create ||
+              !catalog.models.some(
+                (model) =>
+                  model.provider === wanted.provider &&
+                  model.id === wanted.id &&
+                  model.accountGrantId === wanted.accountGrantId &&
+                  (!thinking || !!model.thinking?.levels.includes(thinking)),
+              )
+            ) {
+              throw new ProtectedError(
+                409,
+                "automation_model_unavailable",
+                "Choose a model your automations can use.",
+              );
+            }
+          }
+          const entries: Record<string, unknown> = {};
+          if (input.chat !== undefined) {
+            entries[chatModelDefaultPreference] = input.chat;
+          }
+          if (input.automation !== undefined) {
+            entries[automationModelDefaultPreference] = input.automation;
+          }
+          const saved = await setCanonicalUserPreferences(profile.id, entries, {
+            env: chats.env,
+            assertCurrent,
+            requireExactProfile: true,
+          });
+          if (!saved?.ok) {
+            throw new ProtectedError(
+              409,
+              "account_settings_not_saved",
+              "Could not save your model defaults.",
+            );
+          }
+          assertCurrent();
+        }
+        const preferences = await getCanonicalUserPreferences(profile.id, keys, {
+          env: chats.env,
+          requireExactProfile: true,
+        });
+        await revalidate();
+        if (!preferences) {
+          return unauthorized();
+        }
+        const chat = preferences.entries[chatModelDefaultPreference];
+        const automation = preferences.entries[automationModelDefaultPreference];
+        const defaults: ProtectedModelDefaults = {
+          chat: isProtectedChatModelDefault(chat) ? chat : null,
+          automation: isProtectedAutomationModelDefault(automation) ? automation : null,
+        };
+        return profileJson(defaults);
       }
       if (pathname === "/people" && method === "GET") {
         if (identity.kind === "development") {

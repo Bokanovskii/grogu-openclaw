@@ -3608,6 +3608,19 @@ field for installed clients. Human members must send `false`. Sending `true`
 returns `400 directory_visibility_required` without changing the description.
 These are separate saves. Neither endpoint accepts another person's ID.
 
+Clients that send `model-defaults-v1` get `capabilities.modelDefaults` from `/me`
+and can use `GET` and `PUT /api/protected/v1/account/model-defaults`. The
+response is `{ "chat": ..., "automation": ... }`, each a model reference or
+`null`. A `PUT` changes only the fields it names, and `null` clears one. The
+chat default names a provider, model ID, optional `accountGrantId`, reasoning
+level, and context size. Clients use it to start new chats on any device. The
+automation default names a model and reasoning level that this member's
+automation catalog offers now, including an exact grant. Otherwise the save
+returns `409 automation_model_unavailable`. Clients use it to start new
+automation drafts. The defaults never change an existing chat or automation,
+and each send or save still names its model. They are stored in the same
+profile preferences store as directory settings, without credentials.
+
 `GET /api/protected/v1/people` returns eligible people with their ID, display
 name, and description. It returns up to 100 people and a `nextCursor`. If the
 cursor is not null, pass it as the `cursor` query parameter for the next page.

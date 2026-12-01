@@ -17,14 +17,15 @@ const node = <T extends import("typebox").TProperties>(properties: T) =>
   Type.Object(properties, { additionalProperties: false });
 
 export const AUTOMATIONS_CHAT_PLUGIN_ID = "alcove-automations-chat";
+export const AUTOMATIONS_START_TOOL_NAME = "automations_start";
 export const AUTOMATIONS_CHAT_TOOL_NAMES = [
   "automations_list",
   "automations_read",
   "automations_propose_create",
   "automations_propose_patch",
-  "automations_start",
+  AUTOMATIONS_START_TOOL_NAME,
 ] as const;
-/** Authoring turns get only these tools; ordinary automation chats keep the proposal tools. */
+/** These tools are scoped to the current setup draft. */
 export const AUTOMATIONS_AUTHORING_TOOL_NAMES = [
   "automation_draft_read",
   "automation_draft_update",
@@ -181,6 +182,22 @@ export type AutomationsAuthoringBindings = {
       }
   >;
 };
+
+export type AutomationsToolBindings = {
+  chat?: AutomationsChatBindings;
+  draft?: AutomationsAuthoringBindings;
+};
+
+export function automationToolNames({ chat, draft }: AutomationsToolBindings) {
+  return [
+    ...(chat
+      ? AUTOMATIONS_CHAT_TOOL_NAMES.filter(
+          (name) => name !== AUTOMATIONS_START_TOOL_NAME || chat.start !== undefined,
+        )
+      : []),
+    ...(draft ? AUTOMATIONS_AUTHORING_TOOL_NAMES : []),
+  ];
+}
 
 export function isAutomationsAuthoringUpdateParameters(
   value: unknown,

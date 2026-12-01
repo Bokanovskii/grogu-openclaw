@@ -2623,7 +2623,7 @@ export function createProtectedHttp(options: {
         ) => void)
       | undefined;
     let checkpointUpdates = durableDraft;
-    const automationChat = authoring
+    const automationDraft = authoring
       ? createProtectedAutomationAuthoringBindings({
           stateDir: options.stateDir,
           catalog: authoring.catalog,
@@ -2660,9 +2660,11 @@ export function createProtectedHttp(options: {
             await publishAuthoring(event);
           },
         })
-      : supportsAutomationsChat(request) &&
-          model.provider === "sparky" &&
-          automationCatalog?.capabilities.automations.list
+      : undefined;
+    const automationChat =
+      supportsAutomationsChat(request) &&
+      model.provider === "sparky" &&
+      automationCatalog?.capabilities.automations.list
         ? createProtectedAutomationsChatBindings({
             stateDir: options.stateDir,
             catalog: automationCatalog,
@@ -2670,6 +2672,7 @@ export function createProtectedHttp(options: {
             revalidate: checkRun,
             present: (automation) => presentAutomation(automation, request),
             ...(hasClientCapability(request.headers, protectedConversationsCapability) &&
+            !authoring &&
             !context.automationId
               ? {
                   start: async (
@@ -2715,7 +2718,7 @@ export function createProtectedHttp(options: {
       };
     };
     const researchTopics: ProtectedTurn["researchTopics"] =
-      researchOwner && !authoring && replyResearchAllowed
+      researchOwner && replyResearchAllowed
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
             ...(producerPass ? { producer: true as const } : {}),
@@ -2831,7 +2834,7 @@ export function createProtectedHttp(options: {
       assertCurrent: assertRun,
       revalidate: checkRun,
       signal,
-      ...(researchOwner && !authoring
+      ...(researchOwner
         ? {
             postResult: async (
               post: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0],
@@ -3271,9 +3274,10 @@ export function createProtectedHttp(options: {
                     availableAttachments,
                     ...(personalMcp ? { personalMcp } : {}),
                     ...(automationChat ? { automationChat } : {}),
+                    ...(automationDraft ? { automationDraft } : {}),
                     ...(researchTopics ? { researchTopics } : {}),
                     ...(replyContextText ? { replyContextText } : {}),
-                    ...(browserEligible && !authoring && !originalTask
+                    ...(browserEligible && !originalTask
                       ? { browserAccess: "fresh" as const }
                       : {}),
                     mentionedAgents,

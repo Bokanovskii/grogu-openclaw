@@ -12,6 +12,7 @@ import {
   AUTOMATIONS_AUTHORING_TOOL_NAMES,
   AUTOMATIONS_CHAT_TOOL_NAMES,
   AUTOMATIONS_CHAT_PLUGIN_ID,
+  AUTOMATIONS_START_TOOL_NAME,
   AutomationsAuthoringReadParametersSchema,
   AutomationsAuthoringSaveParametersSchema,
   AutomationsAuthoringUpdateParametersSchema,
@@ -66,12 +67,23 @@ function isAutomationsChatBindings(value: unknown): value is AutomationsChatBind
 
 function createTools(context: OpenClawPluginToolContext<2>) {
   const bindings = context.toolRuntimeBindings?.[AUTOMATIONS_CHAT_PLUGIN_ID];
-  if (isAutomationsAuthoringBindings(bindings)) {
-    return createAuthoringTools(context, bindings);
-  }
-  if (!isAutomationsChatBindings(bindings)) {
+  if (typeof bindings !== "object" || bindings === null) {
     return null;
   }
+  const chat =
+    "chat" in bindings && isAutomationsChatBindings(bindings.chat) ? bindings.chat : null;
+  const draft =
+    "draft" in bindings && isAutomationsAuthoringBindings(bindings.draft) ? bindings.draft : null;
+  if (!chat && !draft) {
+    return null;
+  }
+  return [
+    ...(chat ? createChatTools(context, chat) : []),
+    ...(draft ? createAuthoringTools(context, draft) : []),
+  ];
+}
+
+function createChatTools(context: OpenClawPluginToolContext<2>, bindings: AutomationsChatBindings) {
   const invoke = async <T>(run: () => Promise<T>) => {
     context.assertInvocationCurrent();
     const result = await run();
@@ -88,7 +100,7 @@ function createTools(context: OpenClawPluginToolContext<2>) {
     ...(bindings.start
       ? [
           {
-            name: "automations_start",
+            name: AUTOMATIONS_START_TOOL_NAME,
             label: "Create automation",
             description:
               "Only for the member's explicit request to create or start an automation: save a complete private definition and activate it when start is true, without a second approval. For draft-only requests use start false. Never invent a location, credential or required context. Retain the same requestId and exact draft after an uncertain result; retry this operation, never create a new one. Return the server receipt's actual status, defaults and next check. This does not authorize publication or deletion.",

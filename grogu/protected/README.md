@@ -2104,6 +2104,11 @@ request, with the same credential and model options as in ordinary chat.
 The `authoring.draft.model` field still sets the model for scheduled runs.
 The setup turn does not change it.
 
+Setup uses the same eligible chat tools for research, owned session history,
+and automation proposals. Its draft tools only reach the current setup draft.
+Saving a draft leaves it paused. Use **Run now** on the saved automation to test
+it without enabling its schedule. A manual run can still send an alert.
+
 Send `{draft}` to `POST /automations/authoring` to create the chat and its first
 draft together. `GET /chats/:id` returns `authoringDraft: {draft, draftRevision}`
 and `authoringBusy` for an unsaved authoring chat. Reopen the chat and poll this
@@ -3234,8 +3239,10 @@ at the same scheduled time. Later turns receive no prior report or
 session-history tool.
 It creates a private HOME and configuration and
 closes the native runtime and skill watchers before deleting its state.
-Build Research Topics before this fixture. The native loader uses the package's
-`dist/index.mjs` entry, not the source imported by ledger-only tests.
+Build Research Topics before this fixture or the `automation setup uses common
+chat tools and keeps its draft tools scoped` case in `http.test.ts`. The native
+loader uses the package's `dist/index.mjs` entry, not the source imported by
+ledger-only tests.
 Run these commands from the repository root with the supported Node:
 
 ```sh

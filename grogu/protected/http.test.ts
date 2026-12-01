@@ -32,6 +32,7 @@ import {
   type ProtectedMessage,
   type ProtectedPeople,
   ProtectedTurnEventSchema,
+  PROTECTED_MODEL_DEFAULTS_CAPABILITY,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
@@ -7766,6 +7767,84 @@ async function exerciseCanonicalTurns(
       assert.equal(JSON.stringify(grant).includes(rawGithubToken), false);
       const recipientGrants = await (await recipientCall("/model-accounts/grants")).json();
       assert.deepEqual(recipientGrants.grants, [grant]);
+      const defaultsHeaders = {
+        "x-alcove-capabilities": `${capabilities}, ${PROTECTED_MODEL_DEFAULTS_CAPABILITY}`,
+      };
+      const defaults = async (caller: typeof memberCall, value?: unknown, client?: string) =>
+        caller("/account/model-defaults", {
+          ...(value === undefined ? {} : { method: "PUT", body: JSON.stringify(value) }),
+          headers: { ...defaultsHeaders, ...(client ? { "x-synthetic-client": client } : {}) },
+        });
+      assert.equal((await memberCall("/account/model-defaults")).status, 404);
+      assert.equal(
+        (await (await memberCall("/me", { headers: defaultsHeaders })).json()).capabilities
+          .modelDefaults,
+        true,
+      );
+      assert.deepEqual(await (await defaults(memberCall)).json(), { chat: null, automation: null });
+      for (const invalidPatch of [{}, { chat: { provider: "openai" } }, { other: null }]) {
+        assert.equal((await defaults(memberCall, invalidPatch)).status, 400);
+      }
+      const chatDefault = { provider: "openai", id: "gpt-6-luna", thinking: "medium" };
+      const automationCatalog = await (
+        await memberCall("/automations/catalog", { headers: defaultsHeaders })
+      ).json();
+      const catalogModel = automationCatalog.models.find(
+        (model: { provider: string; id: string; accountGrantId?: string }) =>
+          model.provider === "github-copilot" && model.id === accountModel && !model.accountGrantId,
+      );
+      assert.ok(catalogModel, JSON.stringify(automationCatalog.models));
+      const automationThinking: string | undefined = catalogModel.thinking?.levels.at(-1);
+      const automationDefault = {
+        provider: "github-copilot",
+        id: accountModel,
+        ...(automationThinking ? { thinking: automationThinking } : {}),
+      };
+      if (!automationThinking) {
+        const unsupported = await defaults(memberCall, {
+          automation: { ...automationDefault, thinking: "medium" },
+        });
+        assert.equal(unsupported.status, 409, "a reasoning level the model lacks is refused");
+      }
+      const savedDefaults = await defaults(memberCall, {
+        chat: chatDefault,
+        automation: automationDefault,
+      });
+      assert.equal(savedDefaults.status, 200, await savedDefaults.clone().text());
+      assert.deepEqual(await savedDefaults.json(), {
+        chat: chatDefault,
+        automation: automationDefault,
+      });
+      assert.deepEqual(
+        await (await defaults(memberCall, undefined, "model-defaults-second-device")).json(),
+        { chat: chatDefault, automation: automationDefault },
+        "a second device reads the same member defaults",
+      );
+      assert.deepEqual(await (await defaults(recipientCall)).json(), {
+        chat: null,
+        automation: null,
+      });
+      const unavailableDefault = await defaults(memberCall, {
+        chat: null,
+        automation: { provider: "github-copilot", id: "another-model" },
+      });
+      assert.equal(unavailableDefault.status, 409);
+      assert.equal((await unavailableDefault.json()).error.code, "automation_model_unavailable");
+      assert.deepEqual(await (await defaults(memberCall)).json(), {
+        chat: chatDefault,
+        automation: automationDefault,
+      });
+      const ungranted = await defaults(recipientCall, { automation: automationDefault });
+      assert.equal(ungranted.status, 409, "a grant recipient cannot name the grantor's source");
+      const grantedDefault = { ...automationDefault, accountGrantId: grant.id };
+      assert.deepEqual(
+        await (await defaults(recipientCall, { automation: grantedDefault })).json(),
+        { chat: null, automation: grantedDefault },
+      );
+      assert.deepEqual(await (await defaults(memberCall, { chat: null })).json(), {
+        chat: null,
+        automation: automationDefault,
+      });
       const catalogResponse = await recipientCall("/providers/github-copilot/models", {
         method: "POST",
         body: '{"account":"server"}',

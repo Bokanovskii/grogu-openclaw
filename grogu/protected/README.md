@@ -1942,9 +1942,12 @@ queue in each lane. Empty queues call no model and create no run or result.
 The scheduler plans the next check and records the skipped check in its log.
 Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
 `If-Match: version`. The client then rereads `/research`. Reconciliation preserves
-a saved pause across service restarts. Research uses admitted Sparky with medium
-reasoning and an isolated context. Its reserved creation identity, objective,
-deletion, publication, and generic authoring are not member-editable.
+a saved pause across service restarts. Research starts on admitted Sparky with
+medium reasoning and an isolated context. A member can change their own
+Research `model`, `fallbackModel`, and `thinking` through the same patch, for
+example to a server GitHub Copilot model they can use. Its reserved creation
+identity, objective, schedule, deletion, publication, and generic authoring are
+not member-editable.
 Each eligible lane runs through a separate native isolated child. The child
 starts without prior run-chat history and receives only its selected Research
 binding and current run controls. It saves its result in the stable read-only

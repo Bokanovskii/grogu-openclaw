@@ -126,7 +126,6 @@ import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contrac
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import type { ProtectedCopilotModel } from "./models.js";
-import type { PersonalMcpRun } from "./personal-mcp.js";
 import { SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
 import {
@@ -205,8 +204,6 @@ export type ProtectedTurn = {
   input: TurnInput;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   availableAttachments?: readonly ProtectedAttachment[];
-  /** Private to this admitted interactive runner; not a model or worker tool grant. */
-  personalMcp?: PersonalMcpRun;
   automationChat?: AutomationsChatBindings;
   automationDraft?: AutomationsAuthoringBindings;
   researchTopics?: ResearchMemberBinding;

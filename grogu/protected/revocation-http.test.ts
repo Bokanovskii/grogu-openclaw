@@ -397,19 +397,25 @@ for (const saveDrafts of [false, true]) {
     const memberSubject = "00000000-0000-4000-8000-000000000002";
     const allowed = new Set([ownerSubject, memberSubject]);
     const expiresAt = Date.now() + 60_000;
-    const started = Promise.withResolvers<void>();
-    const foreignHandle = Promise.withResolvers<boolean>();
+    let started = Promise.withResolvers<string>();
     const transportStarted = Promise.withResolvers<AbortSignal>();
     const lateRead = Promise.withResolvers<{ content: [{ type: "text"; text: string }] }>();
+    const privateMarker = `synthetic-owner-only-${randomUUID()}`;
+    const lateMarker = `synthetic-removed-${randomUUID()}`;
     const statusStarted = Promise.withResolvers<void>();
     const lateStatus = Promise.withResolvers<"connected">();
-    let pendingRead: Promise<string> | undefined;
+    let expectedApprovalRun: string | undefined;
+    let approvalCalls = 0;
+    let readCalls = 0;
     let observations = 0;
-    const identity = (subject: string): VerifiedProtectedIdentity => ({
+    const identity = (
+      subject: string,
+      sessionId = `session-${subject}`,
+    ): VerifiedProtectedIdentity => ({
       issuer,
       subject,
       kind: "human",
-      sessionId: `session-${subject}`,
+      sessionId,
       expiresAt,
       assertCurrent() {},
       async revalidate() {},
@@ -432,15 +438,37 @@ for (const saveDrafts of [false, true]) {
             profileId: boundProfileId,
             kind: "gmail",
             client: {
-              async callTool(_request, _schema, options) {
+              async callTool(request, _schema, options) {
+                assert.deepEqual(request, { name: "read_record", arguments: { id: "fake" } });
                 assert.ok(options?.signal);
+                if (++readCalls === 1) {
+                  return { content: [{ type: "text", text: privateMarker }] };
+                }
                 transportStarted.resolve(options.signal);
                 return lateRead.promise;
               },
             },
+            async approveRead({ signal, ...operation }) {
+              signal.throwIfAborted();
+              approvalCalls++;
+              assert.deepEqual(operation, {
+                profileId: boundProfileId,
+                sessionHash: `session-${memberSubject}`,
+                runId: expectedApprovalRun,
+                connectionId: "synthetic",
+                provider: "gmail",
+                tool: "read_record",
+                arguments: { id: "fake" },
+              });
+              operation.arguments.id = "changed-by-approver";
+              return { action: "accept", content: { approval_choice: "ALLOW_ONCE" } };
+            },
             revoked: new AbortController().signal,
             readTools: [
-              { name: "read_record", arguments: Type.Object({}, { additionalProperties: false }) },
+              {
+                name: "read_record",
+                arguments: Type.Object({ id: Type.String() }, { additionalProperties: false }),
+              },
             ],
             async observeStatus() {
               switch (++observations) {
@@ -474,7 +502,7 @@ for (const saveDrafts of [false, true]) {
         if (!allowed.has(subject)) {
           throw new ProtectedError(401, "unauthorized", "Sign in.");
         }
-        return identity(subject);
+        return identity(subject, request.headers.get("x-test-session") ?? undefined);
       },
       maxChatsPerUser: 3,
       maxFileBytes: 1024,
@@ -491,15 +519,11 @@ for (const saveDrafts of [false, true]) {
           },
         ],
         async run(turn) {
+          assert.equal(Object.hasOwn(turn, "personalMcp"), false);
           if (boundProfileId !== undefined && turn.profileId !== boundProfileId) {
-            foreignHandle.resolve(turn.personalMcp !== undefined);
             return;
           }
-          pendingRead = turn.personalMcp?.read("synthetic", "read_record", {});
-          started.resolve();
-          if (pendingRead) {
-            await pendingRead;
-          }
+          started.resolve(turn.runId);
           await new Promise<void>((_resolve, reject) => {
             turn.signal.addEventListener("abort", () => reject(new Error("synthetic stop")), {
               once: true,
@@ -530,6 +554,7 @@ for (const saveDrafts of [false, true]) {
       subject: string,
       data?: object,
       profileId?: string,
+      sessionId?: string,
     ) =>
       app.fetch(
         new Request(`https://alcove.example/api/protected/v1${pathname}`, {
@@ -537,6 +562,7 @@ for (const saveDrafts of [false, true]) {
           headers: {
             origin: "https://alcove.example",
             "x-test-subject": subject,
+            ...(sessionId ? { "x-test-session": sessionId } : {}),
             ...(pathname === statusPath
               ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY }
               : {}),
@@ -575,15 +601,7 @@ for (const saveDrafts of [false, true]) {
         ownerId,
       );
       assert.equal(foreignTurn.status, 200);
-      const completed = foreignTurn.text();
-      assert.equal(
-        await Promise.race([
-          foreignHandle.promise,
-          completed.then(() => assert.fail("Foreign turn did not reach the runner.")),
-        ]),
-        false,
-      );
-      await completed;
+      assert.doesNotMatch(await foreignTurn.text(), /synthetic-(owner-only|removed)-/u);
     }
     const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
     const retainedIds: string[] = [];
@@ -626,26 +644,72 @@ for (const saveDrafts of [false, true]) {
       const created = await (await call("/chats", "POST", memberSubject, {})).json();
       chatId = created.chat.id;
     }
-    const stream = await call(
-      `/chats/${chatId}/turns`,
-      "POST",
-      memberSubject,
-      { text: "Synthetic turn", provider: "sparky", model: "synthetic" },
-      me.user.id,
-    );
+    const startTurn = () =>
+      call(
+        `/chats/${chatId}/turns`,
+        "POST",
+        memberSubject,
+        { text: "Synthetic turn", provider: "sparky", model: "synthetic" },
+        me.user.id,
+      );
+    const privatePath = (runId: string) => `/chats/${chatId}/runs/${runId}/private-connection-read`;
+    const readInput = { connectionId: "synthetic", tool: "read_record", arguments: { id: "fake" } };
+    if (source) {
+      const foreground = await startTurn();
+      assert.equal(foreground.status, 200);
+      expectedApprovalRun = await started.promise;
+      const route = privatePath(expectedApprovalRun);
+      const foreign = await call(route, "POST", ownerSubject, readInput, source.profileId);
+      const otherSession = await call(
+        route,
+        "POST",
+        memberSubject,
+        readInput,
+        me.user.id,
+        "another-session",
+      );
+      for (const denied of [foreign, otherSession]) {
+        assert.equal(denied.status, 404);
+        assert.doesNotMatch(await denied.text(), /synthetic-(owner-only|removed)-/u);
+      }
+      assert.equal(approvalCalls, 0);
+      const released = await call(route, "POST", memberSubject, readInput, me.user.id);
+      assert.equal(released.status, 200, await released.clone().text());
+      assert.equal(released.headers.get("cache-control"), "no-store");
+      assert.equal(released.headers.get("content-type"), "text/plain; charset=utf-8");
+      assert.equal(await released.text(), privateMarker);
+      const replay = await call(route, "POST", memberSubject, readInput, me.user.id);
+      assert.equal(replay.status, 403);
+      assert.doesNotMatch(await replay.text(), /synthetic-(owner-only|removed)-/u);
+      assert.equal(approvalCalls, 1);
+      assert.equal(readCalls, 1);
+      const stop = await call(
+        `/chats/${chatId}/runs/${expectedApprovalRun}/stop`,
+        "POST",
+        memberSubject,
+        {},
+        me.user.id,
+      );
+      assert.equal(stop.status, 200);
+      assert.doesNotMatch(await foreground.text(), /synthetic-(owner-only|removed)-/u);
+      const history = await call(`/chats/${chatId}`, "GET", memberSubject);
+      assert.equal(history.status, 200);
+      assert.doesNotMatch(await history.text(), /synthetic-(owner-only|removed)-/u);
+      started = Promise.withResolvers<string>();
+    }
+    const stream = await startTurn();
     assert.equal(stream.status, 200);
-    await started.promise;
-    let mcpAborted: Promise<void> | undefined;
+    const runId = await started.promise;
+    expectedApprovalRun = runId;
+    const pendingRead = call(privatePath(runId), "POST", memberSubject, readInput, me.user.id);
     let mcpSignal: AbortSignal | undefined;
-    if (saveDrafts) {
-      assert.equal(pendingRead, undefined, "Unconfigured turns must not receive the broker.");
-    } else {
-      assert.ok(pendingRead, "The admitted member's turn must receive its broker handle.");
+    if (source) {
       mcpSignal = await Promise.race([
         transportStarted.promise,
         pendingRead.then(() => assert.fail("The synthetic read settled before revocation.")),
       ]);
-      mcpAborted = assert.rejects(pendingRead, /has ended/u);
+    } else {
+      assert.equal((await pendingRead).status, 404);
     }
     const pendingStatus = source
       ? call(statusPath, "GET", memberSubject, undefined, me.user.id)
@@ -684,10 +748,12 @@ for (const saveDrafts of [false, true]) {
       assert.equal(response.status, 401);
       assert.doesNotMatch(await response.text(), /connected|synthetic/u);
     }
-    if (mcpAborted) {
-      await mcpAborted;
+    if (source) {
+      const rejected = await pendingRead;
+      assert.equal(rejected.status, 403);
       assert.equal(mcpSignal?.aborted, true);
-      lateRead.resolve({ content: [{ type: "text", text: "late synthetic read" }] });
+      lateRead.resolve({ content: [{ type: "text", text: lateMarker }] });
+      assert.doesNotMatch(await rejected.text(), /synthetic-(owner-only|removed)-/u);
     }
     assert.match(await stream.text(), /"code":"interrupted"/u);
     assert.equal((await call("/me", "GET", memberSubject)).status, 401);
@@ -725,9 +791,10 @@ for (const saveDrafts of [false, true]) {
     const usage = await usageResponse.json();
     assert.equal(usage.chatCount, 1);
     assert.equal(usage.lastActiveAt, lastActiveAt);
-    assert.equal(usage.daily[0]?.errors, 1);
-    assert.equal(usage.daily[0]?.missingUsage, 1);
-    assert.equal(usage.daily[0]?.missingMessages, 1);
+    const interruptedTurns = source ? 2 : 1;
+    assert.equal(usage.daily[0]?.errors, interruptedTurns);
+    assert.equal(usage.daily[0]?.missingUsage, interruptedTurns);
+    assert.equal(usage.daily[0]?.missingMessages, interruptedTurns);
     assert.doesNotMatch(JSON.stringify(usage), /Synthetic turn/u);
   });
 }

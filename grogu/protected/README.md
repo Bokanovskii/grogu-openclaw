@@ -1505,10 +1505,17 @@ does not stop the runtime or run `release-check`. This state occurs when
 
 A caller that holds the deployment lock selects the action from the state:
 
-1. Run the release entry action `probe`.
-2. If maintenance is cleared and the runtime is ready, run only `resume-settle`. Do not stop the runtime.
-3. If maintenance is active and `control status runtime` reports no loaded runtime, run `resume-check`, the native start, and `resume` in that order.
-4. In all other states, stop and inspect the release.
+```sh
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
+  resume <full backend commit> <archive SHA256>
+```
+
+The wrapper takes the existing deployment lock and refuses a pending entry
+upgrade. If native control reports a loaded runtime, the wrapper runs only
+`resume-settle`. It never stops a loaded runtime. If control returns `113`
+for an unloaded runtime, the wrapper runs `resume-check` before native start.
+Then it runs `resume`. Any other control status refuses without a start.
+The prepared actions use the entry's `probe` to check maintenance and readiness.
 
 A failure is not a general retry instruction:
 
@@ -1516,19 +1523,20 @@ A failure is not a general retry instruction:
 - If `resume` times out before the runtime is ready, maintenance and the record stay. Read the runtime log. A start that fails each time is not a retry case. Run the stopped sequence again only after you find and remove a transient cause and stop the runtime.
 - If the caller stops while the runtime is stopped and the phase is `checked` or `retiring`, run the stopped sequence again with the same values. The `retiring` phase lets a rerun continue after the archive is gone.
 - If `resume` stops after it cleared maintenance, run only `resume-settle` with the same values.
+- If an ordinary `ready` stops after removing its staging files, rerun
+  `protected-release ready` to settle the remaining record. If staging remains
+  after maintenance clears, do not remove it by hand. The deployment owner must
+  inspect that generation.
 
 The release entry action `probe` reports maintenance and runtime readiness. It
 does not clear maintenance. The release entry and the prepared release owner
 must come from the same reviewed source.
 
-The installed release wrapper has no resume commands yet. That caller is a
-separate reviewed change, installed together with the new release entry. It
-must hold the same deployment lock and the pending entry upgrade guard, and it
-must select actions as described above. The entry upgrade refuses while
-`releases/candidate.tar` exists. So an installation that is already in this
-state cannot receive the new entry through `--upgrade-entry` until the
-deployment owner decides that seam. That installation also has no generation
-record, so the resume actions refuse it.
+Install the resume wrapper and both entry modules from one reviewed source.
+Upgrade only when no backend candidate or generation record remains.
+An earlier release owner does not write a generation record. A failed
+deployment it prepared cannot use `resume`. The command does not create missing
+records, certify a predecessor, or move saved state.
 
 ### Member memory
 

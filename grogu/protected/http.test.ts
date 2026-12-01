@@ -7756,14 +7756,10 @@ async function exerciseCanonicalTurns(
       const defaultsHeaders = {
         "x-alcove-capabilities": `${capabilities}, ${PROTECTED_MODEL_DEFAULTS_CAPABILITY}`,
       };
-      const defaults = async (
-        caller: typeof memberCall,
-        value?: unknown,
-        client = "model-defaults-device",
-      ) =>
+      const defaults = async (caller: typeof memberCall, value?: unknown, client?: string) =>
         caller("/account/model-defaults", {
           ...(value === undefined ? {} : { method: "PUT", body: JSON.stringify(value) }),
-          headers: { ...defaultsHeaders, "x-synthetic-client": client },
+          headers: { ...defaultsHeaders, ...(client ? { "x-synthetic-client": client } : {}) },
         });
       assert.equal((await memberCall("/account/model-defaults")).status, 404);
       assert.equal(
@@ -7776,11 +7772,26 @@ async function exerciseCanonicalTurns(
         assert.equal((await defaults(memberCall, invalidPatch)).status, 400);
       }
       const chatDefault = { provider: "openai", id: "gpt-6-luna", thinking: "medium" };
+      const automationCatalog = await (
+        await memberCall("/automations/catalog", { headers: defaultsHeaders })
+      ).json();
+      const catalogModel = automationCatalog.models.find(
+        (model: { provider: string; id: string; accountGrantId?: string }) =>
+          model.provider === "github-copilot" && model.id === accountModel && !model.accountGrantId,
+      );
+      assert.ok(catalogModel, JSON.stringify(automationCatalog.models));
+      const automationThinking: string | undefined = catalogModel.thinking?.levels.at(-1);
       const automationDefault = {
         provider: "github-copilot",
         id: accountModel,
-        thinking: "medium",
+        ...(automationThinking ? { thinking: automationThinking } : {}),
       };
+      if (!automationThinking) {
+        const unsupported = await defaults(memberCall, {
+          automation: { ...automationDefault, thinking: "medium" },
+        });
+        assert.equal(unsupported.status, 409, "a reasoning level the model lacks is refused");
+      }
       const savedDefaults = await defaults(memberCall, {
         chat: chatDefault,
         automation: automationDefault,

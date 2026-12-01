@@ -522,6 +522,7 @@ export function isProtectedAdmissionCurrent(
 export function removeProtectedAdmission(
   database: OpenClawStateDatabase,
   input: ProtectedAdmissionRemovalInput,
+  env: NodeJS.ProcessEnv,
 ): ProtectedAdmission | "owner_protected" | undefined {
   if (!Number.isSafeInteger(input.storageOverheadBytes) || input.storageOverheadBytes < 0) {
     throw new Error("Protected member removal storage overhead is invalid.");
@@ -555,7 +556,8 @@ export function removeProtectedAdmission(
   const removalFacts = retirementFacts ?? "removed";
   ensureProtectedAdmissionSchema(database);
   return runOpenClawStateWriteTransaction(
-    ({ db }) => {
+    (writer) => {
+      const { db } = writer;
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: removalFacts });
       const admission = executeSqliteQuerySync(
         db,
@@ -654,15 +656,16 @@ export function removeProtectedAdmission(
         status: "removed",
         revision,
       };
-      const retiredGmailProfileId =
-        profileId && retireProtectedGmailMember(db, profileId, input.now) ? profileId : undefined;
+      const gmail = profileId && retireProtectedGmailMember(writer, env, profileId, input.now);
+      const retiredGmailProfileId = gmail ? profileId : undefined;
       requestSqliteWorkerOperationAdmission({
         stage: "commit",
         facts: retiredGmailProfileId ? { removalFacts, retiredGmailProfileId } : removalFacts,
       });
       deferSqliteWorkerCommitReceipt(db, {
         ...result,
-        ...(retiredGmailProfileId ? { retiredGmailProfileId } : {}),
+        retiredGmailProfileId,
+        retiredGmailHead: gmail ? gmail.publish?.() : undefined,
         retiredAutomations,
         retiredStoredData,
         retiredStoredDataChanges,

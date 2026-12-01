@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { backup, DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { openSecretStoreValue } from "../../src/secrets/store/secret-store-encryption.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -21,11 +21,13 @@ import {
   listProtectedAdmissions,
   removeProtectedAdmission,
 } from "./admission-store.js";
+import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
+import { recoverProtectedGmailCredentials } from "./gmail-credential-recovery.js";
 import { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
-test("the protected Gmail worker persists encrypted grants and durable member-scoped fences", async (t) => {
+test("the protected Gmail worker preserves encrypted grants across restart but not rollback", async (t) => {
   const dirs = createTempDirTracker();
   const home = dirs.make("protected-gmail-");
   const stateDir = path.join(home, "state");
@@ -39,11 +41,11 @@ test("the protected Gmail worker persists encrypted grants and durable member-sc
   const saved = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
   const database = resolveOpenClawStateSqlitePath(env);
+  const authorityPath = path.join(home, "gmail-recovery-authority.v1");
   let owner = await acquireProtectedStateOwner(stateDir);
-  assert.ok(owner);
-  let store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent);
+  let store: ReturnType<typeof createProtectedGmailCredentialStore>;
   t.after(async () => {
-    store.close();
+    store?.close();
     await closeOpenClawStateDatabaseByPathAsync(database);
     owner?.release();
     for (const [key, previous] of saved) {
@@ -55,8 +57,15 @@ test("the protected Gmail worker persists encrypted grants and durable member-sc
     }
     dirs.cleanup();
   });
-  const assertCurrent = () => undefined;
+  assert.ok(owner);
   await prepareProtectedSharedState(stateDir, owner.assertCurrent);
+  owner.release();
+  owner = undefined;
+  await recoverProtectedGmailCredentials(stateDir, async () => {});
+  owner = await acquireProtectedStateOwner(stateDir);
+  assert.ok(owner);
+  store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent);
+  const assertCurrent = () => undefined;
   const issuer = "https://synthetic.example";
   async function add(subject: string) {
     assert.equal(await addProtectedSubject(stateDir, { issuer, subject }), "added");
@@ -70,14 +79,21 @@ test("the protected Gmail worker persists encrypted grants and durable member-sc
     );
     return { profileId: profile.id, connectionId: "shared-test-slot" };
   }
-  async function restart() {
+  async function stop() {
     store.close();
     await closeOpenClawStateDatabaseByPathAsync(database);
     owner?.release();
+    owner = undefined;
+  }
+  async function start() {
     owner = await acquireProtectedStateOwner(stateDir);
     assert.ok(owner);
     await prepareProtectedSharedState(stateDir, owner.assertCurrent);
     store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent);
+  }
+  async function restart() {
+    await stop();
+    await start();
   }
 
   const first = await add("synthetic-member-one");
@@ -107,9 +123,36 @@ test("the protected Gmail worker persists encrypted grants and durable member-sc
   assert.equal(contenders.filter((version) => version === null).length, 1);
   const version = contenders.find((value) => value !== null);
   assert.ok(version);
+  owner.assertCurrent();
+  const checkpointer = new DatabaseSync(database);
+  try {
+    const checkpoint = checkpointer.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
+    assert.ok(checkpoint);
+    assert.equal(checkpoint.busy, 0);
+    assert.equal(checkpoint.checkpointed, checkpoint.log);
+  } finally {
+    checkpointer.close();
+  }
+  // Only a fresh worker read can refresh authority after file-stamp drift.
+  assert.deepEqual(await store.read(first), { ...grant, version });
+  store.assertCurrent(first, version);
   assert.throws(() => store.assertCurrent(first, null), /obsolete/u);
   assert.equal(await store.read(second), undefined);
+  const beforeNoop = await readFile(authorityPath);
   assert.equal(await write(second, version), null);
+  assert.deepEqual(await readFile(authorityPath), beforeNoop);
+  const databaseStat = await stat(database, { bigint: true });
+  const future = new Date(Number(databaseStat.mtimeMs) + 60_000);
+  await utimes(database, databaseStat.atime, future);
+  const drifted = await stat(database, { bigint: true });
+  assert.equal(drifted.ino, databaseStat.ino);
+  assert.equal(drifted.birthtimeNs, databaseStat.birthtimeNs);
+  assert.notEqual(drifted.mtimeNs, databaseStat.mtimeNs);
+  assert.throws(() => store.assertCurrent(first, version), /authority is unavailable/u);
+  assert.deepEqual(await store.read(first), { ...grant, version });
+  store.assertCurrent(first, version);
+  assert.equal(await store.read(second), undefined);
+  store.assertCurrent(second, null);
   assert.throws(() => store.assertCurrent(second, version), /obsolete/u);
 
   let authorityChecks = 0;
@@ -180,6 +223,7 @@ test("the protected Gmail worker persists encrypted grants and durable member-sc
     () => {},
   );
   await assert.rejects(store.read(first), /no longer admitted/u);
+  assert.deepEqual(await store.read(second), { ...grant, version: secondVersion });
   store.assertCurrent(second, secondVersion);
   const retired = new DatabaseSync(database, { readOnly: true });
   try {
@@ -196,7 +240,11 @@ test("the protected Gmail worker persists encrypted grants and durable member-sc
     assert.equal(records.length, 2);
     for (const { name, value } of records) {
       assert.ok(typeof name === "string" && typeof value === "string");
-      const { version: retiredVersion, ...state } = JSON.parse(
+      const {
+        version: retiredVersion,
+        generation,
+        ...state
+      } = JSON.parse(
         openSecretStoreValue(
           retired,
           {
@@ -212,6 +260,7 @@ test("the protected Gmail worker persists encrypted grants and durable member-sc
           retiredVersion !== replacement &&
           retiredVersion !== emptyFence,
       );
+      assert.equal(typeof generation, "string");
       assert.deepEqual(state, {
         googleAccountId: grant.googleAccountId,
         credential: null,
@@ -222,4 +271,136 @@ test("the protected Gmail worker persists encrypted grants and durable member-sc
     disposeSqliteStorageValueEncryption(retired);
     retired.close();
   }
+
+  const authority = await readFile(authorityPath);
+  const unavailable = /recovery authority is missing or invalid/u;
+  await unlink(authorityPath);
+  assert.throws(() => store.assertCurrent(second, secondVersion), unavailable);
+  await assert.rejects(store.read(second), unavailable);
+  await writeFile(authorityPath, "{", { mode: 0o600 });
+  await assert.rejects(store.read(second), unavailable);
+  await writeFile(
+    authorityPath,
+    JSON.stringify({ ...JSON.parse(authority.toString()), head: randomBytes(32).toString("hex") }),
+  );
+  assert.throws(() => store.assertCurrent(second, secondVersion), /authority is unavailable/u);
+  await assert.rejects(store.read(second), /write witness does not match/u);
+  await writeFile(authorityPath, authority);
+  assert.throws(() => store.assertCurrent(second, secondVersion), /authority is unavailable/u);
+  assert.equal((await store.read(second))?.version, secondVersion);
+  await assert.rejects(
+    recoverProtectedGmailCredentials(stateDir, async () => {
+      assert.fail("Recovery must not reach a publisher while the listener owns state");
+    }),
+    /Stop the protected listener/u,
+  );
+
+  const copy = path.join(home, "synthetic-older.sqlite");
+  const source = new DatabaseSync(database, { readOnly: true });
+  try {
+    await backup(source, copy);
+  } finally {
+    source.close();
+  }
+  const older = await readFile(copy);
+  async function publishOlder(assertOwnerCurrent: () => void) {
+    const identity = await stat(database);
+    assertOwnerCurrent();
+    await writeFile(database, older);
+    assert.equal((await stat(database)).ino, identity.ino);
+  }
+
+  // The supported publisher rotates authority even when Gmail contents are identical.
+  await stop();
+  await recoverProtectedGmailCredentials(stateDir, publishOlder);
+  await start();
+  assert.equal(await store.read(second), undefined);
+  const newVersion = await write(second, null);
+  assert.ok(newVersion);
+
+  // Restore an earlier copy from this generation after disconnect, without the publisher.
+  await unlink(copy);
+  const connected = new DatabaseSync(database, { readOnly: true });
+  try {
+    await backup(connected, copy);
+  } finally {
+    connected.close();
+  }
+  assert.ok(await disconnect(second, newVersion));
+  await stop();
+  const sameFile = await stat(database);
+  await writeFile(database, await readFile(copy));
+  assert.equal((await stat(database)).ino, sameFile.ino);
+  await start();
+  await assert.rejects(store.read(second), /write witness does not match/u);
+  await assert.rejects(write(second, null), /write witness does not match/u);
+  await stop();
+
+  for (const publish of [false, true]) {
+    await assert.rejects(
+      recoverProtectedGmailCredentials(stateDir, async (assertOwnerCurrent) => {
+        if (publish) {
+          await publishOlder(assertOwnerCurrent);
+        }
+        throw new Error("Synthetic recovery interrupted.");
+      }),
+      /Synthetic recovery interrupted/u,
+    );
+    await start();
+    await assert.rejects(store.read(second), /recovery has not settled/u);
+    await assert.rejects(write(second, null), /recovery has not settled/u);
+    await stop();
+  }
+
+  await recoverProtectedGmailCredentials(stateDir, publishOlder);
+  await start();
+  assert.equal(await store.read(second), undefined);
+  const freshGrant = { ...grant, credential: { ...grant.credential, accessToken: "fake-fresh" } };
+  const signal = new AbortController().signal;
+  const sessionHash = "synthetic-fresh-session";
+  const custody = createGmailCredentialCustody({
+    store,
+    verifyGoogleAccount: async ({ assertCurrent: assertLive }) => {
+      assertLive();
+      return freshGrant.googleAccountId;
+    },
+    refresh: async () => assert.fail("Fake sign-in must not refresh Google credentials"),
+    revoke: async () => assert.fail("Fake sign-in must not revoke Google credentials"),
+    execute: async () => assert.fail("Fake sign-in must not call Gmail"),
+  });
+  const accept = await custody.prepareSignIn({
+    connection: { ...second, googleAccountId: freshGrant.googleAccountId },
+    sessionHash,
+    signal,
+    assertCurrent,
+  });
+  await accept({
+    owner: { profileId: second.profileId, sessionHash },
+    signal,
+    assertCurrent,
+    credential: freshGrant.credential,
+    signInProof: { idToken: "synthetic-id-token", nonce: "synthetic-nonce" },
+  });
+  const fresh = await store.read(second);
+  assert.ok(fresh);
+  assert.deepEqual(fresh, { ...freshGrant, version: fresh.version });
+
+  await unlink(authorityPath);
+  const remaining = (await listProtectedAdmissions(stateDir)).find(
+    ({ profileId }) => profileId === second.profileId,
+  );
+  assert.ok(remaining);
+  const removal = await removeProtectedAdmission(
+    stateDir,
+    { id: remaining.id, issuer, ownerSubject: "synthetic-operator" },
+    assertCurrent,
+    () => {},
+    () => {},
+  );
+  assert.ok(removal && removal !== "owner_protected");
+  assert.equal(removal.status, "removed");
+  assert.throws(
+    () => store.assertCurrent(second, fresh.version),
+    /unavailable after member removal/u,
+  );
 });

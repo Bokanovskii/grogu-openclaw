@@ -16,14 +16,7 @@ import {
 
 export const PROTECTED_AUTOMATION_RESULT_RETENTION_LIMIT = 50;
 
-export function isolatedAutomationHasActiveRun(
-  db: DatabaseSync,
-  automationId: string,
-  definition: ProtectedAutomationDraft,
-): boolean {
-  if (definition.contextAccess !== "isolated") {
-    return false;
-  }
+export function automationHasActiveRun(db: DatabaseSync, automationId: string): boolean {
   const tables = getAdmittedSqliteSchemaFacts(db)?.tables;
   if (!tables) {
     throw new Error("Protected automation edits require admitted schema facts.");
@@ -296,7 +289,7 @@ export function protectedAutomationResultLifecycleCurrent(
         .where("run.status", "=", "running")
         .where("run.definition_revision", "=", input.definitionRevision)
         .where("run.scheduled_at_ms", "=", input.runAtMs)
-        .where((eb) => eb.or([eb("run.trigger", "=", "manual"), eb("automation.enabled", "=", 1)]))
+        // Pausing refuses queue and start; a started scheduled run still saves its result.
         .whereRef("automation.definition_revision", "=", "run.definition_revision")
         .limit(1),
     ).rows[0],

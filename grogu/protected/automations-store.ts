@@ -330,7 +330,7 @@ export async function patchProtectedAutomationRecord(
     profileId: string;
     automationId: string;
     expectedRevision: number;
-    definition: ProtectedAutomationDraft;
+    definition?: ProtectedAutomationDraft;
     enabled?: boolean;
     now: number;
   },
@@ -471,10 +471,15 @@ export async function saveProtectedAutomationPatch(
         profileId: authority.profileId,
         automationId: input.automationId,
         expectedRevision: Number(input.expectedVersion),
-        definition: {
-          ...validation.draft,
-          schedule: input.patch.schedule ? validation.draft.schedule : current.schedule,
-        },
+        // Pause and resume leave the stored definition untouched and are accepted during a run.
+        ...(Object.keys(input.patch).every((key) => key === "enabled")
+          ? {}
+          : {
+              definition: {
+                ...validation.draft,
+                schedule: input.patch.schedule ? validation.draft.schedule : current.schedule,
+              },
+            }),
         enabled: input.patch.enabled ?? current.enabled,
         now: Date.now(),
       },

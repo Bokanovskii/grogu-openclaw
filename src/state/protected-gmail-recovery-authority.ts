@@ -41,7 +41,7 @@ export function protectedGmailAuthorityPath(env: NodeJS.ProcessEnv) {
     !location.isDirectory() ||
     (location.mode & 0o077) !== 0 ||
     location.uid !== process.getuid?.() ||
-    !relative.startsWith(`..${path.sep}`)
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`))
   ) {
     throw new Error("Protected Gmail authority must be private and outside shared state.");
   }

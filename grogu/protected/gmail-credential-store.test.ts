@@ -332,8 +332,8 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   const sessionHash = "synthetic-fresh-session";
   const custody = createGmailCredentialCustody({
     store,
-    verifyGoogleAccount: async ({ assertCurrent }) => {
-      assertCurrent();
+    verifyGoogleAccount: async ({ assertCurrent: assertLive }) => {
+      assertLive();
       return freshGrant.googleAccountId;
     },
     refresh: async () => assert.fail("Fake sign-in must not refresh Google credentials"),

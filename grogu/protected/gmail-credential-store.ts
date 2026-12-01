@@ -53,7 +53,7 @@ export function beginProtectedGmailMemberRetirement(databasePath: string, profil
       if (committed && head === null) {
         owner.verified = undefined;
         owner.recoveryRequired = true;
-      } else if (committed && head !== undefined && owner.verified) {
+      } else if (committed && typeof head === "string" && owner.verified) {
         owner.verified = { ...owner.verified, head };
       }
     }

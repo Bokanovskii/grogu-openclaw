@@ -7,7 +7,7 @@ import {
 
 type Binding = LocalPersonalMcpBinding & Readonly<{ sessionId: string }>;
 
-export type ForegroundCalendarOperator = Readonly<{
+export type ForegroundPersonalReadOperator = Readonly<{
   sessionId: string;
   generation: string;
   admit: (
@@ -25,13 +25,13 @@ export type ForegroundCalendarOperator = Readonly<{
   retire: (this: void, binding: Binding) => Promise<void>;
 }>;
 
-export function createForegroundCalendarAdmission(
+export function createForegroundPersonalReadAdmission(
   profileId: string,
   connectionId: string,
-  { sessionId, generation, admit, retire }: ForegroundCalendarOperator,
+  { sessionId, generation, admit, retire }: ForegroundPersonalReadOperator,
 ) {
   if (!profileId || !connectionId || !sessionId || !generation) {
-    throw new Error("Invalid foreground Calendar operator binding.");
+    throw new Error("Invalid foreground personal read operator binding.");
   }
   let consumed = false;
   return {
@@ -45,7 +45,7 @@ export function createForegroundCalendarAdmission(
     ): Promise<T> {
       signal.throwIfAborted();
       if (consumed) {
-        throw new Error("The foreground Calendar generation is already used.");
+        throw new Error("The foreground personal read generation is already used.");
       }
       consumed = true;
       const expected = Object.freeze({ profileId, sessionId, connectionId, generation, runId });
@@ -62,7 +62,7 @@ export function createForegroundCalendarAdmission(
           binding.generation !== expected.generation ||
           binding.runId !== expected.runId
         ) {
-          throw new Error("The foreground Calendar helper returned a different binding.");
+          throw new Error("The foreground personal read helper returned a different binding.");
         }
         await verify();
         const client = createBoundLocalPersonalMcpClient(
@@ -76,7 +76,7 @@ export function createForegroundCalendarAdmission(
       try {
         await retire(expected);
       } catch {
-        throw new Error("Foreground Calendar helper retirement was not confirmed.");
+        throw new Error("Foreground personal read helper retirement was not confirmed.");
       }
       if (!outcome.ok) {
         throw outcome.error;

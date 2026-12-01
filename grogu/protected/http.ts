@@ -328,9 +328,10 @@ import {
 } from "./personal-mcp-scheduled-grant.js";
 import {
   createForegroundCalendarList,
-  createSyntheticForegroundRecentMessages,
+  createForegroundRecentMessages,
   type createPersonalMcpBroker,
   type LocalForegroundCalendarList,
+  type LocalForegroundRecentMessages,
   type ObservedPersonalConnection,
   type PrivatePersonalRead,
   type SyntheticForegroundCalendarList,
@@ -678,6 +679,7 @@ export function createProtectedHttp(options: {
   syntheticForegroundCalendarList?: SyntheticForegroundCalendarList;
   localForegroundCalendarList?: LocalForegroundCalendarList;
   syntheticForegroundRecentMessages?: SyntheticForegroundRecentMessages;
+  localForegroundRecentMessages?: LocalForegroundRecentMessages;
   syntheticForegroundGmailSearch?: SyntheticForegroundGmailSearch;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   readPersonalConnectionsStatus?: (
@@ -1035,9 +1037,12 @@ export function createProtectedHttp(options: {
   const foregroundGmail = options.syntheticForegroundGmailSearch
     ? createSyntheticForegroundGmailSearch(options.syntheticForegroundGmailSearch)
     : undefined;
-  const foregroundMessages = options.syntheticForegroundRecentMessages
-    ? createSyntheticForegroundRecentMessages(options.syntheticForegroundRecentMessages)
-    : undefined;
+  const { localForegroundRecentMessages, syntheticForegroundRecentMessages } = options;
+  if (localForegroundRecentMessages && syntheticForegroundRecentMessages) {
+    throw new Error("Configure only one foreground recent Messages source.");
+  }
+  const messagesSource = localForegroundRecentMessages ?? syntheticForegroundRecentMessages;
+  const foregroundMessages = messagesSource && createForegroundRecentMessages(messagesSource);
   // One slot per standalone read bounds both pending and in-flight work.
   const foregroundReadActions = new Map<
     "calendar" | "messages",
@@ -6373,7 +6378,7 @@ export function createProtectedHttp(options: {
         isOwner &&
         identity.kind === "human" &&
         hasClientCapability(request.headers, PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY) &&
-        foregroundMessages?.available(profile.id)
+        foregroundMessages?.available(profile.id, identity.sessionId)
           ? foregroundMessages
           : undefined;
       if (calendarRoute || calendarChoices || messagesRoute) {
@@ -6415,7 +6420,7 @@ export function createProtectedHttp(options: {
             };
             const prepare = messages
               ? isProtectedForegroundRecentMessagesInput(input) &&
-                (() => messages.prepare(authority, input))
+                (() => messages.prepare(authority, identity.sessionId, input))
               : calendar &&
                 isProtectedForegroundCalendarListInput(input) &&
                 (() => calendar.prepare(authority, identity.sessionId, input));

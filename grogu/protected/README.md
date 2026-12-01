@@ -2948,6 +2948,43 @@ bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
   --test-name-pattern='standalone foreground Calendar read'
 ```
 
+### Standalone recent Messages read (synthetic only)
+
+The installed runtime does not register a source for this read. With a fixture
+source, send `X-Alcove-Capabilities: foreground-recent-messages-v1` on `/me` and
+every read request. Only the admitted human owner receives
+`capabilities.foregroundRecentMessages: true`. If negotiation or eligibility
+fails, the flag is absent and the routes return `404`.
+
+With the configured `Origin` and the matching `x-grogu-profile`, send
+`POST /api/protected/v1/personal-connections/recent-messages` with
+`{ sinceTs, beforeTs, limit }`. Specify both endpoints as whole Unix seconds.
+The inclusive window must be positive and no longer than 24 hours. The limit
+is an integer from 1 to 10. The no-store `201` response contains
+`{ id, expiresAt, operation: { kind: "recent_messages", sinceTs, beforeTs, limit } }`.
+Show the operation, window, and limit before asking for approval.
+
+Use the same login to send `{ id, decision }` to `POST .../recent-messages/approval`.
+Denial returns `204`. Approval expires after 60 seconds and works once.
+`DELETE .../recent-messages/:id` cancels a read. Logout, revocation, shutdown,
+and disconnecting the answer request can prevent dispatch or release.
+
+The broker dispatches `recent_messages` with `offset: 0` and `include_text: false`.
+The no-store `200 text/plain` response contains JSON with only
+`{ messages: [{ ts, isFromMe }], hasMore }`. It omits text, identifiers,
+addresses, attachment data, and native paging state. Malformed or out-of-scope
+replies return `403 read_unavailable` with no message data. The action does not
+send the data to a chat, a model, storage, or notifications.
+
+The loopback fixture uses an admitted fake shaped from the
+[pinned Messages-only source](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L343-L401).
+It does not start Seaglass, open Messages, or enable provider access.
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='standalone foreground recent Messages'
+```
+
 ### Standalone Gmail search (synthetic only)
 
 The protected HTTP fixture can inject `syntheticForegroundGmailSearch` for one

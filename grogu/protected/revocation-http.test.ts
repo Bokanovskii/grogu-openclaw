@@ -6,13 +6,16 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import {
   isProtectedForegroundGmailSearchFrame,
+  isProtectedForegroundRecentMessagesResult,
   isProtectedPersonalConnectionsStatus,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
+  PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   ProtectedForegroundCalendarChoicesSchema,
   ProtectedForegroundCalendarListApprovalSchema,
+  ProtectedForegroundRecentMessagesApprovalSchema,
   ProtectedMeSchema,
   ProtectedPersonalConnectionReadApprovalSchema,
   type ProtectedForegroundCalendarListApproval,
@@ -1465,6 +1468,297 @@ void test("standalone foreground Calendar read binds one private result to the e
           denied: captureResponse(denial, null),
           canceled: captureResponse(cancellation, null),
           replay: captureResponse(replay, JSON.parse(replayError)),
+        },
+        null,
+        2,
+      ) + "\n",
+      { flag: "wx", mode: 0o600 },
+    );
+  }
+});
+
+void test("standalone foreground recent Messages releases only approved metadata", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-messages-test-${randomUUID()}`);
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  const issuer = "https://access.example";
+  const origin = "https://alcove.example";
+  const owner = "00000000-0000-4000-8000-000000000001";
+  const other = "00000000-0000-4000-8000-000000000002";
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [owner, other] });
+  const expiresAt = Date.now() + 120_000;
+  const identity = (subject: string, login = "primary"): VerifiedProtectedIdentity => ({
+    issuer,
+    subject,
+    kind: "human",
+    sessionId: `${subject}:${login}`,
+    expiresAt,
+    assertCurrent() {},
+    async revalidate() {},
+  });
+  const ownerProfile = await resolveProtectedProfile(identity(owner), {
+    env: {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
+    },
+    assertCurrent() {},
+  });
+  const connector = new AbortController();
+  const input = { sinceTs: 1_790_000_000, beforeTs: 1_790_086_400, limit: 1 };
+  const nativeMessage = {
+    message_id: 12345,
+    chat_id: 54321,
+    ts: input.beforeTs - 0.125,
+    is_from_me: false,
+    sender: "synthetic@example.invalid",
+    has_attachment: true,
+  };
+  const native = {
+    source: "live_chat_db",
+    observed_at_ts: input.beforeTs + 60,
+    newest_source_ts: input.beforeTs + 10,
+    since_ts: input.sinceTs,
+    before_ts: input.beforeTs,
+    limit: 1,
+    offset: 0,
+    has_more: true,
+    next_offset: 1,
+    messages: [nativeMessage],
+  };
+  let nextPayload: unknown = native;
+  const held = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  let hold = false;
+  let calls = 0;
+  const options = {
+    origin,
+    accessIssuer: issuer,
+    ownerSubject: owner,
+    directory: { issuer, allowedSubjects: [owner, other] },
+    stateDir,
+    usersRoot: await root(usersDir),
+    verifyIdentity: async (request) => {
+      const subject = request.headers.get("x-test-subject");
+      if (subject !== owner && subject !== other) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+      return identity(subject, request.headers.get("x-test-login") ?? undefined);
+    },
+    maxChatsPerUser: 3,
+    maxFileBytes: 1024,
+    turns: {
+      models: [],
+      async run() {
+        assert.fail("A foreground read cannot run a turn.");
+      },
+      async steer() {
+        assert.fail("A foreground read cannot steer a turn.");
+      },
+    },
+  } satisfies Parameters<typeof createProtectedHttp>[0];
+  const disabled = createProtectedHttp(options);
+  const app = createProtectedHttp({
+    ...options,
+    syntheticForegroundRecentMessages: {
+      id: "synthetic_messages",
+      profileId: ownerProfile.id,
+      revoked: connector.signal,
+      client: {
+        async callTool(operation, _schema, callOptions) {
+          ++calls;
+          assert.deepEqual(operation, {
+            name: "recent_messages",
+            arguments: {
+              since_ts: input.sinceTs,
+              before_ts: input.beforeTs,
+              limit: 1,
+              offset: 0,
+              include_text: false,
+            },
+          });
+          assert.ok(callOptions?.signal);
+          if (hold) {
+            held.resolve(callOptions.signal);
+            await release.promise;
+          }
+          return { content: [{ type: "text", text: JSON.stringify(nextPayload) }] };
+        },
+      },
+    },
+  });
+  const server = createProtectedServer(origin, app.fetch);
+  t.after(async () => {
+    connector.abort();
+    release.resolve();
+    await app.shutdown();
+    await disabled.shutdown();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    await closeOpenClawStateDatabaseByPathAsync(
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
+    );
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const route = "/personal-connections/recent-messages";
+  const request = (
+    pathname: string,
+    data?: object,
+    headers?: Record<string, string>,
+    signal?: AbortSignal,
+  ) =>
+    new Request(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
+      method: data ? "POST" : "GET",
+      signal,
+      headers: {
+        origin,
+        "x-test-subject": owner,
+        "x-grogu-profile": ownerProfile.id,
+        "x-alcove-capabilities": `profile-v1, ${PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY}`,
+        ...(data && { "content-type": "application/json" }),
+        ...headers,
+      },
+      body: data && JSON.stringify(data),
+    });
+  const privateBody = async (response: Response, status: number) => {
+    const text = await response.text();
+    assert.equal(response.status, status, text);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.ok(!text.includes(nativeMessage.sender));
+    return text;
+  };
+  const captureResponse = (response: Response, body: unknown) => ({
+    status: response.status,
+    contentType: response.headers.get("content-type"),
+    cacheControl: response.headers.get("cache-control"),
+    body,
+  });
+  let prepared: ReturnType<typeof captureResponse> | undefined;
+  const prepare = async () => {
+    const response = await fetch(request(route, input));
+    const approval: unknown = JSON.parse(await privateBody(response, 201));
+    assert.ok(Value.Check(ProtectedForegroundRecentMessagesApprovalSchema, approval));
+    assert.deepEqual(approval.operation, { kind: "recent_messages", ...input });
+    prepared ??= captureResponse(response, approval);
+    return approval.id;
+  };
+  const approvalRequest = (id: string, headers?: Record<string, string>, signal?: AbortSignal) =>
+    request(`${route}/approval`, { id, decision: "allow_once" }, headers, signal);
+  const advertised = async (response: Response, expected?: true) => {
+    const me: unknown = JSON.parse(await privateBody(response, 200));
+    assert.ok(Value.Check(ProtectedMeSchema, me));
+    assert.equal(me.capabilities?.foregroundRecentMessages, expected);
+    return captureResponse(response, {
+      capabilities: { foregroundRecentMessages: me.capabilities?.foregroundRecentMessages },
+    });
+  };
+  await advertised(await disabled.fetch(request("/me")));
+  await privateBody(await disabled.fetch(request(route, input)), 404);
+  const me = await advertised(await fetch(request("/me")), true);
+  const unavailableHeaders: Record<string, string>[] = [
+    { "x-alcove-capabilities": "profile-v1" },
+    { "x-test-subject": other },
+  ];
+  for (const headers of unavailableHeaders) {
+    await advertised(await fetch(request("/me", undefined, headers)));
+    await privateBody(await fetch(request(route, input, headers)), 404);
+  }
+  await privateBody(await fetch(request(route, input, { "x-grogu-profile": "wrong" })), 403);
+  for (const invalid of [
+    { ...input, tool: "get_conversation" },
+    { ...input, include_text: true },
+    { ...input, limit: 11 },
+    { ...input, beforeTs: input.beforeTs + 1 },
+  ]) {
+    await privateBody(await fetch(request(route, invalid)), 400);
+  }
+  const id = await prepare();
+  await privateBody(await fetch(approvalRequest(id, { "x-test-login": "second" })), 404);
+  await privateBody(await fetch(approvalRequest(id, { "x-grogu-profile": "wrong" })), 403);
+  assert.equal(calls, 0);
+  const allowed = await fetch(approvalRequest(id));
+  const allowedText = await privateBody(allowed, 200);
+  const result: unknown = JSON.parse(allowedText);
+  assert.ok(isProtectedForegroundRecentMessagesResult(result));
+  assert.deepEqual(result, {
+    messages: [{ ts: nativeMessage.ts, isFromMe: false }],
+    hasMore: true,
+  });
+  const replay = await fetch(approvalRequest(id));
+  const replayBody: unknown = JSON.parse(await privateBody(replay, 404));
+  assert.deepEqual(replayBody, { error: { code: "not_found", message: "Not found." } });
+  const denied = await fetch(
+    request(`${route}/approval`, { id: await prepare(), decision: "deny" }),
+  );
+  assert.equal(await privateBody(denied, 204), "");
+  const canceledId = await prepare();
+  const canceled = await fetch(
+    new Request(request(`${route}/${canceledId}`), { method: "DELETE" }),
+  );
+  assert.equal(await privateBody(canceled, 204), "");
+  await privateBody(await fetch(approvalRequest(canceledId)), 404);
+  assert.equal(calls, 1);
+  const expired = await prepare();
+  const now = performance.now.bind(performance);
+  const clock = t.mock.method(performance, "now", () => now() + 60_001);
+  try {
+    await privateBody(await fetch(approvalRequest(expired)), 403);
+  } finally {
+    clock.mock.restore();
+  }
+  assert.equal(calls, 1);
+  for (const badReply of [
+    { ...native, offset: 1 },
+    { ...native, messages: [nativeMessage, nativeMessage] },
+    { ...native, messages: [{ ...nativeMessage, text: "unexpected body" }] },
+    { ...native, messages: [{ ...nativeMessage, ts: input.sinceTs - 1 }] },
+  ]) {
+    nextPayload = badReply;
+    const error = await privateBody(await fetch(approvalRequest(await prepare())), 403);
+    assert.deepEqual(JSON.parse(error), {
+      error: { code: "read_unavailable", message: "The personal read was not released." },
+    });
+  }
+  assert.equal(calls, 5);
+  nextPayload = native;
+  hold = true;
+  const disconnect = new AbortController();
+  const completion = fetch(approvalRequest(await prepare(), undefined, disconnect.signal));
+  const signal = await Promise.race([
+    held.promise,
+    completion.then((response) => assert.fail(`Read settled before dispatch: ${response.status}`)),
+  ]);
+  const aborted = new Promise<void>((resolve) => {
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  disconnect.abort();
+  await assert.rejects(completion, { name: "AbortError" });
+  await aborted;
+  release.resolve();
+  assert.equal(calls, 6);
+  connector.abort();
+  await advertised(await fetch(request("/me")));
+  await privateBody(await fetch(request(route, input)), 404);
+
+  const fixture = process.env.OPENCLAW_FOREGROUND_RECENT_MESSAGES_CAPTURE_FILE;
+  if (fixture) {
+    await writeFile(
+      fixture,
+      JSON.stringify(
+        {
+          me,
+          prepared: { request: input, response: prepared },
+          allowed: captureResponse(allowed, allowedText),
+          denied: captureResponse(denied, null),
+          canceled: captureResponse(canceled, null),
+          replay: captureResponse(replay, replayBody),
         },
         null,
         2,

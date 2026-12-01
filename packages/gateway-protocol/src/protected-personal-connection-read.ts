@@ -7,6 +7,8 @@ export const PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY =
 export const PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY = "foreground-calendar-list-v2";
 export const PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES = 8;
 export const PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY = "foreground-gmail-search-v1";
+export const PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY = "foreground-recent-messages-v1";
+export const PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS = 10;
 
 export const ProtectedPersonalConnectionReadSchema = node({
   connectionId: id,
@@ -87,6 +89,50 @@ export const isProtectedForegroundCalendarListInput = (
   value: unknown,
 ): value is ProtectedForegroundCalendarListInput =>
   Value.Check(ProtectedForegroundCalendarListInputSchema, value);
+
+const unixSeconds = { minimum: 0, maximum: 253402300799 };
+const recentMessagesFields = {
+  sinceTs: Type.Integer(unixSeconds),
+  beforeTs: Type.Integer(unixSeconds),
+  limit: Type.Integer({ minimum: 1, maximum: PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS }),
+};
+export const ProtectedForegroundRecentMessagesInputSchema = Type.Refine(
+  node(recentMessagesFields),
+  ({ sinceTs, beforeTs }) => beforeTs > sinceTs && beforeTs - sinceTs <= 86_400,
+);
+export type ProtectedForegroundRecentMessagesInput = Static<
+  typeof ProtectedForegroundRecentMessagesInputSchema
+>;
+export const isProtectedForegroundRecentMessagesInput = (
+  value: unknown,
+): value is ProtectedForegroundRecentMessagesInput =>
+  Value.Check(ProtectedForegroundRecentMessagesInputSchema, value);
+
+export const ProtectedForegroundRecentMessagesApprovalSchema = node({
+  id,
+  expiresAt,
+  operation: node({
+    kind: Type.Literal("recent_messages"),
+    ...recentMessagesFields,
+  }),
+});
+export type ProtectedForegroundRecentMessagesApproval = Static<
+  typeof ProtectedForegroundRecentMessagesApprovalSchema
+>;
+
+export const ProtectedForegroundRecentMessagesResultSchema = node({
+  messages: Type.Array(node({ ts: Type.Number(unixSeconds), isFromMe: Type.Boolean() }), {
+    maxItems: PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS,
+  }),
+  hasMore: Type.Boolean(),
+});
+export type ProtectedForegroundRecentMessagesResult = Static<
+  typeof ProtectedForegroundRecentMessagesResultSchema
+>;
+export const isProtectedForegroundRecentMessagesResult = (
+  value: unknown,
+): value is ProtectedForegroundRecentMessagesResult =>
+  Value.Check(ProtectedForegroundRecentMessagesResultSchema, value);
 
 const gmailSearchMaxThreads = 10;
 const gmailSearchMaxTextLength = 256;

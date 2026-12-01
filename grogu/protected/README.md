@@ -2831,6 +2831,14 @@ then require the exact worker-admitted scheduled occurrence (never **Run now**)
 and recheck live run, member, connector, and grant authority before dispatch and
 private release.
 
+The lifecycle store returns private occurrence facts only after a fresh
+scheduled start commits and its exact worker receipt settles. It takes the
+identity and scheduled time from the queued row, not the caller's start
+request. Queue-only, manual, replayed, and recovery operations do not return
+these facts. The receipt is historical evidence, not a grant or a check of
+current authority; in particular, a pause and resume can leave the revision
+of an active run unchanged.
+
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed
 absolute executable, fixed arguments, an exact environment, a private state

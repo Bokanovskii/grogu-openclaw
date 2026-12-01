@@ -333,6 +333,10 @@ async function writeLifecycle(
         throw outcome.error;
       }
       assertCurrent();
+      // The exact native receipt matched this plan. This is commit evidence, not live authority.
+      if (outcome.value.status === "committed" && receipt.write.scheduledStart) {
+        return { ...outcome.value, scheduledStart: receipt.write.scheduledStart };
+      }
       return outcome.value;
     }
     if (

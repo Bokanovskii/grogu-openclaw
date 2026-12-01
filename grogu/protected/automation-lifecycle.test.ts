@@ -640,13 +640,32 @@ void test("pause and resume during an active isolated run keep its revision and 
       contextAccess: "isolated",
       trigger: "scheduled",
       scheduledAtMs: at,
-      now: at,
+      now: at + 1,
     });
 
   assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
   assert.deepEqual(await queueScheduled(runId, 10), queuedAdmission(f.revision, "isolated"));
-  assert.deepEqual(await write({ kind: "start", runId, chatId, now: 11 }), {
+  assert.deepEqual(await write({ kind: "start", runId: randomUUID(), chatId, now: 11 }), {
+    status: "conflict",
+  });
+  const start = { kind: "start" as const, runId, chatId, now: 12 };
+  assert.deepEqual(
+    await writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...start, profileId: f.otherId, automationId: f.automationId },
+      authority(f.otherId).admission,
+    ),
+    { status: "not-owner" },
+  );
+  assert.deepEqual(await write(start), {
     status: "committed",
+    scheduledStart: {
+      profileId: f.ownerId,
+      automationId: f.automationId,
+      definitionRevision: f.revision,
+      runId,
+      scheduledAtMs: 10,
+    },
   });
   assert.deepEqual(await patch({ instructions: "Updated synthetic instructions." }), {
     status: "automation_busy",
@@ -654,6 +673,7 @@ void test("pause and resume during an active isolated run keep its revision and 
   await expectPatch({ enabled: false }, false);
   await expectPatch({ enabled: false }, false);
   await expectPatch({ enabled: true }, true);
+  assert.deepEqual(await write(start), { status: "unchanged" });
   assert.deepEqual(await queueScheduled(randomUUID(), 12), { status: "busy" });
   await expectPatch({ enabled: false }, false);
 
@@ -1499,6 +1519,13 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
       );
       assert.deepEqual(await write({ kind: "start", runId, chatId, now: 1_001 }), {
         status: "committed",
+        scheduledStart: {
+          profileId: f.ownerId,
+          automationId: f.automationId,
+          definitionRevision: f.revision,
+          runId,
+          scheduledAtMs: 1_000,
+        },
       });
       assert.deepEqual(await write({ kind: "deliver", runId, now: 1_003 }), {
         status: "result-missing",

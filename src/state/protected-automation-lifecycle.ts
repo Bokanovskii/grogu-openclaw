@@ -338,6 +338,15 @@ export function prepareProtectedAutomationLifecycle(
       if (!chat || (chat.chat_id !== null && chat.chat_id !== command.chatId)) {
         return { status: "conflict" };
       }
+      if (row.trigger === "scheduled") {
+        write.scheduledStart = {
+          profileId: row.profile_id,
+          automationId: row.automation_id,
+          definitionRevision: row.definition_revision,
+          runId: row.id,
+          scheduledAtMs: row.scheduled_at_ms,
+        };
+      }
     } else if (command.kind === "finish") {
       if (
         command.outcome.status !== "succeeded" &&

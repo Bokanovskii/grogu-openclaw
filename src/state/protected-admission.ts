@@ -556,7 +556,8 @@ export function removeProtectedAdmission(
   const removalFacts = retirementFacts ?? "removed";
   ensureProtectedAdmissionSchema(database);
   return runOpenClawStateWriteTransaction(
-    ({ db }) => {
+    (writer) => {
+      const { db } = writer;
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: removalFacts });
       const admission = executeSqliteQuerySync(
         db,
@@ -655,19 +656,16 @@ export function removeProtectedAdmission(
         status: "removed",
         revision,
       };
-      const gmailRetirement = profileId
-        ? retireProtectedGmailMember({ db, path: database.path }, env, profileId, input.now)
-        : undefined;
-      const retiredGmailProfileId = gmailRetirement ? profileId : undefined;
+      const gmail = profileId && retireProtectedGmailMember(writer, env, profileId, input.now);
+      const retiredGmailProfileId = gmail ? profileId : undefined;
       requestSqliteWorkerOperationAdmission({
         stage: "commit",
         facts: retiredGmailProfileId ? { removalFacts, retiredGmailProfileId } : removalFacts,
       });
-      const retiredGmailHead = gmailRetirement?.publish?.();
       deferSqliteWorkerCommitReceipt(db, {
         ...result,
-        ...(retiredGmailProfileId ? { retiredGmailProfileId } : {}),
-        retiredGmailHead,
+        retiredGmailProfileId,
+        retiredGmailHead: gmail ? gmail.publish?.() : undefined,
         retiredAutomations,
         retiredStoredData,
         retiredStoredDataChanges,

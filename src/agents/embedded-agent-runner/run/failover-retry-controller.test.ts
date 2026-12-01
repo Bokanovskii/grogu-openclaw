@@ -246,8 +246,11 @@ describe("createEmbeddedRunFailoverRetryController", () => {
     }
   });
 
-  it("leaves exhausted usage windows to profile failover", async () => {
-    const message = "429 daily request limit reached";
+  it.each([
+    "429 daily request limit reached",
+    // Sparky closes admission for the key; even a tiny request is refused for hours.
+    '429 {"error":{"code":"prefill_budget_exceeded","message":"The request is larger than the model\'s current admission budget; split or shorten it and retry.","param":null,"type":"invalid_request_error"}}',
+  ])("leaves exhausted usage windows to profile failover: %s", async (message) => {
     const controller = createController(vi.fn(async () => false));
     const onRetry = vi.fn();
     await expect(

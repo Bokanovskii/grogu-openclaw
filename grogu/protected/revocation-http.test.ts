@@ -39,7 +39,7 @@ import { createProtectedHttp } from "./http.js";
 import { resolveProtectedProfile, type VerifiedProtectedIdentity } from "./identity.js";
 import {
   composeProtectedPersonalConnection,
-  createSyntheticForegroundCalendarList,
+  createForegroundCalendarList,
   type ProtectedPersonalConnectionSource,
   type SyntheticForegroundCalendarList,
 } from "./personal-mcp.js";
@@ -1027,7 +1027,7 @@ void test("standalone foreground Calendar read binds one private result to the e
     { calendarId: "synthetic-native-id-3", label: `Leaked ${nativeId}` },
   ]) {
     assert.throws(() =>
-      createSyntheticForegroundCalendarList({
+      createForegroundCalendarList({
         ...source,
         selectedCalendars: [selectedCalendars[1]!, duplicate],
       }),

@@ -24,6 +24,10 @@ import {
   projectAppleCalendarEvents,
 } from "./personal-mcp-calendar-policy.js";
 import {
+  createForegroundCalendarAdmission,
+  type ForegroundCalendarOperator,
+} from "./personal-mcp-foreground-admission.js";
+import {
   projectSeaglassRecentMessages,
   seaglassRecentMessagesTool,
 } from "./personal-mcp-seaglass-policy.js";
@@ -32,7 +36,7 @@ type ObjectArguments = Omit<TObject, "required"> & { required: TObject["required
 export type PersonalMcpReadTool = { name: string; arguments: ObjectArguments };
 
 type ConnectionStatus = ProtectedPersonalConnectionsStatus["connections"][number];
-type Connector = {
+export type PersonalMcpConnector = {
   id: string;
   profileId: string;
   client: Pick<Client, "callTool">;
@@ -40,10 +44,15 @@ type Connector = {
   readTools: readonly PersonalMcpReadTool[];
   syntheticForeground?: ProtectedPersonalConnectionReadApproval["provider"];
 };
+type LocalCalendarConnector = Omit<PersonalMcpConnector, "client" | "syntheticForeground"> & {
+  client?: never;
+  syntheticForeground?: never;
+  admission: ReturnType<typeof createForegroundCalendarAdmission>;
+};
 
 export type ObservedPersonalConnection = ConnectionStatus & { revoked?: AbortSignal };
 export type ProtectedPersonalConnectionSource = Readonly<
-  Omit<Connector, "syntheticForeground"> & {
+  Omit<PersonalMcpConnector, "syntheticForeground"> & {
     kind: ConnectionStatus["kind"];
     foregroundApproval?: "synthetic";
     observeStatus: (this: void, signal: AbortSignal) => Promise<ConnectionStatus["state"]>;
@@ -62,14 +71,18 @@ type ReadDelivery = {
   revalidate: () => Promise<void>;
 };
 
-export type SyntheticForegroundCalendarList = Readonly<
-  Pick<Connector, "id" | "profileId" | "client" | "revoked"> & {
+type ForegroundCalendarSelection = Readonly<
+  Pick<PersonalMcpConnector, "id" | "profileId" | "revoked"> & {
     selectedCalendars: readonly Readonly<{ calendarId: string; label: string }>[];
   }
 >;
+export type SyntheticForegroundCalendarList = ForegroundCalendarSelection &
+  Readonly<Pick<PersonalMcpConnector, "client">>;
+export type LocalForegroundCalendarList = ForegroundCalendarSelection &
+  Readonly<{ operator: ForegroundCalendarOperator }>;
 
 export type SyntheticForegroundRecentMessages = Readonly<
-  Pick<Connector, "id" | "profileId" | "client" | "revoked">
+  Pick<PersonalMcpConnector, "id" | "profileId" | "client" | "revoked">
 >;
 
 export function createSyntheticForegroundRecentMessages(source: SyntheticForegroundRecentMessages) {
@@ -119,8 +132,10 @@ export function createSyntheticForegroundRecentMessages(source: SyntheticForegro
 const calendarChoiceMs = 120_000;
 const maxCalendarChoiceSessions = 8;
 
-export function createSyntheticForegroundCalendarList(source: SyntheticForegroundCalendarList) {
-  const { id, profileId, client, revoked, selectedCalendars } = source;
+export function createForegroundCalendarList(
+  source: SyntheticForegroundCalendarList | LocalForegroundCalendarList,
+) {
+  const { id, profileId, revoked, selectedCalendars } = source;
   const invalidSelection = () => new Error("Invalid reviewed Calendar selection.");
   if (
     !selectedCalendars.length ||
@@ -149,16 +164,20 @@ export function createSyntheticForegroundCalendarList(source: SyntheticForegroun
     }
     labels.add(key);
   }
+  const transport =
+    "operator" in source
+      ? { admission: createForegroundCalendarAdmission(profileId, id, source.operator) }
+      : { client: source.client, syntheticForeground: "calendar" as const };
+  const { admission } = transport;
   const broker = createPersonalMcpBroker([
     {
       id,
       profileId,
-      client,
       revoked,
       readTools: createAppleCalendarReadPolicy(ids).filter(
         ({ name }) => name === appleCalendarEventListTool,
       ),
-      syntheticForeground: "calendar",
+      ...transport,
     },
   ]);
   // Snapshots only exist within this immutable source generation.
@@ -170,7 +189,8 @@ export function createSyntheticForegroundCalendarList(source: SyntheticForegroun
       choices: ReadonlyMap<string, (typeof selection)[number]>;
     }
   >();
-  const available = (member: string) => member === profileId && !revoked.aborted;
+  const available = (member: string, sessionId: string) =>
+    member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
   const prune = (now: number) => {
     for (const [sessionHash, snapshot] of snapshots) {
       if (snapshot.deadline <= now) {
@@ -188,7 +208,7 @@ export function createSyntheticForegroundCalendarList(source: SyntheticForegroun
       }
     },
     choices(member: string, sessionHash: string): ProtectedForegroundCalendarChoices {
-      if (!available(member)) {
+      if (!available(member, sessionHash)) {
         throw unavailable();
       }
       const now = performance.now();
@@ -220,10 +240,14 @@ export function createSyntheticForegroundCalendarList(source: SyntheticForegroun
     ) {
       prune(performance.now());
       const selected = snapshots.get(sessionHash)?.choices.get(choiceId);
-      if (!selected || !available(authority.profileId)) {
+      if (
+        !selected ||
+        !available(authority.profileId, sessionHash) ||
+        (admission && !admission.canPrepare())
+      ) {
         throw unavailable();
       }
-      const read = broker.bindPrivateRead(authority);
+      const read = broker.bindPrivateRead(authority, sessionHash);
       if (!read) {
         throw unavailable();
       }
@@ -308,13 +332,19 @@ export function snapshotPersonalMcpReadTools(tools: readonly PersonalMcpReadTool
 }
 
 /** The operator supplies already-connected, account-bound clients and fixed local read contracts. */
-export function createPersonalMcpBroker(connectors: readonly Connector[]) {
-  type BoundConnector = Omit<Connector, "readTools"> & { readTools: Map<string, ObjectArguments> };
+export function createPersonalMcpBroker(
+  connectors: readonly (PersonalMcpConnector | LocalCalendarConnector)[],
+) {
+  type BoundConnector = (PersonalMcpConnector | LocalCalendarConnector) & {
+    contracts: Map<string, ObjectArguments>;
+  };
+  const privateProvider = (connection: BoundConnector) =>
+    "admission" in connection ? "calendar" : connection.syntheticForeground;
   const members = new Map<string, Map<string, BoundConnector>>();
-  const clientOwners = new Map<Connector["client"], string>();
+  const clientOwners = new Map<PersonalMcpConnector["client"], string>();
   for (const connector of connectors) {
     const connections = members.get(connector.profileId) ?? new Map<string, BoundConnector>();
-    const clientOwner = clientOwners.get(connector.client);
+    const clientOwner = connector.client && clientOwners.get(connector.client);
     if (
       !connector.profileId ||
       !connector.id ||
@@ -324,18 +354,23 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
     ) {
       throw new Error("Invalid personal MCP connection binding.");
     }
-    const { client } = connector;
-    connections.set(connector.id, {
-      ...connector,
-      client: { callTool: client.callTool.bind(client) },
-      readTools: snapshotPersonalMcpReadTools(connector.readTools),
-    });
-    clientOwners.set(client, connector.profileId);
+    const contracts = snapshotPersonalMcpReadTools(connector.readTools);
+    if ("admission" in connector) {
+      connections.set(connector.id, { ...connector, contracts });
+    } else {
+      const { client } = connector;
+      connections.set(connector.id, {
+        ...connector,
+        client: { callTool: client.callTool.bind(client) },
+        contracts,
+      });
+      clientOwners.set(client, connector.profileId);
+    }
     members.set(connector.profileId, connections);
   }
 
   const prepareCall = (connection: BoundConnector | undefined, name: string, input: unknown) => {
-    const tool = connection?.readTools.get(name);
+    const tool = connection?.contracts.get(name);
     if (!connection || !tool || connection.revoked.aborted) {
       throw unavailable();
     }
@@ -357,7 +392,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
   ): Promise<T> {
     assertRun(authority);
     const connection = members.get(authority.profileId)?.get(operation.connectionId);
-    if (!connection || connection.syntheticForeground) {
+    if (!connection?.client || connection.syntheticForeground) {
       throw unavailable();
     }
     const call = prepareCall(connection, operation.tool, operation.arguments);
@@ -384,21 +419,16 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
             async () => {},
             () =>
               [...connections.values()]
-                .filter(
-                  ({ syntheticForeground, revoked }) => !syntheticForeground && !revoked.aborted,
-                )
-                .map(({ id, readTools }) => ({ id, tools: [...readTools.keys()] })),
+                .filter((connection) => !privateProvider(connection) && !connection.revoked.aborted)
+                .map(({ id, contracts }) => ({ id, tools: [...contracts.keys()] })),
           ),
         read: (connectionId: string, tool: string, args: unknown) =>
           readForRun(authority, { connectionId, tool, arguments: args }, (text) => text),
       };
     },
-    bindPrivateRead(authority: RunAuthority) {
+    bindPrivateRead(authority: RunAuthority, sessionId?: string) {
       const connections = members.get(authority.profileId);
-      if (
-        !connections ||
-        ![...connections.values()].some(({ syntheticForeground }) => syntheticForeground)
-      ) {
+      if (!connections || ![...connections.values()].some(privateProvider)) {
         return undefined;
       }
       let used = false;
@@ -407,7 +437,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
             id: string;
             expires: number;
             signal: AbortSignal;
-            client: BoundConnector["client"];
+            connection: BoundConnector;
             call: ReturnType<typeof prepareCall>;
             projectText: ((text: string) => string) | undefined;
           }
@@ -423,7 +453,16 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
         ) {
           assertRun(authority);
           const connection = connections.get(operation.connectionId);
-          if (used || !connection?.syntheticForeground) {
+          const provider = connection && privateProvider(connection);
+          if (
+            used ||
+            !connection ||
+            !provider ||
+            ("admission" in connection &&
+              (connection.admission.sessionId !== sessionId ||
+                operation.tool !== appleCalendarEventListTool ||
+                !projectText))
+          ) {
             throw unavailable();
           }
           const call = prepareCall(connection, operation.tool, operation.arguments);
@@ -439,7 +478,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
             id,
             expires: performance.now() + approvalMs,
             signal,
-            client: connection.client,
+            connection,
             call,
             projectText,
           };
@@ -447,7 +486,7 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
           const approval: ProtectedPersonalConnectionReadApproval = {
             id,
             expiresAt: Date.now() + approvalMs,
-            provider: connection.syntheticForeground,
+            provider,
             operation: {
               connectionId: operation.connectionId,
               tool: call.name,
@@ -483,17 +522,17 @@ export function createPersonalMcpBroker(connectors: readonly Connector[]) {
               },
             },
             [delivery.signal, approval.signal],
-            (check, signal, deadline) =>
-              allowed
-                ? readText(
-                    approval.client,
-                    approval.call,
-                    signal,
-                    deadline,
-                    check,
-                    approval.projectText,
-                  )
-                : Promise.resolve(null),
+            async (check, signal, deadline, verify) => {
+              if (!allowed) {
+                return null;
+              }
+              const { connection } = approval;
+              const read = (client: PersonalMcpConnector["client"]) =>
+                readText(client, approval.call, signal, deadline, check, approval.projectText);
+              return "admission" in connection
+                ? connection.admission.run(approval.id, signal, verify, read)
+                : read(connection.client);
+            },
             delivery.release,
           );
         },
@@ -518,7 +557,12 @@ function assertRun(authority: RunAuthority) {
 async function withinRun<T, Released>(
   authority: RunAuthority,
   revocationSignals: AbortSignal[],
-  operation: (check: () => void, signal: AbortSignal, deadline: number) => Promise<T>,
+  operation: (
+    check: () => void,
+    signal: AbortSignal,
+    deadline: number,
+    verify: () => Promise<void>,
+  ) => Promise<T>,
   release: (result: T) => Released,
 ): Promise<Released> {
   const deadline = performance.now() + operationMs;
@@ -548,7 +592,7 @@ async function withinRun<T, Released>(
     const result = await racePromiseWithAbortSignal(
       async () => {
         await verify();
-        const value = await operation(check, signal, deadline);
+        const value = await operation(check, signal, deadline, verify);
         await verify();
         return value;
       },
@@ -563,7 +607,7 @@ async function withinRun<T, Released>(
 }
 
 async function readText(
-  client: Connector["client"],
+  client: PersonalMcpConnector["client"],
   call: { name: string; arguments: Record<string, unknown> },
   signal: AbortSignal,
   deadline: number,

@@ -4,7 +4,7 @@ import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import type { ProtectedAutomationStorageRecord } from "../../src/state/protected-automations.js";
 import type { FreshScheduledStart } from "./automation-lifecycle-store.js";
-import { createPersonalMcpBroker } from "./personal-mcp.js";
+import { createPersonalMcpBroker, type PersonalMcpConnector } from "./personal-mcp.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 type SyntheticPausedGrant = Readonly<{
@@ -68,7 +68,7 @@ type SyntheticOccurrence = {
 
 type SyntheticExecution = {
   // The fixture owns one generation. Replacement must abort this generation's signal.
-  connector: Omit<Parameters<typeof createPersonalMcpBroker>[0][number], "syntheticForeground">;
+  connector: Omit<PersonalMcpConnector, "syntheticForeground">;
   releaseForTest: (this: void, text: string) => undefined;
 };
 

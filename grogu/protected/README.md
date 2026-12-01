@@ -1232,6 +1232,39 @@ sending another patch. Provisioning can remain committed when a later enable
 fails. The inspection result shows the authoritative automation and run state.
 No schema, retention, helper, or network permission changes are required.
 
+### Import the owner's personal Research topics
+
+`run research-import --json` copies the owner's own personal-Gateway Research
+topics into that member's encrypted Research **member** lane, once. It uses the
+same offline lock, member matching, and JSON stdin/stdout/stderr contract as
+`run automations --json`. Stop the protected listener first.
+
+The personal ledger belongs to another macOS user. First make a consistent
+read-only snapshot that the protected user can read, for example with
+`sqlite3 ~/.openclaw/research-topics/ledger.sqlite ".backup '/path/snapshot.sqlite'"`
+as the personal user, then pass its absolute path:
+
+```sh
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run research-import --json <<'JSON'
+{"email":"owner@example.test","sourceLedger":"/path/snapshot.sqlite","dryRun":true}
+JSON
+```
+
+The snapshot is opened immutable and read-only; a snapshot with a non-empty
+`-wal` or `-journal` sidecar is refused. Only `active` and
+`completion_pending` topics are read. Each becomes an `active` topic through the
+plugin's normal `add` request under the member's storage quota, keeping its id,
+title, brief, why, notes, priority, purpose, work state, completion rule,
+monitoring schedule, origin, notify bar, aliases, and tags. Personal session
+links, sources, completion destinations, and receipts are not copied. Nothing
+is shared, posted to Main, or sent to a model.
+
+The result is `{ dryRun, imported, exists, skipped }`. An id already present in
+the member lane is reported in `exists` and left unchanged, so rerunning is
+safe. A topic the schema rejects, or one already closed in Alcove, is listed in
+`skipped` with its reason. `dryRun` reports what would be imported and writes
+nothing. A failed write stops the run; rerun it after fixing the cause.
+
 ### Remove legacy `web_fetch` spill files
 
 Older runtimes saved truncated `web_fetch` output under each chat's

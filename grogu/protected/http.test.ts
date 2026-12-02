@@ -657,6 +657,13 @@ void test("Protected turns load skills on request and retain credentials during 
       return "synthetic-request-only-key";
     },
   } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
+  // Production startup (main.ts) warms the Sparky turn runtime before listening; it does not
+  // warm this fixture's other synthetic providers.
+  const { warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
+  await warmProtectedTurnRuntimes(
+    { config, agentId: "protected", agentDir, workspaceDir },
+    canonicalTurnOptions.models.filter(({ provider }) => provider === "sparky").slice(0, 1),
+  );
   const appOptions = {
     origin,
     accessIssuer: "https://synthetic.example",

@@ -5637,6 +5637,9 @@ export function createProtectedHttp(options: {
       timing.at("accessAdmitted");
       timing.at("accessBound");
       assertCurrent();
+      if (method === "GET") {
+        admitStorage?.prepareIdleMeasurement(profile.id);
+      }
       const connection =
         /^\/providers\/(github-copilot|openai)\/connect(?:\/([a-f0-9-]{36})(\/poll)?)?$/u.exec(
           pathname,

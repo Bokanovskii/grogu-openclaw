@@ -55,6 +55,7 @@ import {
   type ProtectedAutomationDraft,
   type ProtectedAutomationListResponse,
   type ProtectedAutomationRecord,
+  type ProtectedAutomationPatchRequest,
   type ProtectedAutomationResponse,
   type ProtectedChat,
   type ProtectedChatStorage,
@@ -2888,16 +2889,37 @@ export function createProtectedHttp(options: {
           },
         })
       : undefined;
+    // Any chat model may manage automations; each automation keeps its own model.
     const automationChat =
-      supportsAutomationsChat(request) &&
-      model.provider === "sparky" &&
-      automationCatalog?.capabilities.automations.list
+      supportsAutomationsChat(request) && automationCatalog?.capabilities.automations.list
         ? createProtectedAutomationsChatBindings({
             stateDir: options.stateDir,
             catalog: automationCatalog,
             authority: runAuthority,
             revalidate: checkRun,
             present: (automation) => presentAutomation(automation, request),
+            ...(automationCatalog.capabilities.automations.create &&
+            !authoring &&
+            !context.automationId
+              ? {
+                  savePatch: ({ automationId, expectedVersion, patch }) =>
+                    saveMemberAutomationPatch({
+                      profileId: profile.id,
+                      automationId,
+                      expectedVersion,
+                      patch,
+                      catalog: automationCatalog,
+                      authority: runAuthority,
+                      revalidate: checkRun,
+                      assertCurrent: assertRun,
+                      storageLimit,
+                      clientRunsScheduler: hasClientCapability(
+                        request.headers,
+                        automationRunsCapability,
+                      ),
+                    }),
+                }
+              : {}),
             ...(hasClientCapability(request.headers, protectedConversationsCapability) &&
             !authoring &&
             !context.automationId
@@ -4654,6 +4676,87 @@ export function createProtectedHttp(options: {
         : {}),
       nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
     };
+  };
+  /** The one member automation edit: the PATCH route and Main's automations_update share it. */
+  const saveMemberAutomationPatch = async (input: {
+    profileId: string;
+    automationId: string;
+    expectedVersion: string;
+    patch: ProtectedAutomationPatchRequest;
+    catalog: AutomationValidationCatalog;
+    authority: Parameters<typeof saveProtectedAutomationPatch>[2];
+    revalidate: () => Promise<void>;
+    assertCurrent: () => void;
+    storageLimit: (assert: () => void) => Promise<number | null>;
+    clientRunsScheduler: boolean;
+  }) => {
+    const { profileId, automationId } = input;
+    if (
+      isManagedResearchAutomation(profileId, automationId) &&
+      Object.keys(input.patch).some((key) => !managedResearchMemberPatchKeys.has(key))
+    ) {
+      assertMemberAutomationEditable(profileId, automationId);
+    }
+    const saved = await saveProtectedAutomationPatch(
+      options.stateDir,
+      {
+        automationId,
+        expectedVersion: input.expectedVersion,
+        patch: input.patch,
+        catalog: input.catalog,
+        retainedAgent: (agentId) => agentCatalog.get(agentId),
+      },
+      input.authority,
+      {
+        revalidate: input.revalidate,
+        scheduledRead: scheduledPersonalRead,
+        schedulerAvailable:
+          automationSchedulerStarted &&
+          !automationStorageRecovery.status().admissionClosed &&
+          input.clientRunsScheduler,
+        provision: async () => {
+          const member = await findAutomationMember(profileId);
+          if (!member) {
+            throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+          }
+          const lifecycle = createAutomationPublicationAuthority(
+            automationAuthority(member),
+          ).lifecycle;
+          const provisioned = await writeProtectedAutomationLifecycle(
+            options.stateDir,
+            { kind: "provision", profileId, automationId },
+            lifecycle,
+          );
+          if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
+            throw new ProtectedError(
+              409,
+              "automation_unavailable",
+              "This automation cannot be enabled.",
+            );
+          }
+        },
+        ...(admitStorage
+          ? {
+              admitStorage: async () =>
+                admitStorage(
+                  profileId,
+                  input.assertCurrent,
+                  "automation",
+                  await input.storageLimit(input.assertCurrent),
+                ),
+            }
+          : {}),
+      },
+    );
+    if (saved.status === "updated" && automationSchedulerStarted) {
+      const member = await findAutomationMember(profileId);
+      if (!member) {
+        automationScheduler.remove(saved.automation.id);
+        throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+      }
+      await refreshProtectedAutomation(member, saved.automation.id);
+    }
+    return saved;
   };
   const refreshProtectedAutomation = async (member: AutomationMember, automationId: string) => {
     const revision = (automationRefreshes.get(automationId) ?? 0) + 1;
@@ -9235,12 +9338,6 @@ export function createProtectedHttp(options: {
           return invalid();
         }
         assertQuietHoursAvailable(automationCatalog, patch);
-        if (
-          isManagedResearchAutomation(profile.id, automationMatch[1]!) &&
-          Object.keys(patch).some((key) => !managedResearchMemberPatchKeys.has(key))
-        ) {
-          assertMemberAutomationEditable(profile.id, automationMatch[1]!);
-        }
         const version = request.headers.get("if-match");
         if (!version) {
           throw new ProtectedError(
@@ -9249,75 +9346,20 @@ export function createProtectedHttp(options: {
             "Reload the automation before saving changes.",
           );
         }
-        const saved = await saveProtectedAutomationPatch(
-          options.stateDir,
-          {
-            automationId: automationMatch[1]!,
-            expectedVersion: version,
-            patch,
-            catalog: automationCatalog,
-            retainedAgent: (agentId) => agentCatalog.get(agentId),
-          },
+        const saved = await saveMemberAutomationPatch({
+          profileId: profile.id,
+          automationId: automationMatch[1]!,
+          expectedVersion: version,
+          patch,
+          catalog: automationCatalog,
           authority,
-          {
-            revalidate,
-            scheduledRead: scheduledPersonalRead,
-            schedulerAvailable:
-              automationSchedulerStarted &&
-              !automationStorageRecovery.status().admissionClosed &&
-              hasClientCapability(request.headers, automationRunsCapability),
-            provision: async () => {
-              const member = await findAutomationMember(profile.id);
-              if (!member) {
-                throw new ProtectedError(
-                  403,
-                  "member_inactive",
-                  "This member no longer has access.",
-                );
-              }
-              const lifecycle = createAutomationPublicationAuthority(
-                automationAuthority(member),
-              ).lifecycle;
-              const provisioned = await writeProtectedAutomationLifecycle(
-                options.stateDir,
-                { kind: "provision", profileId: profile.id, automationId: automationMatch[1]! },
-                lifecycle,
-              );
-              if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
-                throw new ProtectedError(
-                  409,
-                  "automation_unavailable",
-                  "This automation cannot be enabled.",
-                );
-              }
-            },
-            ...(admitStorage
-              ? {
-                  admitStorage: async () =>
-                    admitStorage(
-                      profile.id,
-                      assertCurrent,
-                      "automation",
-                      await storageLimit(assertCurrent),
-                    ),
-                }
-              : {}),
-          },
-        );
+          revalidate,
+          assertCurrent,
+          storageLimit,
+          clientRunsScheduler: hasClientCapability(request.headers, automationRunsCapability),
+        });
         switch (saved.status) {
           case "updated": {
-            if (automationSchedulerStarted) {
-              const member = await findAutomationMember(profile.id);
-              if (!member) {
-                automationScheduler.remove(saved.automation.id);
-                throw new ProtectedError(
-                  403,
-                  "member_inactive",
-                  "This member no longer has access.",
-                );
-              }
-              await refreshProtectedAutomation(member, saved.automation.id);
-            }
             const [automation] = await withPublication([saved.automation]);
             assertCurrent();
             const result: ProtectedAutomationResponse = { automation: automation! };

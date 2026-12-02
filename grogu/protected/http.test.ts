@@ -7035,6 +7035,7 @@ async function exerciseCanonicalTurns(
     model?: string;
     input?: unknown;
     reasoning?: { effort?: string; summary?: string };
+    tools?: unknown;
   }> = [];
   const accountModel = scenario === "copilot-specialist" ? "gpt-5-account-fixture" : "gpt-5.4";
   let copilotOverflow = false;
@@ -9104,6 +9105,21 @@ async function exerciseCanonicalTurns(
         ["assistant", "Canonical Copilot reply.", "travel"],
       ],
     );
+    // Automation management is not limited to Sparky chats.
+    const automationTurn = await call(`/chats/${chat.id}/turns`, {
+      method: "POST",
+      headers: { "x-grogu-profile": user.id, "x-alcove-capabilities": "automations-chat-v1" },
+      body: JSON.stringify({
+        provider: "github-copilot",
+        model: accountModel,
+        text: "Move my automation to 9 AM.",
+        credential: { accessToken: githubToken },
+      }),
+    });
+    assert.match(await automationTurn.text(), /"type":"done"/);
+    const copilotTools = JSON.stringify(copilotBodies.at(-1)?.tools ?? []);
+    assert.match(copilotTools, /"automations_list"/);
+    assert.match(copilotTools, /"automations_update"/);
     fixtureCompleted = true;
     return;
   }
@@ -10478,6 +10494,7 @@ async function exerciseCanonicalTurns(
       "automations_propose_create",
       "automations_propose_patch",
       "automations_read",
+      "automations_update",
     ],
   );
   const patchTool = automationTools.find(

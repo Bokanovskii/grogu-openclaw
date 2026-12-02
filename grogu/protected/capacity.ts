@@ -38,6 +38,7 @@ const MiB = 1024 * 1024;
 const chatBytes = 32 * 1024;
 const admissionByteLimit = 8 * MiB;
 const idleMeasurementLifetimeMs = 5 * 60_000;
+const idleMeasurementRefreshMarginMs = 60_000;
 const idleReceiptBatchSize = 256;
 export const storageEntryOverheadBytes = 4096;
 const memberMemoryDirectory = "member-memory";
@@ -1009,6 +1010,18 @@ export function createStorageAdmission(
     owner.track(work);
   }
   return Object.assign(admit, {
+    /**
+     * A member who opens Alcove is likely to send a turn soon. Refresh a missing or expiring idle
+     * measurement now so that turn does not wait for a full storage scan.
+     */
+    prepareIdleMeasurement(profileId: string) {
+      if (
+        !idle ||
+        performance.now() - idle.at > idleMeasurementLifetimeMs - idleMeasurementRefreshMarginMs
+      ) {
+        scheduleIdleMeasurement(profileId);
+      }
+    },
     recoveredArtifact(
       profileId: string,
       id: string,

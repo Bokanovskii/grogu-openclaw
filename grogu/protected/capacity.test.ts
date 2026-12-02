@@ -357,6 +357,46 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   await background;
 });
 
+void test("opening Alcove refreshes an expiring idle measurement before the next turn", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-refresh-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  let background = Promise.resolve();
+  let reads = 0;
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const admit = createStorageAdmission({
+    stateDir,
+    usersRoot: await root(stateDir),
+    maxFileBytes: 1024,
+    limits: { userBytes: 16 * 1024 * 1024, globalBytes: 32 * 1024 * 1024, freeFloorBytes: 1 },
+    chats: {
+      capacityEntries: async () => [
+        { profileId: "member", id: "chat", sessionKey: "key", updatedAt: 0, transient: false },
+      ],
+      transcriptBytes: async () => {
+        reads++;
+        return 1024;
+      },
+    },
+    idleMeasurement: { assertCurrent: () => {}, track: (work) => (background = work) },
+  });
+  (await admit("member", () => {}, "turn")).release();
+  await background;
+  const prepared = reads;
+  admit.prepareIdleMeasurement("member");
+  await background;
+  assert.equal(reads, prepared, "a fresh measurement is reused");
+  now += 4.5 * 60_000;
+  admit.prepareIdleMeasurement("member");
+  await background;
+  assert.equal(reads, prepared + 1);
+  now += 4 * 60_000;
+  const turn = await admit("member", () => {}, "turn");
+  assert.equal(reads, prepared + 1, "the turn reused the refreshed measurement");
+  turn.release();
+  await background;
+});
+
 void test("a mutation during idle measurement cannot publish the old shared quota", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-race-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));

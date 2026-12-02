@@ -1122,7 +1122,10 @@ it stops further growth with `413 quota_exceeded`.
 
 After outstanding writes finish, the listener measures committed storage in
 the background. Within five minutes, one chat creation, turn, or automation
-save can use that measurement. Active requests continue to charge the same shared ledger.
+save can use that measurement. An authenticated read, such as opening a chat,
+refreshes a missing measurement or one in its last minute in the background, so a
+member's next turn rarely waits for a full scan.
+Active requests continue to charge the same shared ledger.
 Member requests need at least 8 MiB of measured space in both budgets to use
 the prepared total. Otherwise the listener measures again. Other mutation
 routes invalidate the prepared total. After those requests finish, the listener

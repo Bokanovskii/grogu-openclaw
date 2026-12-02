@@ -2189,7 +2189,7 @@ Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
 and keeps its version. The client then rereads `/research`. Reconciliation preserves
 a saved pause across service restarts. Research starts on admitted Sparky with
 medium reasoning and an isolated context. A member can change their own
-Research `model`, `fallbackModel`, and `thinking` through the same patch, for
+Research `model`, `fallbackModel`, `thinking`, and `quietHours` through the same patch, for
 example to a server GitHub Copilot model they can use. Its reserved creation
 identity, objective, schedule, deletion, publication, and generic authoring are
 not member-editable.
@@ -2519,6 +2519,17 @@ The browser's `pushManager.getSubscription()` reports this device's state.
 Removing a member clears their device subscriptions before profile access is
 revoked; a failed clear is logged and does not block removal.
 
+Automations alert at any time by default. A catalog with
+`capabilities.automations.quietHours: true` accepts an optional
+`quietHours: { start: "HH:MM", end: "HH:MM", tz }` on drafts and patches
+(`null` clears it). `start` is inclusive and `end` exclusive in the IANA zone
+`tz`; an `end` before `start` crosses midnight, and equal times are rejected.
+During the owner's window the alert still lands in every recipient's Main and
+inbox, but no push is sent and the push event records `quiet-hours`. The
+skipped push is not sent later; the unread Main post carries it. Followers
+inherit the owner's window. Research has no quiet hours unless the member sets
+them.
+
 The owner owns an automation's runs and results. When a delivery commits, each
 subscribed follower of a published, isolated automation also gets its own inbox
 entry in the same transaction; the subscribers at that commit are the audience,
@@ -2537,8 +2548,8 @@ the accepted form.
 For each queued automation push, runtime stderr records one JSON
 `automation-alert-push` event with its `runId` and a fixed `outcome`.
 Skipped sends name the gate: `owner-not-configured`, `no-bound-subscriptions`,
-`owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`, or
-`inbox-ineligible`. A completed transport records `attempted`, `accepted`,
+`owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`,
+`inbox-ineligible`, or `quiet-hours`. A completed transport records `attempted`, `accepted`,
 `expired`, `failed`, and distinct numeric `statusCodes`.
 Its outcome is `accepted`, `rejected`, or `expired`; preparation or authority
 errors record `failed`. An accepted push means the provider accepted it, not

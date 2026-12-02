@@ -418,6 +418,7 @@ const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
 const automationContextCapability = "automations-context-v1";
 const automationPacingCapability = "automations-pacing-v1";
+const automationQuietHoursCapability = "automations-quiet-hours-v1";
 const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
 const firstTurnCapability = "first-turn-v1";
@@ -861,12 +862,23 @@ export function createProtectedHttp(options: {
     schedule: { ...baseAutomationCatalog.schedule, pacing: protectedAutomationPacingLimits },
   };
   const catalogFor = (request: Request): AutomationValidationCatalog | undefined => {
-    const catalog =
+    const scheduled =
       hasClientCapability(request.headers, automationPacingCapability) &&
       automationSchedulerStarted &&
       !automationStorageRecovery.status().admissionClosed
         ? pacingCatalog
         : baseAutomationCatalog;
+    // Older clients parse catalogs and records strictly, so quiet hours stay opt-in.
+    const catalog =
+      scheduled && hasClientCapability(request.headers, automationQuietHoursCapability)
+        ? {
+            ...scheduled,
+            capabilities: {
+              ...scheduled.capabilities,
+              automations: { ...scheduled.capabilities.automations, quietHours: true as const },
+            },
+          }
+        : scheduled;
     return catalog?.schedule.cron &&
       hasClientCapability(request.headers, PROTECTED_AUTOMATION_INTRADAY_CAPABILITY)
       ? {
@@ -1028,6 +1040,23 @@ export function createProtectedHttp(options: {
       );
     }
     assertDraftIntradayAvailable(catalog, draft);
+  };
+  const assertQuietHoursAvailable = (
+    catalog: AutomationValidationCatalog | undefined,
+    input: unknown,
+  ) => {
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      "quietHours" in input &&
+      !catalog?.capabilities.automations.quietHours
+    ) {
+      throw new ProtectedError(
+        409,
+        "quiet_hours_unavailable",
+        "Update Alcove before setting quiet hours.",
+      );
+    }
   };
   const bindSavedAutomation = (
     authority: ProtectedChatAuthority,
@@ -4583,7 +4612,7 @@ export function createProtectedHttp(options: {
       automation.enabled && automationSchedulerStarted
         ? automationScheduler.nextCheck(automation.id, automation.version)
         : null;
-    const { contextAccess, pacing, fallbackModel, ...record } = automation;
+    const { contextAccess, pacing, fallbackModel, quietHours, ...record } = automation;
     if (
       (record.model.accountGrantId || fallbackModel?.accountGrantId) &&
       !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)
@@ -4616,6 +4645,9 @@ export function createProtectedHttp(options: {
         : {}),
       ...(includePacing && pacing
         ? { pacing, ...(next?.reason ? { nextCheckReason: next.reason } : {}) }
+        : {}),
+      ...(quietHours && hasClientCapability(request.headers, automationQuietHoursCapability)
+        ? { quietHours }
         : {}),
       nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
     };
@@ -4819,13 +4851,17 @@ export function createProtectedHttp(options: {
     }
     return projected;
   };
-  function queueAutomationAlertPush(
-    _member: AutomationMember,
-    automationId: string,
-    runId: string,
-  ) {
+  function queueAutomationAlertPush(owner: AutomationMember, automationId: string, runId: string) {
     void track(
       (async () => {
+        const ownerAuthority = automationAuthority(owner);
+        const quietHours = (
+          await readOwnedProtectedAutomationStorageRecord(
+            options.stateDir,
+            automationId,
+            ownerAuthority.authority,
+          ).catch(() => undefined)
+        )?.definition.quietHours;
         const admissions = await listProtectedAdmissions(options.stateDir);
         const members = admissions.filter(
           (member) =>
@@ -4864,7 +4900,13 @@ export function createProtectedHttp(options: {
               ownerSubject: options.ownerSubject,
               main: entry.main,
               text: entry.mainText ?? "",
-              automation: { ...grant.authority, automationId, runId, revalidate: grant.revalidate },
+              automation: {
+                ...grant.authority,
+                automationId,
+                runId,
+                ...(quietHours ? { quietHours } : {}),
+                revalidate: grant.revalidate,
+              },
             });
           } catch (error) {
             process.stderr.write(
@@ -8515,6 +8557,7 @@ export function createProtectedHttp(options: {
         }
         const draft = await body(request);
         assertCurrent();
+        assertQuietHoursAvailable(automationCatalog, draft);
         const result = validateProtectedAutomationDraft(draft, automationCatalog);
         await revalidate();
         assertCurrent();
@@ -8582,6 +8625,7 @@ export function createProtectedHttp(options: {
         }
         const draft = await body(request);
         assertCurrent();
+        assertQuietHoursAvailable(automationCatalog, draft);
         const validation = validateProtectedAutomationDraft(draft, automationCatalog);
         if (!validation.valid) {
           return json(validation, 422);
@@ -9166,6 +9210,7 @@ export function createProtectedHttp(options: {
         if (!isProtectedAutomationPatchRequest(patch) || Object.keys(patch).length === 0) {
           return invalid();
         }
+        assertQuietHoursAvailable(automationCatalog, patch);
         if (
           isManagedResearchAutomation(profile.id, automationMatch[1]!) &&
           Object.keys(patch).some((key) => !managedResearchMemberPatchKeys.has(key))

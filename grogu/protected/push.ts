@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  isWithinProtectedAutomationQuietHours,
+  type ProtectedAutomationQuietHours,
+} from "../../packages/gateway-protocol/src/protected-automation.js";
 import type { WebPushMutationGuard } from "../../src/infra/push-web-store.records.js";
 import {
   clearBoundWebPushSubscription,
@@ -111,6 +115,8 @@ async function notifyProtectedOwner(params: {
     profileId: string;
     automationId: string;
     runId: string;
+    /** The automation's push-silence window; the Main alert is already committed. */
+    quietHours?: ProtectedAutomationQuietHours;
     revalidate(): Promise<void>;
     assertCurrent(): void;
   };
@@ -173,6 +179,13 @@ async function notifyProtectedOwner(params: {
             )
           ) {
             outcome = "inbox-ineligible";
+            return undefined;
+          }
+          if (
+            automation.quietHours &&
+            isWithinProtectedAutomationQuietHours(automation.quietHours, Date.now())
+          ) {
+            outcome = "quiet-hours";
             return undefined;
           }
           await automation.revalidate();

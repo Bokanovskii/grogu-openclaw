@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Value } from "typebox/value";
 import {
+  isWithinProtectedAutomationQuietHours,
   ProtectedAutomationCatalogSchema,
   type ProtectedAgentCatalogDto,
   type ProtectedModel,
@@ -297,6 +298,67 @@ void test("retains only the saved resolvable agent when it leaves new-agent disc
       assert.ok(result.errors.some((entry) => entry.code === "unsupported_agent"));
     }
   }
+});
+
+void test("quiet hours need distinct times in a real zone and may cross midnight", () => {
+  const catalog = createProtectedAutomationCatalog({ agents, models: [model] });
+  assert.ok(catalog);
+  const draft = { ...baseDraft, schedule: { kind: "every", everyMs: 3_600_000 } };
+  const quietHours = { start: "22:00", end: "06:00", tz: "America/Los_Angeles" };
+  const valid = validateProtectedAutomationDraft({ ...draft, quietHours }, catalog);
+  assert.ok(valid.valid);
+  assert.deepEqual(valid.draft.quietHours, quietHours);
+  for (const candidate of [
+    { ...quietHours, end: "22:00" },
+    { ...quietHours, tz: "Mars/Olympus_Mons" },
+    { ...quietHours, start: "24:00" },
+    { ...quietHours, start: "7:00" },
+  ]) {
+    assert.equal(
+      validateProtectedAutomationDraft({ ...draft, quietHours: candidate }, catalog).valid,
+      false,
+    );
+  }
+  // 2026-07-01 is PDT (UTC-7): 05:30Z = 22:30 local, 13:30Z = 06:30 local, 12:59Z = 05:59 local.
+  assert.equal(
+    isWithinProtectedAutomationQuietHours(quietHours, Date.parse("2026-07-01T05:30:00Z")),
+    true,
+  );
+  assert.equal(
+    isWithinProtectedAutomationQuietHours(quietHours, Date.parse("2026-07-01T12:59:00Z")),
+    true,
+  );
+  assert.equal(
+    isWithinProtectedAutomationQuietHours(quietHours, Date.parse("2026-07-01T13:00:00Z")),
+    false,
+  );
+  assert.equal(
+    isWithinProtectedAutomationQuietHours(quietHours, Date.parse("2026-07-01T20:00:00Z")),
+    false,
+  );
+  const midday = { start: "12:00", end: "13:00", tz: "UTC" };
+  assert.equal(
+    isWithinProtectedAutomationQuietHours(midday, Date.parse("2026-07-01T12:00:00Z")),
+    true,
+  );
+  assert.equal(
+    isWithinProtectedAutomationQuietHours(midday, Date.parse("2026-07-01T13:00:00Z")),
+    false,
+  );
+  assert.deepEqual(
+    applyProtectedAutomationPatch(
+      {
+        ...valid.draft,
+        thinking: valid.draft.thinking ?? "ultra",
+        id: "a",
+        version: "1",
+        enabled: true,
+        state: "active",
+      },
+      { quietHours: null },
+    ).quietHours,
+    undefined,
+  );
 });
 
 void test("paced drafts require an advertised interval and an in-bounds fallback", () => {

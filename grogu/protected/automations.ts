@@ -1,6 +1,7 @@
 import { Value } from "typebox/value";
 import {
   isValidProtectedAutomationPacing,
+  isValidProtectedAutomationQuietHours,
   protectedAutomationIntradayLimits,
   ProtectedAutomationDraftSchema,
   type ProtectedAgentCatalogDto,
@@ -265,6 +266,18 @@ export function validateProtectedAutomationDraft(
           ),
         );
       }
+    }
+    if (
+      resolvedDraft.quietHours &&
+      !isValidProtectedAutomationQuietHours(resolvedDraft.quietHours)
+    ) {
+      errors.push(
+        error(
+          "quietHours",
+          "invalid_value",
+          "Choose different start and end times in a valid time zone.",
+        ),
+      );
     }
   }
   if (

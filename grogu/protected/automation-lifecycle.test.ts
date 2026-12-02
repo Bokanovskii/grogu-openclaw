@@ -2997,6 +2997,36 @@ void test("quiet decisions retain results without owner or follower notification
     "https://push.example.invalid/follower",
   );
   assert.equal(sends.length, 1);
+  const utcHour = new Date().getUTCHours();
+  const hhmm = (hour: number) => `${String(hour % 24).padStart(2, "0")}:00`;
+  const quietPush = (start: number, end: number) =>
+    notifyProtectedAutomationAlert({
+      stateDir: r.f.stateDir,
+      issuer,
+      ownerSubject: r.f.ownerSubject,
+      main: { chatId: "synthetic-main", messageId: "synthetic-message" },
+      text: "🌧️ Quiet window alert",
+      automation: {
+        profileId: r.f.ownerId,
+        automationId: r.f.automationId,
+        runId: alert.runId,
+        quietHours: { start: hhmm(start), end: hhmm(end), tz: "UTC" },
+        assertCurrent() {},
+        revalidate: async () => {},
+      },
+    });
+  await quietPush(utcHour, utcHour + 1);
+  assert.equal(sends.length, 1);
+  assert.deepEqual(outcomes().at(-1), {
+    event: "automation-alert-push",
+    runId: alert.runId,
+    outcome: "quiet-hours",
+  });
+  assert.deepEqual(await r.inbox(r.f.ownerId), [alert.runId]);
+  await quietPush(utcHour + 2, utcHour + 3);
+  assert.equal(sends.length, 2);
+  sends.pop();
+  assert.equal(outcomes().at(-1)?.outcome, "accepted");
   let checks = 0;
   await assert.rejects(
     push(alert.runId, async () => {

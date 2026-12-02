@@ -81,11 +81,14 @@ export const AutomationsChatListParametersSchema = node({
 export const AutomationsChatReadParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
 });
+// Quiet hours are set in the automation editor, which negotiates them; chat drafts omit them.
+const AutomationsChatDraftSchema = Type.Omit(ProtectedAutomationDraftSchema, ["quietHours"]);
 export const AutomationsChatProposeCreateParametersSchema = node({
-  draft: ProtectedAutomationDraftSchema,
+  draft: AutomationsChatDraftSchema,
 });
 export const AutomationsChatProposalPatchSchema = Type.Omit(ProtectedAutomationPatchRequestSchema, [
   "enabled",
+  "quietHours",
 ]);
 export const AutomationsChatProposePatchParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
@@ -95,7 +98,7 @@ export const AutomationsChatProposePatchParametersSchema = node({
 
 export const AutomationsAuthoringReadParametersSchema = node({});
 export const AutomationsAuthoringUpdateParametersSchema = node({
-  draft: ProtectedAutomationDraftSchema,
+  draft: AutomationsChatDraftSchema,
 });
 export const AutomationsAuthoringSaveParametersSchema = node({
   draftRevision: Type.Optional(
@@ -115,7 +118,7 @@ export type AutomationsChatProposeCreateParameters = Static<
 >;
 export type AutomationsChatProposalPatch = Omit<
   Static<typeof ProtectedAutomationPatchRequestSchema>,
-  "enabled"
+  "enabled" | "quietHours"
 >;
 export type AutomationsChatProposePatchParameters = Static<
   typeof AutomationsChatProposePatchParametersSchema

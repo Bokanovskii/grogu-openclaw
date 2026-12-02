@@ -95,6 +95,7 @@ import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-w
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   protectedConversationsCapability,
+  protectedResearchTopicDetailCapability,
   isProtectedAutomationStartRequest,
   isProtectedAutomationReplyRequest,
   isProtectedCloseTopicRequest,
@@ -7463,6 +7464,10 @@ export function createProtectedHttp(options: {
                       identity.kind !== "development",
                     ),
                     createAndStart: Boolean(admitStorage && pacingCatalog),
+                    ...(admitStorage &&
+                    hasClientCapability(request.headers, protectedResearchTopicDetailCapability)
+                      ? { topicDetail: true as const }
+                      : {}),
                   },
                 }
               : {}),

@@ -222,6 +222,17 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.equal(third.topics[0].id, "synthetic-goal");
     assert.equal(third.topics[0].lane, "isolated");
     assert.equal(third.nextCursor, undefined);
+    const conversationCapabilities = async (capabilities: string) =>
+      (await ok(await call("owner", "/me", {}, capabilities))).capabilities.conversations;
+    assert.equal(
+      Object.hasOwn(await conversationCapabilities("automation-conversations-v1"), "topicDetail"),
+      false,
+    );
+    assert.equal(
+      (await conversationCapabilities("automation-conversations-v1, research-topic-detail-v1"))
+        .topicDetail,
+      true,
+    );
     const detail = (member: Member, topicId: string, query = "?lane=member") =>
       call(member, `/research/topics/${topicId}${query}`, {}, "automation-conversations-v1");
     const opened = await ok(await detail("owner", "synthetic-goal"));

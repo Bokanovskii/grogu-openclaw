@@ -37,6 +37,7 @@ export type ProtectedCopilotModel = {
 
 // Only GitHub's public account-tier endpoints can receive a parallel probe. Tenant-specific
 // credentials and alternate endpoints always wait for fresh GitHub account discovery.
+const recentAccountMs = 60_000;
 const publicTierEndpoints = new Set([
   "https://api.individual.githubcopilot.com",
   "https://api.business.githubcopilot.com",
@@ -99,6 +100,10 @@ export function createProtectedCopilotModelLookup(
   loadApi: () => Promise<CopilotApi> = () => import("../../extensions/github-copilot/api.js"),
 ) {
   const routes = new LruCache<{ baseUrl: string; until: number }>(64);
+  // A member's next turn usually follows within a minute. Reusing the confirmed account and its
+  // catalog for that long removes both checks from the turn's critical path; inference still
+  // authenticates every request, and any denial evicts the entry.
+  const recent = new LruCache<{ baseUrl: string; catalog: CatalogModel[]; until: number }>(64);
   return async function fetchProtectedCopilotModels(
     credential: { accessToken: string; expiresAt?: number },
     authority: {
@@ -153,40 +158,59 @@ export function createProtectedCopilotModelLookup(
         });
         return { catalog, ms: performance.now() - start };
       };
-      const hint = key && routes.get(key);
-      const priorUrl = hint && hint.until > Date.now() ? hint.baseUrl : undefined;
-      const early = priorUrl
-        ? readCatalog(priorUrl, githubToken, AbortSignal.any([authority.signal, probe.signal]))
-        : undefined;
-      // A catalog failure must not mask an account denial or a move to a different endpoint.
-      void early?.catch(() => {});
-      const authStart = performance.now();
-      const auth = await api
-        .resolveCopilotRuntimeAuth({
-          githubToken,
-          ...(bound && { boundGithubDomain: bound.githubDomain }),
-          signal: authority.signal,
-        })
-        .finally(() => options?.note?.("copilotAccountMs", performance.now() - authStart));
-      await authority.revalidate();
-      assertCredential();
-      const matched = early && priorUrl === auth.baseUrl && githubToken === auth.apiKey;
-      if (!matched) {
-        probe.abort();
-      }
-      const { catalog, ms } = await (matched
-        ? early
-        : readCatalog(auth.baseUrl, auth.apiKey, authority.signal));
-      options?.note?.("copilotCatalogMs", ms);
-      await authority.revalidate();
-      assertCredential();
-      if (key && publicTierEndpoints.has(auth.baseUrl)) {
-        routes.set(key, {
-          baseUrl: auth.baseUrl,
-          until: Math.min(Date.now() + 5 * 60_000, credential.expiresAt ?? Infinity),
-        });
-      } else if (key) {
-        routes.delete(key);
+      const confirmAccount = async () => {
+        const hint = key && routes.get(key);
+        const priorUrl = hint && hint.until > Date.now() ? hint.baseUrl : undefined;
+        const early = priorUrl
+          ? readCatalog(priorUrl, githubToken, AbortSignal.any([authority.signal, probe.signal]))
+          : undefined;
+        // A catalog failure must not mask an account denial or a move to a different endpoint.
+        void early?.catch(() => {});
+        const authStart = performance.now();
+        const auth = await api
+          .resolveCopilotRuntimeAuth({
+            githubToken,
+            ...(bound && { boundGithubDomain: bound.githubDomain }),
+            signal: authority.signal,
+          })
+          .finally(() => options?.note?.("copilotAccountMs", performance.now() - authStart));
+        await authority.revalidate();
+        assertCredential();
+        const matched = early && priorUrl === auth.baseUrl && githubToken === auth.apiKey;
+        if (!matched) {
+          probe.abort();
+        }
+        const { catalog, ms } = await (matched
+          ? early
+          : readCatalog(auth.baseUrl, auth.apiKey, authority.signal));
+        options?.note?.("copilotCatalogMs", ms);
+        await authority.revalidate();
+        assertCredential();
+        if (key && publicTierEndpoints.has(auth.baseUrl)) {
+          routes.set(key, {
+            baseUrl: auth.baseUrl,
+            until: Math.min(Date.now() + 5 * 60_000, credential.expiresAt ?? Infinity),
+          });
+        } else if (key) {
+          routes.delete(key);
+        }
+        return { auth, catalog };
+      };
+      const reused = key ? recent.get(key) : undefined;
+      let auth: { baseUrl: string };
+      let catalog: CatalogModel[];
+      if (reused && reused.until > Date.now()) {
+        ({ catalog } = reused);
+        auth = { baseUrl: reused.baseUrl };
+      } else {
+        ({ auth, catalog } = await confirmAccount());
+        if (key && publicTierEndpoints.has(auth.baseUrl)) {
+          recent.set(key, {
+            baseUrl: auth.baseUrl,
+            catalog,
+            until: Math.min(Date.now() + recentAccountMs, credential.expiresAt ?? Infinity),
+          });
+        }
       }
       return catalog.filter(api.isCopilotCatalogModelVisible).map((definition) => {
         const vendor = options?.includeVendor ? api.getCopilotCatalogVendor(definition) : undefined;
@@ -215,6 +239,7 @@ export function createProtectedCopilotModelLookup(
     } catch (error) {
       if (key) {
         routes.delete(key);
+        recent.delete(key);
       }
       await authority.revalidate();
       assertCredential();

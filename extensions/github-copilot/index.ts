@@ -45,7 +45,7 @@ import { wrapCopilotProviderStream } from "./stream.js";
 const COPILOT_ENV_VAR = "COPILOT_GITHUB_TOKEN";
 const DEFAULT_COPILOT_PROFILE_ID = "github-copilot:github";
 const COPILOT_SECRET_STORE_NAME_PREFIX = "GITHUB_COPILOT_TOKEN";
-const RUNTIME_AUTH_REUSE_MS = 60_000;
+const RUNTIME_AUTH_REUSE_MS = 2 * 60_000;
 
 function buildCopilotTokenProfile(
   ctx: ProviderAuthContext,

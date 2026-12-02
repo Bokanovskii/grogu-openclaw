@@ -2655,8 +2655,12 @@ existing budget. The token is used for that request only. Turns may
 select a listed model and reasoning level; unavailable choices are rejected.
 For a public GitHub credential, Alcove remembers the account endpoint
 for up to five minutes. It keeps at most 64 endpoint hints, keyed by a digest
-of the profile ID and credential. It stores neither tokens nor model lists.
-On a repeat lookup, it can check the account and read the catalog in parallel.
+of the profile ID and credential. It never stores tokens. For one minute after
+both checks succeed, a turn or model list with the same profile and credential
+reuses that account endpoint and model list, so a quick follow-up turn skips both
+network checks. The turn still checks Alcove access, and the provider still
+authenticates every model request. Any denial forgets the entry.
+After that minute, a lookup can check the account and read the catalog in parallel.
 Both checks must succeed. If GitHub reports a different endpoint, Alcove reads
 that catalog instead. Enterprise tenant credentials always resolve the account
 first. The `copilotAccountMs` and `copilotCatalogMs` timing

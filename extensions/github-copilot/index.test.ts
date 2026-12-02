@@ -241,7 +241,7 @@ describe("github-copilot plugin", () => {
       githubToken: "github-source-token",
       env: {},
       githubDomain: "github.com",
-      reuseValidatedMs: 60_000,
+      reuseValidatedMs: 120_000,
     });
     expect(prepared).toEqual({
       apiKey: "github-source-token",
@@ -287,7 +287,7 @@ describe("github-copilot plugin", () => {
       githubToken: "durable-github-token",
       env: {},
       githubDomain: "acme.ghe.com",
-      reuseValidatedMs: 60_000,
+      reuseValidatedMs: 120_000,
     });
   });
 

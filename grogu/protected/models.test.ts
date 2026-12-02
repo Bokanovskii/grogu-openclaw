@@ -60,10 +60,12 @@ function fixture() {
   return { lookup, state, calls };
 }
 
-void test("repeat lookup overlaps both live checks without retaining a model or a grant", async () => {
+void test("a later lookup overlaps both live checks and keeps no stale model or grant", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const { lookup, state, calls } = fixture();
   assert.equal((await lookup(credential, member))[0]?.model.id, "first");
   assert.deepEqual(calls.splice(0), ["account", individual]);
+  t.mock.timers.tick(60_001);
   const hold = Promise.withResolvers<void>();
   state.accountReady = hold.promise;
   state.hidden = true;
@@ -77,11 +79,13 @@ void test("repeat lookup overlaps both live checks without retaining a model or 
   assert.deepEqual(await repeated, []);
   state.hidden = false;
   state.baseUrl = business;
+  t.mock.timers.tick(60_001);
   const moved = await lookup(credential, member);
   assert.equal(moved[0]?.model.label, business);
   assert.equal(moved[0]?.baseUrl, business);
 
   for (const source of ["denyAccount", "denyCatalog"] as const) {
+    t.mock.timers.tick(60_001);
     state[source] = true;
     await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
     state[source] = false;
@@ -89,6 +93,33 @@ void test("repeat lookup overlaps both live checks without retaining a model or 
     await lookup(credential, member);
     assert.deepEqual(calls, ["account", business], "a denial evicts the hint");
   }
+});
+
+void test("a turn within a minute reuses the confirmed account and catalog", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const { lookup, state, calls } = fixture();
+  await lookup(credential, member);
+  calls.length = 0;
+  state.denyAccount = true;
+  t.mock.timers.tick(60_000);
+  const reused = await lookup(credential, member, { includeVendor: true });
+  assert.equal(reused[0]?.model.id, "first");
+  assert.equal(reused[0]?.baseUrl, individual);
+  assert.deepEqual(calls, [], "no live check within the minute");
+  await lookup(credential, { ...member, profileId: "other" }).catch(() => {});
+  assert.deepEqual(calls.splice(0), ["account"], "reuse never crosses profiles");
+  await assert.rejects(
+    lookup(credential, {
+      ...member,
+      revalidate: async () => {
+        throw new Error("revoked");
+      },
+    }),
+    /revoked/,
+    "Alcove access is still checked on every lookup",
+  );
+  t.mock.timers.tick(1);
+  await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
 });
 
 void test("route hints never cross profiles, credentials, ambient tenants, or a deadline", async (t) => {
@@ -144,10 +175,12 @@ void test("an unbound credential follows the current ambient tenant", async (t) 
       process.env.COPILOT_GITHUB_DOMAIN = previous;
     }
   });
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const { lookup, calls } = fixture();
   const token = { accessToken: "synthetic-unbound" };
   process.env.COPILOT_GITHUB_DOMAIN = "github.com";
   await lookup(token, member);
+  t.mock.timers.tick(60_001);
   await lookup(token, member);
   assert.deepEqual(calls.splice(0), ["account", individual, individual, "account"]);
   process.env.COPILOT_GITHUB_DOMAIN = "one.ghe.com";

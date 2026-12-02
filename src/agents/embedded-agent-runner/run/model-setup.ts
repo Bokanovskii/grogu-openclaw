@@ -39,7 +39,7 @@ import {
 import type { ModelCatalogEntry } from "../../model-catalog.types.js";
 import { resolveModelCandidateChain } from "../../model-fallback-candidates.js";
 import type { ModelRef } from "../../model-selection.js";
-import { OPENAI_PROVIDER_ID, resolveSelectedOpenAIRuntimeProvider } from "../../openai-routing.js";
+import { resolveSelectedOpenAIRuntimeProvider } from "../../openai-routing.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
@@ -451,12 +451,12 @@ export async function resolveEmbeddedRunModelSetup(params: {
       config: runParams.config,
       workspaceDir: params.workspaceDir,
     });
-    // A verified request credential owns the subscription route. Ambient
-    // profiles must not choose a different route during model discovery.
-    const requestAuth =
-      provider === OPENAI_PROVIDER_ID && runParams.requestModelCredential
-        ? resolveRequestModelCredential(runParams.requestModelCredential, provider, modelId)
-        : undefined;
+    // A verified request credential owns the route and its sign-in mode. Ambient
+    // profiles must not choose a different route during model discovery, and
+    // reading their store would only delay the request.
+    const requestAuth = runParams.requestModelCredential
+      ? resolveRequestModelCredential(runParams.requestModelCredential, provider, modelId)
+      : undefined;
     const tieredResolution = await resolveTieredModel({
       abortSignal: runParams.abortSignal,
       assertCurrent: params.assertCurrent,
@@ -469,8 +469,8 @@ export async function resolveEmbeddedRunModelSetup(params: {
         : runParams.requestedRouteResolution,
       config: resolveRequestModelConfig(runParams, provider, modelId),
       workspaceDir: params.workspaceDir,
-      ...(requestAuth?.mode === "oauth"
-        ? { authProfileMode: requestAuth.mode }
+      ...(requestAuth
+        ? { authProfileMode: requestAuth.mode === "api-key" ? "api_key" : requestAuth.mode }
         : { authProfileId: runParams.authProfileId }),
       preparedModelRuntime: params.preparedModelRuntime,
       staticCatalogOwnsTransport: pluginHarnessOwnsTransport,

@@ -54,83 +54,89 @@ const cases = [
 ] as const;
 
 describe("initial model setup", () => {
-  it("uses the request's OAuth mode instead of a stored OpenAI API-key profile", async () => {
-    await withOpenClawTestState(
-      { label: "request-openai-model", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
-      async (state) => {
-        const requestProvider = "openai";
-        const model = "fixture-model";
-        const config: OpenClawConfig = {};
-        const agentDir = state.agentDir();
-        const { workspaceDir } = state;
-        const generation = createModelGenerationFixture({
-          label: "request-openai",
-          provider: requestProvider,
-          requestProvider,
-          modelId: model,
-          agentDir,
-          workspaceDir,
-          config,
-        });
-        const authProfileId = "openai:host-fixture";
-        writePersistedAuthProfileStoreRaw(
-          {
-            version: 1,
-            profiles: {
-              [authProfileId]: {
-                type: "api_key",
-                provider: requestProvider,
-                key: "synthetic-host-key",
+  it.each([
+    { requestProvider: "openai", mode: "oauth" },
+    { requestProvider: "github-copilot", mode: "token" },
+    { requestProvider: "anthropic", mode: "api_key" },
+  ] as const)(
+    "uses the $requestProvider request's $mode mode instead of a stored profile",
+    async ({ requestProvider, mode }) => {
+      await withOpenClawTestState(
+        { label: "request-openai-model", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+        async (state) => {
+          const model = "fixture-model";
+          const config: OpenClawConfig = {};
+          const agentDir = state.agentDir();
+          const { workspaceDir } = state;
+          const generation = createModelGenerationFixture({
+            label: "request-openai",
+            provider: requestProvider,
+            requestProvider,
+            modelId: model,
+            agentDir,
+            workspaceDir,
+            config,
+          });
+          const authProfileId = `${requestProvider}:host-fixture`;
+          writePersistedAuthProfileStoreRaw(
+            {
+              version: 1,
+              profiles: {
+                [authProfileId]: {
+                  type: "api_key",
+                  provider: requestProvider,
+                  key: "synthetic-host-key",
+                },
               },
             },
-          },
-          agentDir,
-        );
-        const credential = createRequestModelCredential({
-          provider: requestProvider,
-          model,
-          accessToken: "synthetic-request-token",
-          assertCurrent: () => {},
-        });
-        try {
-          await withPluginRuntimeGenerationScope(generation.preparedModelRuntime, async () => {
-            const resolved = await resolveEmbeddedRunModelSetup({
-              assertCurrent: () => {},
-              runParams: {
-                config,
-                sessionId: "request-openai",
-                runId: "request-openai",
-                workspaceDir,
-                prompt: "Synthetic request",
-                timeoutMs: 1000,
-                agentHarnessId: "openclaw",
-                authProfileId,
-                requestModelCredential: credential.handle,
-              },
-              agentDir,
-              workspaceDir,
-              provider: requestProvider,
-              modelId: model,
-              globalLane: "test",
-              hookRunner: undefined,
-              hookContext: { sessionId: "request-openai", workspaceDir },
-              onHooksResolved: () => {},
-              preparedModelRuntime: generation.preparedModelRuntime,
-            });
-            expect(resolved.model.id).toBe(model);
-            expect(generation.resolveDynamicModel).toHaveBeenCalledWith(
-              expect.objectContaining({ authProfileMode: "oauth" }),
-            );
-            expect(generation.resolveDynamicModel).not.toHaveBeenCalledWith(
-              expect.objectContaining({ authProfileId }),
-            );
+            agentDir,
+          );
+          const credential = createRequestModelCredential({
+            provider: requestProvider,
+            model,
+            accessToken: "synthetic-request-token",
+            assertCurrent: () => {},
           });
-        } finally {
-          credential.close();
-        }
-      },
-    );
-  });
+          try {
+            await withPluginRuntimeGenerationScope(generation.preparedModelRuntime, async () => {
+              const resolved = await resolveEmbeddedRunModelSetup({
+                assertCurrent: () => {},
+                runParams: {
+                  config,
+                  sessionId: "request-openai",
+                  runId: "request-openai",
+                  workspaceDir,
+                  prompt: "Synthetic request",
+                  timeoutMs: 1000,
+                  agentHarnessId: "openclaw",
+                  authProfileId,
+                  requestModelCredential: credential.handle,
+                },
+                agentDir,
+                workspaceDir,
+                provider: requestProvider,
+                modelId: model,
+                globalLane: "test",
+                hookRunner: undefined,
+                hookContext: { sessionId: "request-openai", workspaceDir },
+                onHooksResolved: () => {},
+                preparedModelRuntime: generation.preparedModelRuntime,
+              });
+              expect(resolved.model.id).toBe(model);
+              expect(generation.resolveDynamicModel).toHaveBeenCalledWith(
+                expect.objectContaining({ authProfileMode: mode }),
+              );
+              expect(generation.resolveDynamicModel).not.toHaveBeenCalledWith(
+                expect.objectContaining({ authProfileId }),
+              );
+            });
+          } finally {
+            credential.close();
+          }
+        },
+      );
+    },
+  );
 
   it.each(cases)("preserves $name through $tier materialization", async (scenario) => {
     const { tier } = scenario;

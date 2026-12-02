@@ -2919,6 +2919,7 @@ void test("quiet decisions retain results without owner or follower notification
       issuer,
       ownerSubject: r.f.ownerSubject,
       main: { chatId: "synthetic-main", messageId: "synthetic-message" },
+      text: "🌧️ **Rain threshold** met now\n- Expect **12 mm** by noon",
       automation: {
         profileId: r.f.ownerId,
         automationId: r.f.automationId,
@@ -2970,8 +2971,8 @@ void test("quiet decisions retain results without owner or follower notification
     {
       subscription,
       payload: JSON.stringify({
-        title: "Alcove",
-        body: "An automation alert is ready. Open Alcove to read it.",
+        title: "Grogu",
+        body: "🌧️ Rain threshold met now",
         tag: "automation-alert",
         url: "/#main/synthetic-main/synthetic-message",
       }),
@@ -3059,12 +3060,29 @@ void test("quiet decisions retain results without owner or follower notification
   });
   assert.equal(
     outcomes().some((entry) =>
-      /Private provider|push\.example|synthetic-key|synthetic-auth|threshold/u.test(
+      /Private provider|push\.example|synthetic-key|synthetic-auth|threshold|Rain/u.test(
         JSON.stringify(entry),
       ),
     ),
     false,
   );
+});
+
+void test("alert push previews show the plain headline of the Main alert", async () => {
+  const { automationAlertPreview } = await import("./push.js");
+  assert.equal(
+    automationAlertPreview(
+      "\n## 🚆 **Train 42** delayed to [platform 3](https://example.test)\n- Late",
+    ),
+    "🚆 Train 42 delayed to platform 3",
+  );
+  assert.equal(
+    automationAlertPreview("---\n- ✅ Done: `ticket` *booked*"),
+    "✅ Done: ticket booked",
+  );
+  const long = automationAlertPreview(`📈 ${"price ".repeat(40)}`);
+  assert.ok(long.endsWith("…") && Array.from(long).length <= 120, long);
+  assert.equal(automationAlertPreview(" \n**  **\n"), "A new alert is ready.");
 });
 
 void test("follower results require a current grant and an isolated finished run", async (t) => {

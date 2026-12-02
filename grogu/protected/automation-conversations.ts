@@ -343,7 +343,13 @@ export function createProtectedAutomationConversations(input: {
         }
         return (await input.chats.read(authority, chatId)).messages.flatMap((message) =>
           message.automationAlert
-            ? [{ ...message.automationAlert, main: { chatId, messageId: message.id } }]
+            ? [
+                {
+                  ...message.automationAlert,
+                  main: { chatId, messageId: message.id },
+                  text: message.text,
+                },
+              ]
             : [],
         );
       });
@@ -377,7 +383,7 @@ export function createProtectedAutomationConversations(input: {
           text: admitted.text,
           alert: { ...admitted.alert, runId: result.alert.runId },
         });
-        return { chatId, messageId: receipt.messageId };
+        return { chatId, messageId: receipt.messageId, text: admitted.text };
       });
     },
     deliverResearch(

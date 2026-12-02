@@ -1612,12 +1612,10 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.ok(pushDeliveries.length > 0, "eligible HTTP runs start owner push delivery");
   for (const delivery of pushDeliveries) {
     assert.deepEqual(delivery.subscription, pushSubscription);
-    assert.deepEqual(JSON.parse(delivery.payload), {
-      title: "Alcove",
-      body: "An automation alert is ready. Open Alcove to read it.",
-      tag: "automation-alert",
-      url: "/#notifications",
-    });
+    const { body, url: link, ...payload } = JSON.parse(delivery.payload);
+    assert.deepEqual(payload, { title: "Grogu", tag: "automation-alert" });
+    assert.match(link, /^\/#main\/[^/]+\/[^/]+$/u);
+    assert.match(body, /^Synthetic |^Temporary /u);
   }
   t.mock.timers.tick(5 * 60_000);
   const disabledScripts = createProtectedScriptBroker({
@@ -2434,7 +2432,7 @@ void test("a done-when watch pauses itself once and still delivers its result", 
   );
   assert.equal(
     result?.text,
-    `Completed: ${doneWhen} — paused. Synthetic booking confirmation.\n\nTemporary file staged.`,
+    `✅ Done: ${doneWhen} — paused. Synthetic booking confirmation.\n\nTemporary file staged.`,
   );
   assert.ok(
     (await (await call("/automations/inbox")).json()).entries.some(
@@ -2511,7 +2509,7 @@ void test("a done-when run that fails after completing keeps its schedule", asyn
   const results = (await (await call(`/automations/${watched.id}/runs`)).json()).runs as Array<{
     text?: string;
   }>;
-  assert.ok(!results.some((row) => row.text?.startsWith("Completed:")));
+  assert.ok(!results.some((row) => row.text?.startsWith("✅ Done:")));
 });
 
 beforeTests(async () => {

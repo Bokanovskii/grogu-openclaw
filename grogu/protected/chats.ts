@@ -256,6 +256,11 @@ function sideReturnOf(message: Record<string, unknown>) {
     : undefined;
 }
 
+/** Main is a system conversation each member gets once; it never uses a chat-budget slot. */
+function chargesChatBudget(entry: SessionEntry) {
+  return conversationOf(entry)?.kind !== "main";
+}
+
 function summary(entry: SessionEntry): ProtectedChatSummary {
   const side = sideOf(entry);
   const conversation = conversationOf(entry);
@@ -489,7 +494,7 @@ export function createProtectedChats(options: {
     id: string,
     title: string | undefined,
     selectedAgentId: string,
-    { firstTurn = false, autoTitle = false } = {},
+    { firstTurn = false, autoTitle = false, budgetExempt = false } = {},
   ): Promise<SessionEntry> => {
     const owned = await ownedEntries(authority);
     if (firstTurn && owned.some((entry) => entry.sessionId === id)) {
@@ -499,7 +504,7 @@ export function createProtectedChats(options: {
         "This message was already admitted. Read its first turn.",
       );
     }
-    if (owned.length >= options.maxChatsPerUser) {
+    if (!budgetExempt && owned.filter(chargesChatBudget).length >= options.maxChatsPerUser) {
       throw new ProtectedError(
         413,
         "quota_exceeded",
@@ -1808,6 +1813,7 @@ export function createProtectedChats(options: {
       }
       const entry = await prepareNewEntry(authority, id, title, selectedAgentId, {
         autoTitle: title === undefined && !authoring && !automationRun,
+        budgetExempt: conversation?.kind === "main",
       });
       const result = await createSessionEntryWithTranscript(
         scope(authority, id),
@@ -1888,7 +1894,7 @@ export function createProtectedChats(options: {
         }
         return { chat: summary(replay), created: false };
       }
-      if (owned.length >= options.maxChatsPerUser) {
+      if (owned.filter(chargesChatBudget).length >= options.maxChatsPerUser) {
         throw new ProtectedError(
           413,
           "quota_exceeded",

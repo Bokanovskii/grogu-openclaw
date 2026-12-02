@@ -342,8 +342,10 @@ function convertResponsesMessagesWithStyle(
   // Runtime facts (session key and host details) vary per chat. Providers such as Copilot
   // cache the system message only as a whole, so keep it identical across chats and carry
   // those facts in the first user turn instead, as Chat Completions already does.
+  // Native OpenAI caches by token prefix and retains user turns verbatim through server
+  // compaction, so it keeps the facts in place rather than freezing them into a window.
   const relocatable =
-    includeSystemPrompt && context.systemPrompt
+    includeSystemPrompt && context.systemPrompt && !supportsNativeOpenAIResponsesEndpoint(model)
       ? splitSystemPromptRelocatableBoundary(context.systemPrompt)
       : undefined;
   let systemMessage: ResponseInputItem.Message | undefined;
@@ -361,6 +363,8 @@ function convertResponsesMessagesWithStyle(
   if (replayPlan.compactedWindow) {
     messages.push(...replayPlan.compactedWindow);
   }
+  // Canonical compacted items are provider-owned and must not carry the relocated facts.
+  const firstReplayIndex = messages.length;
   let replayMessages = replayPlan.compaction
     ? [replayPlan.compaction, ...transformedMessages]
     : transformedMessages;
@@ -580,7 +584,7 @@ function convertResponsesMessagesWithStyle(
     msgIndex += 1;
   }
   if (systemMessage && relocatable?.relocatable) {
-    relocateResponsesRuntimeFacts(messages, systemMessage, relocatable);
+    relocateResponsesRuntimeFacts(messages, firstReplayIndex, systemMessage, relocatable);
   }
   return messages;
 }
@@ -588,13 +592,14 @@ function convertResponsesMessagesWithStyle(
 /** Moves the bounded Runtime facts to the first user turn; without one they stay in place. */
 function relocateResponsesRuntimeFacts(
   messages: ResponseInput,
+  firstReplayIndex: number,
   system: ResponseInputItem.Message,
   split: { remainingPrompt: string; relocatable: string },
 ): void {
   // A trailing carrier would rewrite the earlier user turn on every follow-up.
   const carrier = messages.find(
-    (item): item is ResponseInputItem.Message =>
-      item !== system &&
+    (item, index): item is ResponseInputItem.Message =>
+      index >= firstReplayIndex &&
       item.type === "message" &&
       "role" in item &&
       item.role === "user" &&

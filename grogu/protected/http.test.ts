@@ -186,6 +186,7 @@ void test(
       "latin1",
     );
     let overflow = false;
+    let ordinaryFileId: string;
     let blockedAttachmentKey: { entered: () => void; wait: Promise<void> } | undefined;
     let blockedAutomation: { entered: () => void; wait: Promise<void> } | undefined;
     let proposedNextCheck = false;
@@ -802,7 +803,7 @@ void test(
           .map((line) => JSON.parse(line))
           .filter((event) => event.type === "file");
         assert.equal(fileEvents.length, 2, fileTrace);
-        const ordinaryFileId = fileEvents[0].file.id;
+        ordinaryFileId = fileEvents[0].file.id;
         const requestedDownload = await call(`/artifacts/${fileEvents[0].file.id}/download`, {
           headers: { ...fileHeaders, "if-match": fileEvents[0].file.version },
         });

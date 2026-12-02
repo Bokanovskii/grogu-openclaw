@@ -2462,9 +2462,9 @@ always alerts. A run that fails or is interrupted after the call does not pause;
 the automation keeps its schedule and shows the failed run. Repeat calls in a run are idempotent.
 Ordinary, setup, managed Research, and follower contexts never receive the tool.
 
-After an eligible inbox commit, the configured service owner's existing enabled,
-profile-bound Web Push subscriptions receive one `automation-alert` notice for
-the committed Main alert post:
+After an eligible inbox commit, each recipient's own enabled, profile-bound Web
+Push subscriptions receive one `automation-alert` notice for the committed Main
+alert post:
 
 ```json
 {
@@ -2482,11 +2482,24 @@ rechecks current membership and inbox access before starting the send. Web Push
 payloads are encrypted end to end to the subscription (RFC 8291), so the push
 service cannot read them; only the alert headline reaches the owner's own
 device. Automation names, the rest of the report, run IDs, and account IDs do
-not leave the server. Access-request pushes are unchanged. Member phone
-subscriptions are not added by this route. Push is best effort: failures are
+not leave the server. Access-request and issue-report pushes reach only the
+owner's profile. Push is best effort: failures are
 logged, but never discard a saved result or rerun its model. A completed inbox
 delivery is not replayed on restart; its legacy `push:"not-started"` response field
 does not report provider delivery or prove that a phone displayed the notice.
+Every signed-in human member manages their own devices. A client that sends
+`member-push-v1` in `X-Alcove-Capabilities` sees `capabilities.push: true` in
+`/me` and may call `GET /push/key` (`{ publicKey }`), `POST /push/subscribe`
+(`{ endpoint, keys: { p256dh, auth } }` → `{ subscriptionId }`), and
+`POST /push/unsubscribe` (`{ endpoint }` → `{ removed }`). These reuse the
+`ProtectedAdminPush*` schemas and limits and always bind to the caller's
+profile; unsubscribe removes only the caller's own binding. Without the
+capability the routes return 404; development identities get 403
+`push_unavailable`. The owner's `/admin/push/*` routes share the same handler.
+The browser's `pushManager.getSubscription()` reports this device's state.
+Removing a member clears their device subscriptions before profile access is
+revoked; a failed clear is logged and does not block removal.
+
 The owner owns an automation's runs and results. When a delivery commits, each
 subscribed follower of a published, isolated automation also gets its own inbox
 entry in the same transaction; the subscribers at that commit are the audience,

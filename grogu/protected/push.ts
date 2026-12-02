@@ -72,6 +72,36 @@ export async function unsubscribeProtectedPush(params: {
   return removed;
 }
 
+/** Member removal retires every device subscription bound to the removed profile. */
+export async function clearProtectedMemberPush(params: {
+  stateDir: string;
+  profileId: string;
+  assertCurrent: () => void;
+}) {
+  if (!(await hasBoundWebPushSubscriptions(params.stateDir))) {
+    return;
+  }
+  const owned: Array<{ endpoint: string; deviceId: string }> = [];
+  await withBoundWebPushSubscriptions(params.stateDir, (subscriptions) => {
+    for (const subscription of subscriptions) {
+      if (subscription.userProfileId === params.profileId) {
+        owned.push({ endpoint: subscription.endpoint, deviceId: subscription.deviceId });
+      }
+    }
+    return undefined;
+  });
+  for (const subscription of owned) {
+    params.assertCurrent();
+    await clearBoundWebPushSubscription({
+      baseDir: params.stateDir,
+      endpoint: subscription.endpoint,
+      expectedDeviceId: subscription.deviceId,
+      expectedUserProfileId: params.profileId,
+      guard: ownerGuard(params.profileId, params.assertCurrent),
+    });
+  }
+}
+
 async function notifyProtectedOwner(params: {
   stateDir: string;
   issuer: string;

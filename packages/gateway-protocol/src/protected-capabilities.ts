@@ -12,6 +12,7 @@ export const protectedMeCapabilities = node({
   openaiConnect: Type.Boolean(),
   admin: Type.Boolean(),
   accessInvites: Type.Optional(Type.Literal(true)),
+  push: Type.Optional(Type.Literal(true)),
   feedback: Type.Optional(Type.Boolean()),
   telemetry: Type.Optional(Type.Boolean()),
   ownerUsageV2: Type.Optional(Type.Literal(true)),
@@ -50,6 +51,8 @@ export const protectedMeCapabilities = node({
 export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY = "personal-connections-status-v1";
 export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY = "personal-connections-status-v2";
 export const PROTECTED_CHAT_TITLE_WORK_CAPABILITY = "chat-title-work-v1";
+/** Member-scoped `/push/*` routes; bodies reuse the `ProtectedAdminPush*` schemas. */
+export const PROTECTED_MEMBER_PUSH_CAPABILITY = "member-push-v1";
 
 const personalConnectionStatus = node({
   id,

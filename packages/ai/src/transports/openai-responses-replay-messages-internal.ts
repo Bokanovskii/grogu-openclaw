@@ -346,16 +346,15 @@ function convertResponsesMessagesWithStyle(
     includeSystemPrompt && context.systemPrompt
       ? splitSystemPromptRelocatableBoundary(context.systemPrompt)
       : undefined;
-  const systemMessageIndex = messages.length;
+  let systemMessage: ResponseInputItem.Message | undefined;
   if (includeSystemPrompt && context.systemPrompt) {
-    messages.push(
-      buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
-        {
-          type: "input_text",
-          text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt)),
-        },
-      ]),
-    );
+    systemMessage = buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
+      {
+        type: "input_text",
+        text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt)),
+      },
+    ]);
+    messages.push(systemMessage);
   }
   // The compact endpoint's output is already canonical provider input, not
   // internal user content to normalize or reinterpret as text/image blocks.
@@ -580,8 +579,8 @@ function convertResponsesMessagesWithStyle(
     }
     msgIndex += 1;
   }
-  if (relocatable?.relocatable) {
-    relocateResponsesRuntimeFacts(messages, systemMessageIndex, relocatable);
+  if (systemMessage && relocatable?.relocatable) {
+    relocateResponsesRuntimeFacts(messages, systemMessage, relocatable);
   }
   return messages;
 }
@@ -589,20 +588,19 @@ function convertResponsesMessagesWithStyle(
 /** Moves the bounded Runtime facts to the first user turn; without one they stay in place. */
 function relocateResponsesRuntimeFacts(
   messages: ResponseInput,
-  systemMessageIndex: number,
+  system: ResponseInputItem.Message,
   split: { remainingPrompt: string; relocatable: string },
 ): void {
-  const system = messages[systemMessageIndex];
   // A trailing carrier would rewrite the earlier user turn on every follow-up.
   const carrier = messages.find(
-    (item, index): item is ResponseInputItem.Message =>
-      index > systemMessageIndex &&
+    (item): item is ResponseInputItem.Message =>
+      item !== system &&
+      item.type === "message" &&
       "role" in item &&
       item.role === "user" &&
-      (item as { type?: string }).type === "message" &&
       Array.isArray(item.content),
   );
-  if (!carrier || !system || !("role" in system) || !Array.isArray(system.content)) {
+  if (!carrier) {
     return;
   }
   carrier.content = [

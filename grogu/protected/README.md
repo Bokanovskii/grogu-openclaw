@@ -2101,7 +2101,10 @@ the actual Main card. Unknown IDs and other members' outcomes return
 
 Each admitted human member has a stable private Main Grogu chat. Service startup
 and member admission reconcile the same native chat identity. Main cannot be
-deleted or shared. `GET /conversations/main` returns `{chatId}`. Alerts append to
+deleted or shared, and it never uses one of the member's chat-budget slots. A
+member at their storage limit can still sign in: `/me` then defers Main and
+Research setup, records `Protected Main setup waits for storage` on stderr, and a
+later `/me` creates them once there is room. `GET /conversations/main` returns `{chatId}`. Alerts append to
 the recipient's Main only after the result and eligible inbox entry are committed;
 arrival does not run a model. Owners receive private result text and followers
 only the currently permitted published result. Busy or over-quota Main delivery

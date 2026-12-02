@@ -7324,9 +7324,22 @@ export function createProtectedHttp(options: {
           assertCurrent();
         }
         if (admitStorage && identity.kind !== "development") {
-          await conversations.main({ ...authority, revalidate });
+          // A member at their storage limit must still sign in to free space; Main and
+          // Research are created on a later /me once there is room.
+          const deferWhenFull = async (step: string, run: () => Promise<unknown>) => {
+            try {
+              await run();
+            } catch (error) {
+              const code = publicError(error).code;
+              if (code !== "quota_exceeded" && code !== "storage_full") {
+                throw error;
+              }
+              process.stderr.write(`Protected ${step} setup waits for storage (${code}).\n`);
+            }
+          };
+          await deferWhenFull("Main", () => conversations.main({ ...authority, revalidate }));
           if (managedResearch && automationSchedulerStarted) {
-            await managedResearch.reconcile(profile.id);
+            await deferWhenFull("Research", () => managedResearch.reconcile(profile.id));
             await revalidate();
           }
         }

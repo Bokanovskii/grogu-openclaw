@@ -11105,6 +11105,65 @@ void test("An in-flight session capability stops when its profile is merged", as
   assert.doesNotMatch(events, /Must not cross the profile merge|"type":"done"/);
 });
 
+void test("a member at full storage can still sign in before Main exists", async (t) => {
+  const stateDir = path.resolve(".artifacts", `me-full-storage-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+  const origin = "https://full.example";
+  const issuer = "https://identity.example";
+  const expiresAt = Date.now() + 120_000;
+  const app = createProtectedHttp({
+    origin,
+    stateDir,
+    accessIssuer: issuer,
+    directory: { issuer, allowedSubjects: ["bob"] },
+    usersRoot: await root(stateDir),
+    verifyIdentity: async () => ({
+      issuer,
+      subject: "bob",
+      kind: "human" as const,
+      sessionId: "bob",
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    maxChatsPerUser: 3,
+    maxFileBytes: 64_000,
+    storageLimits: { globalBytes: 2_000, userBytes: 1_000, freeFloorBytes: 1 },
+    turns: {
+      models: [
+        {
+          provider: "sparky" as const,
+          id: "synthetic-sparky",
+          label: "Synthetic Sparky",
+          thinking: { levels: ["low" as const], default: "low" as const },
+        },
+      ],
+      async run() {
+        assert.fail("Sign-in proof does not run an agent.");
+      },
+      async steer() {
+        assert.fail("Sign-in proof does not steer an agent.");
+      },
+    },
+  });
+  t.after(() => app.shutdown());
+  assert.equal(await addProtectedSubject(stateDir, { issuer, subject: "bob" }), "added");
+  const call = (route: string) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        headers: { origin, cookie: "synthetic=bob", "content-type": "application/json" },
+      }),
+    );
+  const me = await call("/me");
+  assert.equal(me.status, 200, await me.clone().text());
+  assert.equal(typeof (await me.json()).user.id, "string");
+  const storage = await call("/storage/chats");
+  assert.equal(storage.status, 200, await storage.clone().text());
+  assert.deepEqual((await storage.json()).chats, []);
+});
+
 void test("automation definitions consume member and global storage quota", async (t) => {
   const stateDir = path.resolve(".artifacts", `automation-quota-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });

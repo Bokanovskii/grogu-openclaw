@@ -2978,6 +2978,25 @@ void test("quiet decisions retain results without owner or follower notification
       }),
     },
   ]);
+  await notifyProtectedAutomationAlert({
+    stateDir: r.f.stateDir,
+    issuer,
+    ownerSubject: r.f.ownerSubject,
+    main: { chatId: "synthetic-follower-main", messageId: "synthetic-follower-message" },
+    text: "🌧️ Follower alert",
+    automation: {
+      profileId: follower.id,
+      automationId: r.f.automationId,
+      runId: alert.runId,
+      assertCurrent() {},
+      revalidate: async () => {},
+    },
+  });
+  assert.deepEqual(
+    (sends.pop()?.subscription as { endpoint?: string } | undefined)?.endpoint,
+    "https://push.example.invalid/follower",
+  );
+  assert.equal(sends.length, 1);
   let checks = 0;
   await assert.rejects(
     push(alert.runId, async () => {

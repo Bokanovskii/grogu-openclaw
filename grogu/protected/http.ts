@@ -45,6 +45,7 @@ import {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
+  PROTECTED_MEMBER_PUSH_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
@@ -5682,41 +5683,49 @@ export function createProtectedHttp(options: {
           )) ?? notFound()
         );
       }
-      if (pathname === "/admin/push/key" && method === "GET") {
-        if (!isOwner) {
-          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+      const pushRoute = /^\/(admin\/)?push\/(key|subscribe|unsubscribe)$/u.exec(pathname);
+      if (pushRoute && method === (pushRoute[2] === "key" ? "GET" : "POST")) {
+        if (pushRoute[1]) {
+          if (!isOwner) {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
+        } else {
+          if (!hasClientCapability(request.headers, PROTECTED_MEMBER_PUSH_CAPABILITY)) {
+            return notFound();
+          }
+          if (identity.kind !== "human") {
+            throw new ProtectedError(
+              403,
+              "push_unavailable",
+              "Notifications require a signed-in member.",
+            );
+          }
         }
-        await revalidate();
-        const { protectedPushPublicKey } = await loadProtectedPush();
-        return json({ publicKey: await protectedPushPublicKey(options.stateDir, assertCurrent) });
-      }
-      if (pathname === "/admin/push/subscribe" && method === "POST") {
-        if (!isOwner) {
-          throw new ProtectedError(403, "owner_required", "Owner access is required.");
-        }
-        const data = await body(request);
-        if (!isRecord(data.keys)) {
-          return invalid();
-        }
-        await revalidate();
-        const { subscribeProtectedPush } = await loadProtectedPush();
-        const subscriptionId = await subscribeProtectedPush({
-          stateDir: options.stateDir,
-          profileId: profile.id,
-          endpoint: text(data.endpoint, 2048),
-          keys: { p256dh: text(data.keys.p256dh, 512), auth: text(data.keys.auth, 512) },
-          assertCurrent,
-        });
-        return json({ subscriptionId });
-      }
-      if (pathname === "/admin/push/unsubscribe" && method === "POST") {
-        if (!isOwner) {
-          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        // Subscriptions bind to the caller's own profile; delivery targets that profile only.
+        const push = await loadProtectedPush();
+        if (pushRoute[2] === "key") {
+          await revalidate();
+          return json({
+            publicKey: await push.protectedPushPublicKey(options.stateDir, assertCurrent),
+          });
         }
         const data = await body(request);
+        if (pushRoute[2] === "subscribe") {
+          if (!isRecord(data.keys)) {
+            return invalid();
+          }
+          await revalidate();
+          const subscriptionId = await push.subscribeProtectedPush({
+            stateDir: options.stateDir,
+            profileId: profile.id,
+            endpoint: text(data.endpoint, 2048),
+            keys: { p256dh: text(data.keys.p256dh, 512), auth: text(data.keys.auth, 512) },
+            assertCurrent,
+          });
+          return json({ subscriptionId });
+        }
         await revalidate();
-        const { unsubscribeProtectedPush } = await loadProtectedPush();
-        const removed = await unsubscribeProtectedPush({
+        const removed = await push.unsubscribeProtectedPush({
           stateDir: options.stateDir,
           profileId: profile.id,
           endpoint: text(data.endpoint, 2048),
@@ -6404,6 +6413,21 @@ export function createProtectedHttp(options: {
                     await researchStorage?.eraseMember(
                       researchRemovalAuthority(removedProfileId, owner),
                     );
+                    // Clear while the profile still resolves; revocation must not wait on push.
+                    await owner.revalidate();
+                    await loadProtectedPush()
+                      .then(({ clearProtectedMemberPush }) =>
+                        clearProtectedMemberPush({
+                          stateDir: options.stateDir,
+                          profileId: removedProfileId,
+                          assertCurrent: owner.assertCurrent,
+                        }),
+                      )
+                      .catch(() => {
+                        process.stderr.write(
+                          "Protected member push subscriptions could not be cleared.\n",
+                        );
+                      });
                     await owner.revalidate();
                     await updateCanonicalUserProfileAccess(
                       { action: "revoke", profileId: removedProfileId },
@@ -7304,6 +7328,10 @@ export function createProtectedHttp(options: {
             identity.kind === "human" &&
             hasClientCapability(request.headers, PROTECTED_ACCESS_INVITES_CAPABILITY)
               ? { accessInvites: true }
+              : {}),
+            ...(identity.kind === "human" &&
+            hasClientCapability(request.headers, PROTECTED_MEMBER_PUSH_CAPABILITY)
+              ? { push: true }
               : {}),
             ...(feedbackCapability ? { feedback: true, telemetry: isOwner } : {}),
             ...(ownerUsage

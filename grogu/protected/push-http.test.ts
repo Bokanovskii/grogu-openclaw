@@ -4,12 +4,13 @@ import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { mock, test } from "node:test";
 import { root } from "../../src/infra/fs-safe.js";
+import { withBoundWebPushSubscriptions } from "../../src/infra/push-web.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 
-void test("only the owner can subscribe and a new request sends one private notification", async (t) => {
+void test("members manage their own push devices and only the owner receives request pushes", async (t) => {
   const sendNotification = mock.fn(async (_subscription: unknown, _payload: string) => ({
     statusCode: 201,
   }));
@@ -30,18 +31,21 @@ void test("only the owner can subscribe and a new request sends one private noti
   const issuer = "https://access.example";
   const ownerSubject = "00000000-0000-4000-8000-000000000001";
   const otherSubject = "00000000-0000-4000-8000-000000000002";
+  const developmentSubject = "00000000-0000-4000-8000-000000000003";
+  const removedSubject = "00000000-0000-4000-8000-000000000004";
+  const subjects = [ownerSubject, otherSubject, developmentSubject, removedSubject];
   const expiresAt = Date.now() + 60_000;
-  await migrateProtectedSubjects(stateDir, { issuer, subjects: [ownerSubject, otherSubject] });
+  await migrateProtectedSubjects(stateDir, { issuer, subjects });
   const app = createProtectedHttp({
     origin: "https://alcove.example",
     accessIssuer: issuer,
-    directory: { issuer, allowedSubjects: [ownerSubject, otherSubject] },
+    directory: { issuer, allowedSubjects: subjects },
     ownerSubject,
     stateDir,
     usersRoot: await root(usersDir),
     verifyIdentity: async (request) => ({
       issuer,
-      kind: "human",
+      kind: request.headers.get("x-test-subject") === developmentSubject ? "development" : "human",
       subject: request.headers.get("x-test-subject") ?? otherSubject,
       sessionId: `session-${request.headers.get("x-test-subject") ?? otherSubject}`,
       expiresAt,
@@ -66,13 +70,20 @@ void test("only the owner can subscribe and a new request sends one private noti
       resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
     );
   });
-  const call = (pathname: string, method: "GET" | "POST", subject: string, data?: object) =>
+  const call = (
+    pathname: string,
+    method: "GET" | "POST",
+    subject: string,
+    data?: object,
+    capabilities = "member-push-v1",
+  ) =>
     app.fetch(
       new Request(`https://alcove.example${pathname}`, {
         method,
         headers: {
           origin: "https://alcove.example",
           "x-test-subject": subject,
+          "x-alcove-capabilities": capabilities,
           ...(data ? { "content-type": "application/json" } : {}),
         },
         ...(data ? { body: JSON.stringify(data) } : {}),
@@ -82,16 +93,69 @@ void test("only the owner can subscribe and a new request sends one private noti
     endpoint: "https://push.example.invalid/device",
     keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
   };
+  const memberSubscription = {
+    endpoint: "https://push.example.invalid/member",
+    keys: { p256dh: "synthetic-member-key", auth: "synthetic-member-auth" },
+  };
+  const api = "/api/protected/v1";
+  const me = async (subject: string, capabilities?: string) =>
+    (await (await call(`${api}/me`, "GET", subject, undefined, capabilities)).json()).capabilities;
+  assert.equal((await me(otherSubject)).push, true);
+  assert.equal((await me(otherSubject, "")).push, undefined);
+  assert.equal((await me(developmentSubject)).push, undefined);
+  assert.equal((await call(`${api}/push/key`, "GET", otherSubject, undefined, "")).status, 404);
   assert.equal(
-    (await call("/api/protected/v1/admin/push/subscribe", "POST", otherSubject, subscription))
-      .status,
+    (await call(`${api}/push/subscribe`, "POST", otherSubject, memberSubscription, "")).status,
+    404,
+  );
+  for (const [route, method] of [
+    ["key", "GET"],
+    ["subscribe", "POST"],
+    ["unsubscribe", "POST"],
+  ] as const) {
+    const data = method === "POST" ? memberSubscription : undefined;
+    const refused = await call(`${api}/push/${route}`, method, developmentSubject, data);
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json()).error.code, "push_unavailable");
+  }
+  assert.deepEqual(await (await call(`${api}/push/key`, "GET", otherSubject)).json(), {
+    publicKey: "synthetic-public",
+  });
+  assert.equal(
+    (await call(`${api}/admin/push/subscribe`, "POST", otherSubject, memberSubscription)).status,
     403,
   );
-  assert.equal(
-    (await call("/api/protected/v1/admin/push/subscribe", "POST", ownerSubject, subscription))
-      .status,
-    200,
-  );
+  const subscribe = async (subject: string, data: object, route = "push/subscribe") => {
+    const response = await call(`${api}/${route}`, "POST", subject, data);
+    assert.equal(response.status, 200);
+    return (await response.json()).subscriptionId;
+  };
+  const unsubscribe = async (subject: string, endpoint: string) =>
+    (await (await call(`${api}/push/unsubscribe`, "POST", subject, { endpoint })).json()).removed;
+  assert.equal(typeof (await subscribe(otherSubject, memberSubscription)), "string");
+  assert.equal(await unsubscribe(otherSubject, memberSubscription.endpoint), true);
+  assert.equal(await unsubscribe(otherSubject, memberSubscription.endpoint), false);
+  await subscribe(otherSubject, memberSubscription);
+  await subscribe(ownerSubject, subscription, "admin/push/subscribe");
+  assert.equal(await unsubscribe(otherSubject, subscription.endpoint), false);
+
+  await subscribe(removedSubject, {
+    endpoint: "https://push.example.invalid/removed",
+    keys: { p256dh: "synthetic-removed-key", auth: "synthetic-removed-auth" },
+  });
+  const people = (await (await call(`${api}/admin/people`, "GET", ownerSubject)).json())
+    .people as Array<{ id: string; subject?: string; profileId?: string }>;
+  const removed = people.find((person) => person.subject === removedSubject);
+  assert.ok(removed?.profileId);
+  const removal = await call(`${api}/admin/people/${removed.id}/remove`, "POST", ownerSubject);
+  assert.equal(removal.status, 200, await removal.clone().text());
+  await withBoundWebPushSubscriptions(stateDir, (subscriptions) => {
+    assert.deepEqual(
+      subscriptions.map((entry) => entry.endpoint).toSorted(),
+      [memberSubscription.endpoint, subscription.endpoint].toSorted(),
+    );
+    return undefined;
+  });
   const request = {
     email: "applicant@example.invalid",
     name: "Synthetic applicant",
@@ -100,7 +164,12 @@ void test("only the owner can subscribe and a new request sends one private noti
   assert.equal((await call("/request-access/api", "POST", otherSubject, request)).status, 201);
   assert.equal((await call("/request-access/api", "POST", otherSubject, request)).status, 201);
   await app.shutdown();
-  assert.equal(sendNotification.mock.callCount(), 1);
+  assert.deepEqual(
+    sendNotification.mock.calls.map(
+      (entry) => (entry.arguments[0] as { endpoint: string }).endpoint,
+    ),
+    [subscription.endpoint],
+  );
   const payload = JSON.parse(String(sendNotification.mock.calls[0]?.arguments[1]));
   assert.deepEqual(payload, {
     title: "Alcove",

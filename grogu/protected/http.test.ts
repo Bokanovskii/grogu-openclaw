@@ -1218,26 +1218,22 @@ void test(
         const legacyView = await call(`/automations/${isolatedId}`);
         assert.equal(legacyView.status, 200);
         assert.equal("contextAccess" in (await legacyView.json()).automation, false);
+        const readRunHistoryForWake = (automationId: string, profileId: string) =>
+          listProtectedAutomationLifecycleRuns(stateDir, automationId, {
+            profileId,
+            assertCurrent: () => t.signal.throwIfAborted(),
+            async revalidate() {},
+          });
         const waitForDelivery = async (
           trigger: "scheduled" | "manual",
           excluded: string[] = [],
           automationId = automation.id,
         ) => {
-          for await (const event of watch(stateDir, { recursive: true })) {
-            void event;
-            const history = await automationCall(`/automations/${automationId}/run-history`);
-            assert.equal(history.status, 200, await history.clone().text());
-            const historyBody = await history.json();
-            assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, historyBody));
-            const runs = historyBody.runs as Array<{
-              id: string;
-              trigger: string;
-              status: string;
-              resultId: string | null;
-              runChatId: string | null;
-              delivery: string | null;
-              errorCode: string | null;
-            }>;
+          // HTTP admission writes to this same database. Read without touching admission
+          // while waiting so the fixture doesn't wake its own watcher.
+          for await (const _ of watch(path.join(stateDir, "state"), { signal: t.signal })) {
+            const runs = await readRunHistoryForWake(automationId, user.id);
+            assert.ok(runs);
             const failed = runs.find(
               (entry) =>
                 entry.trigger === trigger &&
@@ -1252,7 +1248,14 @@ void test(
                 !excluded.includes(entry.id),
             );
             if (run) {
-              return run;
+              const history = await automationCall(`/automations/${automationId}/run-history`);
+              assert.equal(history.status, 200, await history.clone().text());
+              const historyBody: unknown = await history.json();
+              assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, historyBody));
+              const delivered = historyBody.runs.find((entry) => entry.id === run.id);
+              assert.ok(delivered);
+              assert.deepEqual(delivered, run);
+              return delivered;
             }
           }
           throw new Error("Automation storage watcher stopped before delivery.");
@@ -1651,7 +1654,9 @@ void test(
         await scripts.shutdown();
         const unavailableRequestStart = requests.length;
         const foreignHeaders = { "x-synthetic-subject": "synthetic-other" };
-        assert.equal((await call("/me", { headers: foreignHeaders })).status, 200);
+        const foreignMe = await call("/me", { headers: foreignHeaders });
+        assert.equal(foreignMe.status, 200);
+        const { user: foreignUser } = await foreignMe.json();
         assert.equal(
           (
             await automationCall(`/automations/${automation.id}/run-history`, {
@@ -1771,22 +1776,22 @@ void test(
         const overdueDelivery = waitForDelivery("scheduled", [scheduledRun.id]);
         const disabledRequestStart = requests.length;
         const quotaRefusal = (async () => {
-          for await (const event of watch(stateDir, { recursive: true })) {
-            void event;
-            const history = await automationCall(
-              `/automations/${memberAutomation.id}/run-history`,
-              {
-                headers: foreignHeaders,
-              },
-            );
-            assert.equal(history.status, 200, await history.clone().text());
-            const runs = (await history.json()).runs as Array<{
-              status: string;
-              errorCode: string | null;
-            }>;
+          for await (const _ of watch(path.join(stateDir, "state"), { signal: t.signal })) {
+            const runs = await readRunHistoryForWake(memberAutomation.id, foreignUser.id);
+            assert.ok(runs);
             const run = runs.find((entry) => entry.status === "skipped");
             if (run) {
-              return run;
+              const history = await automationCall(
+                `/automations/${memberAutomation.id}/run-history`,
+                { headers: foreignHeaders },
+              );
+              assert.equal(history.status, 200, await history.clone().text());
+              const historyBody: unknown = await history.json();
+              assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, historyBody));
+              const skipped = historyBody.runs.find((entry) => entry.id === run.id);
+              assert.ok(skipped);
+              assert.deepEqual(skipped, run);
+              return skipped;
             }
             assert.ok(
               !runs.some((entry) => entry.status === "failed" || entry.status === "succeeded"),

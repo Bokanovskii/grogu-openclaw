@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // GitHub Copilot source-token validation and account endpoint resolution.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -6,6 +7,21 @@ import { CopilotRuntimeAuthError } from "./runtime-auth-error.js";
 
 export const DEFAULT_COPILOT_API_BASE_URL = "https://api.individual.githubcopilot.com";
 const COPILOT_RUNTIME_AUTH_TIMEOUT_MS = 30_000;
+const VALIDATED_ROUTES_MAX = 64;
+// Digest of endpoint and token -> account API base and when GitHub last confirmed it.
+const validatedRoutes = new Map<string, { baseUrl: string; at: number }>();
+
+function validatedRouteKey(userUrl: string, githubToken: string): string {
+  return createHash("sha256").update(`${userUrl}\0${githubToken}`).digest("hex");
+}
+
+function rememberValidatedRoute(key: string, baseUrl: string): void {
+  validatedRoutes.delete(key);
+  validatedRoutes.set(key, { baseUrl, at: Date.now() });
+  if (validatedRoutes.size > VALIDATED_ROUTES_MAX) {
+    validatedRoutes.delete(validatedRoutes.keys().next().value!);
+  }
+}
 
 function copilotUserUrl(domain: string): string {
   return `https://api.${domain}/copilot_internal/user`;
@@ -65,6 +81,12 @@ export async function resolveCopilotRuntimeAuth(params: {
   boundGithubDomain?: string;
   config?: OpenClawConfig;
   signal?: AbortSignal;
+  /**
+   * Reuse a successful account check from at most this many milliseconds ago. Inference still
+   * authenticates every request, so a revoked token fails there; callers that must observe
+   * revocation before they act (such as admission) omit this.
+   */
+  reuseValidatedMs?: number;
 }): Promise<{
   apiKey: string;
   source: string;
@@ -78,6 +100,20 @@ export async function resolveCopilotRuntimeAuth(params: {
     config: params.config,
   });
   const userUrl = copilotUserUrl(domain);
+  const routeKey = validatedRouteKey(userUrl, params.githubToken);
+  const validated = validatedRoutes.get(routeKey);
+  if (
+    validated &&
+    params.reuseValidatedMs !== undefined &&
+    Date.now() - validated.at <= params.reuseValidatedMs
+  ) {
+    params.signal?.throwIfAborted();
+    return {
+      apiKey: params.githubToken,
+      source: `validated:${userUrl}`,
+      baseUrl: validated.baseUrl,
+    };
+  }
   const fetchImpl = params.fetchImpl ?? fetch;
   const timeout = AbortSignal.timeout(COPILOT_RUNTIME_AUTH_TIMEOUT_MS);
   const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
@@ -91,6 +127,7 @@ export async function resolveCopilotRuntimeAuth(params: {
       signal,
     });
     if (!response.ok) {
+      validatedRoutes.delete(routeKey);
       // A capture tee must not delay the already-known authentication failure.
       if (!response.bodyUsed) {
         void response.body?.cancel().catch(() => undefined);
@@ -101,6 +138,7 @@ export async function resolveCopilotRuntimeAuth(params: {
       await readProviderJsonResponse(response, "github-copilot.user"),
       domain,
     );
+    rememberValidatedRoute(routeKey, baseUrl);
     // The current Copilot CLI/SDK resolves account metadata through `/user`,
     // then sends this original GitHub token to CAPI. The retired `/v2/token`
     // exchange rejects supported fine-grained PATs before inference.

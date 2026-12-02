@@ -45,6 +45,7 @@ import { wrapCopilotProviderStream } from "./stream.js";
 const COPILOT_ENV_VAR = "COPILOT_GITHUB_TOKEN";
 const DEFAULT_COPILOT_PROFILE_ID = "github-copilot:github";
 const COPILOT_SECRET_STORE_NAME_PREFIX = "GITHUB_COPILOT_TOKEN";
+const RUNTIME_AUTH_REUSE_MS = 60_000;
 
 function buildCopilotTokenProfile(
   ctx: ProviderAuthContext,
@@ -652,6 +653,8 @@ export default definePluginEntry({
             config: ctx.config,
           }),
           ...(source.boundGithubDomain ? { boundGithubDomain: source.boundGithubDomain } : {}),
+          // A run prepares auth right after its caller checked the same account.
+          reuseValidatedMs: RUNTIME_AUTH_REUSE_MS,
         });
         const headers = buildCopilotRuntimeHeaderParts({
           config: ctx.config,

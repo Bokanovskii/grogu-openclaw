@@ -213,6 +213,11 @@ import {
   createProtectedAutomationScheduler,
   type ProtectedScheduledAutomation,
 } from "./automation-scheduler.js";
+import {
+  createProtectedAutomationSourcePrecheck,
+  type ProtectedAutomationSourceCursorReader,
+  type ProtectedAutomationSourcePrecheck,
+} from "./automation-source-precheck.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import {
   createProtectedAutomationAuthoringBindings,
@@ -379,6 +384,7 @@ import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
 import {
   listProtectedUsage,
   listProtectedUsageHistory,
+  recordProtectedAutomationPrecheckSkip,
   recordProtectedUsage,
 } from "./usage-store.js";
 import { buildProtectedWidgetMeasurementDocument } from "./widget-measurement.js";
@@ -682,6 +688,8 @@ export function createProtectedHttp(options: {
   localForegroundRecentMessages?: LocalForegroundRecentMessages;
   syntheticForegroundGmailSearch?: SyntheticForegroundGmailSearch;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
+  /** Off unless the host injects a reader; unchanged sources skip scheduled model runs. */
+  readAutomationSourceCursor?: ProtectedAutomationSourceCursorReader;
   readPersonalConnectionsStatus?: (
     profileId: string,
     signal: AbortSignal,
@@ -4298,6 +4306,12 @@ export function createProtectedHttp(options: {
         }
       : undefined;
   };
+  const automationSourcePrecheck =
+    options.readAutomationSourceCursor &&
+    createProtectedAutomationSourcePrecheck({
+      readCursor: options.readAutomationSourceCursor,
+      recordSkip: (input) => recordProtectedAutomationPrecheckSkip(options.stateDir, input),
+    });
   const automationScheduler = createProtectedAutomationScheduler(async (scheduled, due) => {
     if (releaseMaintenance.active) {
       return undefined;
@@ -4339,7 +4353,14 @@ export function createProtectedHttp(options: {
         }
         return decision;
       }
-      const queued = await queueProtectedAutomationRun(member, scheduled, "scheduled", due);
+      const queued = await queueProtectedAutomationRun(
+        member,
+        scheduled,
+        "scheduled",
+        due,
+        undefined,
+        automationSourcePrecheck,
+      );
       return await queued.completion;
     } catch (error) {
       if (publicError(error).code !== "member_inactive") {
@@ -4690,6 +4711,7 @@ export function createProtectedHttp(options: {
     trigger: "scheduled" | "manual",
     scheduledAtMs: number,
     researchLane?: ProtectedTopicOutcomeLane,
+    sourcePrecheck?: ProtectedAutomationSourcePrecheck,
   ) {
     const assertAdmission = () => {
       if (releaseMaintenance.active) {
@@ -4715,15 +4737,21 @@ export function createProtectedHttp(options: {
       throw new ProtectedError(412, "definition_changed", "Reload the automation before running.");
     }
     await recoverOrphanedAutomationRun(scheduled.id);
-    if (
-      (await retryProtectedAutomationInbox(member, scheduled.id)) &&
-      isManagedResearchAutomation(member.profileId, scheduled.id)
-    ) {
+    const deliveryPending = await retryProtectedAutomationInbox(member, scheduled.id);
+    if (deliveryPending && isManagedResearchAutomation(member.profileId, scheduled.id)) {
       throw new ProtectedError(
         409,
         "delivery_pending",
         "Research must reconcile its previous native result before starting another pass.",
       );
+    }
+    // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.
+    const precheck =
+      sourcePrecheck && trigger === "scheduled" && !deliveryPending
+        ? await sourcePrecheck.check({ profileId: member.profileId, automation: scheduled })
+        : undefined;
+    if (precheck?.skip) {
+      return { runId: null, completion: Promise.resolve(undefined) };
     }
     const publication = createAutomationPublicationAuthority(memberAuthority);
     const lifecycle = publication.lifecycle;
@@ -5027,6 +5055,7 @@ export function createProtectedHttp(options: {
           if (delivered.status === "committed") {
             queueAutomationAlertPush(member, automation.id, runId);
           }
+          precheck?.succeeded();
           return completed.check;
         } catch (error) {
           closeScheduledPersonalRead?.();

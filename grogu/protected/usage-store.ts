@@ -21,6 +21,16 @@ export function recordProtectedUsage(
   });
 }
 
+export function recordProtectedAutomationPrecheckSkip(
+  stateDir: string,
+  input: { profileId: string; now: number },
+) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedUsage.automationPrecheckSkip",
+    input,
+  });
+}
+
 export function listProtectedUsage(stateDir: string, profileId: string, now: number) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedUsage.list",

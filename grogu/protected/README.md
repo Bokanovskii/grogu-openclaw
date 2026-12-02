@@ -2277,6 +2277,15 @@ current revision. Run now does not change it. A negotiated owner record returns
 `nextCheckReason` (`model`, `fallback`, or `backoff`) alongside an armed `nextCheckAt`.
 Run history, results, and public records do not expose pacing decisions.
 
+A host may inject an optional source precheck (`readAutomationSourceCursor`); none is
+installed by default. Before a scheduled run, it reads a content-free connector
+cursor, such as a Gmail history ID or the newest Messages metadata timestamp. When
+the cursor equals the one read before the last delivered run of the same revision,
+the check skips the model, adds one scheduled `skipped` count to owner automation
+telemetry, and keeps the fallback interval. The precheck runs after member
+revalidation and inbox retry; a pending delivery or a missing, invalid, or
+unreadable cursor runs the model. Seen cursors live in memory, so a restart runs the model once.
+
 Upgrade adds nullable integers to the existing definition and run-chat rows.
 Existing automations remain fixed, without a backfill. Retention does not change.
 For a deliberate rollback, clear pacing on saved automations and unfinished

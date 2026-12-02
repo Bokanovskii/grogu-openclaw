@@ -5,6 +5,7 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { ensureProtectedAdmissionSchema } from "./protected-admission.js";
+import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import {
   ensureProtectedFeedbackSchema,
   insertProtectedTurnTelemetry,
@@ -123,6 +124,22 @@ export function recordProtectedUsage(
     },
     { path: database.path },
     { operationLabel: "protected.usage.record" },
+  );
+}
+
+/** Counts a scheduled check skipped before any model run; no content or automation id is kept. */
+export function recordProtectedAutomationPrecheckSkip(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; now: number },
+): void {
+  if (!input.profileId || !Number.isSafeInteger(input.now) || input.now < 0) {
+    throw new Error("Protected automation precheck skip is invalid.");
+  }
+  runOpenClawStateWriteTransaction(
+    ({ db }) =>
+      recordProtectedAutomationUsage(db, { ...input, trigger: "scheduled", status: "skipped" }),
+    { path: database.path },
+    { operationLabel: "protected.usage.automationPrecheckSkip" },
   );
 }
 

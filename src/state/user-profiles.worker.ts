@@ -61,6 +61,7 @@ import {
 import {
   listProtectedUsage,
   listProtectedUsageHistory,
+  recordProtectedAutomationPrecheckSkip,
   recordProtectedUsage,
 } from "./protected-usage.js";
 import { executeUserChannelIdentityChange } from "./user-channel-identities.worker.js";
@@ -434,6 +435,8 @@ export const userProfileOperations = {
     },
     { open },
   ) => recordProtectedUsage(open(), input),
+  "protectedUsage.automationPrecheckSkip": (input: { profileId: string; now: number }, { open }) =>
+    recordProtectedAutomationPrecheckSkip(open(), input),
   "protectedUsage.list": (input: { profileId: string; now: number }, { open }) =>
     listProtectedUsage(open(), input),
   "protectedUsage.history": (input: { profileId: string; now: number }, { open }) =>

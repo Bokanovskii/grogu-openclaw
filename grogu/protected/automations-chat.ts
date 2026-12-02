@@ -11,7 +11,10 @@ import type {
   AutomationsChatProposePatchParameters,
   AutomationsChatUpdateParameters,
 } from "./automations-chat/contract.js";
-import { isAutomationsChatProposalPatch } from "./automations-chat/contract.js";
+import {
+  AUTOMATIONS_RUN_REFUSALS,
+  isAutomationsChatProposalPatch,
+} from "./automations-chat/contract.js";
 import {
   createProtectedAutomationRecord,
   listProtectedAutomationRecords,
@@ -83,6 +86,29 @@ function applyUpdate(
   };
 }
 
+function applyRun(
+  runNow: (automationId: string) => Promise<{ runId: string | null } | undefined>,
+): NonNullable<AutomationsChatBindings["run"]> {
+  return async ({ automationId }) => {
+    try {
+      const queued = await runNow(automationId);
+      return queued
+        ? {
+            status: "queued",
+            writeApplied: true,
+            ...(queued.runId ? { runId: queued.runId } : {}),
+          }
+        : { status: "not_found", writeApplied: false };
+    } catch (error) {
+      const reason = AUTOMATIONS_RUN_REFUSALS.find((code) => code === publicError(error).code);
+      if (reason) {
+        return { status: "unavailable", writeApplied: false, reason };
+      }
+      throw error;
+    }
+  };
+}
+
 export function createProtectedAutomationsChatBindings(input: {
   stateDir: string;
   catalog: AutomationValidationCatalog;
@@ -90,6 +116,8 @@ export function createProtectedAutomationsChatBindings(input: {
   revalidate: () => Promise<void>;
   present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord;
   start?: AutomationsChatBindings["start"];
+  /** The shared member "run now"; undefined when the member owns no such automation. */
+  runNow?: (automationId: string) => Promise<{ runId: string | null } | undefined>;
   /** The shared member automation edit; present when this chat may apply edits. */
   savePatch?: (
     input: AutomationsChatUpdateParameters,
@@ -115,6 +143,7 @@ export function createProtectedAutomationsChatBindings(input: {
   return {
     ...(input.start ? { start: input.start } : {}),
     ...(input.savePatch ? { update: applyUpdate(input.savePatch, input.present) } : {}),
+    ...(input.runNow ? { run: applyRun(input.runNow) } : {}),
     async list(params: AutomationsChatListParameters) {
       const limit = params.limit ?? 20;
       const offset = params.offset ?? 0;

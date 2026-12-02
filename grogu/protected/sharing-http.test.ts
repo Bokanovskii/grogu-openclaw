@@ -16,7 +16,9 @@ import { Value } from "typebox/value";
 import {
   ProtectedCloseTopicResponseSchema,
   ProtectedResearchStateSchema,
+  ProtectedResearchTopicDetailResponseSchema,
   ProtectedResearchTopicsResponseSchema,
+  ProtectedTopicOutcomeResponseSchema,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
   ProtectedChatShareResponseSchema,
@@ -220,6 +222,30 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.equal(third.topics[0].id, "synthetic-goal");
     assert.equal(third.topics[0].lane, "isolated");
     assert.equal(third.nextCursor, undefined);
+    const detail = (member: Member, topicId: string, query = "?lane=member") =>
+      call(member, `/research/topics/${topicId}${query}`, {}, "automation-conversations-v1");
+    const opened = await ok(await detail("owner", "synthetic-goal"));
+    assert.ok(Value.Check(ProtectedResearchTopicDetailResponseSchema, opened));
+    assert.equal(opened.topic.lane, "member");
+    assert.equal(opened.topic.title, "Synthetic goal");
+    assert.equal(opened.topic.brief, "Initial evidence");
+    assert.equal(opened.topic.revision, "1");
+    assert.equal(opened.topic.linkedConversationCount, 0);
+    const isolatedDetail = await ok(await detail("owner", "synthetic-goal", "?lane=isolated"));
+    assert.equal(isolatedDetail.topic.title, "Isolated goal");
+    assert.equal(isolatedDetail.topic.brief, "Private run context");
+    assert.equal((await detail("owner", "unknown-goal")).status, 404);
+    assert.equal((await detail("recipient", "synthetic-goal")).status, 404);
+    for (const query of ["", "?lane=shared", "?lane=member&lane=member", "?lane=member&x=1"]) {
+      assert.equal((await detail("owner", "synthetic-goal", query)).status, 400);
+    }
+    assert.equal(
+      (await readProtectedResearchStorageUsage(stateDir, () => {})).some(
+        (item) => item.profileId === id("recipient"),
+      ),
+      false,
+      "Reading another member's topic must not create that member's ledger.",
+    );
     assert.deepEqual(await ok(await topics("recipient")), { topics: [] });
     assert.equal((await topics("recipient", `?cursor=${first.nextCursor}`)).status, 400);
     const tampered = Buffer.from(first.nextCursor, "base64url");
@@ -362,6 +388,19 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.equal(closed.outcome.automationId, undefined);
     assert.equal(closed.outcome.main, undefined);
     assert.deepEqual(await ok(await close("owner")), closed);
+    assert.equal((await detail("owner", "synthetic-goal")).status, 404);
+    const outcome = (member: Member, outcomeId: string) =>
+      call(
+        member,
+        `/research/outcomes/${encodeURIComponent(outcomeId)}`,
+        {},
+        "automation-conversations-v1",
+      );
+    const retained = await ok(await outcome("owner", closed.outcome.id));
+    assert.ok(Value.Check(ProtectedTopicOutcomeResponseSchema, retained));
+    assert.deepEqual(retained, closed);
+    assert.equal((await outcome("recipient", closed.outcome.id)).status, 404);
+    assert.equal((await outcome("owner", "unknown-outcome")).status, 404);
     assert.equal(
       (await close("owner", { ...closeRequest, requestId: "another-close" })).status,
       409,

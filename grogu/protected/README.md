@@ -2054,6 +2054,17 @@ query parameters, noncanonical limits, and invalid cursors are rejected. Reading
 an empty ledger does not create a database, schedule work, or call a model. These
 topic reads do not enable managed Research or Close.
 
+The same flag enables `GET /research/topics/:id?lane=member|isolated`, which
+returns `{topic}` (`ProtectedResearchTopicDetail`) for one open or
+completion-pending topic in the signed-in member's own lane: title, status,
+work state, brief, why, notes, priority, purpose, completion rule, monitoring
+reason, notify bar, aliases, tags, origin, timestamps, service count and a
+linked-conversation count. It never returns session keys, delivery receipts or
+sources. The `lane` query is required and is the only accepted parameter. A
+missing topic, a closed topic, or another member's topic returns
+`404 topic_unavailable`. The read uses the plugin's read-only `get` action and
+does not create a ledger.
+
 When the protected scheduler and storage admission are available, the separate
 `close` flag enables `POST /research/topics/:id/close` with
 `{requestId,lane,expectedRevision,confirm:true}`. The server binds the operation
@@ -2072,6 +2083,14 @@ age eviction. Member removal still retires outcomes. History is not promised
 permanent: when the source tombstone proves closure but its retained outcome is
 missing, Close returns `topic_history_unavailable` and states that the topic is
 already closed. See [topic outcome storage](topic-outcomes.md).
+
+Closed topics have no topic detail: Close and evidence completion delete the
+private goal data by design. Clients open a closed topic from its retained
+outcome instead. `GET /research/outcomes/:id` returns `{outcome}` with the same
+schema as an outcome page item: title, outcome kind, retained summary,
+completion time and, for evidence completion, the `main` chat/message link to
+the actual Main card. Unknown IDs and other members' outcomes return
+`404 outcome_unavailable`; query parameters are rejected.
 
 Each admitted human member has a stable private Main Grogu chat. Service startup
 and member admission reconcile the same native chat identity. Main cannot be

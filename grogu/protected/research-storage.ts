@@ -5,8 +5,10 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isProtectedCloseTopicRequest,
+  isProtectedResearchTopicDetail,
   type ProtectedCloseTopicRequest,
   type ProtectedResearchTopic,
+  type ProtectedResearchTopicDetail,
   type ProtectedTopicOutcome,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
@@ -202,6 +204,64 @@ export async function readProtectedResearchTopics(
     }
   }
   return { topics };
+}
+
+/** Member-safe detail of one open topic; session keys and private delivery state stay native. */
+export async function readProtectedResearchTopic(
+  stateDir: string,
+  input: { id: string; lane: ProtectedTopicOutcomeLane },
+  authority: Authority,
+): Promise<{ topic: ProtectedResearchTopicDetail }> {
+  await authority.revalidate();
+  authority.assertCurrent();
+  const ledger = memberLedger(
+    captureProtectedStateWorkerContext(stateDir),
+    stateDir,
+    authority.profileId,
+    input.lane,
+    authority.assertCurrent,
+  );
+  let record;
+  try {
+    record = await ledger.readTopicDetail(input.id, authority.assertCurrent);
+  } finally {
+    await ledger.close();
+  }
+  await authority.revalidate();
+  authority.assertCurrent();
+  if (!record) {
+    throw new ProtectedError(404, "topic_unavailable", "This topic is unavailable.");
+  }
+  const topic: ProtectedResearchTopicDetail = {
+    id: record.id,
+    title: record.title,
+    lane: input.lane,
+    revision: String(record.revision),
+    status: record.status,
+    workState: record.workState,
+    brief: record.brief,
+    why: record.why,
+    notes: record.notes,
+    priority: record.priority,
+    purpose: record.purpose,
+    completionRule: record.completionRule,
+    monitoringReason: record.monitoringReason,
+    notifyBar: record.notifyBar,
+    aliases: record.aliases,
+    tags: record.tags,
+    origin: record.origin,
+    createdAtMs: record.createdAtMs,
+    updatedAtMs: record.updatedAtMs,
+    lastCheckedAtMs: record.lastCheckedAtMs,
+    nextDueAtMs: record.nextDueAtMs,
+    lastNotifiedAtMs: record.lastNotifiedAtMs,
+    serviceCount: record.serviceCount,
+    linkedConversationCount: new Set(record.sessionRefs.map((ref) => ref.sessionKey)).size,
+  };
+  if (!isProtectedResearchTopicDetail(topic)) {
+    throw new Error("The native Research topic does not match the member detail contract.");
+  }
+  return { topic };
 }
 
 async function closeProtectedResearchTopic(input: {

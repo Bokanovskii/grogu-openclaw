@@ -1,6 +1,10 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { describe, expect, it } from "vitest";
 import { streamOpenAIResponses } from "../providers/openai-responses.js";
+import {
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
+} from "../utils/system-prompt-cache-boundary.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import { buildOpenAIResponsesParams } from "./openai-responses-params-internal.js";
 import {
@@ -27,6 +31,39 @@ const baseModel: Model = {
 };
 
 describe("Responses prompt role", () => {
+  it.each([convertResponsesMessages, convertProviderResponsesMessages])(
+    "keeps the system message identical across chats by moving Runtime facts to the first user turn",
+    (convert) => {
+      const payload = (session: string) =>
+        convert(
+          { ...baseModel, provider: "github-copilot" },
+          {
+            systemPrompt: `Stable instructions${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}## Runtime\nRuntime: session=${session}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`,
+            messages: [
+              { role: "user", content: "First question", timestamp: 1 },
+              { role: "user", content: "Second question", timestamp: 2 },
+            ],
+          },
+          new Set(["github-copilot"]),
+        );
+      const first = payload("alpha");
+      const second = payload("beta");
+      expect(first[0]).toEqual(second[0]);
+      expect(JSON.stringify(first[0])).not.toContain("session=");
+      expect(first[1]).toMatchObject({
+        role: "user",
+        content: [
+          { type: "input_text", text: "First question" },
+          { type: "input_text", text: "## Runtime\nRuntime: session=alpha" },
+        ],
+      });
+      expect(first[2]).toMatchObject({
+        content: [{ type: "input_text", text: "Second question" }],
+      });
+      expect(JSON.stringify(first)).not.toContain("OPENCLAW-RELOCATABLE-BOUNDARY");
+    },
+  );
+
   it.each([
     ["https://api.openai.com/v1", true, "developer"],
     ["http://localhost:8080/v1", true, "user"],

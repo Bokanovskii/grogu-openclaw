@@ -54,7 +54,7 @@ export function isAutomationCompleteParameters(
 ): value is Static<typeof AutomationCompleteParametersSchema> {
   return Value.Check(AutomationCompleteParametersSchema, value) && value.reason.trim() !== "";
 }
-export type AutomationCompleteResult = { status: "completed" | "unavailable" };
+export type AutomationCompleteResult = { status: "recorded" };
 /** Host-bound to the current run's automation; the model never names the target. */
 export type AutomationCompleteBindings = {
   completeAutomation: (reason: string) => Promise<AutomationCompleteResult>;

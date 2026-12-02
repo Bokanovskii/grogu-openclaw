@@ -22,7 +22,7 @@ export function createAutomationCompleteTool(context: OpenClawPluginToolContext<
     name: AUTOMATION_COMPLETE_TOOL_NAME,
     label: "Complete automation",
     description:
-      "Pause this automation because its done-when condition is met. Call only with concrete evidence from this run. This run still saves and delivers its report.",
+      "Mark this automation complete because its done-when condition is met. Call only with concrete evidence from this run. It pauses after this run saves and delivers its report.",
     parameters: AutomationCompleteParametersSchema,
     async execute(_toolCallId: string, params: unknown) {
       if (!isAutomationCompleteParameters(params)) {
@@ -31,14 +31,14 @@ export function createAutomationCompleteTool(context: OpenClawPluginToolContext<
       context.assertInvocationCurrent();
       const result: unknown = await complete(params.reason.trim());
       context.assertInvocationCurrent();
-      const completed =
+      const recorded =
         typeof result === "object" &&
         result !== null &&
         "status" in result &&
-        result.status === "completed";
+        result.status === "recorded";
       return jsonResult(
-        completed
-          ? { status: "completed", paused: true, writeApplied: true }
+        recorded
+          ? { status: "recorded", pausesAfterThisRun: true, writeApplied: false }
           : { status: "unavailable", writeApplied: false },
       );
     },

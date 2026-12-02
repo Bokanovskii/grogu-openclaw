@@ -1,5 +1,8 @@
 import {
+  PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT,
   PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS,
+  ProtectedForegroundMessagesConversationResultSchema,
+  type ProtectedForegroundMessagesConversationResult,
   type ProtectedForegroundRecentMessagesInput,
   type ProtectedForegroundRecentMessagesResult,
 } from "@openclaw/gateway-protocol/protected";
@@ -32,16 +35,13 @@ export const seaglassRecentMessagesTool = {
   ),
 } satisfies PersonalMcpReadTool;
 
-const readTools: readonly PersonalMcpReadTool[] = [
-  seaglassRecentMessagesTool,
-  {
-    name: "get_conversation",
-    arguments: Type.Object({ chat_id: chatId, around_ts: timestamp, limit: nativeLimit }, closed),
-  },
-];
+export const seaglassConversationTool = {
+  name: "get_conversation",
+  arguments: Type.Object({ chat_id: chatId, around_ts: timestamp, limit: nativeLimit }, closed),
+} satisfies PersonalMcpReadTool;
 
 export const seaglassMessagesOnlyPolicy = {
-  readTools,
+  readTools: [seaglassRecentMessagesTool, seaglassConversationTool],
   catalog: ["recent_messages", "get_conversation", "search_messages", "index_status"],
   unavailableTools: new Map([
     [
@@ -109,4 +109,56 @@ export function projectSeaglassRecentMessages(
     messages: data.messages.map(({ ts, is_from_me }) => ({ ts, isFromMe: is_from_me })),
     hasMore: data.has_more,
   };
+}
+
+// Pinned get_conversation reads text and handles even in messages-only mode.
+const nullableText = Type.Union([Type.String(), Type.Null()]);
+const conversationReply = Type.Object(
+  {
+    chat_id: chatId,
+    n_messages: Type.Integer(),
+    messages: Type.Array(
+      Type.Object(
+        {
+          message_id: chatId,
+          ts: finite,
+          is_from_me: Type.Boolean(),
+          sender: nullableText,
+          text: nullableText,
+          has_attachment: Type.Boolean(),
+          attachment_kind: nullableText,
+        },
+        closed,
+      ),
+      { maxItems: PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT },
+    ),
+  },
+  closed,
+);
+
+export function projectSeaglassConversation(
+  text: string,
+  expectedChatId: number,
+): ProtectedForegroundMessagesConversationResult {
+  const data: unknown = JSON.parse(text);
+  if (
+    !Value.Check(conversationReply, data) ||
+    data.chat_id !== expectedChatId ||
+    data.n_messages !== data.messages.length ||
+    data.messages.some(
+      ({ ts, is_from_me, sender, has_attachment, attachment_kind }, index, rows) =>
+        (index > 0 && ts < rows[index - 1]!.ts) ||
+        (is_from_me && sender !== null) ||
+        has_attachment !== (attachment_kind !== null),
+    )
+  ) {
+    throw new Error("Seaglass returned invalid conversation metadata.");
+  }
+  const result = {
+    messages: data.messages.map(({ ts, is_from_me }) => ({ ts, isFromMe: is_from_me })),
+  };
+  if (!Value.Check(ProtectedForegroundMessagesConversationResultSchema, result)) {
+    throw new Error("Seaglass returned invalid conversation metadata.");
+  }
+  return result;
 }

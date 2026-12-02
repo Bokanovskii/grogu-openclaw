@@ -27,6 +27,7 @@ import {
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
   isProtectedForegroundCalendarListInput,
+  isProtectedForegroundMessagesConversationInput,
   isProtectedForegroundRecentMessagesInput,
   isProtectedPersonalConnectionRead,
   isProtectedPersonalConnectionReadAnswer,
@@ -37,6 +38,7 @@ import {
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
+  PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
   PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
@@ -331,12 +333,14 @@ import {
 import {
   createForegroundCalendarList,
   createForegroundRecentMessages,
+  createSyntheticForegroundMessagesConversation,
   type createPersonalMcpBroker,
   type LocalForegroundCalendarList,
   type LocalForegroundRecentMessages,
   type ObservedPersonalConnection,
   type PrivatePersonalRead,
   type SyntheticForegroundCalendarList,
+  type SyntheticForegroundMessagesConversation,
   type SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
@@ -682,6 +686,7 @@ export function createProtectedHttp(options: {
   localForegroundCalendarList?: LocalForegroundCalendarList;
   syntheticForegroundRecentMessages?: SyntheticForegroundRecentMessages;
   localForegroundRecentMessages?: LocalForegroundRecentMessages;
+  syntheticForegroundMessagesConversation?: SyntheticForegroundMessagesConversation;
   syntheticForegroundGmailSearch?: SyntheticForegroundGmailSearch;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   readPersonalConnectionsStatus?: (
@@ -1045,9 +1050,12 @@ export function createProtectedHttp(options: {
   }
   const messagesSource = localForegroundRecentMessages ?? syntheticForegroundRecentMessages;
   const foregroundMessages = messagesSource && createForegroundRecentMessages(messagesSource);
+  const foregroundConversation = options.syntheticForegroundMessagesConversation
+    ? createSyntheticForegroundMessagesConversation(options.syntheticForegroundMessagesConversation)
+    : undefined;
   // One slot per standalone read bounds both pending and in-flight work.
   const foregroundReadActions = new Map<
-    "calendar" | "messages",
+    "calendar" | "messages" | "messages-conversation",
     {
       profileId: string;
       sessionHash: string;
@@ -1066,6 +1074,7 @@ export function createProtectedHttp(options: {
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
     foregroundCalendar?.forgetChoices(matches);
+    foregroundConversation?.forgetChoices(matches);
     foregroundGmail?.abort(matches);
     for (const action of foregroundReadActions.values()) {
       if (matches(action)) {
@@ -5431,6 +5440,13 @@ export function createProtectedHttp(options: {
       const messagesRoute =
         (method === "POST" || method === "DELETE") &&
         /^\/personal-connections\/recent-messages(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
+      const conversationRoute =
+        (method === "POST" || method === "DELETE") &&
+        /^\/personal-connections\/messages-conversation(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(
+          pathname,
+        );
+      const conversationChoices =
+        method === "GET" && pathname === "/personal-connections/messages-conversation/choices";
       const gmailRoute =
         (method === "POST" || method === "DELETE") &&
         /^\/personal-connections\/gmail-search(?:\/([a-f0-9-]{36})(\/approval)?)?$/u.exec(pathname);
@@ -5442,7 +5458,7 @@ export function createProtectedHttp(options: {
         // These routes either read data or hold a storage reservation through their writes.
         const meteredOrReadOnly =
           (connection !== null && (method === "POST" || method === "DELETE")) ||
-          Boolean(calendarRoute || gmailRoute || messagesRoute) ||
+          Boolean(calendarRoute || gmailRoute || messagesRoute || conversationRoute) ||
           (method === "POST" &&
             (pathname === "/chats" ||
               pathname === "/first-turns" ||
@@ -6421,13 +6437,32 @@ export function createProtectedHttp(options: {
         foregroundMessages?.available(profile.id, identity.sessionId)
           ? foregroundMessages
           : undefined;
-      if (calendarRoute || calendarChoices || messagesRoute) {
-        const calendar = messagesRoute ? undefined : negotiatedForegroundCalendar();
+      const negotiatedMessagesConversation = () =>
+        isOwner &&
+        identity.kind === "human" &&
+        hasClientCapability(
+          request.headers,
+          PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
+        ) &&
+        foregroundConversation?.available(profile.id, identity.sessionId)
+          ? foregroundConversation
+          : undefined;
+      if (
+        calendarRoute ||
+        calendarChoices ||
+        messagesRoute ||
+        conversationRoute ||
+        conversationChoices
+      ) {
+        const calendar =
+          calendarRoute || calendarChoices ? negotiatedForegroundCalendar() : undefined;
         const messages = messagesRoute ? negotiatedRecentMessages() : undefined;
-        if (!calendar && !messages) {
+        const conversation =
+          conversationRoute || conversationChoices ? negotiatedMessagesConversation() : undefined;
+        if (!calendar && !messages && !conversation) {
           return notFound();
         }
-        const slot = messagesRoute ? "messages" : "calendar";
+        const slot = conversation ? "messages-conversation" : messages ? "messages" : "calendar";
         requireProfile("Reload before using a personal connection.");
         const assertReadGrant = () => {
           assertGrant();
@@ -6441,13 +6476,18 @@ export function createProtectedHttp(options: {
             request.signal.throwIfAborted();
           });
         };
-        const suffix = (calendarRoute || messagesRoute || undefined)?.[1];
+        const suffix = (calendarRoute || messagesRoute || conversationRoute || undefined)?.[1];
         try {
-          if (calendarChoices && calendar) {
+          const choices = conversationChoices
+            ? conversation
+            : calendarChoices
+              ? calendar
+              : undefined;
+          if (choices) {
             await revalidateRead();
             assertReadGrant();
             request.signal.throwIfAborted();
-            return json(calendar.choices(profile.id, identity.sessionId));
+            return json(choices.choices(profile.id, identity.sessionId));
           }
           if (method === "POST" && !suffix) {
             const input = await body(request, false, 1024);
@@ -6458,12 +6498,15 @@ export function createProtectedHttp(options: {
               assertCurrent: assertReadGrant,
               revalidate: () => checkGrant(assertReadGrant),
             };
-            const prepare = messages
-              ? isProtectedForegroundRecentMessagesInput(input) &&
-                (() => messages.prepare(authority, identity.sessionId, input))
-              : calendar &&
-                isProtectedForegroundCalendarListInput(input) &&
-                (() => calendar.prepare(authority, identity.sessionId, input));
+            const prepare = conversation
+              ? isProtectedForegroundMessagesConversationInput(input) &&
+                (() => conversation.prepare(authority, identity.sessionId, input))
+              : messages
+                ? isProtectedForegroundRecentMessagesInput(input) &&
+                  (() => messages.prepare(authority, identity.sessionId, input))
+                : calendar &&
+                  isProtectedForegroundCalendarListInput(input) &&
+                  (() => calendar.prepare(authority, identity.sessionId, input));
             if (!prepare) {
               return invalid();
             }
@@ -7100,6 +7143,7 @@ export function createProtectedHttp(options: {
             ...(negotiatedForegroundCalendar() ? { foregroundCalendarList: true } : {}),
             ...(negotiatedForegroundGmail() ? { foregroundGmailSearch: true } : {}),
             ...(negotiatedRecentMessages() ? { foregroundRecentMessages: true } : {}),
+            ...(negotiatedMessagesConversation() ? { foregroundMessagesConversation: true } : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),

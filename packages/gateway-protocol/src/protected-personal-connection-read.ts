@@ -9,6 +9,9 @@ export const PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES = 8;
 export const PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY = "foreground-gmail-search-v1";
 export const PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY = "foreground-recent-messages-v1";
 export const PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS = 10;
+export const PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY =
+  "foreground-messages-conversation-v1";
+export const PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT = 10;
 
 export const ProtectedPersonalConnectionReadSchema = node({
   connectionId: id,
@@ -52,22 +55,24 @@ export const ProtectedCalendarEventListFields = {
   end: calendarInstant,
   limit: Type.Integer({ minimum: 1, maximum: 100, default: 50 }),
 };
-const calendarChoiceId = Type.String({ pattern: "^[a-f0-9]{32}$" });
-const calendarLabel = Type.String({ minLength: 1, maxLength: 80 });
+const reviewedChoiceId = Type.String({ pattern: "^[a-f0-9]{32}$" });
+const reviewedChoiceLabel = Type.String({ minLength: 1, maxLength: 80 });
+const reviewedChoices = (maxItems: number) =>
+  Type.Array(node({ choiceId: reviewedChoiceId, label: reviewedChoiceLabel }), {
+    minItems: 1,
+    maxItems,
+  });
 const expiresAt = ProtectedPersonalConnectionReadApprovalSchema.properties.expiresAt;
 
 export const ProtectedForegroundCalendarChoicesSchema = node({
   expiresAt,
-  choices: Type.Array(node({ choiceId: calendarChoiceId, label: calendarLabel }), {
-    minItems: 1,
-    maxItems: PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES,
-  }),
+  choices: reviewedChoices(PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES),
 });
 export type ProtectedForegroundCalendarChoices = Static<
   typeof ProtectedForegroundCalendarChoicesSchema
 >;
 export const ProtectedForegroundCalendarListInputSchema = node({
-  choiceId: calendarChoiceId,
+  choiceId: reviewedChoiceId,
   ...ProtectedCalendarEventListFields,
 });
 export type ProtectedForegroundCalendarListInput = Static<
@@ -78,7 +83,7 @@ export const ProtectedForegroundCalendarListApprovalSchema = node({
   expiresAt,
   operation: node({
     kind: Type.Literal("calendar_events"),
-    calendarLabel,
+    calendarLabel: reviewedChoiceLabel,
     ...ProtectedCalendarEventListFields,
   }),
 });
@@ -133,6 +138,42 @@ export const isProtectedForegroundRecentMessagesResult = (
   value: unknown,
 ): value is ProtectedForegroundRecentMessagesResult =>
   Value.Check(ProtectedForegroundRecentMessagesResultSchema, value);
+
+export const ProtectedForegroundMessagesConversationChoicesSchema = node({
+  expiresAt,
+  choices: reviewedChoices(1),
+});
+export const ProtectedForegroundMessagesConversationInputSchema = node({
+  choiceId: reviewedChoiceId,
+});
+export type ProtectedForegroundMessagesConversationInput = Static<
+  typeof ProtectedForegroundMessagesConversationInputSchema
+>;
+export const isProtectedForegroundMessagesConversationInput = (
+  value: unknown,
+): value is ProtectedForegroundMessagesConversationInput =>
+  Value.Check(ProtectedForegroundMessagesConversationInputSchema, value);
+
+export const ProtectedForegroundMessagesConversationApprovalSchema = node({
+  id,
+  expiresAt,
+  operation: node({
+    kind: Type.Literal("get_conversation"),
+    conversationLabel: reviewedChoiceLabel,
+    limit: Type.Literal(PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT),
+  }),
+});
+export type ProtectedForegroundMessagesConversationApproval = Static<
+  typeof ProtectedForegroundMessagesConversationApprovalSchema
+>;
+export const ProtectedForegroundMessagesConversationResultSchema = node({
+  messages: Type.Array(ProtectedForegroundRecentMessagesResultSchema.properties.messages.items, {
+    maxItems: PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT,
+  }),
+});
+export type ProtectedForegroundMessagesConversationResult = Static<
+  typeof ProtectedForegroundMessagesConversationResultSchema
+>;
 
 const gmailSearchMaxThreads = 10;
 const gmailSearchMaxTextLength = 256;

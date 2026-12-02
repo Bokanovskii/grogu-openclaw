@@ -3030,6 +3030,37 @@ bash grogu/protected/test-http-isolated.sh --file local-connection-rpc.test.ts \
   --test-name-pattern='^foreground Calendar admits one exact approved action'
 ```
 
+### Standalone reviewed Messages conversation (synthetic only)
+
+The installed runtime does not register this source. A protected HTTP fixture
+can inject one reviewed label and native chat ID for one connection, owner,
+login, and source generation. Replacing the source invalidates its choices.
+The fixture does not discover conversations or connect to Messages.
+
+Send `X-Alcove-Capabilities: foreground-messages-conversation-v1` on `/me` and
+every action request. Only the bound human login receives
+`capabilities.foregroundMessagesConversation: true`.
+With the required `Origin` and `x-grogu-profile`, use
+`GET /api/protected/v1/personal-connections/messages-conversation/choices`.
+It returns one label and an opaque `choiceId` that expires after two minutes.
+Send only `{ choiceId }` to `POST .../messages-conversation`. The proposal
+discloses the reviewed label and a fixed limit of 10, not the native ID.
+Send `{ id, decision }` to `POST .../messages-conversation/approval` from the
+same login. Consent applies once and expires no later than the choice.
+`DELETE .../messages-conversation/:id` cancels a pending or active read.
+
+[Pinned Seaglass](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L700-L718)
+has no metadata-only option for `get_conversation`.
+Its [native query](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/imessage/conversation.py#L126-L163)
+reads bodies and sender handles. The protected broker receives that private
+reply in memory and checks the exact chat ID. It releases only timestamps and
+direction in the no-store response. It does not release bodies, handles,
+identifiers, or attachments. Seaglass does not return a continuation field.
+Invalid replies and loss of authority prevent release.
+
+The existing isolated recent Messages test also exercises this route with one
+fake provider. It does not start Seaglass or access real Messages.
+
 ### Standalone Gmail search (synthetic only)
 
 The protected HTTP fixture can inject `syntheticForegroundGmailSearch` for one

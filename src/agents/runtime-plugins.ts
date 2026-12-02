@@ -12,9 +12,11 @@ import {
   adoptRuntimeChannelRegistrations,
   captureRuntimeChannelSource,
 } from "../plugins/channel-registry-adoption.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { ensureGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
+import { resolvePluginRegistrationConfigKey } from "../plugins/loader-registration-config.js";
 import {
   acquirePluginRegistryForInspection,
   loadPluginRegistryHandle,
@@ -32,6 +34,7 @@ import {
   bindPluginRegistryGatewayOwner,
   bindPluginRegistryResourceOwner,
   getPluginRegistryGatewayOwner,
+  isPluginRegistryRetired,
 } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import {
@@ -42,6 +45,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeRegistryScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { getPluginRuntimeLoadContextState } from "../plugins/runtime/load-context-state.js";
 import { adoptRuntimeToolRegistrations } from "../plugins/tool-registry-adoption.js";
 import { adoptRuntimeWidgetPresenterRegistrations } from "../plugins/widget-presenters.js";
 import { resolveUserPath } from "../utils.js";
@@ -62,6 +66,12 @@ type AgentRuntimePluginRegistryParams = {
   basePluginIds?: readonly string[];
   /** Exact registry from the supplied lifecycle metadata generation. */
   reusableRegistry?: PluginRegistry;
+  /**
+   * Gateway-bindable work may reuse an existing binding-capable registry (the admitting
+   * Gateway's current one, else these published configured ones) that already covers this
+   * load under the same plugin config and workspace.
+   */
+  reuseBindableRegistry?: { published: readonly PluginRegistry[] };
   /** Live Gateway registry whose unchanged instances this load borrows instead of loading. */
   borrowRegistry?: PluginRegistry;
   selections?: readonly AgentHarnessPluginSelection[];
@@ -168,6 +178,45 @@ function reusableAgentRuntimeRegistry(
     registryContainsRuntimePluginIds(params.reusableRegistry, pluginIds)
     ? params.reusableRegistry
     : undefined;
+}
+
+/**
+ * The admitting Gateway's current registry, or a published configured generation where no
+ * Gateway owns one, already holds every gateway-bindable registration this load would adopt.
+ * Only an unchanged, covering one is reused; a retired, closing, differently configured, or
+ * other-workspace registry falls back to a full load.
+ */
+function currentBindableRegistry(
+  params: AgentRuntimePluginRegistryParams,
+  loadOptions: PluginLoadOptions,
+): PluginRegistry | undefined {
+  const pluginIds = loadOptions.onlyPluginIds;
+  if (
+    !params.reuseBindableRegistry ||
+    params.allowGatewaySubagentBinding !== true ||
+    (params.env !== undefined && params.env !== process.env) ||
+    pluginIds === undefined
+  ) {
+    return undefined;
+  }
+  const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+  const gatewayRegistry =
+    requestRegistry && getPluginRegistryGatewayOwner(requestRegistry)?.current();
+  const registrationConfigKey = resolvePluginRegistrationConfigKey({
+    runtimeEntries: normalizePluginsConfig(loadOptions.config?.plugins).entries,
+    sourceEntries: normalizePluginsConfig(loadOptions.activationSourceConfig?.plugins).entries,
+  });
+  const candidates = gatewayRegistry ? [gatewayRegistry] : params.reuseBindableRegistry.published;
+  return candidates.find((registry) => {
+    const context = getPluginRuntimeLoadContextState(registry);
+    return (
+      context !== undefined &&
+      !isPluginRegistryRetired(registry) &&
+      context.workspaceDir === loadOptions.workspaceDir &&
+      context.registrationConfigKey === registrationConfigKey &&
+      registryContainsRuntimePluginIds(registry, pluginIds)
+    );
+  });
 }
 
 function adoptAgentRuntimeRegistrations(
@@ -323,6 +372,11 @@ export function loadAgentRuntimePluginRegistryHandle(
   if (reusable) {
     onPrimaryRegistry?.(reusable);
     return bindAdmittingGateway(reusable);
+  }
+  const bindable = currentBindableRegistry(params, loadOptions);
+  if (bindable) {
+    onPrimaryRegistry?.(bindable);
+    return bindable;
   }
   // Discovery-only load: full mode can replace process-global sandbox backends.
   // Adopt full-only runtime capabilities from the matching composition-root owners.

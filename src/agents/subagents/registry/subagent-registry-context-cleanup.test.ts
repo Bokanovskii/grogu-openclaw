@@ -11,9 +11,14 @@ import {
   resolveContextEngine,
 } from "../../../context-engine/registry.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import * as hookRunnerGlobal from "../../../plugins/hook-runner-global.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../../../plugins/registry-inspection-resources.js";
 import { retireInspectionInstances } from "../../../plugins/registry-inspection.test-support.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
@@ -173,6 +178,74 @@ describe("subagent registry context cleanup", () => {
       }
     },
   );
+
+  it("runs context-engine cleanup and the ended hook farewell on the reused bindable registry", async () => {
+    const gatewayRegistry = createEmptyPluginRegistry();
+    const onSubagentEnded = vi.fn();
+    registerContextEngineInRegistry(
+      gatewayRegistry,
+      "legacy",
+      () => Object.assign(new LegacyContextEngine(), { onSubagentEnded }),
+      "core",
+    );
+    vi.mocked(getRuntimeConfig).mockReturnValue({});
+    // Only a gateway-bindable cleanup asking for bindable reuse receives the existing registry.
+    vi.mocked(loadAgentRuntimePluginRegistryHandle).mockImplementation((params) =>
+      params.allowGatewaySubagentBinding === true && params.reuseBindableRegistry !== undefined
+        ? gatewayRegistry
+        : createEmptyPluginRegistry(),
+    );
+    vi.mocked(resolveContextEngine).mockImplementation(actualResolveContextEngine);
+    const hookScopes: unknown[] = [];
+    const runSubagentEnded = vi.fn(async () => {
+      hookScopes.push(getPluginRuntimeGatewayRequestScope()?.pluginRegistry);
+    });
+    const hooks = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue({
+      hasHooks: () => true,
+      runSubagentEnded,
+    } as never);
+    const persist = vi
+      .spyOn(registryPersistence, "mutateSubagentRuns")
+      .mockResolvedValue(undefined as never);
+    const warn = vi.fn();
+    const cleanup = createSubagentRegistryContextCleanup({
+      isEndedHookOwnerCurrent: () => true,
+      warn,
+    });
+    // The admitting Gateway's config, not the process default, owns the run's plugins.
+    const gatewayConfig = { plugins: { entries: { "gateway-owned": { enabled: true } } } };
+    const inGateway = <T>(run: () => Promise<T>) =>
+      withPluginRuntimeGatewayRequestScope(
+        { context: { getRuntimeConfig: () => gatewayConfig } } as never,
+        run,
+      );
+    try {
+      await inGateway(() =>
+        cleanup.runContextEngineSubagentEnded({
+          childSessionKey: "agent:main:subagent:farewell",
+          reason: "completed",
+        }),
+      );
+      const entry = createSubagentRunRecord({ runId: "run-farewell", endedAt: 4_000 });
+      await inGateway(() => cleanup.emitSubagentEndedHookForRun({ entry, sendFarewell: true }));
+
+      expect(
+        vi.mocked(loadAgentRuntimePluginRegistryHandle).mock.calls.map(([params]) => params.config),
+      ).toEqual([gatewayConfig, gatewayConfig]);
+
+      expect(onSubagentEnded).toHaveBeenCalledOnce();
+      expect(runSubagentEnded).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-farewell", sendFarewell: true }),
+        expect.anything(),
+      );
+      expect(hookScopes).toEqual([gatewayRegistry]);
+      expect(persist).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      hooks.mockRestore();
+      persist.mockRestore();
+    }
+  });
 
   it.each(["context engine", "ended hook"] as const)(
     "handles plugin runtime loader failure at the %s boundary",

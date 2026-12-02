@@ -3,9 +3,12 @@ import { toUSVString } from "node:util";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES,
+  PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT,
   type ProtectedForegroundCalendarChoices,
   type ProtectedForegroundCalendarListApproval,
   type ProtectedForegroundCalendarListInput,
+  type ProtectedForegroundMessagesConversationApproval,
+  type ProtectedForegroundMessagesConversationInput,
   type ProtectedForegroundRecentMessagesApproval,
   type ProtectedForegroundRecentMessagesInput,
   type ProtectedPersonalConnectionRead,
@@ -28,7 +31,9 @@ import {
   type ForegroundPersonalReadOperator,
 } from "./personal-mcp-foreground-admission.js";
 import {
+  projectSeaglassConversation,
   projectSeaglassRecentMessages,
+  seaglassConversationTool,
   seaglassRecentMessagesTool,
 } from "./personal-mcp-seaglass-policy.js";
 
@@ -150,8 +155,151 @@ export function createForegroundRecentMessages(
   };
 }
 
-const calendarChoiceMs = 120_000;
-const maxCalendarChoiceSessions = 8;
+const reviewedChoiceMs = 120_000;
+const maxReviewedChoiceSessions = 8;
+
+function createReviewedChoices<T extends { label: string }>(
+  profileId: string,
+  selection: readonly T[],
+) {
+  // Snapshots only exist within this immutable source generation.
+  const snapshots = new Map<
+    string,
+    { deadline: number; expiresAt: number; choices: ReadonlyMap<string, T> }
+  >();
+  const prune = (now: number) => {
+    for (const [sessionHash, snapshot] of snapshots) {
+      if (snapshot.deadline <= now) {
+        snapshots.delete(sessionHash);
+      }
+    }
+  };
+  return {
+    forgetChoices(matches: (scope: { profileId: string; sessionHash: string }) => boolean) {
+      for (const sessionHash of snapshots.keys()) {
+        if (matches({ profileId, sessionHash })) {
+          snapshots.delete(sessionHash);
+        }
+      }
+    },
+    choices(sessionHash: string) {
+      const now = performance.now();
+      prune(now);
+      let snapshot = snapshots.get(sessionHash);
+      if (!snapshot) {
+        if (snapshots.size >= maxReviewedChoiceSessions) {
+          const oldest = snapshots.keys().next();
+          if (!oldest.done) {
+            snapshots.delete(oldest.value);
+          }
+        }
+        snapshot = {
+          deadline: now + reviewedChoiceMs,
+          expiresAt: Date.now() + reviewedChoiceMs,
+          choices: new Map(selection.map((entry) => [randomBytes(16).toString("hex"), entry])),
+        };
+        snapshots.set(sessionHash, snapshot);
+      }
+      return {
+        expiresAt: snapshot.expiresAt,
+        choices: Array.from(snapshot.choices, ([choiceId, { label }]) => ({ choiceId, label })),
+      };
+    },
+    resolve(sessionHash: string, choiceId: string) {
+      prune(performance.now());
+      const snapshot = snapshots.get(sessionHash);
+      const entry = snapshot?.choices.get(choiceId);
+      return snapshot && entry ? { entry, expiresAt: snapshot.expiresAt } : undefined;
+    },
+  };
+}
+
+export type SyntheticForegroundMessagesConversation = SyntheticForegroundRecentMessages &
+  Readonly<{
+    sessionId: string;
+    reviewedConversation: Readonly<{ chatId: number; label: string }>;
+  }>;
+
+export function createSyntheticForegroundMessagesConversation(
+  source: SyntheticForegroundMessagesConversation,
+) {
+  const { id, profileId, sessionId, revoked, client, reviewedConversation } = source;
+  const { chatId, label } = reviewedConversation;
+  if (
+    !sessionId ||
+    !Number.isSafeInteger(chatId) ||
+    chatId <= 0 ||
+    label.length > 80 ||
+    label !== label.trim() ||
+    !/^(?=.*\p{L})[\p{L}\p{M} .'\u2019-]+$/u.test(label)
+  ) {
+    throw new Error("Invalid reviewed Messages conversation.");
+  }
+  const reviewed = createReviewedChoices(profileId, [{ chatId, label }]);
+  const broker = createPersonalMcpBroker([
+    {
+      id,
+      profileId,
+      revoked,
+      client,
+      readTools: [seaglassConversationTool],
+      syntheticForeground: "seaglass",
+    },
+  ]);
+  const available = (member: string, login: string) =>
+    member === profileId && login === sessionId && !revoked.aborted;
+  return {
+    available,
+    forgetChoices: reviewed.forgetChoices,
+    choices(member: string, login: string) {
+      if (!available(member, login)) {
+        throw unavailable();
+      }
+      return reviewed.choices(login);
+    },
+    prepare(
+      authority: RunAuthority,
+      login: string,
+      { choiceId }: ProtectedForegroundMessagesConversationInput,
+    ) {
+      const selected = reviewed.resolve(login, choiceId);
+      if (!selected || !available(authority.profileId, login)) {
+        throw unavailable();
+      }
+      const read = broker.bindPrivateRead(
+        {
+          ...authority,
+          assertCurrent() {
+            authority.assertCurrent();
+            if (!reviewed.resolve(login, choiceId)) {
+              throw unavailable();
+            }
+          },
+        },
+        login,
+      );
+      if (!read) {
+        throw unavailable();
+      }
+      const limit = PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT;
+      const { chatId: selectedChatId, label: conversationLabel } = selected.entry;
+      const { approval, signal } = read.prepare(
+        {
+          connectionId: id,
+          tool: seaglassConversationTool.name,
+          arguments: { chat_id: selectedChatId, limit },
+        },
+        (text) => JSON.stringify(projectSeaglassConversation(text, selectedChatId)),
+      );
+      const disclosure: ProtectedForegroundMessagesConversationApproval = {
+        id: approval.id,
+        expiresAt: Math.min(approval.expiresAt, selected.expiresAt),
+        operation: { kind: "get_conversation", conversationLabel, limit },
+      };
+      return { disclosure, signal, complete: read.complete };
+    },
+  };
+}
 
 export function createForegroundCalendarList(
   source: SyntheticForegroundCalendarList | LocalForegroundCalendarList,
@@ -204,66 +352,24 @@ export function createForegroundCalendarList(
       ...transport,
     },
   ]);
-  // Snapshots only exist within this immutable source generation.
-  const snapshots = new Map<
-    string,
-    {
-      deadline: number;
-      expiresAt: number;
-      choices: ReadonlyMap<string, (typeof selection)[number]>;
-    }
-  >();
+  const reviewed = createReviewedChoices(profileId, selection);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
-  const prune = (now: number) => {
-    for (const [sessionHash, snapshot] of snapshots) {
-      if (snapshot.deadline <= now) {
-        snapshots.delete(sessionHash);
-      }
-    }
-  };
   return {
     available,
-    forgetChoices(matches: (scope: { profileId: string; sessionHash: string }) => boolean) {
-      for (const sessionHash of snapshots.keys()) {
-        if (matches({ profileId, sessionHash })) {
-          snapshots.delete(sessionHash);
-        }
-      }
-    },
+    forgetChoices: reviewed.forgetChoices,
     choices(member: string, sessionHash: string): ProtectedForegroundCalendarChoices {
       if (!available(member, sessionHash)) {
         throw unavailable();
       }
-      const now = performance.now();
-      prune(now);
-      let snapshot = snapshots.get(sessionHash);
-      if (!snapshot) {
-        if (snapshots.size >= maxCalendarChoiceSessions) {
-          const oldest = snapshots.keys().next();
-          if (!oldest.done) {
-            snapshots.delete(oldest.value);
-          }
-        }
-        snapshot = {
-          deadline: now + calendarChoiceMs,
-          expiresAt: Date.now() + calendarChoiceMs,
-          choices: new Map(selection.map((entry) => [randomBytes(16).toString("hex"), entry])),
-        };
-        snapshots.set(sessionHash, snapshot);
-      }
-      return {
-        expiresAt: snapshot.expiresAt,
-        choices: Array.from(snapshot.choices, ([choiceId, { label }]) => ({ choiceId, label })),
-      };
+      return reviewed.choices(sessionHash);
     },
     prepare(
       authority: RunAuthority,
       sessionHash: string,
       { choiceId, start, end, limit }: ProtectedForegroundCalendarListInput,
     ) {
-      prune(performance.now());
-      const selected = snapshots.get(sessionHash)?.choices.get(choiceId);
+      const selected = reviewed.resolve(sessionHash, choiceId)?.entry;
       if (
         !selected ||
         !available(authority.profileId, sessionHash) ||

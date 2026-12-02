@@ -11,12 +11,16 @@ import {
   isProtectedPersonalConnectionsStatusV2,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
+  PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
   PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   ProtectedForegroundCalendarChoicesSchema,
   ProtectedForegroundCalendarListApprovalSchema,
+  ProtectedForegroundMessagesConversationApprovalSchema,
+  ProtectedForegroundMessagesConversationChoicesSchema,
+  ProtectedForegroundMessagesConversationResultSchema,
   ProtectedForegroundRecentMessagesApprovalSchema,
   ProtectedMeSchema,
   ProtectedPersonalConnectionReadApprovalSchema,
@@ -44,6 +48,7 @@ import {
   createForegroundCalendarList,
   type ProtectedPersonalConnectionSource,
   type SyntheticForegroundCalendarList,
+  type SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
 import { createProtectedServer } from "./server.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
@@ -1570,6 +1575,7 @@ void test("standalone foreground recent Messages releases only approved metadata
   const other = "00000000-0000-4000-8000-000000000002";
   await migrateProtectedSubjects(stateDir, { issuer, subjects: [owner, other] });
   const expiresAt = Date.now() + 120_000;
+  let conversationGrantCurrent = true;
   const identity = (subject: string, login = "primary"): VerifiedProtectedIdentity => ({
     issuer,
     subject,
@@ -1577,7 +1583,11 @@ void test("standalone foreground recent Messages releases only approved metadata
     sessionId: `${subject}:${login}`,
     expiresAt,
     assertCurrent() {},
-    async revalidate() {},
+    async revalidate() {
+      if (!conversationGrantCurrent) {
+        throw new ProtectedError(401, "unauthorized", "Sign in again to continue.");
+      }
+    },
   });
   const ownerProfile = await resolveProtectedProfile(identity(owner), {
     env: {
@@ -1613,6 +1623,65 @@ void test("standalone foreground recent Messages releases only approved metadata
   const release = Promise.withResolvers<void>();
   let hold = false;
   let calls = 0;
+  const bodyMarker = "synthetic conversation body";
+  const nativeConversation = {
+    chat_id: nativeMessage.chat_id,
+    n_messages: 1,
+    messages: [
+      {
+        message_id: nativeMessage.message_id,
+        ts: nativeMessage.ts,
+        is_from_me: false,
+        sender: nativeMessage.sender,
+        text: bodyMarker,
+        has_attachment: true,
+        attachment_kind: "Photo",
+      },
+    ],
+  };
+  let conversationPayload: unknown = nativeConversation;
+  let revokeOnConversationReply = false;
+  let conversationCalls = 0;
+  const source: SyntheticForegroundRecentMessages = {
+    id: "synthetic_messages",
+    profileId: ownerProfile.id,
+    revoked: connector.signal,
+    client: {
+      async callTool(operation, _schema, callOptions) {
+        assert.ok(callOptions?.signal);
+        if (operation.name === "get_conversation") {
+          ++conversationCalls;
+          assert.deepEqual(operation, {
+            name: "get_conversation",
+            arguments: { chat_id: nativeConversation.chat_id, limit: 10 },
+          });
+          if (revokeOnConversationReply) {
+            conversationGrantCurrent = false;
+          }
+          return {
+            content: [{ type: "text", text: JSON.stringify(conversationPayload) }],
+            structuredContent: nativeConversation,
+          };
+        }
+        ++calls;
+        assert.deepEqual(operation, {
+          name: "recent_messages",
+          arguments: {
+            since_ts: input.sinceTs,
+            before_ts: input.beforeTs,
+            limit: 1,
+            offset: 0,
+            include_text: false,
+          },
+        });
+        if (hold) {
+          held.resolve(callOptions.signal);
+          await release.promise;
+        }
+        return { content: [{ type: "text", text: JSON.stringify(nextPayload) }] };
+      },
+    },
+  };
   const options = {
     origin,
     accessIssuer: issuer,
@@ -1642,31 +1711,11 @@ void test("standalone foreground recent Messages releases only approved metadata
   const disabled = createProtectedHttp(options);
   const app = createProtectedHttp({
     ...options,
-    syntheticForegroundRecentMessages: {
-      id: "synthetic_messages",
-      profileId: ownerProfile.id,
-      revoked: connector.signal,
-      client: {
-        async callTool(operation, _schema, callOptions) {
-          ++calls;
-          assert.deepEqual(operation, {
-            name: "recent_messages",
-            arguments: {
-              since_ts: input.sinceTs,
-              before_ts: input.beforeTs,
-              limit: 1,
-              offset: 0,
-              include_text: false,
-            },
-          });
-          assert.ok(callOptions?.signal);
-          if (hold) {
-            held.resolve(callOptions.signal);
-            await release.promise;
-          }
-          return { content: [{ type: "text", text: JSON.stringify(nextPayload) }] };
-        },
-      },
+    syntheticForegroundRecentMessages: source,
+    syntheticForegroundMessagesConversation: {
+      ...source,
+      sessionId: identity(owner).sessionId,
+      reviewedConversation: { chatId: nativeConversation.chat_id, label: "Reviewed family chat" },
     },
   });
   const server = createProtectedServer(origin, app.fetch);
@@ -1826,6 +1875,110 @@ void test("standalone foreground recent Messages releases only approved metadata
   await aborted;
   release.resolve();
   assert.equal(calls, 6);
+
+  await t.test(
+    "one reviewed conversation binds consent and releases only projected metadata",
+    async () => {
+      const conversationRoute = "/personal-connections/messages-conversation";
+      const choicesRoute = `${conversationRoute}/choices`;
+      const headers = {
+        "x-alcove-capabilities": `profile-v1, ${PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY}`,
+      };
+      const read = async (response: Response, status: number) => {
+        const text = await privateBody(response, status);
+        assert.ok(!text.includes(bodyMarker));
+        assert.doesNotMatch(text, /"chat_id"|"message_id"|"attachment_kind"|"sender"|"text"/u);
+        return text;
+      };
+      await read(await disabled.fetch(request(choicesRoute, undefined, headers)), 404);
+      await read(await fetch(request(choicesRoute)), 404);
+      const foreignHeaders: Record<string, string>[] = [
+        { "x-test-subject": other },
+        { "x-test-login": "second" },
+      ];
+      for (const foreign of foreignHeaders) {
+        await read(await fetch(request(choicesRoute, undefined, { ...headers, ...foreign })), 404);
+      }
+      const conversationMe: unknown = JSON.parse(
+        await read(await fetch(request("/me", undefined, headers)), 200),
+      );
+      assert.ok(Value.Check(ProtectedMeSchema, conversationMe));
+      assert.equal(conversationMe.capabilities?.foregroundMessagesConversation, true);
+      const choices: unknown = JSON.parse(
+        await read(await fetch(request(choicesRoute, undefined, headers)), 200),
+      );
+      assert.ok(Value.Check(ProtectedForegroundMessagesConversationChoicesSchema, choices));
+      const choice = choices.choices[0]!;
+      assert.equal(choice.label, "Reviewed family chat");
+      const propose = (data: object, extra?: Record<string, string>) =>
+        fetch(request(conversationRoute, data, { ...headers, ...extra }));
+      const consent = (approvalId: string, extra?: Record<string, string>) =>
+        fetch(
+          request(
+            `${conversationRoute}/approval`,
+            { id: approvalId, decision: "allow_once" },
+            {
+              ...headers,
+              ...extra,
+            },
+          ),
+        );
+      const prepareConversation = async (choiceId = choice.choiceId) => {
+        const proposal: unknown = JSON.parse(await read(await propose({ choiceId }), 201));
+        assert.ok(Value.Check(ProtectedForegroundMessagesConversationApprovalSchema, proposal));
+        assert.deepEqual(proposal.operation, {
+          kind: "get_conversation",
+          conversationLabel: choice.label,
+          limit: 10,
+        });
+        return proposal.id;
+      };
+      await read(await propose({ chat_id: nativeConversation.chat_id }), 400);
+      await read(await propose({ choiceId: "0".repeat(32) }), 403);
+      await read(await propose({ choiceId: choice.choiceId }, { "x-test-login": "second" }), 404);
+      const conversationApprovalId = await prepareConversation();
+      await read(await consent(conversationApprovalId, { "x-test-login": "second" }), 404);
+      assert.equal(conversationCalls, 0);
+      const conversationResult: unknown = JSON.parse(
+        await read(await consent(conversationApprovalId), 200),
+      );
+      assert.ok(
+        Value.Check(ProtectedForegroundMessagesConversationResultSchema, conversationResult),
+      );
+      assert.deepEqual(conversationResult, {
+        messages: [{ ts: nativeMessage.ts, isFromMe: false }],
+      });
+      await read(await consent(conversationApprovalId), 404);
+      let advance = 90_000;
+      const choiceClock = t.mock.method(performance, "now", () => now() + advance);
+      try {
+        const expires = await prepareConversation();
+        advance = 120_001;
+        await read(await consent(expires), 403);
+        await read(await propose({ choiceId: choice.choiceId }), 403);
+      } finally {
+        choiceClock.mock.restore();
+      }
+      const fresh: unknown = JSON.parse(
+        await read(await fetch(request(choicesRoute, undefined, headers)), 200),
+      );
+      assert.ok(Value.Check(ProtectedForegroundMessagesConversationChoicesSchema, fresh));
+      const freshChoiceId = fresh.choices[0]!.choiceId;
+      assert.notEqual(freshChoiceId, choice.choiceId);
+      conversationPayload = { ...nativeConversation, chat_id: nativeConversation.chat_id + 1 };
+      await read(await consent(await prepareConversation(freshChoiceId)), 403);
+      conversationPayload = { ...nativeConversation, n_messages: 2 };
+      await read(await consent(await prepareConversation(freshChoiceId)), 403);
+      conversationPayload = nativeConversation;
+      revokeOnConversationReply = true;
+      try {
+        await read(await consent(await prepareConversation(freshChoiceId)), 403);
+      } finally {
+        conversationGrantCurrent = true;
+      }
+      assert.equal(conversationCalls, 4);
+    },
+  );
   connector.abort();
   await advertised(await fetch(request("/me")));
   await privateBody(await fetch(request(route, input)), 404);

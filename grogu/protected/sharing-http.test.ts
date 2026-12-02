@@ -1327,6 +1327,7 @@ void test(
             assert.ok(isRecord(due) && Array.isArray(due.topics));
             assert.equal(due.topics[0]?.id, "scheduled-ready");
           }
+          assert.equal(turn.completeAutomation, undefined, "Managed Research cannot complete.");
           turn.decideNotification?.(false);
         },
         "outsider",

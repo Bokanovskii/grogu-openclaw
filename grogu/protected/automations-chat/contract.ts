@@ -41,6 +41,25 @@ export function isNotificationDecisionParameters(
   return Value.Check(NotificationDecisionParametersSchema, value);
 }
 
+export const AUTOMATION_COMPLETE_TOOL_NAME = "automation_complete";
+export const AutomationCompleteParametersSchema = node({
+  reason: Type.String({
+    minLength: 1,
+    maxLength: 500,
+    description: "Concrete evidence that the done-when condition is met.",
+  }),
+});
+export function isAutomationCompleteParameters(
+  value: unknown,
+): value is Static<typeof AutomationCompleteParametersSchema> {
+  return Value.Check(AutomationCompleteParametersSchema, value) && value.reason.trim() !== "";
+}
+export type AutomationCompleteResult = { status: "completed" | "unavailable" };
+/** Host-bound to the current run's automation; the model never names the target. */
+export type AutomationCompleteBindings = {
+  completeAutomation: (reason: string) => Promise<AutomationCompleteResult>;
+};
+
 export const NextCheckParametersSchema = node({
   in: Type.String({ minLength: 1, maxLength: 100, description: 'Relative delay, e.g. "15m".' }),
 });

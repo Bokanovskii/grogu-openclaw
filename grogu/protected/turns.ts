@@ -104,10 +104,12 @@ import {
   type PreparedAttachment,
 } from "./attachments.js";
 import {
+  AUTOMATION_COMPLETE_TOOL_NAME,
   AUTOMATIONS_CHAT_PLUGIN_ID,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
   automationToolNames,
+  type AutomationCompleteBindings,
   type AutomationsAuthoringBindings,
   type AutomationsChatBindings,
   type NextCheckBindings,
@@ -212,6 +214,8 @@ export type ProtectedTurn = {
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
   decideNotification?: (notify: boolean) => void;
+  /** Server-bound to this run's automation; present only when its definition has `doneWhen`. */
+  completeAutomation?: AutomationCompleteBindings["completeAutomation"];
   /**
    * Server-derived: a fresh, empty browser with no profile or member data. Never set for
    * follow-ups in stored run chats, shared views or delegated children.
@@ -1071,7 +1075,8 @@ async function withProtectedGatewayAuthority<T>(
 function automationRunTools(turn: ProtectedTurn, assertCurrent: () => void) {
   const next = turn.proposeNextCheck;
   const notify = turn.decideNotification;
-  if (!next && !notify) {
+  const complete = turn.completeAutomation;
+  if (!next && !notify && !complete) {
     return undefined;
   }
   return {
@@ -1093,10 +1098,21 @@ function automationRunTools(turn: ProtectedTurn, assertCurrent: () => void) {
             },
           }
         : {}),
-    } satisfies Partial<NextCheckBindings & NotificationDecisionBindings>,
+      ...(complete
+        ? {
+            completeAutomation: (reason: string) => {
+              assertCurrent();
+              return complete(reason);
+            },
+          }
+        : {}),
+    } satisfies Partial<
+      NextCheckBindings & NotificationDecisionBindings & AutomationCompleteBindings
+    >,
     names: [
       ...(next ? [NEXT_CHECK_TOOL_NAME] : []),
       ...(notify ? [NOTIFICATION_DECISION_TOOL_NAME] : []),
+      ...(complete ? [AUTOMATION_COMPLETE_TOOL_NAME] : []),
     ],
   };
 }
@@ -1809,6 +1825,7 @@ export function createCanonicalProtectedTurns(options: {
                     turn.fileActions ||
                     turn.proposeNextCheck ||
                     turn.decideNotification ||
+                    turn.completeAutomation ||
                     scriptSession
                       ? { assertInvocationCurrent: turn.assertCurrent }
                       : {}),

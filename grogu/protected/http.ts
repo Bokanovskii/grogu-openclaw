@@ -228,6 +228,10 @@ import {
   createProtectedAutomationsChatBindings,
   savesDraft,
 } from "./automations-chat.js";
+import type {
+  AutomationCompleteBindings,
+  AutomationCompleteResult,
+} from "./automations-chat/contract.js";
 import {
   createProtectedAutomationRecord,
   listOwnedProtectedAutomationStorageRecords,
@@ -1977,6 +1981,7 @@ export function createProtectedHttp(options: {
     researchLane?: ProtectedTopicOutcomeLane;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
+    completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
   }): Promise<{ response: Response; completion: Promise<ProtectedTurnCompletion> }> => {
@@ -1994,6 +1999,7 @@ export function createProtectedHttp(options: {
       timing,
       proposeNextCheck,
       decideNotification,
+      completeAutomation,
       textLimit = 16_000,
     } = context;
     const researchPass = context.researchLane !== undefined;
@@ -3456,6 +3462,14 @@ export function createProtectedHttp(options: {
                           },
                         }
                       : {}),
+                    ...(completeAutomation
+                      ? {
+                          completeAutomation: (reason: string) => {
+                            assertRun();
+                            return completeAutomation(reason);
+                          },
+                        }
+                      : {}),
                     target: {
                       ...chats.scope(runAuthority, id),
                       nativeSessionId: parentSessionId,
@@ -4101,6 +4115,77 @@ export function createProtectedHttp(options: {
       completion,
     };
   };
+  /**
+   * Pauses the running automation after its done-when condition is met. This is the
+   * enabled-only patch a member's pause makes, so the admitted run keeps its definition
+   * revision and still saves and delivers its result. Only the central owner's active run
+   * reaches this; followers have no write path here.
+   */
+  const pauseCompletedProtectedAutomation = async (
+    member: Parameters<typeof automationAuthority>[0],
+    run: { automationId: string; runId: string; version: number },
+    grant: ReturnType<typeof automationAuthority>,
+  ) => {
+    if (!pacingCatalog || !admitStorage) {
+      throw new ProtectedError(503, "storage_unavailable", "Automation storage is unavailable.");
+    }
+    const assertRunCurrent = () => {
+      grant.assertCurrent();
+      const active = activeAutomations.get(run.automationId);
+      if (
+        active?.profileId !== member.profileId ||
+        active.runId !== run.runId ||
+        active.version !== run.version
+      ) {
+        throw new ProtectedError(409, "automation_unavailable", "This automation run has ended.");
+      }
+    };
+    const revalidate = () => grant.checkGrant(assertRunCurrent);
+    const authority = { profileId: member.profileId, assertCurrent: assertRunCurrent };
+    await revalidate();
+    const current = await readProtectedAutomationRecord(
+      options.stateDir,
+      { profileId: member.profileId, automationId: run.automationId },
+      authority,
+    );
+    if (!current) {
+      throw new ProtectedError(404, "not_found", "Automation not found.");
+    }
+    if (!current.enabled) {
+      return;
+    }
+    const saved = await saveProtectedAutomationPatch(
+      options.stateDir,
+      {
+        automationId: run.automationId,
+        expectedVersion: current.version,
+        patch: { enabled: false },
+        catalog: pacingCatalog,
+        retainedAgent: (agentId) => agentCatalog.get(agentId),
+      },
+      authority,
+      {
+        revalidate,
+        scheduledRead: scheduledPersonalRead,
+        admitStorage: async () =>
+          admitStorage(
+            member.profileId,
+            assertRunCurrent,
+            "automation",
+            await grant.storageLimit(assertRunCurrent),
+          ),
+      },
+    );
+    if (saved.status !== "updated") {
+      throw new ProtectedError(409, saved.status, "The automation could not be paused.");
+    }
+    // The pause is committed; queue admission refuses disabled automations even if this fails.
+    await refreshProtectedAutomation(member, run.automationId).catch((error: unknown) => {
+      process.stderr.write(
+        `Protected automation schedule refresh failed after completion (${publicError(error).code}).\n`,
+      );
+    });
+  };
   const executeProtectedAutomationTurn = async (
     member: Parameters<typeof automationAuthority>[0],
     automation: NonNullable<Awaited<ReturnType<typeof readOwnedProtectedAutomationStorageRecord>>>,
@@ -4120,12 +4205,46 @@ export function createProtectedHttp(options: {
       trigger,
       isolated: admission.contextAccess === "isolated",
     });
+    const completable =
+      Boolean(definition.doneWhen) &&
+      !researchLane &&
+      !isManagedResearchAutomation(member.profileId, automation.id);
+    let completedReason: string | undefined;
+    let completing: Promise<AutomationCompleteResult> | undefined;
+    // The host binds this run's automation; repeated calls in one run share the first outcome.
+    const completeAutomation = (reason: string) =>
+      (completing ??= pauseCompletedProtectedAutomation(
+        member,
+        { automationId: automation.id, runId, version: admission.definitionRevision },
+        authority,
+      ).then(
+        () => {
+          completedReason = reason;
+          return { status: "completed" as const };
+        },
+        (error: unknown) => {
+          completing = undefined;
+          process.stderr.write(
+            `Protected automation completion could not pause the automation (${publicError(error).code}).\n`,
+          );
+          return { status: "unavailable" as const };
+        },
+      ));
     const prompt = [
       `Automation: ${definition.name}`,
       definition.instructions,
       `Notification intent: ${definition.whenToNotify}`,
       "Before finishing, call notification_decision with notify:true only if this run meets the notification intent, otherwise notify:false. Save a useful final report either way. Without a decision, this run will not alert.",
-      ...(definition.doneWhen ? [`Completion intent: ${definition.doneWhen}`] : []),
+      ...(definition.doneWhen
+        ? [
+            `Completion intent: ${definition.doneWhen}`,
+            ...(completable
+              ? [
+                  "Call automation_complete only when this run shows concrete evidence that the completion intent is met. It pauses this automation after this run.",
+                ]
+              : []),
+          ]
+        : []),
       ...(trigger === "scheduled" && definition.pacing && definition.schedule.kind === "every"
         ? [
             `Choose when to check again with next_check. The member allows delays from ${definition.pacing.minMs} to ${definition.pacing.maxMs} ms after completion. Without a proposal, the next check is in ${definition.schedule.everyMs} ms.`,
@@ -4167,6 +4286,7 @@ export function createProtectedHttp(options: {
       decideNotification: (decision) => {
         notify = decision;
       },
+      ...(completable ? { completeAutomation } : {}),
       ...(trigger === "scheduled" && definition.pacing
         ? {
             proposeNextCheck: (delayMs: number) => {
@@ -4184,9 +4304,13 @@ export function createProtectedHttp(options: {
       );
     }
     return {
-      notify: notify ?? false,
+      // A completed watch always tells the member that it paused.
+      notify: completedReason !== undefined || (notify ?? false),
       ...result,
       proposedDelayMs: result.outcome === "complete" ? proposedDelayMs : undefined,
+      ...(completedReason !== undefined
+        ? { completed: { doneWhen: definition.doneWhen ?? "", reason: completedReason } }
+        : {}),
     };
   };
   type AutomationMember = Parameters<typeof automationAuthority>[0];
@@ -5039,7 +5163,9 @@ export function createProtectedHttp(options: {
               runId,
               completedAtMs: Date.now(),
               automationName: automation.definition.name,
-              privateFinalText: reply.text,
+              privateFinalText: turn.completed
+                ? `Completed: ${turn.completed.doneWhen} — paused. ${turn.completed.reason}\n\n${reply.text}`
+                : reply.text,
               notify: turn.notify,
               transcript: {
                 sessionKey: chats.scope(runAuthority.authority, chatId).sessionKey,

@@ -1766,6 +1766,9 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
         "Prove temporary script delivery",
       );
       const toolResults = currentMessages.filter((message) => message.role === "tool");
+      const completable = body.tools?.some(
+        (tool: { function: { name: string } }) => tool.function.name === "automation_complete",
+      );
       const steps = [
         { name: "temporary_file_write", input: { path: "proof.py", text: "print(6 * 7)" } },
         { name: "script_execute", input: { language: "python", path: "proof.py" } },
@@ -1781,24 +1784,34 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
         },
       ];
       const step = script ? steps[toolResults.length] : undefined;
+      // The schema rejects a model-chosen target; the host binds the running automation.
+      const complete = (id: string, input: object) => ({ id, name: "automation_complete", input });
+      const completionCalls = [
+        complete("completeforeign", { reason: "Foreign.", automationId: "other" }),
+        complete("completefirst", { reason: "Synthetic booking confirmation." }),
+        complete("completerepeat", { reason: "Repeated evidence." }),
+        { id: "completenotify", name: "notification_decision", input: { notify: false } },
+      ];
       const toolCalls = script
         ? step
           ? [{ id: `script-${step.name}`, name: step.name, input: step.input }]
           : []
-        : toolResults.length === 0
-          ? [
-              {
-                id: "script-exposure-write",
-                name: "temporary_file_write",
-                input: { path: "proof.py", text: "print(42)" },
-              },
-              {
-                id: "script-exposure-notification",
-                name: "notification_decision",
-                input: { notify: false },
-              },
-            ]
-          : [];
+        : toolResults.length > 0
+          ? []
+          : completable
+            ? completionCalls
+            : [
+                {
+                  id: "script-exposure-write",
+                  name: "temporary_file_write",
+                  input: { path: "proof.py", text: "print(42)" },
+                },
+                {
+                  id: "script-exposure-notification",
+                  name: "notification_decision",
+                  input: { notify: false },
+                },
+              ];
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.end(
         `data: ${JSON.stringify({
@@ -2231,6 +2244,37 @@ void test("protected script files preserve selected-child output", async () => {
   });
 });
 
+function deliveredScriptRun(
+  t: TestContext,
+  stateDir: string,
+  profileId: string,
+  automationId: string,
+  trigger: "manual" | "scheduled",
+) {
+  const watchAbort = new AbortController();
+  t.after(() => watchAbort.abort());
+  return (async () => {
+    for await (const event of watch(path.join(stateDir, "state"), {
+      signal: watchAbort.signal,
+    })) {
+      void event;
+      const runs = await listProtectedAutomationLifecycleRuns(stateDir, automationId, {
+        profileId,
+        assertCurrent() {},
+        async revalidate() {},
+      });
+      assert.ok(runs);
+      const run = runs.find((entry) => entry.trigger === trigger);
+      assert.notEqual(run?.status, "failed", run?.errorCode ?? "Automation failed.");
+      if (run?.delivery === "delivered") {
+        assert.equal(run.status, "succeeded");
+        return run;
+      }
+    }
+    assert.fail("Automation watcher stopped before delivery.");
+  })();
+}
+
 void test("protected manual and isolated scheduled runs materialize script tools", async (t) => {
   const { app, call, completed, requests, workerCalls, user } = await getScriptHttpFixture();
   t.after(() => t.mock.timers.reset());
@@ -2262,28 +2306,7 @@ void test("protected manual and isolated scheduled runs materialize script tools
     assert.equal(created.status, 201, await created.clone().text());
     const automation = (await created.json()).automation;
     const requestStart = requests.length;
-    const watchAbort = new AbortController();
-    t.after(() => watchAbort.abort());
-    const delivered = (async () => {
-      for await (const event of watch(path.join(stateDir, "state"), {
-        signal: watchAbort.signal,
-      })) {
-        void event;
-        const runs = await listProtectedAutomationLifecycleRuns(stateDir, automation.id, {
-          profileId: user.id,
-          assertCurrent() {},
-          async revalidate() {},
-        });
-        assert.ok(runs);
-        const run = runs.find((entry) => entry.trigger === trigger);
-        assert.notEqual(run?.status, "failed", run?.errorCode ?? "Automation failed.");
-        if (run?.delivery === "delivered") {
-          assert.equal(run.status, "succeeded");
-          return run;
-        }
-      }
-      assert.fail("Automation watcher stopped before delivery.");
-    })();
+    const delivered = deliveredScriptRun(t, stateDir, user.id, automation.id, trigger);
     if (trigger === "manual") {
       const run = await call(`/automations/${automation.id}/run`, { method: "POST" });
       assert.equal(run.status, 202, await run.clone().text());
@@ -2301,6 +2324,7 @@ void test("protected manual and isolated scheduled runs materialize script tools
     const names = runRequests[0]?.tools?.map((tool) => tool.function.name);
     assert.ok(names && SCRIPT_TOOL_NAMES.every((name) => names.includes(name)));
     assert.equal(names.includes("browser_open"), false);
+    assert.equal(names.includes("automation_complete"), false, "only done-when runs complete");
     const written = workerCalls
       .filter((request) => request.op === "workspace.write")
       .slice(writtenStart);
@@ -2322,6 +2346,95 @@ void test("protected manual and isolated scheduled runs materialize script tools
       requests: runRequests.map(({ messages }) => ({ messages })),
     });
   }
+});
+
+void test("a done-when watch pauses itself once and still delivers its result", async (t) => {
+  const { app, call, completed, requests, user } = await getScriptHttpFixture();
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  assert.ok(stateDir);
+  await app.startAutomations(() => {});
+  const create = async (name: string, doneWhen?: string) => {
+    const created = await call("/automations", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        instructions: "Watch for a synthetic booking.",
+        whenToNotify: "Only when a spot opens.",
+        ...(doneWhen ? { doneWhen } : {}),
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        contextAccess: "member",
+        // Real timers: an hourly schedule stays armed but never fires during the test.
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    return (await created.json()).automation;
+  };
+  const read = async (id: string) => (await (await call(`/automations/${id}`)).json()).automation;
+  const doneWhen = "A synthetic spot is booked.";
+  const draft = await create("Synthetic watch", doneWhen);
+  const neighbor = await create("Synthetic neighbor");
+  const completion = Promise.withResolvers<void>();
+  completed.set("member", completion);
+  const requestStart = requests.length;
+  const delivered = deliveredScriptRun(t, stateDir, user.id, draft.id, "manual");
+  const enabled = await call(`/automations/${draft.id}`, {
+    method: "PATCH",
+    headers: { "if-match": draft.version },
+    body: '{"enabled":true}',
+  });
+  assert.equal(enabled.status, 200, await enabled.clone().text());
+  const watched = (await enabled.json()).automation;
+  assert.ok(watched.nextCheckAt);
+  const started = await call(`/automations/${watched.id}/run`, { method: "POST" });
+  assert.equal(started.status, 202, await started.clone().text());
+  const [, run] = await Promise.all([completion.promise, delivered]);
+
+  const runRequests = requests.slice(requestStart);
+  assert.ok(
+    runRequests[0]?.tools?.some((tool) => tool.function.name === "automation_complete"),
+    "a run with doneWhen exposes its completion tool",
+  );
+  assert.match(JSON.stringify(runRequests[0]?.messages), /Call automation_complete only when/u);
+  const receipts = new Map(
+    (runRequests.at(-1)?.messages ?? []).flatMap((message) => {
+      const tool = message as { role: string; tool_call_id?: string; content?: unknown };
+      return tool.role === "tool" && tool.tool_call_id?.startsWith("complete")
+        ? [[tool.tool_call_id, String(tool.content)] as const]
+        : [];
+    }),
+  );
+  const completedReceipt = /"status": "completed"/u;
+  assert.match(receipts.get("completeforeign") ?? "", /Validation failed/u);
+  assert.match(receipts.get("completefirst") ?? "", completedReceipt);
+  assert.match(receipts.get("completerepeat") ?? "", completedReceipt, "repeats are idempotent");
+
+  const paused = await read(watched.id);
+  assert.equal(paused.enabled, false);
+  assert.equal(paused.version, watched.version, "pausing keeps the admitted revision");
+  assert.equal(paused.nextCheckAt, null);
+  assert.deepEqual(await read(neighbor.id), neighbor, "the model cannot target another automation");
+  const result = (await (await call(`/automations/${watched.id}/runs`)).json()).runs.find(
+    (row: { runId: string }) => row.runId === run.id,
+  );
+  assert.equal(
+    result?.text,
+    `Completed: ${doneWhen} — paused. Synthetic booking confirmation.\n\nTemporary file staged.`,
+  );
+  assert.ok(
+    (await (await call("/automations/inbox")).json()).entries.some(
+      (row: { runId: string }) => row.runId === run.id,
+    ),
+    "completion alerts even after a quiet notification decision",
+  );
+  const history = (await (await call(`/automations/${watched.id}/run-history`)).json())
+    .runs as Array<{ trigger: string }>;
+  assert.deepEqual(
+    history.map((entry) => entry.trigger),
+    ["manual"],
+    "no scheduled run is admitted after completion",
+  );
 });
 
 beforeTests(async () => {
@@ -7741,6 +7854,7 @@ async function exerciseCanonicalTurns(
     assert.ok(ordinaryTurn.tools.includes("research_topics"));
     assert.ok(ordinaryTurn.tools.includes("automations_start"));
     assert.ok(!ordinaryTurn.tools.includes("automation_draft_read"));
+    assert.ok(!ordinaryTurn.tools.includes("automation_complete"));
 
     const result = await send(setup.id, "Inspect my current setup draft.", {
       draftRevision: "1",
@@ -7757,6 +7871,7 @@ async function exerciseCanonicalTurns(
     assert.ok(result.tools.includes("research_topics"));
     assert.ok(result.tools.includes("automations_propose_patch"));
     assert.ok(!result.tools.includes("automations_start"));
+    assert.ok(!result.tools.includes("automation_complete"));
     const toolResults = (result.requests.at(-1)?.body.messages ?? []).flatMap((message) => {
       if (!isRecord(message) || message.role !== "tool" || typeof message.content !== "string") {
         return [];

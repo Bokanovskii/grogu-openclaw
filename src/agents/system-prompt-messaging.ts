@@ -32,6 +32,8 @@ export function buildMessagingSection(params: {
   requireExplicitMessageTarget?: boolean;
   silentReplyPromptMode?: SilentReplyPromptMode;
   delegationSectionRenders: boolean;
+  /** Whether the run can execute commands, including a CLI backend's native shell. */
+  canRunCommands: boolean;
 }) {
   const messageToolOnly = params.sourceReplyDeliveryMode === "message_tool_only";
   const messageToolAvailable = params.availableTools.has("message");
@@ -41,10 +43,20 @@ export function buildMessagingSection(params: {
       : "- Current source visible reply unavailable; final text remains private."
     : `- Current-session final text normally routes to source.${messageToolAvailable ? " If turn says final private, visible output uses `message(action=send)`." : ""}`;
   const messageToolTargetInstruction = `- ${buildMessageToolTargetGuidance(params.requireExplicitMessageTarget === true)}`;
+  const { canRunCommands } = params;
   const routingGuidance = [
-    "- OpenClaw messaging: use available messaging tools, never shell commands, the CLI, curl, or direct RPC. Missing messaging tools are not permission to use another route.",
+    // Shell and CLI routing only matters when the run can execute commands.
+    ...(canRunCommands || messageToolAvailable
+      ? [
+          "- OpenClaw messaging: use available messaging tools, never shell commands, the CLI, curl, or direct RPC. Missing messaging tools are not permission to use another route.",
+        ]
+      : []),
     "- Subagents return results through their accepted completion path; parents relay required coordination. Do not send acknowledgments or duplicate completion reports.",
-    "- Other services (e.g. email): user-authorized CLI/API use is allowed; normal tool permissions and approvals still apply.",
+    ...(canRunCommands
+      ? [
+          "- Other services (e.g. email): user-authorized CLI/API use is allowed; normal tool permissions and approvals still apply.",
+        ]
+      : []),
   ];
   if (params.isMinimal) {
     // Restricted delivery turns still need their sole visible-reply contract;

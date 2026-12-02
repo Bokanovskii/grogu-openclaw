@@ -2165,9 +2165,14 @@ It does not override that pause. The member can start it through its controls.
 If the member deletes a saved partial automation, reconciliation returns
 `404 automation_unavailable` and never recreates it.
 
-Ordinary negotiated Sparky turns expose `automations_start` for explicit member
-requests, including non-isolated specialists. Isolated automation runs do not
-receive this tool. The stream's `automation-created` event and Main's persisted
+Ordinary negotiated turns on any chat model expose `automations_start` for
+explicit member requests, including non-isolated specialists. Isolated automation
+runs do not receive this tool. Outside setup chats and automation runs they also
+expose `automations_update`, which applies a member-requested edit, pause
+(`enabled:false`) or resume through the same owner as `PATCH /automations/:id`:
+`If-Match` version, validation, storage admission, scheduling and the managed
+Research allowlist. Only `status:"updated"` with `writeApplied:true` changed the
+automation; quiet hours stay editor-only. The stream's `automation-created` event and Main's persisted
 `automationCreated` message carry the server receipt, so a later provider failure
 does not turn a completed save into another creation request.
 

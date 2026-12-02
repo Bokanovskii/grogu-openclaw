@@ -14,6 +14,7 @@
       "automations_propose_create",
       "automations_propose_patch",
       "automations_start",
+      "automations_update",
       "automation_draft_read",
       "automation_draft_update",
       "automation_draft_save",

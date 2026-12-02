@@ -9,6 +9,7 @@ import type {
   AutomationsChatBindings,
   AutomationsChatListParameters,
   AutomationsChatProposePatchParameters,
+  AutomationsChatUpdateParameters,
 } from "./automations-chat/contract.js";
 import { isAutomationsChatProposalPatch } from "./automations-chat/contract.js";
 import {
@@ -17,6 +18,7 @@ import {
   readProtectedAutomationRecord,
   saveProtectedAutomationPatch,
   type ProtectedAutomationCreationSafety,
+  type SaveProtectedAutomationPatchResult,
   type StoredAutomationRecord,
 } from "./automations-store.js";
 import {
@@ -24,6 +26,7 @@ import {
   validateProtectedAutomationDraft,
   type AutomationValidationCatalog,
 } from "./automations.js";
+import { ProtectedError, publicError } from "./errors.js";
 import { assertMemberAutomationEditable, isManagedResearchAutomation } from "./managed-research.js";
 
 type Authority = Parameters<typeof listProtectedAutomationRecords>[1];
@@ -38,6 +41,48 @@ type AuthoringEvent = Extract<
   { type: "automation-draft-update" | "automation-saved" | "automation-save-refused" }
 >;
 
+/** Turns the shared PATCH owner's result into a tool result; only "updated" wrote anything. */
+function applyUpdate(
+  savePatch: (
+    input: AutomationsChatUpdateParameters,
+  ) => Promise<SaveProtectedAutomationPatchResult>,
+  present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord,
+): NonNullable<AutomationsChatBindings["update"]> {
+  return async (params) => {
+    let saved: SaveProtectedAutomationPatchResult;
+    try {
+      saved = await savePatch(params);
+    } catch (error) {
+      if (publicError(error).code === "research_managed") {
+        return { status: "unavailable", writeApplied: false, reason: "research_managed" };
+      }
+      throw error;
+    }
+    switch (saved.status) {
+      case "updated":
+        return { status: "updated", writeApplied: true, automation: present(saved.automation) };
+      case "invalid":
+        return { status: "invalid", writeApplied: false, errors: saved.validation.errors };
+      case "version_mismatch":
+        return {
+          status: "version_mismatch",
+          writeApplied: false,
+          ...(saved.currentVersion ? { currentVersion: saved.currentVersion } : {}),
+        };
+      case "automation_busy":
+        return { status: "unavailable", writeApplied: false, reason: "automation_busy" };
+      case "scheduler_required":
+        return { status: "unavailable", writeApplied: false, reason: "scheduler_unavailable" };
+      case "storage_unavailable":
+        return { status: "unavailable", writeApplied: false, reason: "storage_unavailable" };
+      case "member_inactive":
+        throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+      case "not_found":
+        return { status: "not_found", writeApplied: false };
+    }
+  };
+}
+
 export function createProtectedAutomationsChatBindings(input: {
   stateDir: string;
   catalog: AutomationValidationCatalog;
@@ -45,6 +90,10 @@ export function createProtectedAutomationsChatBindings(input: {
   revalidate: () => Promise<void>;
   present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord;
   start?: AutomationsChatBindings["start"];
+  /** The shared member automation edit; present when this chat may apply edits. */
+  savePatch?: (
+    input: AutomationsChatUpdateParameters,
+  ) => Promise<SaveProtectedAutomationPatchResult>;
 }): AutomationsChatBindings {
   const runCurrent = async <T>(run: () => Promise<T>): Promise<T> => {
     input.authority.assertCurrent();
@@ -65,6 +114,7 @@ export function createProtectedAutomationsChatBindings(input: {
         );
   return {
     ...(input.start ? { start: input.start } : {}),
+    ...(input.savePatch ? { update: applyUpdate(input.savePatch, input.present) } : {}),
     async list(params: AutomationsChatListParameters) {
       const limit = params.limit ?? 20;
       const offset = params.offset ?? 0;

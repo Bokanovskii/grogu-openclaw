@@ -15,6 +15,7 @@ import {
   AUTOMATIONS_CHAT_TOOL_NAMES,
   AUTOMATIONS_CHAT_PLUGIN_ID,
   AUTOMATIONS_START_TOOL_NAME,
+  AUTOMATIONS_UPDATE_TOOL_NAME,
   AutomationsAuthoringReadParametersSchema,
   AutomationsAuthoringSaveParametersSchema,
   AutomationsAuthoringUpdateParametersSchema,
@@ -22,6 +23,7 @@ import {
   AutomationsChatProposeCreateParametersSchema,
   AutomationsChatProposePatchParametersSchema,
   AutomationsChatReadParametersSchema,
+  AutomationsChatUpdateParametersSchema,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
   isAutomationsAuthoringSaveParameters,
@@ -30,6 +32,7 @@ import {
   isAutomationsChatProposeCreateParameters,
   isAutomationsChatProposePatchParameters,
   isAutomationsChatReadParameters,
+  isAutomationsChatUpdateParameters,
   type AutomationsAuthoringBindings,
   type AutomationsChatBindings,
 } from "./contract.ts";
@@ -110,6 +113,23 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
             async execute(_toolCallId: string, params: unknown) {
               return isProtectedAutomationStartRequest(params)
                 ? invoke(() => bindings.start!(params))
+                : invalid();
+            },
+          },
+        ]
+      : []),
+    ...(bindings.update
+      ? [
+          {
+            name: AUTOMATIONS_UPDATE_TOOL_NAME,
+            label: "Update automation",
+            description:
+              "Apply changes the member explicitly asked for to one of their automations: its schedule, instructions, notify rule, done-when, model, or enabled false to pause and true to resume. Read it first and pass its version. Only an updated result changed anything; report what it returned.",
+            parameters: AutomationsChatUpdateParametersSchema,
+            async execute(_toolCallId: string, params: unknown) {
+              const update = bindings.update!;
+              return isAutomationsChatUpdateParameters(params)
+                ? invoke(() => update(params))
                 : invalid();
             },
           },

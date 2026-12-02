@@ -18,12 +18,14 @@ const node = <T extends import("typebox").TProperties>(properties: T) =>
 
 export const AUTOMATIONS_CHAT_PLUGIN_ID = "alcove-automations-chat";
 export const AUTOMATIONS_START_TOOL_NAME = "automations_start";
+export const AUTOMATIONS_UPDATE_TOOL_NAME = "automations_update";
 export const AUTOMATIONS_CHAT_TOOL_NAMES = [
   "automations_list",
   "automations_read",
   "automations_propose_create",
   "automations_propose_patch",
   AUTOMATIONS_START_TOOL_NAME,
+  AUTOMATIONS_UPDATE_TOOL_NAME,
 ] as const;
 /** These tools are scoped to the current setup draft. */
 export const AUTOMATIONS_AUTHORING_TOOL_NAMES = [
@@ -86,10 +88,26 @@ const AutomationsChatDraftSchema = Type.Omit(ProtectedAutomationDraftSchema, ["q
 export const AutomationsChatProposeCreateParametersSchema = node({
   draft: AutomationsChatDraftSchema,
 });
-export const AutomationsChatProposalPatchSchema = Type.Omit(ProtectedAutomationPatchRequestSchema, [
-  "enabled",
-  "quietHours",
-]);
+export const AutomationsChatProposalPatchSchema = Type.Omit(
+  ProtectedAutomationPatchRequestSchema,
+  ["enabled", "quietHours"],
+  { additionalProperties: false },
+);
+export const AutomationsChatUpdateParametersSchema = node({
+  automationId: ProtectedAutomationIdSchema,
+  expectedVersion: Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" }),
+  // Omit drops the source's closed shape, so restate it.
+  patch: Type.Omit(ProtectedAutomationPatchRequestSchema, ["quietHours"], {
+    additionalProperties: false,
+    minProperties: 1,
+  }),
+});
+export type AutomationsChatUpdateParameters = Static<typeof AutomationsChatUpdateParametersSchema>;
+export function isAutomationsChatUpdateParameters(
+  value: unknown,
+): value is AutomationsChatUpdateParameters {
+  return Value.Check(AutomationsChatUpdateParametersSchema, value);
+}
 export const AutomationsChatProposePatchParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
   expectedVersion: Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" }),
@@ -128,6 +146,22 @@ type ValidationErrors = Extract<ProtectedAutomationDraftValidation, { valid: fal
 
 export type AutomationsChatBindings = {
   start?: (input: ProtectedAutomationStartRequest) => Promise<ProtectedAutomationCreationReceipt>;
+  /** Applies a member-requested edit, pause or resume through the PATCH owner. */
+  update?: (input: AutomationsChatUpdateParameters) => Promise<
+    | { status: "updated"; writeApplied: true; automation: ProtectedAutomationRecord }
+    | { status: "invalid"; writeApplied: false; errors: ValidationErrors }
+    | { status: "not_found"; writeApplied: false }
+    | { status: "version_mismatch"; writeApplied: false; currentVersion?: string }
+    | {
+        status: "unavailable";
+        writeApplied: false;
+        reason:
+          | "automation_busy"
+          | "scheduler_unavailable"
+          | "research_managed"
+          | "storage_unavailable";
+      }
+  >;
   list: (input: AutomationsChatListParameters) => Promise<{
     status: "ok";
     writeApplied: false;
@@ -214,7 +248,9 @@ export function automationToolNames({ chat, draft }: AutomationsToolBindings) {
   return [
     ...(chat
       ? AUTOMATIONS_CHAT_TOOL_NAMES.filter(
-          (name) => name !== AUTOMATIONS_START_TOOL_NAME || chat.start !== undefined,
+          (name) =>
+            (name !== AUTOMATIONS_START_TOOL_NAME || chat.start !== undefined) &&
+            (name !== AUTOMATIONS_UPDATE_TOOL_NAME || chat.update !== undefined),
         )
       : []),
     ...(draft ? AUTOMATIONS_AUTHORING_TOOL_NAMES : []),

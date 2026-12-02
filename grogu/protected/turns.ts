@@ -313,7 +313,7 @@ const automationsAuthoringInstructions = [
   "Ask for missing interests, topics, location, timing or time zone rather than inventing them. Keep existing draft choices unless requested; explain if a schedule cannot be represented. Set instructions and whenToNotify to the member's intent, do not invent a completion rule and never claim access to unavailable data or delivery.",
 ].join(" ");
 const automationsChatInstructions =
-  "Automation tools read only this member's private automations. Every proposal returns writeApplied:false and has not been saved or scheduled. Never claim a proposal changed anything. When automations_start is available, an explicit member request to start means create and activate it, not just propose a paused draft; draft-only requests set start false. Use available context and supported defaults but never invent a location or credential. Only the server creation receipt proves the actual saved/active state; report saved-not-started honestly and recover with the same requestId.";
+  "Automation tools see only this member's private automations. Every proposal returns writeApplied:false and has not been saved or scheduled. Never claim a proposal changed anything. When automations_update is available, apply the member's explicit edit, pause or resume to the existing automation with it instead of proposing; only status updated changed anything. When automations_start is available, an explicit member request to start means create and activate it, not just propose a paused draft; draft-only requests set start false. Use available context and supported defaults but never invent a location or credential. Only the server creation receipt proves the actual saved/active state; report saved-not-started honestly and recover with the same requestId.";
 
 type ProtectedMemberMemoryLease = Awaited<
   ReturnType<ReturnType<typeof createProtectedMemberMemory>["open"]>
@@ -451,9 +451,10 @@ async function runMentionedAgent(
       ) {
         return undefined;
       }
+      // Specialists act for the parent turn, so only Main's own model may apply automation edits.
       const automationChat =
         turn.automationContextAccess !== "isolated" && turn.automationChat && !turn.automationDraft
-          ? { chat: turn.automationChat }
+          ? { chat: (({ update: _update, ...chat }) => chat)(turn.automationChat) }
           : undefined;
       const automationNames = automationChat ? automationToolNames(automationChat) : [];
       const assertChildCurrent = () => {

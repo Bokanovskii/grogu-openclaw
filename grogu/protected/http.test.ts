@@ -6805,6 +6805,10 @@ void test(
   "Family canonical turns save sources, widgets, and offline replies, then drain on shutdown",
   { timeout: canonicalTurnsTimeoutMs },
   async (t) => {
+    await assert.doesNotReject(
+      access(new URL("../plugins/research-topics/dist/index.mjs", import.meta.url)),
+      "Build Research Topics first: npm run build --prefix grogu/plugins/research-topics",
+    );
     await exerciseCanonicalTurns(t, "conversation");
   },
 );
@@ -9120,7 +9124,11 @@ async function exerciseCanonicalTurns(
       }),
     });
     assert.match(await automationTurn.text(), /"type":"done"/);
-    const copilotTools = JSON.stringify(copilotBodies.at(-1)?.tools ?? []);
+    const copilotTools = JSON.stringify(
+      copilotBodies.findLast(
+        (body) => !JSON.stringify(body.input).includes(CONVERSATION_TITLE_PROMPT),
+      )?.tools ?? [],
+    );
     assert.match(copilotTools, /"automations_list"/);
     assert.match(copilotTools, /"automations_update"/);
     assert.match(copilotTools, /"automations_run"/);
@@ -9210,7 +9218,11 @@ async function exerciseCanonicalTurns(
     assert.equal((await (await listing()).json()).models[1].contextSizes, undefined);
   });
   await t.test("uses and restores the selected Copilot context budget", async () => {
-    const created = await call("/chats", { method: "POST", body: "{}" });
+    // A named chat starts no background title work that could change its version before delete.
+    const created = await call("/chats", {
+      method: "POST",
+      body: JSON.stringify({ title: "Context budget fixture" }),
+    });
     const { chat } = await created.json();
     const route = `/chats/${chat.id}`;
     const headers = { "x-grogu-profile": user.id, "x-alcove-capabilities": "model-context-v1" };
@@ -9277,11 +9289,11 @@ async function exerciseCanonicalTurns(
       protectedConfig.agents.defaults.compaction = priorCompaction;
     }
     const current = await (await call(route)).json();
-    assert.equal(
-      (await call(route, { method: "DELETE", headers: { "if-match": current.chat.version } }))
-        .status,
-      204,
-    );
+    const deleted = await call(route, {
+      method: "DELETE",
+      headers: { "if-match": current.chat.version },
+    });
+    assert.equal(deleted.status, 204, await deleted.clone().text());
   });
   await t.test(
     "compacts the same retained context only at the smaller selected budget",
@@ -9448,9 +9460,12 @@ async function exerciseCanonicalTurns(
     "web_fetch",
     "web_search",
   ];
-  const mainRunTools = ["route_to_agent", ...sharedTools].toSorted();
+  const mainRunTools = ["research_topics", "route_to_agent", ...sharedTools].toSorted();
   // Core subagent policy withholds sessions_send from native children; they answer through the announce chain.
-  const childTools = sharedTools.filter((name) => name !== "sessions_send");
+  const childTools = [
+    "research_topics",
+    ...sharedTools.filter((name) => name !== "sessions_send"),
+  ].toSorted();
   const toolNames = (request: (typeof seen)[number] | undefined) =>
     request?.body.tools?.map((tool) => tool.function.name).toSorted();
   // Automatic chat titles call the same provider but are not part of the turn under test.
@@ -10757,9 +10772,13 @@ async function exerciseCanonicalTurns(
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line));
-    assert.equal(copilotBodies.at(-1)?.model, "gpt-5.4");
-    assert.equal(copilotBodies.at(-1)?.reasoning?.effort, "high");
-    assert.equal(copilotBodies.at(-1)?.reasoning?.summary, "auto");
+    // Background title work for this chat may also call Copilot; check the turn's own request.
+    const chosenBody = copilotBodies.findLast(
+      (body) => !JSON.stringify(body.input).includes(CONVERSATION_TITLE_PROMPT),
+    );
+    assert.equal(chosenBody?.model, "gpt-5.4");
+    assert.equal(chosenBody?.reasoning?.effort, "high");
+    assert.equal(chosenBody?.reasoning?.summary, "auto");
     const reasoning = chosenEvents.findIndex((event) => event.type === "reasoning");
     assert.ok(reasoning > 0, JSON.stringify(chosenEvents.map(({ type }) => type)));
     assert.equal(chosenEvents[reasoning].text, "A public Copilot reasoning summary.");

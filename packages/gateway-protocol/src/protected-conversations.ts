@@ -7,6 +7,8 @@ import {
 import { id, node } from "./protected-fields.js";
 
 export const protectedConversationsCapability = "automation-conversations-v1";
+/** Negotiates `conversations.topicDetail`: GET /research/topics/:id and /research/outcomes/:id. */
+export const protectedResearchTopicDetailCapability = "research-topic-detail-v1";
 const requestId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9._-]+$" });
 const topicId = Type.String({ minLength: 1, maxLength: 96, pattern: "^[a-z0-9][a-z0-9._-]*$" });
 const revision = Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" });
@@ -19,6 +21,7 @@ export const ProtectedConversationCapabilitiesSchema = node({
   outcomes: Type.Boolean(),
   close: Type.Boolean(),
   createAndStart: Type.Boolean(),
+  topicDetail: Type.Optional(Type.Literal(true)),
 });
 export const ProtectedMainConversationSchema = node({ chatId: id });
 export const ProtectedAutomationAlertSchema = node({

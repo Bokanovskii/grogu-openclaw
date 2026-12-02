@@ -2064,6 +2064,9 @@ query parameters, noncanonical limits, and invalid cursors are rejected. Reading
 an empty ledger does not create a database, schedule work, or call a model. These
 topic reads do not enable managed Research or Close.
 
+A client that also sends `research-topic-detail-v1` sees
+`capabilities.conversations.topicDetail: true` when topic storage is available,
+so it can offer topic and outcome detail only on servers that serve it.
 The same flag enables `GET /research/topics/:id?lane=member|isolated`, which
 returns `{topic}` (`ProtectedResearchTopicDetail`) for one open or
 completion-pending topic in the signed-in member's own lane: title, status,

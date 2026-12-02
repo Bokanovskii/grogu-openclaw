@@ -101,7 +101,7 @@ void test("a turn within a minute reuses the confirmed account and catalog", asy
   await lookup(credential, member);
   calls.length = 0;
   state.denyAccount = true;
-  t.mock.timers.tick(60_000);
+  t.mock.timers.tick(59_999);
   const reused = await lookup(credential, member, { includeVendor: true });
   assert.equal(reused[0]?.model.id, "first");
   assert.equal(reused[0]?.baseUrl, individual);

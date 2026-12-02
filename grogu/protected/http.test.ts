@@ -10737,20 +10737,13 @@ async function exerciseCanonicalTurns(
     }
   }
   assert.deepEqual(
-    providerRequests.filter(({ endpoint }) => !endpoint.endsWith("/models")),
+    // The chosen-model turn just confirmed this Copilot account, so these turns may reuse it;
+    // models.test.ts and runtime-auth.test.ts own that reuse window.
+    providerRequests.filter(
+      ({ endpoint }) =>
+        !endpoint.endsWith("/models") && !endpoint.endsWith("/copilot_internal/user"),
+    ),
     [
-      {
-        endpoint: "https://api.github.com/copilot_internal/user",
-        authorization: `Bearer ${rawGithubToken}`,
-        account: null,
-        key: null,
-      },
-      {
-        endpoint: "https://api.github.com/copilot_internal/user",
-        authorization: `Bearer ${rawGithubToken}`,
-        account: null,
-        key: null,
-      },
       {
         endpoint: "https://api.business.githubcopilot.com/responses",
         authorization: `Bearer ${rawGithubToken}`,

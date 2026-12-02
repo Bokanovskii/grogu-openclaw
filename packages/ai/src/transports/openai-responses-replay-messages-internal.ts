@@ -22,7 +22,10 @@ import {
   extractToolResultText,
 } from "../providers/tool-result-text.js";
 import { shortHash } from "../utils/hash.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import {
+  splitSystemPromptRelocatableBoundary,
+  stripSystemPromptCacheBoundary,
+} from "../utils/system-prompt-cache-boundary.js";
 import {
   buildOpenAIResponsesCompactionReplayPlan,
   isSafeResponsesReplayItemId,
@@ -336,6 +339,14 @@ function convertResponsesMessagesWithStyle(
     transformMessages(replayPlan.messages),
   );
   const includeSystemPrompt = options?.includeSystemPrompt ?? true;
+  // Runtime facts (session key and host details) vary per chat. Providers such as Copilot
+  // cache the system message only as a whole, so keep it identical across chats and carry
+  // those facts in the first user turn instead, as Chat Completions already does.
+  const relocatable =
+    includeSystemPrompt && context.systemPrompt
+      ? splitSystemPromptRelocatableBoundary(context.systemPrompt)
+      : undefined;
+  const systemMessageIndex = messages.length;
   if (includeSystemPrompt && context.systemPrompt) {
     messages.push(
       buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
@@ -569,7 +580,44 @@ function convertResponsesMessagesWithStyle(
     }
     msgIndex += 1;
   }
+  if (relocatable?.relocatable) {
+    relocateResponsesRuntimeFacts(messages, systemMessageIndex, relocatable);
+  }
   return messages;
+}
+
+/** Moves the bounded Runtime facts to the first user turn; without one they stay in place. */
+function relocateResponsesRuntimeFacts(
+  messages: ResponseInput,
+  systemMessageIndex: number,
+  split: { remainingPrompt: string; relocatable: string },
+): void {
+  const system = messages[systemMessageIndex];
+  // A trailing carrier would rewrite the earlier user turn on every follow-up.
+  const carrier = messages.find(
+    (item, index): item is ResponseInputItem.Message =>
+      index > systemMessageIndex &&
+      "role" in item &&
+      item.role === "user" &&
+      (item as { type?: string }).type === "message" &&
+      Array.isArray(item.content),
+  );
+  if (!carrier || !system || !("role" in system) || !Array.isArray(system.content)) {
+    return;
+  }
+  carrier.content = [
+    ...carrier.content,
+    {
+      type: "input_text",
+      text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(split.relocatable)),
+    },
+  ];
+  system.content = [
+    {
+      type: "input_text",
+      text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(split.remainingPrompt)),
+    },
+  ];
 }
 
 export function convertResponsesMessages(

@@ -13,6 +13,7 @@ import {
   ALCOVE_FILE_TOOL_NAME,
   type AlcoveFileBindings,
 } from "./contract.ts";
+import { unreadableHtmlFileMessage } from "./html-readable.ts";
 
 /**
  * Providers flatten the action union into one object that requires only `action`,
@@ -87,13 +88,17 @@ export default definePluginEntry({
             name: ALCOVE_FILE_TOOL_NAME,
             label: "File",
             description:
-              "List or read permitted files, or create a file only when the member requests a durable deliverable. Update, rename, attach, detach or delete only explicitly requested targets. IDs and versions come from this tool. Attach and detach use only the current chat. Create needs filename (letters, digits, dot, dash, underscore; no spaces) and content; encoding defaults to utf8, so use base64 for binary files such as PDF. A requested script file does not authorize execution. Recurring reports create new final reports, never silently overwrite or delete earlier reports. Do not save internal working content. A committed file does not prove that the reply is complete.",
+              "List or read permitted files, or create a file only when the member requests a durable deliverable. Update, rename, attach, detach or delete only explicitly requested targets. IDs and versions come from this tool. Attach and detach use only the current chat. Create needs filename (letters, digits, dot, dash, underscore; no spaces) and content; encoding defaults to utf8, so use base64 for binary files such as PDF. An HTML file must be a standalone document whose content is static HTML that reads without scripts. A requested script file does not authorize execution. Recurring reports create new final reports, never silently overwrite or delete earlier reports. Do not save internal working content. A committed file does not prove that the reply is complete.",
             parameters: ProtectedFileActionSchema,
             async execute(_toolCallId: string, raw: unknown) {
               context.assertInvocationCurrent();
               const input = prepareFileAction(raw);
               if (!isProtectedFileAction(input)) {
                 throw invalidFileAction(input);
+              }
+              const unreadable = unreadableHtmlFileMessage(input);
+              if (unreadable) {
+                throw new Error(unreadable);
               }
               const result = await bindings.execute(input);
               context.assertInvocationCurrent();

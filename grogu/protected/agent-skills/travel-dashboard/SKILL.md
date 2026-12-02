@@ -49,4 +49,13 @@ Fill the template with real plan data:
   an empty container for a script or external resource to fill. Optional inline
   JavaScript may enhance controls, but the plan must remain visible if it fails.
 
+# Trip website or file
+
+When the member asks for a trip website, page, or file to keep or share, also save
+one standalone HTML file with `file` (for example `lisbon-trip.html`). Follow the
+HTML file rules in Artifacts: a full document with the complete itinerary, links,
+and estimates as static HTML, its own readable colors, and no external resources.
+Do not reuse the widget fragment as the file, because it depends on host theme
+variables. Name the file by filename in your reply.
+
 {{template}}

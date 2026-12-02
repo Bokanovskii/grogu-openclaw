@@ -5585,7 +5585,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(automationCatalog.defaultAgentId, "grogu");
   assert.deepEqual(
     automationCatalog.agents.map((agent: { id: string }) => agent.id),
-    ["grogu", "travel"],
+    ["grogu"],
   );
   assert.equal(automationCatalogResponse.headers.get("vary"), "X-Alcove-Capabilities");
   const automationCatalogV1 = await (
@@ -5645,7 +5645,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     instructions: "Summarize public project updates.",
     whenToNotify: "Only when there is a meaningful update.",
     doneWhen: "The summary is complete.",
-    agentId: "travel",
+    agentId: "grogu",
     model: { provider: "sparky", id: "synthetic-sparky" },
     schedule: { kind: "every", everyMs: 60_000 },
   };
@@ -10298,7 +10298,7 @@ async function exerciseCanonicalTurns(
     name: "Synthetic private automation",
     instructions: "Summarize public project updates.",
     whenToNotify: "Only when there is a meaningful update.",
-    agentId: "travel",
+    agentId: "grogu",
     model: { provider: "sparky", id: "synthetic" },
     schedule: { kind: "every", everyMs: 60_000 },
   };
@@ -11182,7 +11182,7 @@ void test("automation definitions consume member and global storage quota", asyn
     name: "Synthetic quota test",
     instructions: "Summarize public project updates.",
     whenToNotify: "Only when there is a meaningful update.",
-    agentId: "travel",
+    agentId: "grogu",
     model: { provider: "sparky", id: "synthetic-sparky" },
     schedule: { kind: "every", everyMs: 60_000 },
   };
@@ -11380,7 +11380,7 @@ void test("owner automation inventory lists every person's automations behind it
     name: "Synthetic inventory",
     instructions: "Synthetic private instructions must stay private.",
     whenToNotify: "Only when there is a meaningful update.",
-    agentId: "travel",
+    agentId: "grogu",
     model: { provider: "sparky", id: "synthetic-sparky" },
     schedule: { kind: "every", everyMs: 60_000 },
   };
@@ -11833,7 +11833,7 @@ void test("the owner sets member storage limits and is exempt from them", async 
     name: "Synthetic limit test",
     instructions: "Summarize public project updates.",
     whenToNotify: "Only when there is a meaningful update.",
-    agentId: "travel",
+    agentId: "grogu",
     model: { provider: "sparky", id: "synthetic-sparky" },
     schedule: { kind: "every", everyMs: 60_000 },
   };
@@ -12157,7 +12157,7 @@ void test("automation authoring chats hold a server binding and save only the se
     name: "Synthetic authoring draft",
     instructions: "Summarize public project updates.",
     whenToNotify: "Only when there is a meaningful update.",
-    agentId: "travel",
+    agentId: "grogu",
     model: { provider: "sparky" as const, id: "synthetic-sparky" },
     thinking: "low" as const,
     schedule: { kind: "every" as const, everyMs: 60_000 },

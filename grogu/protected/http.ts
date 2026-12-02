@@ -245,6 +245,8 @@ import {
 import {
   createProtectedAutomationCatalog,
   isProtectedIntradaySchedule,
+  protectedAutomationAgentId,
+  protectedAutomationAgents,
   validateProtectedAutomationDraft,
   type AutomationValidationCatalog,
 } from "./automations.js";
@@ -5138,7 +5140,7 @@ export function createProtectedHttp(options: {
               await chats.create(
                 runAuthority.authority,
                 automation.definition.name,
-                automation.definition.agentId,
+                protectedAutomationAgentId,
                 undefined,
                 { chatId, automationId: automation.id },
               );
@@ -5161,13 +5163,14 @@ export function createProtectedHttp(options: {
           if (!entry.sessionId) {
             throw new ProtectedError(409, "session_unavailable", "This run chat has no session.");
           }
-          if (entry.protectedAgentId !== automation.definition.agentId) {
+          // Legacy definitions may name another agent; every automation run executes as Grogu.
+          if (entry.protectedAgentId !== protectedAutomationAgentId) {
             await runAuthority.revalidate();
             await chats.selectAgent(
               runAuthority.authority,
               chatId,
               String(entry.updatedAt),
-              automation.definition.agentId,
+              protectedAutomationAgentId,
             );
           }
           const turn = await executeProtectedAutomationTurn(
@@ -8456,7 +8459,7 @@ export function createProtectedHttp(options: {
         await revalidate();
         const baseCatalog: ProtectedAutomationCatalog | ProtectedAutomationCatalogV1 =
           hasClientCapability(request.headers, "agents-v1")
-            ? { ...automationCatalog, agents: agentCatalog.listV1() }
+            ? { ...automationCatalog, agents: protectedAutomationAgents(agentCatalog.listV1()) }
             : automationCatalog;
         const deletionCatalog =
           (hasClientCapability(request.headers, "automation-delete-v1") ||

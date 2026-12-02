@@ -15,6 +15,7 @@ export const ProtectedAutomationCapabilitiesSchema = node({
   run: Type.Boolean(),
   sharing: Type.Boolean(),
   notifications: Type.Boolean(),
+  quietHours: Type.Optional(Type.Literal(true)),
   contextAccess: Type.Optional(Type.Boolean()),
   chat: Type.Optional(
     node({
@@ -111,6 +112,46 @@ export const ProtectedIntradayAutomationScheduleCatalogSchema = node({
   cron: ProtectedAutomationCronCatalogSchema,
   intraday: node({ minuteList: intradayBounds, step: intradayBounds, hourRange: intradayBounds }),
 });
+const quietHoursTime = Type.String({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" });
+/** Local push-silence window; alerts still land in Main. `start` is inclusive, `end` exclusive. */
+export const ProtectedAutomationQuietHoursSchema = node({
+  start: quietHoursTime,
+  end: quietHoursTime,
+  tz: Type.String({ minLength: 1, maxLength: 64 }),
+});
+export type ProtectedAutomationQuietHours = Static<typeof ProtectedAutomationQuietHoursSchema>;
+const quietHoursMinute = (value: string) =>
+  Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+export function isValidProtectedAutomationQuietHours(quietHours: ProtectedAutomationQuietHours) {
+  if (quietHours.start === quietHours.end) {
+    return false;
+  }
+  try {
+    return Boolean(
+      new Intl.DateTimeFormat("en-US", { timeZone: quietHours.tz }).resolvedOptions().timeZone,
+    );
+  } catch {
+    return false;
+  }
+}
+/** A window whose end is earlier than its start crosses midnight. */
+export function isWithinProtectedAutomationQuietHours(
+  quietHours: ProtectedAutomationQuietHours,
+  nowMs: number,
+) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: quietHours.tz,
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(nowMs);
+  const part = (type: "hour" | "minute") =>
+    Number(parts.find((entry) => entry.type === type)?.value);
+  const minute = part("hour") * 60 + part("minute");
+  const start = quietHoursMinute(quietHours.start);
+  const end = quietHoursMinute(quietHours.end);
+  return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+}
 const protectedAutomationDraftFields = {
   name: Type.String({ minLength: 1, maxLength: 80, pattern: "\\S" }),
   instructions: Type.String({ minLength: 1, maxLength: 16_384, pattern: "\\S" }),
@@ -123,6 +164,7 @@ const protectedAutomationDraftFields = {
   contextAccess: Type.Optional(Type.Union([Type.Literal("isolated"), Type.Literal("member")])),
   schedule: ProtectedAutomationScheduleSchema,
   pacing: Type.Optional(protectedAutomationPacing),
+  quietHours: Type.Optional(ProtectedAutomationQuietHoursSchema),
 };
 export const ProtectedAutomationDraftSchema = node(protectedAutomationDraftFields);
 export const ProtectedAutomationCreateRequestSchema = ProtectedAutomationDraftSchema;
@@ -139,6 +181,7 @@ export const ProtectedAutomationPatchRequestSchema = node({
   thinking: Type.Optional(Type.Union([ProtectedThinkLevelSchema, Type.Null()])),
   schedule: Type.Optional(ProtectedAutomationScheduleSchema),
   pacing: Type.Optional(Type.Union([protectedAutomationPacing, Type.Null()])),
+  quietHours: Type.Optional(Type.Union([ProtectedAutomationQuietHoursSchema, Type.Null()])),
   enabled: Type.Optional(Type.Boolean()),
 });
 export const ProtectedAutomationRecordSchema = node({

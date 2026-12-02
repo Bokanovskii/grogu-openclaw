@@ -5733,6 +5733,41 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   const unchangedAutomation = await unchangedAfterRejectedStart.json();
   assert.equal(unchangedAutomation.automation.version, "2");
   assert.equal(unchangedAutomation.automation.enabled, false);
+  const quietHours = { start: "22:00", end: "06:00", tz: "America/Los_Angeles" };
+  const quietClient = { "x-alcove-capabilities": "automations-quiet-hours-v1" };
+  const legacyQuietPatch = await first.call("alice", `/automations/${createdAutomation.id}`, {
+    method: "PATCH",
+    headers: { "if-match": "2" },
+    body: JSON.stringify({ quietHours }),
+  });
+  assert.equal(legacyQuietPatch.status, 409);
+  assert.equal((await legacyQuietPatch.json()).error.code, "quiet_hours_unavailable");
+  const quietCatalog = await (
+    await first.call("alice", "/automations/catalog", { headers: quietClient })
+  ).json();
+  assert.equal(quietCatalog.capabilities.automations.quietHours, true);
+  const quietPatch = await first.call("alice", `/automations/${createdAutomation.id}`, {
+    method: "PATCH",
+    headers: { "if-match": "2", ...quietClient },
+    body: JSON.stringify({ quietHours }),
+  });
+  assert.equal(quietPatch.status, 200);
+  assert.deepEqual((await quietPatch.json()).automation.quietHours, quietHours);
+  const legacyRead = await (
+    await first.call("alice", `/automations/${createdAutomation.id}`)
+  ).json();
+  assert.equal(Value.Check(ProtectedAutomationResponseSchema, legacyRead), true);
+  assert.equal("quietHours" in legacyRead.automation, false);
+  const legacyRename = await first.call("alice", `/automations/${createdAutomation.id}`, {
+    method: "PATCH",
+    headers: { "if-match": "3" },
+    body: JSON.stringify({ name: "Renamed by an older client" }),
+  });
+  assert.equal(legacyRename.status, 200);
+  const retained = await (
+    await first.call("alice", `/automations/${createdAutomation.id}`, { headers: quietClient })
+  ).json();
+  assert.deepEqual(retained.automation.quietHours, quietHours);
   const maximumName = "😀".repeat(40);
   const maximumNameResponse = await first.call("alice", "/automations/drafts/validate", {
     method: "POST",

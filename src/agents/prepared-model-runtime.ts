@@ -70,6 +70,7 @@ import { PreparedModelRuntimeStartup } from "./prepared-model-runtime.startup.js
 import type {
   PreparedModelCatalogRefreshOptions,
   PreparedModelRuntimeLeaseOptions,
+  PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
 import { PreparedReplyDispatchPublicationOwner } from "./prepared-reply-dispatch-runtime.js";
 export {
@@ -229,6 +230,32 @@ export function getPreparedModelRuntimeSnapshot(
   rawInput: PreparedModelRuntimeInput,
 ): PreparedModelRuntimeSnapshot | undefined {
   return getBlockingReplacement() ? undefined : readPublishedModelRuntimeSnapshot(owners, rawInput);
+}
+
+/**
+ * Current configured publications built gateway-bindable. Confined generations are never
+ * listed; callers still verify config, workspace and coverage, and retain what they borrow.
+ */
+export function listPublishedBindablePluginGenerations(): PreparedModelRuntimePluginGeneration[] {
+  if (getBlockingReplacement()) {
+    return [];
+  }
+  const generations = new Set<PreparedModelRuntimePluginGeneration>();
+  for (const owner of owners.values()) {
+    const generation = owner.pluginGeneration;
+    if (
+      generation?.pluginRegistry &&
+      owner.provenance === "configured" &&
+      owner.input.allowGatewaySubagentBinding === true &&
+      !owner.pending &&
+      !owner.needsRefresh &&
+      !owner.refreshError &&
+      owner.snapshot?.isCurrent()
+    ) {
+      generations.add(generation);
+    }
+  }
+  return [...generations];
 }
 
 /** Reads the owner-held publication barrier without starting catalog acquisition. */

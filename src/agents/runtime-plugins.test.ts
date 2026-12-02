@@ -70,7 +70,11 @@ import {
 import { bindPluginRuntimeArtifactSelection } from "../plugins/plugin-runtime-artifact-binding.js";
 import { resolvePluginRuntimeArtifactSelection } from "../plugins/plugin-runtime-artifact-selection.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { bindPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
+import {
+  bindPluginRegistryGatewayOwner,
+  markPluginRegistryRetired,
+} from "../plugins/registry-lifecycle.js";
+import type { PluginRegistry } from "../plugins/registry-types.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeRegistryScope,
@@ -555,5 +559,110 @@ describe("agent runtime plugin registries", () => {
     ).resolves.toBe(gatewayRegistry);
 
     expect(hoisted.loadPluginRegistryHandle).not.toHaveBeenCalled();
+  });
+  describe("bindable registry reuse for cleanup", () => {
+    function cleanupFixture() {
+      const fixture = createGatewayRegistryFixture();
+      let current: ReturnType<typeof createEmptyPluginRegistry> | undefined =
+        fixture.activeRegistry;
+      // The turn's own (non-binding) request registry shares the admitting Gateway owner.
+      const requestRegistry = createEmptyPluginRegistry();
+      requestRegistry.plugins = fixture.activeRegistry.plugins.filter(
+        ({ id }) => id === "gateway-owned",
+      );
+      bindPluginRegistryGatewayOwner(requestRegistry, { current: () => current });
+      bindPluginRegistryGatewayOwner(fixture.activeRegistry, { current: () => current });
+      hoisted.resolveAgentRuntimePluginLoadPlan.mockImplementation(({ basePluginIds, config }) => ({
+        config,
+        pluginIds: basePluginIds ?? [],
+      }));
+      const load = (
+        overrides: Partial<Parameters<typeof loadAgentRuntimePluginRegistryHandle>[0]>,
+      ) =>
+        withPluginRuntimeRegistryScope(requestRegistry, () =>
+          loadAgentRuntimePluginRegistryHandle({
+            config: fixture.config,
+            workspaceDir: fixture.workspaceDir,
+            allowGatewaySubagentBinding: true,
+            reuseBindableRegistry: { published: [] },
+            ...overrides,
+          }),
+        );
+      return { ...fixture, requestRegistry, load, close: () => (current = undefined) };
+    }
+
+    it("uses the Gateway's current binding-capable registry instead of a full reload", () => {
+      const { activeRegistry, requestRegistry, load } = cleanupFixture();
+
+      const registry = load({});
+
+      expect(registry === activeRegistry).toBe(true);
+      expect(registry === requestRegistry).toBe(false);
+      expect(hoisted.loadPluginRegistryHandle).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["binding is not requested", () => ({ allowGatewaySubagentBinding: false })],
+      ["reuse is not requested", () => ({ reuseBindableRegistry: undefined })],
+      ["the workspace differs", () => ({ workspaceDir: "/tmp/other-workspace" })],
+      [
+        "the plugin config differs",
+        () => ({
+          config: { plugins: { entries: { "gateway-owned": { config: { mode: "edited" } } } } },
+        }),
+      ],
+    ] as const)("falls back to a full load when %s", (_case, overrides) => {
+      const { activeRegistry, load } = cleanupFixture();
+
+      const registry = load(overrides());
+
+      expect(registry === activeRegistry).toBe(false);
+      expect(hoisted.loadPluginRegistryHandle).toHaveBeenCalledOnce();
+    });
+
+    it("uses a covering published configured registry when no Gateway owns one", () => {
+      const { activeRegistry, activationContext, config, workspaceDir } =
+        createGatewayRegistryFixture();
+      // Protected hosts publish configured generations without a Gateway registry owner.
+      const requestRegistry = createEmptyPluginRegistry();
+      requestRegistry.plugins = activeRegistry.plugins.filter(({ id }) => id === "gateway-owned");
+      hoisted.resolveAgentRuntimePluginLoadPlan.mockImplementation(
+        ({ basePluginIds, config: planConfig }) => ({
+          config: planConfig,
+          pluginIds: basePluginIds ?? [],
+        }),
+      );
+      const load = (published: PluginRegistry[]) =>
+        withPluginRuntimeRegistryScope(requestRegistry, () =>
+          loadAgentRuntimePluginRegistryHandle({
+            config,
+            workspaceDir,
+            allowGatewaySubagentBinding: true,
+            reuseBindableRegistry: { published },
+          }),
+        );
+
+      expect(load([activeRegistry]) === activeRegistry).toBe(true);
+      expect(hoisted.loadPluginRegistryHandle).not.toHaveBeenCalled();
+
+      const uncovering = createEmptyPluginRegistry();
+      setPluginRuntimeLoadContext(uncovering, activationContext);
+      expect(load([uncovering]) === uncovering).toBe(false);
+      markPluginRegistryRetired(activeRegistry);
+      expect(load([activeRegistry]) === activeRegistry).toBe(false);
+      expect(hoisted.loadPluginRegistryHandle).toHaveBeenCalledTimes(2);
+    });
+
+    it("falls back to a full load when the Gateway registry is retired or closing", () => {
+      const retired = cleanupFixture();
+      markPluginRegistryRetired(retired.activeRegistry);
+      expect(retired.load({}) === retired.activeRegistry).toBe(false);
+
+      const closing = cleanupFixture();
+      closing.close();
+      expect(closing.load({}) === closing.activeRegistry).toBe(false);
+
+      expect(hoisted.loadPluginRegistryHandle).toHaveBeenCalledTimes(2);
+    });
   });
 });

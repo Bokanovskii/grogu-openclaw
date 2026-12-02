@@ -2172,7 +2172,11 @@ expose `automations_update`, which applies a member-requested edit, pause
 (`enabled:false`) or resume through the same owner as `PATCH /automations/:id`:
 `If-Match` version, validation, storage admission, scheduling and the managed
 Research allowlist. Only `status:"updated"` with `writeApplied:true` changed the
-automation; quiet hours stay editor-only. The stream's `automation-created` event and Main's persisted
+automation; quiet hours stay editor-only. With `automation-runs-v1` they also expose
+`automations_run`, which queues one manual run through the same owner as
+`POST /automations/:id/run`. `status:"queued"` means the run started, not that
+it finished; paused, busy, pending-delivery and unavailable-scheduler refusals
+return `status:"unavailable"` with the server's code. The stream's `automation-created` event and Main's persisted
 `automationCreated` message carry the server receipt, so a later provider failure
 does not turn a completed save into another creation request.
 

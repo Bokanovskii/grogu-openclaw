@@ -16,6 +16,7 @@ import {
   AUTOMATIONS_CHAT_PLUGIN_ID,
   AUTOMATIONS_START_TOOL_NAME,
   AUTOMATIONS_UPDATE_TOOL_NAME,
+  AUTOMATIONS_RUN_TOOL_NAME,
   AutomationsAuthoringReadParametersSchema,
   AutomationsAuthoringSaveParametersSchema,
   AutomationsAuthoringUpdateParametersSchema,
@@ -23,6 +24,7 @@ import {
   AutomationsChatProposeCreateParametersSchema,
   AutomationsChatProposePatchParametersSchema,
   AutomationsChatReadParametersSchema,
+  AutomationsChatRunParametersSchema,
   AutomationsChatUpdateParametersSchema,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
@@ -32,6 +34,7 @@ import {
   isAutomationsChatProposeCreateParameters,
   isAutomationsChatProposePatchParameters,
   isAutomationsChatReadParameters,
+  isAutomationsChatRunParameters,
   isAutomationsChatUpdateParameters,
   type AutomationsAuthoringBindings,
   type AutomationsChatBindings,
@@ -131,6 +134,21 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
               return isAutomationsChatUpdateParameters(params)
                 ? invoke(() => update(params))
                 : invalid();
+            },
+          },
+        ]
+      : []),
+    ...(bindings.run
+      ? [
+          {
+            name: AUTOMATIONS_RUN_TOOL_NAME,
+            label: "Run automation now",
+            description:
+              "Only when the member explicitly asks to run one of their automations now: queue one run. A queued result means it started; its result arrives in Main later, so do not describe findings yet.",
+            parameters: AutomationsChatRunParametersSchema,
+            async execute(_toolCallId: string, params: unknown) {
+              const run = bindings.run!;
+              return isAutomationsChatRunParameters(params) ? invoke(() => run(params)) : invalid();
             },
           },
         ]

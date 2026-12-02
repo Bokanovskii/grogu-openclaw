@@ -115,3 +115,42 @@ void test("automations_update parameters stay inside the member patch contract",
     assert.equal(isAutomationsChatUpdateParameters({ ...request, patch }), false);
   }
 });
+
+void test("automations_run reports a queued run and the server's actionable refusals", async () => {
+  const run = (runNow: (automationId: string) => Promise<{ runId: string | null } | undefined>) =>
+    createProtectedAutomationsChatBindings({
+      stateDir: "/synthetic-state",
+      catalog,
+      authority,
+      revalidate: async () => {},
+      present: (record) => record as never,
+      runNow,
+    }).run!;
+  const automationId = request.automationId;
+  assert.equal(automationToolNames({ chat: bindings() }).includes("automations_run"), false);
+  assert.deepEqual(await run(async () => ({ runId: "synthetic-run" }))({ automationId }), {
+    status: "queued",
+    writeApplied: true,
+    runId: "synthetic-run",
+  });
+  assert.deepEqual(await run(async () => ({ runId: null }))({ automationId }), {
+    status: "queued",
+    writeApplied: true,
+  });
+  assert.deepEqual(await run(async () => undefined)({ automationId }), {
+    status: "not_found",
+    writeApplied: false,
+  });
+  assert.deepEqual(
+    await run(async () => {
+      throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
+    })({ automationId }),
+    { status: "unavailable", writeApplied: false, reason: "automation_disabled" },
+  );
+  await assert.rejects(
+    run(async () => {
+      throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+    })({ automationId }),
+    /no longer has access/u,
+  );
+});

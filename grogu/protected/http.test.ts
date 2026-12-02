@@ -9108,7 +9108,10 @@ async function exerciseCanonicalTurns(
     // Automation management is not limited to Sparky chats.
     const automationTurn = await call(`/chats/${chat.id}/turns`, {
       method: "POST",
-      headers: { "x-grogu-profile": user.id, "x-alcove-capabilities": "automations-chat-v1" },
+      headers: {
+        "x-grogu-profile": user.id,
+        "x-alcove-capabilities": "automations-chat-v1, automation-runs-v1",
+      },
       body: JSON.stringify({
         provider: "github-copilot",
         model: accountModel,
@@ -9120,6 +9123,7 @@ async function exerciseCanonicalTurns(
     const copilotTools = JSON.stringify(copilotBodies.at(-1)?.tools ?? []);
     assert.match(copilotTools, /"automations_list"/);
     assert.match(copilotTools, /"automations_update"/);
+    assert.match(copilotTools, /"automations_run"/);
     fixtureCompleted = true;
     return;
   }

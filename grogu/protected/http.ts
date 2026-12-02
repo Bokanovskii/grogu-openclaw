@@ -2902,6 +2902,12 @@ export function createProtectedHttp(options: {
             !authoring &&
             !context.automationId
               ? {
+                  ...(hasClientCapability(request.headers, automationRunsCapability)
+                    ? {
+                        runNow: (automationId: string) =>
+                          runMemberAutomationNow(profile.id, automationId, runAuthority, checkRun),
+                      }
+                    : {}),
                   savePatch: ({ automationId, expectedVersion, patch }) =>
                     saveMemberAutomationPatch({
                       profileId: profile.id,
@@ -4676,6 +4682,45 @@ export function createProtectedHttp(options: {
         : {}),
       nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
     };
+  };
+  /** The one member "run now": the run route and Main's automations_run share it. */
+  const runMemberAutomationNow = async (
+    profileId: string,
+    automationId: string,
+    authority: Parameters<typeof readOwnedProtectedAutomationStorageRecord>[2],
+    revalidate: () => Promise<void>,
+  ) => {
+    if (!automationSchedulerStarted || automationStorageRecovery.status().admissionClosed) {
+      throw new ProtectedError(
+        503,
+        "scheduler_unavailable",
+        "Automation scheduling is unavailable. Check protected storage recovery.",
+      );
+    }
+    await revalidate();
+    const automation = await readOwnedProtectedAutomationStorageRecord(
+      options.stateDir,
+      automationId,
+      authority,
+    );
+    if (!automation) {
+      return undefined;
+    }
+    const member = await findAutomationMember(profileId);
+    if (!member) {
+      throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+    }
+    return queueProtectedAutomationRun(
+      member,
+      {
+        id: automation.id,
+        version: String(automation.definitionRevision),
+        schedule: automation.definition.schedule,
+        updatedAt: automation.updatedAt,
+      },
+      "manual",
+      Date.now(),
+    );
   };
   /** The one member automation edit: the PATCH route and Main's automations_update share it. */
   const saveMemberAutomationPatch = async (input: {
@@ -8994,31 +9039,10 @@ export function createProtectedHttp(options: {
             "Automation scheduling is unavailable. Check protected storage recovery.",
           );
         }
-        await revalidate();
-        const automation = await readOwnedProtectedAutomationStorageRecord(
-          options.stateDir,
-          runNow[1]!,
-          authority,
-        );
-        if (!automation) {
+        const queued = await runMemberAutomationNow(profile.id, runNow[1]!, authority, revalidate);
+        if (!queued) {
           return notFound();
         }
-        const member = await findAutomationMember(profile.id);
-        if (!member) {
-          throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
-        }
-        const now = Date.now();
-        const queued = await queueProtectedAutomationRun(
-          member,
-          {
-            id: automation.id,
-            version: String(automation.definitionRevision),
-            schedule: automation.definition.schedule,
-            updatedAt: automation.updatedAt,
-          },
-          "manual",
-          now,
-        );
         return json({ runId: queued.runId, status: "queued" }, 202);
       }
       if (pathname === "/automations/public" && method === "GET" && automationsPublicCapability) {

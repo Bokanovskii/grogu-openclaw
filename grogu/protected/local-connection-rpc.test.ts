@@ -208,6 +208,8 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
     {
       PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
       PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
+      PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+      PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
       ProtectedForegroundCalendarChoicesSchema,
       ProtectedForegroundCalendarListApprovalSchema,
       ProtectedForegroundRecentMessagesApprovalSchema,
@@ -324,20 +326,22 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
         await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
       });
       const port = await bind(server);
-      return (
-        suffix: string,
+      const capability = calendar
+        ? PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY
+        : PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY;
+      const send = (
+        path: string,
         method: "GET" | "POST" | "DELETE",
         body?: object,
         login = "primary",
+        capabilities: string = capability,
       ) =>
-        fetch(`http://${HOST}:${port}${route}${suffix}`, {
+        fetch(`http://${HOST}:${port}${path}`, {
           method,
           signal: AbortSignal.timeout(10_000),
           headers: {
             origin,
-            "x-alcove-capabilities": calendar
-              ? PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY
-              : PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
+            "x-alcove-capabilities": capabilities,
             "x-grogu-profile": login === "member" ? memberProfile.id : ownerProfile.id,
             "x-test-subject": login === "anonymous" ? "" : login === "member" ? member : owner,
             "x-test-login": login,
@@ -345,6 +349,23 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
           },
           ...(body && { body: JSON.stringify(body) }),
         });
+      return {
+        read: (suffix: string, method: "GET" | "POST" | "DELETE", body?: object, login?: string) =>
+          send(`${route}${suffix}`, method, body, login),
+        inspect: (path: "/me" | "/personal-connections/status", v2: boolean, login?: string) =>
+          send(
+            `/api/protected/v1${path}`,
+            "GET",
+            undefined,
+            login,
+            [
+              capability,
+              v2
+                ? PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY
+                : PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+            ].join(", "),
+          ),
+      };
     },
   };
 }
@@ -387,10 +408,16 @@ test("foreground Calendar admits one exact approved action and recent Messages s
       "HTTP cancel during admission",
       "HTTP Messages owner allow",
       "HTTP Messages cancel during admission",
+      "HTTP Messages observed owner allow",
+      "HTTP Messages observed approval becomes stale",
+      "HTTP Messages observed status changes before release",
     ] as const) {
       const overHttp = mode.startsWith("HTTP ");
       const messages = mode.startsWith("HTTP Messages ");
       const cancelHttp = overHttp && mode.endsWith("cancel during admission");
+      const observed = mode.startsWith("HTTP Messages observed ");
+      const staleApproval = mode === "HTTP Messages observed approval becomes stale";
+      const staleRelease = mode === "HTTP Messages observed status changes before release";
       const skip =
         overHttp && process.env.OPENCLAW_PROTECTED_ISOLATED_TEST !== "1"
           ? "Run with test-http-isolated.sh"
@@ -416,6 +443,7 @@ test("foreground Calendar admits one exact approved action and recent Messages s
         type Binding = Parameters<LocalForegroundCalendarList["operator"]["admit"]>[0];
         const admissions: Binding[] = [];
         const retirements: Binding[] = [];
+        let observation: "absent" | "wrong-generation" | "unavailable" | "connected" = "absent";
         let service: Promise<void> | undefined;
         let pendingLaunch: Promise<boolean> | undefined;
         let launchFenced = false;
@@ -479,6 +507,26 @@ test("foreground Calendar admits one exact approved action and recent Messages s
           operator: {
             sessionId,
             generation: "reviewed-generation",
+            observeStatus: observed
+              ? async (binding) => {
+                  assert.deepEqual(binding, {
+                    profileId,
+                    sessionId,
+                    connectionId: "connector",
+                    generation: "reviewed-generation",
+                  });
+                  if (observation === "absent") {
+                    return undefined;
+                  }
+                  return {
+                    binding:
+                      observation === "wrong-generation"
+                        ? { ...binding, generation: "stale-generation" }
+                        : binding,
+                    state: observation === "unavailable" ? "unavailable" : "connected",
+                  };
+                }
+              : undefined,
             async admit(binding, signal) {
               admissions.push(binding);
               admitted.resolve(signal);
@@ -531,10 +579,13 @@ test("foreground Calendar admits one exact approved action and recent Messages s
         };
         if (http) {
           try {
-            const send = await http.listen(messages ? source : calendarSource, () => {
-              assert.equal(retirementConfirmed, true);
-              assert.ok(existsSync(join(stateDir, "provider-stopped")));
-            });
+            const { read: send, inspect } = await http.listen(
+              messages ? source : calendarSource,
+              () => {
+                assert.equal(retirementConfirmed, true);
+                assert.ok(existsSync(join(stateDir, "provider-stopped")));
+              },
+            );
             const rejected = async (response: Response, status: number) => {
               assert.equal(response.status, status);
               assert.equal(response.headers.get("cache-control"), "no-store");
@@ -542,6 +593,7 @@ test("foreground Calendar admits one exact approved action and recent Messages s
               assert.ok(!text.includes(event.title));
               assert.ok(!text.includes(calendarId));
               if (messages) {
+                assert.doesNotMatch(text, /"messages"\s*:/u);
                 assert.ok(!text.includes(nativeMessage.sender));
                 assert.ok(!text.includes(String(nativeMessage.message_id)));
                 assert.ok(!text.includes(String(nativeMessage.chat_id)));
@@ -563,6 +615,32 @@ test("foreground Calendar admits one exact approved action and recent Messages s
               ]);
               return { choiceId: choice.choiceId, ...window };
             };
+            if (observed) {
+              const status = async (v2: boolean, login = "primary") => {
+                const response = await inspect("/personal-connections/status", v2, login);
+                assert.equal(response.status, 200);
+                return response.json();
+              };
+              for (const ineligible of ["absent", "wrong-generation", "unavailable"] as const) {
+                observation = ineligible;
+                assert.deepEqual(await status(true), { connections: [] });
+                await rejected(await send("", "POST", messagesInput), 403);
+              }
+              observation = "connected";
+              const expected = {
+                connections: [{ id: "connector", kind: "seaglass", state: "connected" }],
+              };
+              assert.deepEqual(await status(false), expected);
+              assert.deepEqual(await status(true), expected);
+              assert.deepEqual(await status(true, "second"), { connections: [] });
+              const me = await inspect("/me", true);
+              assert.equal(me.status, 200);
+              const capabilities = await me.text();
+              assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
+              assert.match(capabilities, /"foregroundRecentMessages":true/u);
+              assert.deepEqual(admissions, []);
+              assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+            }
             const prepared = await send("", "POST", await requestInput());
             assert.equal(prepared.status, 201);
             assert.equal(prepared.headers.get("cache-control"), "no-store");
@@ -590,6 +668,23 @@ test("foreground Calendar admits one exact approved action and recent Messages s
             }
             assert.deepEqual(admissions, []);
             assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+            if (staleApproval) {
+              observation = "unavailable";
+              const me = await inspect("/me", true);
+              assert.equal(me.status, 200);
+              assert.doesNotMatch(await me.text(), /"foregroundRecentMessages":true/u);
+              await rejected(await answer(), 403);
+              assert.deepEqual(admissions, []);
+              assert.deepEqual(retirements, []);
+              assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+              observation = "connected";
+              revoked.abort();
+              const status = await inspect("/personal-connections/status", true);
+              assert.equal(status.status, 200);
+              assert.deepEqual(await status.json(), { connections: [] });
+              await rejected(await send("", "POST", messagesInput), 404);
+              return;
+            }
             const completion = answer();
             if (cancelHttp) {
               const signal = await Promise.race([
@@ -612,8 +707,21 @@ test("foreground Calendar admits one exact approved action and recent Messages s
                   assert.fail(`Approval returned ${response.status} before retirement.`),
                 ),
               ]);
+              if (staleRelease) {
+                assert.equal(admissions.length, 1);
+                assert.ok(existsSync(join(stateDir, "calendar-calls")));
+                observation = "unavailable";
+              }
               confirmRetirement.resolve();
               const response = await completion;
+              if (staleRelease) {
+                await rejected(response, 403);
+                assert.equal(retirementConfirmed, true);
+                assert.ok(existsSync(join(stateDir, "provider-stopped")));
+                assert.deepEqual(retirements, admissions);
+                await rejected(await answer(), 404);
+                return;
+              }
               assert.equal(response.status, 200);
               assert.equal(response.headers.get("cache-control"), "no-store");
               assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");

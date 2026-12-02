@@ -1,3 +1,4 @@
+import type { ProtectedPersonalConnectionsStatus } from "@openclaw/gateway-protocol/protected";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { createLocalConnectionRpcClient } from "./local-connection-rpc.js";
 import {
@@ -6,10 +7,22 @@ import {
 } from "./personal-mcp-rpc-client.js";
 
 type Binding = LocalPersonalMcpBinding & Readonly<{ sessionId: string }>;
+type StatusBinding = Omit<Binding, "runId">;
 
 export type ForegroundPersonalReadOperator = Readonly<{
   sessionId: string;
   generation: string;
+  observeStatus?: (
+    this: void,
+    binding: StatusBinding,
+    signal: AbortSignal,
+  ) => Promise<
+    | Readonly<{
+        binding: StatusBinding;
+        state: ProtectedPersonalConnectionsStatus["connections"][number]["state"];
+      }>
+    | undefined
+  >;
   admit: (
     this: void,
     binding: Binding,

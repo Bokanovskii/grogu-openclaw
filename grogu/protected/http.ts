@@ -6590,6 +6590,10 @@ export function createProtectedHttp(options: {
         foregroundMessages?.available(profile.id, identity.sessionId)
           ? foregroundMessages
           : undefined;
+      const observedRecentMessages =
+        isOwner && identity.kind === "human" ? foregroundMessages?.status : undefined;
+      const observeRecentMessages = () =>
+        observedRecentMessages?.observe(profile.id, identity.sessionId, request.signal);
       const negotiatedMessagesConversation = () =>
         isOwner &&
         identity.kind === "human" &&
@@ -6629,6 +6633,21 @@ export function createProtectedHttp(options: {
             request.signal.throwIfAborted();
           });
         };
+        const revalidateEligibleRead = async () => {
+          await revalidateRead();
+          if (messages?.status) {
+            const observation = await observeRecentMessages();
+            assertReadGrant();
+            request.signal.throwIfAborted();
+            if (!observation || observation.revoked?.aborted) {
+              throw new ProtectedError(
+                403,
+                "read_unavailable",
+                "The personal read was not released.",
+              );
+            }
+          }
+        };
         const suffix = (calendarRoute || messagesRoute || conversationRoute || undefined)?.[1];
         try {
           const choices = conversationChoices
@@ -6663,7 +6682,7 @@ export function createProtectedHttp(options: {
             if (!prepare) {
               return invalid();
             }
-            await revalidateRead();
+            await revalidateEligibleRead();
             if (foregroundReadActions.has(slot)) {
               throw new ProtectedError(
                 409,
@@ -6726,7 +6745,8 @@ export function createProtectedHttp(options: {
               action.complete(answer, {
                 signal: request.signal,
                 assertCurrent,
-                revalidate: revalidateRead,
+                revalidate:
+                  answer.decision === "allow_once" ? revalidateEligibleRead : revalidateRead,
                 release: privatePersonalReadResponse,
               }),
             );
@@ -7198,6 +7218,11 @@ export function createProtectedHttp(options: {
           hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY))
           ? options.readPersonalConnectionsStatus
           : undefined;
+      const hasObservedRecentMessagesStatus = Boolean(
+        observedRecentMessages &&
+        (personalConnectionsStatusV2 ||
+          hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY)),
+      );
       const personalConnectionReadApproval =
         identity.kind === "human" &&
         hasClientCapability(
@@ -7211,6 +7236,14 @@ export function createProtectedHttp(options: {
         return { id: profile.id, displayName: name.slice(0, 40), setupRequired: !name, icon };
       };
       if (pathname === "/me" && method === "GET") {
+        const recentMessages = negotiatedRecentMessages();
+        const recentMessagesStatus = recentMessages?.status
+          ? await observeRecentMessages()
+          : undefined;
+        if (recentMessages?.status) {
+          await revalidate();
+          assertCurrent();
+        }
         if (admitStorage && identity.kind !== "development") {
           await conversations.main({ ...authority, revalidate });
           if (managedResearch && automationSchedulerStarted) {
@@ -7287,7 +7320,7 @@ export function createProtectedHttp(options: {
             ...(hasClientCapability(request.headers, "specialist-retry-v1")
               ? { specialistRetry: true }
               : {}),
-            ...(readPersonalConnectionsStatus
+            ...(readPersonalConnectionsStatus || hasObservedRecentMessagesStatus
               ? personalConnectionsStatusV2
                 ? { personalConnectionsStatusV2: true }
                 : { personalConnectionsStatus: true }
@@ -7295,7 +7328,11 @@ export function createProtectedHttp(options: {
             ...(personalConnectionReadApproval ? { personalConnectionReadApproval: true } : {}),
             ...(negotiatedForegroundCalendar() ? { foregroundCalendarList: true } : {}),
             ...(negotiatedForegroundGmail() ? { foregroundGmailSearch: true } : {}),
-            ...(negotiatedRecentMessages() ? { foregroundRecentMessages: true } : {}),
+            ...(recentMessages &&
+            (!recentMessages.status ||
+              (recentMessagesStatus && !recentMessagesStatus.revoked?.aborted))
+              ? { foregroundRecentMessages: true }
+              : {}),
             ...(negotiatedMessagesConversation() ? { foregroundMessagesConversation: true } : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
@@ -7590,16 +7627,28 @@ export function createProtectedHttp(options: {
         return json(reply);
       }
       if (pathname === "/personal-connections/status" && method === "GET") {
-        if (!readPersonalConnectionsStatus) {
+        if (!readPersonalConnectionsStatus && !hasObservedRecentMessagesStatus) {
           return notFound();
         }
         requireProfile("Reload before viewing the current account's personal connections.");
         await revalidate();
         let rows: readonly ObservedPersonalConnection[];
         try {
-          rows = (await readPersonalConnectionsStatus(profile.id, request.signal)).map(
-            ({ id, kind, state, revoked }) => ({ id, kind, state, revoked }),
-          );
+          const independent = await readPersonalConnectionsStatus?.(profile.id, request.signal);
+          const observed = hasObservedRecentMessagesStatus
+            ? await observeRecentMessages()
+            : undefined;
+          rows = [
+            ...(independent ?? [])
+              .filter(
+                ({ id, kind }) =>
+                  !hasObservedRecentMessagesStatus ||
+                  kind !== "seaglass" ||
+                  id !== observedRecentMessages?.id,
+              )
+              .map(({ id, kind, state, revoked }) => ({ id, kind, state, revoked })),
+            ...(observed ? [observed] : []),
+          ];
         } catch {
           // Reader failures may contain connector diagnostics; they are not public HTTP errors.
           throw new ProtectedError(

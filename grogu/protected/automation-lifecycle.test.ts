@@ -614,8 +614,8 @@ void test("personal mirror fixtures stay paused unless explicitly enabled in iso
   const model = { provider: "sparky", id: "00000000-0000-4000-8000-000000000001" } as const;
   const baseCatalog = createProtectedAutomationCatalog({
     agents: {
-      defaultAgentId: "research",
-      agents: [{ id: "research", name: "Research", description: "Synthetic agent", tools: [] }],
+      defaultAgentId: "grogu",
+      agents: [{ id: "grogu", name: "Grogu", description: "Synthetic agent", tools: [] }],
     },
     models: [{ ...model, label: "Synthetic", thinking: { levels: ["medium"], default: "medium" } }],
     calendarDraftValidationAvailable: true,
@@ -637,7 +637,7 @@ void test("personal mirror fixtures stay paused unless explicitly enabled in iso
       name: mirror.name,
       instructions: "Read synthetic material only.",
       whenToNotify: "Never notify.",
-      agentId: "research",
+      agentId: "grogu",
       model,
       thinking: "medium",
       contextAccess: "isolated",

@@ -61,6 +61,14 @@ function isProtectedAutomationDraft(value: unknown): value is ProtectedAutomatio
   return Value.Check(ProtectedAutomationDraftSchema, value);
 }
 
+/** Automations always run as Grogu; legacy records keep their stored agent ID but run as Grogu. */
+export const protectedAutomationAgentId = "grogu";
+
+/** The automation catalog offers only the agent that automations run as. */
+export function protectedAutomationAgents<T extends { id: string }>(agents: readonly T[]): T[] {
+  return agents.filter((agent) => agent.id === protectedAutomationAgentId);
+}
+
 function error(field: string, code: string, message: string) {
   return { field, code, message };
 }
@@ -105,8 +113,8 @@ export function createProtectedAutomationCatalog(input: {
         ...(input.personalModelsAvailable ? { models: true } : {}),
       },
     },
-    defaultAgentId: input.agents.defaultAgentId,
-    agents: input.agents.agents,
+    defaultAgentId: protectedAutomationAgentId,
+    agents: protectedAutomationAgents(input.agents.agents),
     models: input.personalModelsAvailable
       ? input.models.filter(
           (model) => model.provider === "sparky" || model.provider === "github-copilot",
@@ -141,6 +149,9 @@ export function validateProtectedAutomationDraft(
   }
 
   const candidate: Record<string, unknown> = { ...input };
+  if (candidate.agentId === undefined) {
+    candidate.agentId = protectedAutomationAgentId;
+  }
   if (
     typeof candidate.doneWhen === "string" &&
     candidate.doneWhen.trim() === "" &&
@@ -194,7 +205,13 @@ export function validateProtectedAutomationDraft(
       !catalog.agents.some((agent) => agent.id === draft.agentId) &&
       retainedAgent?.id !== draft.agentId
     ) {
-      errors.push(error("agentId", "unsupported_agent", "Choose an available agent."));
+      errors.push(
+        error(
+          "agentId",
+          "unsupported_agent",
+          `Automations always run as Grogu. Use agentId "${protectedAutomationAgentId}" or omit it.`,
+        ),
+      );
     }
     if (!model) {
       errors.push(error("model", "unsupported_model", "Choose a model available to your account."));

@@ -1980,8 +1980,10 @@ read-only permission and do not publish an automation.
 ## Automation discovery and draft validation
 
 `GET /api/protected/v1/automations/catalog` is authenticated feature discovery.
-It returns the public protected-agent catalog (in the `agents-v1` shape when
-the request asks for it, as for `/agents`), the configured Sparky model and
+It returns the agent catalog (in the `agents-v1` shape when the request asks
+for it, as for `/agents`) filtered to Grogu: automations always run as Grogu,
+so `agents` contains only `grogu` and `defaultAgentId` is `grogu`. The fields
+keep their shape for older clients. It also returns the configured Sparky model and
 its supported reasoning levels/default, and capabilities. `/me` remains
 unchanged for strict older clients. If Sparky or its reasoning catalog is
 unavailable, the automation catalog route returns 404; older servers also
@@ -1993,7 +1995,7 @@ Run now require a running scheduler and the negotiated run capability.
 Sharing and notification capabilities remain false.
 
 `POST /api/protected/v1/automations/drafts/validate` accepts an in-memory draft:
-`name`, `instructions`, `whenToNotify`, optional `doneWhen`, `agentId`,
+`name`, `instructions`, `whenToNotify`, optional `doneWhen`, optional `agentId`,
 `model: { provider: "sparky", id }`, optional `thinking`, and
 either `schedule: { kind: "every", everyMs }` or the advertised fixed
 `schedule: { kind: "cron", expr, tz }` shape. Saved automations can be enabled
@@ -2003,7 +2005,12 @@ to 80 JavaScript
 string code units; instructions to 16,384 UTF-8 bytes; notification rules to
 4,096 UTF-8 bytes; completion rules to 2,000 code units; and the normalized
 definition to 32,768 UTF-8 bytes. The request body is capped at 48,000 bytes.
-Agents, Sparky model ID, and thinking levels must match the live catalogs.
+Sparky model ID and thinking levels must match the live catalogs. `agentId`
+may be omitted and resolves to `grogu`; any other new value returns
+`unsupported_agent` ("Automations always run as Grogu."). An edit of an older
+automation that saved another agent still saves while it keeps that stored
+`agentId`, but every run of every automation, including managed Research,
+executes as Grogu.
 Omitted thinking uses the catalog's default, `medium` for Sparky. A saved
 automation keeps its resolved level until the member changes it.
 

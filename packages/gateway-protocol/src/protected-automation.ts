@@ -167,7 +167,11 @@ const protectedAutomationDraftFields = {
   quietHours: Type.Optional(ProtectedAutomationQuietHoursSchema),
 };
 export const ProtectedAutomationDraftSchema = node(protectedAutomationDraftFields);
-export const ProtectedAutomationCreateRequestSchema = ProtectedAutomationDraftSchema;
+// Automations always run as Grogu; an omitted agentId resolves to `grogu`.
+export const ProtectedAutomationCreateRequestSchema = node({
+  ...protectedAutomationDraftFields,
+  agentId: Type.Optional(protectedAgentId),
+});
 export const ProtectedAutomationPatchRequestSchema = node({
   name: Type.Optional(protectedAutomationDraftFields.name),
   instructions: Type.Optional(protectedAutomationDraftFields.instructions),

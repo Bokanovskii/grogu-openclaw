@@ -17,7 +17,10 @@ import {
 
 const agents: ProtectedAgentCatalogDto = {
   defaultAgentId: "travel",
-  agents: [{ id: "travel", name: "Travel", description: "Synthetic agent", tools: [] }],
+  agents: [
+    { id: "travel", name: "Travel", description: "Synthetic agent", tools: [] },
+    { id: "grogu", name: "Grogu", description: "Synthetic agent", tools: [] },
+  ],
 };
 const model: ProtectedModel = {
   provider: "sparky",
@@ -29,7 +32,7 @@ const baseDraft = {
   name: "Synthetic schedule",
   instructions: "Summarize public project updates.",
   whenToNotify: "Only when there is a meaningful update.",
-  agentId: "travel",
+  agentId: "grogu",
   model: { provider: "sparky", id: "synthetic-sparky" },
 };
 
@@ -282,20 +285,38 @@ void test("intraday opt-in does not admit other cron syntax, zones, or pacing", 
   );
 });
 
-void test("retains only the saved resolvable agent when it leaves new-agent discovery", () => {
+void test("automations offer and accept only Grogu while saved legacy agents still edit", () => {
   const catalog = createProtectedAutomationCatalog({ agents, models: [model] });
   assert.ok(catalog);
+  assert.equal(catalog.defaultAgentId, "grogu");
+  assert.deepEqual(
+    catalog.agents.map((agent) => agent.id),
+    ["grogu"],
+  );
   const draft = { ...baseDraft, schedule: { kind: "every", everyMs: 60_000 } };
+  const { agentId: _agentId, ...withoutAgent } = draft;
+  const omitted = validateProtectedAutomationDraft(withoutAgent, catalog);
+  assert.ok(omitted.valid);
+  assert.equal(omitted.draft.agentId, "grogu");
   for (const [agentId, retainedAgent, valid] of [
+    ["grogu", undefined, true],
+    ["travel", undefined, false],
     ["general", undefined, false],
     ["general", { id: "general" }, true],
     ["research", { id: "general" }, false],
-    ["travel", { id: "general" }, true],
+    ["travel", { id: "general" }, false],
   ] as const) {
     const result = validateProtectedAutomationDraft({ ...draft, agentId }, catalog, retainedAgent);
     assert.equal(result.valid, valid, `${agentId} with saved ${retainedAgent?.id ?? "none"}`);
     if (!result.valid) {
-      assert.ok(result.errors.some((entry) => entry.code === "unsupported_agent"));
+      assert.deepEqual(
+        result.errors.find((entry) => entry.field === "agentId"),
+        {
+          field: "agentId",
+          code: "unsupported_agent",
+          message: 'Automations always run as Grogu. Use agentId "grogu" or omit it.',
+        },
+      );
     }
   }
 });

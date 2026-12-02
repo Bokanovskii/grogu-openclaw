@@ -61,6 +61,17 @@ describe("Responses prompt role", () => {
         content: [{ type: "input_text", text: "Second question" }],
       });
       expect(JSON.stringify(first)).not.toContain("OPENCLAW-RELOCATABLE-BOUNDARY");
+      const native = convert(
+        { ...baseModel, provider: "openai", baseUrl: "https://api.openai.com/v1" },
+        {
+          systemPrompt: `Stable instructions${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: session=alpha${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`,
+          messages: [{ role: "user", content: "First question", timestamp: 1 }],
+        },
+        new Set(["openai"]),
+      );
+      // Native server compaction retains user turns verbatim, so the facts stay in place there.
+      expect(JSON.stringify(native[0])).toContain("session=alpha");
+      expect(JSON.stringify(native[1])).not.toContain("session=alpha");
     },
   );
 

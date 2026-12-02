@@ -43,17 +43,40 @@ export const managedResearchInstructions = [
   "Do not read unrelated conversations, invent evidence, publish content, or duplicate producer intake.",
 ].join("\n");
 
+export type ManagedResearchCadence = Pick<ProtectedAutomationDraft, "schedule" | "pacing">;
+/** Research chooses its next check within personal Grogu's 1-20 minute range; the fallback must fit the bounds. */
+export const managedResearchCadence = {
+  schedule: { kind: "every", everyMs: 1_200_000 },
+  pacing: { minMs: 60_000, maxMs: 1_200_000 },
+} satisfies ManagedResearchCadence;
+
+const hasCadence = (automation: ManagedResearchCadence, cadence: ManagedResearchCadence) =>
+  automation.schedule.kind === "every" &&
+  cadence.schedule.kind === "every" &&
+  automation.schedule.everyMs === cadence.schedule.everyMs &&
+  automation.pacing?.minMs === cadence.pacing?.minMs &&
+  automation.pacing?.maxMs === cadence.pacing?.maxMs;
+
 export function createManagedResearchOwner(
   input: {
     read(
       profileId: string,
       id: string,
-    ): Promise<Pick<ProtectedAutomationRecord, "version" | "enabled"> | undefined>;
+    ): Promise<
+      Pick<ProtectedAutomationRecord, "version" | "enabled" | "schedule" | "pacing"> | undefined
+    >;
     readRequest(profileId: string): Promise<ProtectedAutomationStartRequest | undefined>;
     start(profileId: string, request: ProtectedAutomationStartRequest): Promise<void>;
+    /** Host-only versioned patch; a busy or changed definition leaves the record for the next reconcile. */
+    updateCadence(
+      profileId: string,
+      id: string,
+      version: string,
+      cadence: ManagedResearchCadence,
+    ): Promise<void>;
     defaults(): Promise<Pick<ProtectedAutomationDraft, "agentId" | "model" | "thinking">>;
   },
-  everyMs = 1_800_000,
+  cadence: ManagedResearchCadence = managedResearchCadence,
 ) {
   const pending = new Map<string, Promise<ProtectedResearchState>>();
   return {
@@ -65,42 +88,12 @@ export function createManagedResearchOwner(
       const task = (async (): Promise<ProtectedResearchState> => {
         const id = managedResearchId(profileId);
         let automation = await input.read(profileId, id);
-        if (automation && (automation.enabled || automation.version !== "1")) {
-          return {
-            automationId: id,
-            version: automation.version,
-            enabled: automation.enabled,
-            managed: "research",
-          };
+        if (!automation || (!automation.enabled && automation.version === "1")) {
+          automation = await admit(profileId, id, automation);
         }
-        let request = await input.readRequest(profileId);
-        if (!automation && !request) {
-          const defaults = await input.defaults();
-          request = {
-            requestId: managedResearchRequestId,
-            start: true,
-            draft: {
-              ...defaults,
-              name: "Research",
-              instructions: managedResearchInstructions,
-              whenToNotify: "Useful verified findings, material uncertainty, and completed goals.",
-              contextAccess: "isolated",
-              schedule: { kind: "every", everyMs },
-            },
-          };
-        }
-        if (request) {
-          // The native creation owner recovers partial activation, but a terminal receipt never
-          // re-enables a record that the member later paused.
-          await input.start(profileId, request);
-          automation = await input.read(profileId, id);
-        }
-        if (!automation) {
-          throw new ProtectedError(
-            503,
-            "research_unavailable",
-            "Research admission did not settle.",
-          );
+        if (!hasCadence(automation, cadence)) {
+          await input.updateCadence(profileId, id, automation.version, cadence);
+          automation = (await input.read(profileId, id)) ?? automation;
         }
         return {
           automationId: id,
@@ -117,4 +110,38 @@ export function createManagedResearchOwner(
       return task;
     },
   };
+
+  async function admit(
+    profileId: string,
+    id: string,
+    existing: Awaited<ReturnType<typeof input.read>>,
+  ) {
+    let automation = existing;
+    let request = await input.readRequest(profileId);
+    if (!automation && !request) {
+      const defaults = await input.defaults();
+      request = {
+        requestId: managedResearchRequestId,
+        start: true,
+        draft: {
+          ...defaults,
+          name: "Research",
+          instructions: managedResearchInstructions,
+          whenToNotify: "Useful verified findings, material uncertainty, and completed goals.",
+          contextAccess: "isolated",
+          ...cadence,
+        },
+      };
+    }
+    if (request) {
+      // The native creation owner recovers partial activation, but a terminal receipt never
+      // re-enables a record that the member later paused.
+      await input.start(profileId, request);
+      automation = await input.read(profileId, id);
+    }
+    if (!automation) {
+      throw new ProtectedError(503, "research_unavailable", "Research admission did not settle.");
+    }
+    return automation;
+  }
 }

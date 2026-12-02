@@ -1654,9 +1654,7 @@ void test(
         await scripts.shutdown();
         const unavailableRequestStart = requests.length;
         const foreignHeaders = { "x-synthetic-subject": "synthetic-other" };
-        const foreignMe = await call("/me", { headers: foreignHeaders });
-        assert.equal(foreignMe.status, 200);
-        const { user: foreignUser } = await foreignMe.json();
+        assert.equal((await call("/me", { headers: foreignHeaders })).status, 200);
         assert.equal(
           (
             await automationCall(`/automations/${automation.id}/run-history`, {
@@ -1777,7 +1775,7 @@ void test(
         const disabledRequestStart = requests.length;
         const quotaRefusal = (async () => {
           for await (const _ of watch(path.join(stateDir, "state"), { signal: t.signal })) {
-            const runs = await readRunHistoryForWake(memberAutomation.id, foreignUser.id);
+            const runs = await readRunHistoryForWake(memberAutomation.id, foreignMe.user.id);
             assert.ok(runs);
             const run = runs.find((entry) => entry.status === "skipped");
             if (run) {

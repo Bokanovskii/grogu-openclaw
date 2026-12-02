@@ -167,7 +167,7 @@ async function main() {
     return;
   }
   if (
-    (action === "automations" || action === "research-import") &&
+    (action === "automations" || action === "research-import" || action === "memory-import") &&
     arg === "--json" &&
     rest.length === 0
   ) {
@@ -177,7 +177,9 @@ async function main() {
     ) => Promise<unknown> =
       action === "automations"
         ? (await import("./maintain-automations.js")).maintainProtectedAutomations
-        : (await import("./maintain-research-import.js")).importProtectedResearchTopics;
+        : action === "research-import"
+          ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
+          : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {
@@ -891,7 +893,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

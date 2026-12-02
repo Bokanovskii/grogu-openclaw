@@ -1760,6 +1760,44 @@ export function createProtectedHttp(options: {
           async start(profileId, request) {
             await conversations.start(await managedResearchAuthority(profileId), request);
           },
+          async updateCadence(profileId, automationId, version, cadence) {
+            const member = await findAutomationMember(profileId);
+            if (!member) {
+              throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+            }
+            const grant = automationAuthority(member);
+            const saved = await saveProtectedAutomationPatch(
+              options.stateDir,
+              {
+                automationId,
+                expectedVersion: version,
+                patch: { schedule: cadence.schedule, pacing: cadence.pacing ?? null },
+                catalog: pacingCatalog,
+                retainedAgent: (agentId) => agentCatalog.get(agentId),
+              },
+              grant.authority,
+              {
+                revalidate: grant.revalidate,
+                scheduledRead: scheduledPersonalRead,
+                admitStorage: async () =>
+                  admitStorage(
+                    profileId,
+                    grant.assertCurrent,
+                    "automation",
+                    await grant.storageLimit(grant.assertCurrent),
+                  ),
+              },
+            );
+            if (saved.status !== "updated") {
+              process.stderr.write(
+                `Protected Research cadence update deferred to the next reconcile (${saved.status}).\n`,
+              );
+              return;
+            }
+            if (automationSchedulerStarted) {
+              await refreshProtectedAutomation(member, automationId);
+            }
+          },
           async defaults() {
             const model = pacingCatalog.models[0];
             if (

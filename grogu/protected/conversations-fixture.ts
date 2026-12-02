@@ -200,7 +200,10 @@ export async function startConversationsFixture(options: {
       origin,
       stateDir: path.join(directory, "state"),
       maxChatsPerUser: 50,
-      managedResearchOwnerFactory: (input) => createManagedResearchOwner(input, fixtureCadenceMs),
+      managedResearchOwnerFactory: (input) =>
+        createManagedResearchOwner(input, {
+          schedule: { kind: "every", everyMs: fixtureCadenceMs },
+        }),
     });
     shutdownApp = () => fixture.app.shutdown();
     process.env.OPENCLAW_STATE_DIR = fixture.stateDir;

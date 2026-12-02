@@ -2113,6 +2113,14 @@ for that member. The shared scheduler still serves other eligible members.
 Before admitting a scheduled Research run, the host checks the existing fair due
 queue in each lane. Empty queues call no model and create no run or result.
 The scheduler plans the next check and records the skipped check in its log.
+Research uses [model-chosen checks](#scheduling-and-lifecycle-controls) with
+`pacing: { minMs: 60000, maxMs: 1200000 }`. Each scheduled pass can propose its
+next check with `next_check`. Without a proposal, and after an empty queue, the
+next check uses the 20-minute fallback interval. The fallback must fit between
+the limits, so it cannot remain 30 minutes. Reconciliation moves an existing
+Research definition to this host-owned cadence with one versioned definition
+patch. The patch keeps the member's pause and model settings. While a Research
+run is active, the update waits for the next reconciliation.
 Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
 `If-Match: version`, including while a Research run is active; that run finishes
 and keeps its version. The client then rereads `/research`. Reconciliation preserves
@@ -2278,7 +2286,8 @@ current revision. Run now does not change it. A negotiated owner record returns
 Run history, results, and public records do not expose pacing decisions.
 
 Upgrade adds nullable integers to the existing definition and run-chat rows.
-Existing automations remain fixed, without a backfill. Retention does not change.
+Existing member automations remain fixed, without a backfill. Reconciliation
+paces managed Research. Retention does not change.
 For a deliberate rollback, clear pacing on saved automations and unfinished
 authoring drafts first. Use the fixed-schedule rollback build that recognizes
 the six nullable columns. Unmodified 2b10 refuses to open the migrated database,

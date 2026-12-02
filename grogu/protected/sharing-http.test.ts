@@ -69,6 +69,7 @@ import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./c
 import { ProtectedError } from "./errors.js";
 import {
   createManagedResearchOwner,
+  type ManagedResearchCadence,
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
@@ -1265,6 +1266,8 @@ void test(
       dump();
       t.signal.removeEventListener("abort", dump);
     });
+    const fixedResearchCadence = { schedule: { kind: "every" as const, everyMs: 5_000 } };
+    let researchCadence: ManagedResearchCadence = fixedResearchCadence;
     let modelTurns = 0;
     let isolatedReadTitle: string | undefined;
     const factory = memberResearchFactory();
@@ -1327,7 +1330,10 @@ void test(
           turn.decideNotification?.(false);
         },
         "outsider",
-        { managedResearchOwnerFactory: (input) => createManagedResearchOwner(input, 5_000) },
+        {
+          managedResearchOwnerFactory: (input) =>
+            createManagedResearchOwner(input, researchCadence),
+        },
       ),
     );
     const capabilities =
@@ -1434,17 +1440,47 @@ void test(
     const pausedState = await ok(await invoke("/research"));
     assert.equal(pausedState.enabled, false);
     assert.equal(pausedState.version, paused.automation.version);
+    researchCadence = {
+      schedule: { kind: "every", everyMs: 120_000 },
+      pacing: { minMs: 60_000, maxMs: 1_200_000 },
+    };
     await restart();
-    assert.deepEqual(await ok(await invoke("/research")), pausedState);
+    // Reconciliation moves a stored host-owned cadence once and keeps the member's pause and model.
+    const upgraded = await ok(await invoke("/research"));
+    assert.deepEqual(upgraded, {
+      ...pausedState,
+      version: String(Number(pausedState.version) + 1),
+    });
+    assert.deepEqual(await ok(await invoke("/research")), upgraded);
+    const paced = await ok(
+      await call(
+        "owner",
+        `/automations/${research.automationId}`,
+        {},
+        `${capabilities},automations-pacing-v1`,
+      ),
+    );
+    assert.deepEqual(
+      [paced.automation.schedule, paced.automation.pacing, paced.automation.model],
+      [researchCadence.schedule, researchCadence.pacing, { provider: "sparky", id: "synthetic" }],
+    );
+    assert.equal(paced.automation.enabled, false);
+    researchCadence = fixedResearchCadence;
+    await restart();
+    const fixedState = await ok(await invoke("/research"));
+    assert.deepEqual(fixedState, {
+      ...pausedState,
+      version: String(Number(upgraded.version) + 1),
+    });
     const resumed = await ok(
       await invoke(`/automations/${research.automationId}`, {
         method: "PATCH",
-        headers: { "if-match": pausedState.version },
+        headers: { "if-match": fixedState.version },
         body: { enabled: true },
       }),
     );
     assert.deepEqual(await ok(await invoke("/research")), {
-      ...pausedState,
+      ...fixedState,
       version: resumed.automation.version,
       enabled: true,
     });

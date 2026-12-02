@@ -4221,6 +4221,7 @@ export function createProtectedHttp(options: {
       definition.instructions,
       `Notification intent: ${definition.whenToNotify}`,
       "Before finishing, call notification_decision with notify:true only if this run meets the notification intent, otherwise notify:false. Save a useful final report either way. Without a decision, this run will not alert.",
+      "Write the final report, and any sessions_send mode=post text, as a short phone alert in plain Markdown: one fitting emoji and a short headline, then two to four `- ` bullets with one fact each and the key number, date, or name in bold, plus an action or source link when useful. Keep alerts under about 70 words, with no preamble, signoff, or audit footer.",
       ...(definition.doneWhen
         ? [
             `Completion intent: ${definition.doneWhen}`,
@@ -4770,6 +4771,7 @@ export function createProtectedHttp(options: {
           item.runId === entry.runId,
       );
       let main = anchor?.main;
+      let mainText = anchor?.text;
       if (
         !main &&
         !stagedMainRuns.has(JSON.stringify([entry.automationId, entry.runId])) &&
@@ -4777,7 +4779,7 @@ export function createProtectedHttp(options: {
           (entry.automationId === selected.automationId && entry.runId === selected.runId))
       ) {
         try {
-          main = await conversations.deliver(authority, {
+          const delivered = await conversations.deliver(authority, {
             text: "",
             alert: {
               automationId: entry.automationId,
@@ -4786,6 +4788,8 @@ export function createProtectedHttp(options: {
               audience: "owner",
             },
           });
+          main = { chatId: delivered.chatId, messageId: delivered.messageId };
+          mainText = delivered.text;
         } catch (error) {
           const code = publicError(error).code;
           if (
@@ -4805,7 +4809,8 @@ export function createProtectedHttp(options: {
           );
         }
       }
-      projected.push({ ...entry, ...(main ? { main } : {}) });
+      // mainText is the committed Main alert for this member's push preview, never a response field.
+      projected.push({ ...entry, ...(main ? { main, mainText } : {}) });
     }
     return projected;
   };
@@ -4853,6 +4858,7 @@ export function createProtectedHttp(options: {
               issuer: options.accessIssuer,
               ownerSubject: options.ownerSubject,
               main: entry.main,
+              text: entry.mainText ?? "",
               automation: { ...grant.authority, automationId, runId, revalidate: grant.revalidate },
             });
           } catch (error) {
@@ -5150,7 +5156,7 @@ export function createProtectedHttp(options: {
               completedAtMs: Date.now(),
               automationName: automation.definition.name,
               privateFinalText: turn.completed
-                ? `Completed: ${turn.completed.doneWhen} — paused. ${turn.completed.reason}\n\n${reply.text}`
+                ? `✅ Done: ${turn.completed.doneWhen} — paused. ${turn.completed.reason}\n\n${reply.text}`
                 : reply.text,
               notify: turn.notify,
               transcript: {
@@ -8446,7 +8452,7 @@ export function createProtectedHttp(options: {
           }
           const entries = await syncMainInbox({ ...authority, revalidate });
           return json({
-            entries: entries.map(({ main, ...entry }) =>
+            entries: entries.map(({ main, mainText: _mainText, ...entry }) =>
               Object.assign(
                 entry,
                 { push: "not-started" },

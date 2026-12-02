@@ -230,20 +230,52 @@ export function notifyProtectedIssueReport(params: {
   });
 }
 
+const automationAlertPreviewLimit = 120;
+const automationAlertFallback = "A new alert is ready.";
+
+/** Plain-text headline of a Main alert: its first meaningful line, Markdown removed, emoji kept. */
+export function automationAlertPreview(text: string): string {
+  for (const line of text.split(/\r?\n/u)) {
+    const plain = line
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/u, "")
+      .replace(/\*\*|__|~~|`/gu, "")
+      .replace(/\*(\S(?:[^*]*\S)?)\*/gu, "$1")
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(plain)) {
+      continue;
+    }
+    const graphemes = Array.from(
+      new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(plain),
+      ({ segment }) => segment,
+    );
+    if (graphemes.length <= automationAlertPreviewLimit) {
+      return plain;
+    }
+    const cut = graphemes.slice(0, automationAlertPreviewLimit - 1).join("");
+    const word = cut.lastIndexOf(" ");
+    return `${(word > automationAlertPreviewLimit / 2 ? cut.slice(0, word) : cut).trimEnd()}…`;
+  }
+  return automationAlertFallback;
+}
+
 export function notifyProtectedAutomationAlert(params: {
   stateDir: string;
   issuer: string;
   ownerSubject?: string;
   automation: NonNullable<Parameters<typeof notifyProtectedOwner>[0]["automation"]>;
   main: { chatId: string; messageId: string };
+  text: string;
 }) {
+  const { text, ...owner } = params;
   return notifyProtectedOwner({
-    ...params,
+    ...owner,
     payload: {
-      title: "Alcove",
-      body: "An automation alert is ready. Open Alcove to read it.",
+      title: "Grogu",
+      body: automationAlertPreview(text),
       tag: "automation-alert",
-      url: `/#main/${encodeURIComponent(params.main.chatId)}/${encodeURIComponent(params.main.messageId)}`,
+      url: `/#main/${encodeURIComponent(owner.main.chatId)}/${encodeURIComponent(owner.main.messageId)}`,
     },
   });
 }

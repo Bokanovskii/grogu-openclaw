@@ -2447,21 +2447,42 @@ to quiet. Older results without a decision are unclassified and excluded from
 Notifications, but remain readable in Results. No historical prose is interpreted
 as a decision and no retroactive phone pushes are sent. Empty results and exact
 `NO_REPLY` or `HEARTBEAT_OK` acknowledgements never alert.
+The run prompt, including managed Research, asks for the final report and any
+`sessions_send mode=post` text in personal Grogu's phone-alert style: one emoji
+and a short headline, two to four short bullets with the key fact in bold, an
+optional action or source link, under about 70 words of plain Markdown, and no
+preamble, signoff, or audit footer.
 Runs of an automation with `doneWhen` also get the run-bound `automation_complete`
 tool, which takes only a `reason` of at most 500 characters. The call records the
 intent for the running automation only. After the run saves its result, the host
 rechecks ownership and the active run, then pauses the automation with the same
 enabled-only patch as a member pause, before the run finish plans another check.
-That result starts with the completion rule and reason and always alerts. A run
-that fails or is interrupted after the call does not pause; the automation keeps
-its schedule and shows the failed run. Repeat calls in a run are idempotent.
+That result starts with `✅ Done: <doneWhen> — paused.` and the reason, and
+always alerts. A run that fails or is interrupted after the call does not pause;
+the automation keeps its schedule and shows the failed run. Repeat calls in a run are idempotent.
 Ordinary, setup, managed Research, and follower contexts never receive the tool.
 
 After an eligible inbox commit, the configured service owner's existing enabled,
-profile-bound Web Push subscriptions receive only a generic `automation-alert`
-notice linking to `/#notifications`. Delivery rechecks current membership and
-inbox access before starting the send. No names, report text, run IDs, or account
-IDs leave the server. Access-request pushes are unchanged. Member phone
+profile-bound Web Push subscriptions receive one `automation-alert` notice for
+the committed Main alert post:
+
+```json
+{
+  "title": "Grogu",
+  "body": "<headline>",
+  "tag": "automation-alert",
+  "url": "/#main/<chatId>/<messageId>"
+}
+```
+
+`body` is the first meaningful line of that Main post with Markdown removed and
+emoji kept, cut to 120 characters with `…`; a post without one uses
+`A new alert is ready.`. `url` opens the post in its Main chat. Delivery
+rechecks current membership and inbox access before starting the send. Web Push
+payloads are encrypted end to end to the subscription (RFC 8291), so the push
+service cannot read them; only the alert headline reaches the owner's own
+device. Automation names, the rest of the report, run IDs, and account IDs do
+not leave the server. Access-request pushes are unchanged. Member phone
 subscriptions are not added by this route. Push is best effort: failures are
 logged, but never discard a saved result or rerun its model. A completed inbox
 delivery is not replayed on restart; its legacy `push:"not-started"` response field

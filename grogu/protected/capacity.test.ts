@@ -388,8 +388,10 @@ void test("opening Alcove refreshes an expiring idle measurement before the next
   assert.equal(reads, prepared, "a fresh measurement is reused");
   now += 4.5 * 60_000;
   admit.prepareIdleMeasurement("member");
+  admit.prepareIdleMeasurement("member");
   await background;
-  assert.equal(reads, prepared + 1);
+  await background;
+  assert.equal(reads, prepared + 1, "a burst of reads during a refresh scans once");
   now += 4 * 60_000;
   const turn = await admit("member", () => {}, "turn");
   assert.equal(reads, prepared + 1, "the turn reused the refreshed measurement");

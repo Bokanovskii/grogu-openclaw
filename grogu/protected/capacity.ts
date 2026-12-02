@@ -1015,6 +1015,10 @@ export function createStorageAdmission(
      * measurement now so that turn does not wait for a full storage scan.
      */
     prepareIdleMeasurement(profileId: string) {
+      // A running or queued measurement already covers this read; re-arming would scan twice.
+      if (preparing) {
+        return;
+      }
       if (
         !idle ||
         performance.now() - idle.at > idleMeasurementLifetimeMs - idleMeasurementRefreshMarginMs

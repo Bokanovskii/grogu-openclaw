@@ -221,16 +221,13 @@ void test("personal memory import copies only safe owner notes into Alcove memor
   });
   try {
     const notes = createMemberMemoryNoteReader(createMemberMemoryReadFiles(files));
-    const imported = safe.map((note) => ({
-      ...note,
-      path: `memory/imports/personal-grogu/${note.path}`,
-    }));
+    const importedPath = (notePath: string) => `memory/imports/personal-grogu/${notePath}`;
     assert.deepEqual(
       (await notes.list()).map((note) => note.path).toSorted(),
-      imported.map((note) => note.path).toSorted(),
+      safe.map((note) => importedPath(note.path)).toSorted(),
     );
-    for (const note of imported) {
-      assert.equal(await notes.readFull(note.path), note.content);
+    for (const note of safe) {
+      assert.equal(await notes.readFull(importedPath(note.path)), note.content);
     }
   } finally {
     files.dispose();

@@ -402,6 +402,17 @@ export function buildAgentSystemPrompt(params: {
     isOpenClawMainPromptSurface(promptSurface) && params.codeModeActive !== true;
 
   const hasExec = availableTools.has("exec");
+  // Sections below are trimmed only for a known tool set; unknown callers keep full guidance.
+  const toolSetKnown = params.toolNames !== undefined;
+  // Workspace paths and host-care guidance only apply when the run can touch host files.
+  // CLI backends own native file tools outside the projected list.
+  // CLI backends keep their native shell even when exec is not projected.
+  const canRunHostCommands = !toolSetKnown || hasExec || promptSurface === "cli_backend";
+  const hostFileToolsAvailable =
+    !toolSetKnown ||
+    promptSurface === "cli_backend" ||
+    hasExec ||
+    ["read", "write", "edit", "apply_patch"].some((tool) => availableTools.has(tool));
   const hasProcess = availableTools.has("process");
   const hasGateway = availableTools.has("gateway");
   const hasOpenClaw = availableTools.has("openclaw");
@@ -499,14 +510,16 @@ export function buildAgentSystemPrompt(params: {
         `Agent workspace: ${sanitizedWorkspaceDir} (AGENTS.md/SOUL.md, other agent instructions, MEMORY.md/memory only; use absolute paths).`,
       ]
     : ["## Workspace", `Working directory: ${displayWorkspaceDir}`, workspaceGuidance];
-  const careSection = [
-    "## Care",
-    "Before config/scheduler edits (crontab/systemd/nginx/shell rc/timers): inspect; preserve/merge. Whole-file replacement only explicit.",
-    buildCredentialSafetyPrompt({
-      controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
-    }),
-    "",
-  ];
+  const careSection =
+    hostFileToolsAvailable || hasGateway || hasOpenClaw
+      ? [
+          "## Care",
+          hostFileToolsAvailable &&
+            "Before config/scheduler edits (crontab/systemd/nginx/shell rc/timers): inspect; preserve/merge. Whole-file replacement only explicit.",
+          buildCredentialSafetyPrompt({ controlToolsAvailable: hasGateway || hasOpenClaw }),
+          "",
+        ]
+      : [];
   // CLI backends own native file tools outside OpenClaw's projected tool list.
   // Keep their skill catalog visible while embedded runs require a real read tool.
   const canAccessSkills = params.codeModeActive
@@ -611,6 +624,7 @@ export function buildAgentSystemPrompt(params: {
       toolLines,
       toolSchemaDirectoryPrompt,
       capabilityToolNames: [...availableTools].toSorted(),
+      toolSetKnown,
       renderOpenClawToolWorkflowHints,
       hasGateway,
       hasOpenClaw,
@@ -694,9 +708,11 @@ export function buildAgentSystemPrompt(params: {
           "Routine low-risk: call silently.",
           "Narrate only complex, sensitive/destructive, or requested steps.",
           "First-class tool exists: use it; never ask user for equivalent CLI/slash.",
-          "/approve is user command; never execute via shell/tool.",
-          "allow-once covers only that exact command; later commands need their own exec policy decision.",
-          "Approval preview: exact full command/script, including chains/multiline. Keep preview separate from /approve; never use script as approval id/slug.",
+          canRunHostCommands && [
+            "/approve is user command; never execute via shell/tool.",
+            "allow-once covers only that exact command; later commands need their own exec policy decision.",
+            "Approval preview: exact full command/script, including chains/multiline. Keep preview separate from /approve; never use script as approval id/slug.",
+          ],
           "",
         ]),
       providerSectionOverrides.execution_bias ||
@@ -738,25 +754,28 @@ export function buildAgentSystemPrompt(params: {
           : [],
       ),
       "",
-      "## OpenClaw Control",
-      "Do not invent commands.",
-      hasOpenClaw
-        ? "Gateway restart, config, channels, plugins, agents, models/providers: ask `openclaw`."
-        : hasGateway
-          ? "Config read: `gateway` (`config.get|config.schema.lookup`) only when those actions are exposed by its schema. Config writes and restarts need the `openclaw` tool; the owner can send `/restart` in chat."
-          : "",
-      [
-        "For the Gateway hosting this session:",
-        "In a connected chat, the owner can send `/update` with commands.restart enabled (the default), regardless of the agent's tool profile.",
-        hasGateway
-          ? "Update OpenClaw: `gateway` action update.run, only on an explicit owner request or an operator-scheduled update; the runtime coordinates restart and completion notices. If refused, explain why and relay the tool's exact recovery instructions; any manual update command is for the operator to run outside the Gateway service."
-          : "For a chat update request, direct the user to `/update`. Outside chat, use the Control UI or ask the operator to run `openclaw update` in a terminal.",
-        "Missing chat ownership needs owner setup in the Control UI or help from the Gateway operator.",
-        "Never run openclaw update, npm install -g openclaw, swap installations, or stop/restart the gateway service via exec or detached jobs.",
-      ].join(" "),
-      hasExec &&
-        "For a user-requested update on another host, verify it is not this Gateway, then use exec/SSH with `openclaw update --yes`; normal exec approvals still apply.",
-      "",
+      // A run with no host, control, or channel tools cannot act on the Gateway or relay `/update`.
+      (canRunHostCommands || hasGateway || hasOpenClaw || messageToolAvailable) && [
+        "## OpenClaw Control",
+        "Do not invent commands.",
+        hasOpenClaw
+          ? "Gateway restart, config, channels, plugins, agents, models/providers: ask `openclaw`."
+          : hasGateway
+            ? "Config read: `gateway` (`config.get|config.schema.lookup`) only when those actions are exposed by its schema. Config writes and restarts need the `openclaw` tool; the owner can send `/restart` in chat."
+            : "",
+        [
+          "For the Gateway hosting this session:",
+          "In a connected chat, the owner can send `/update` with commands.restart enabled (the default), regardless of the agent's tool profile.",
+          hasGateway
+            ? "Update OpenClaw: `gateway` action update.run, only on an explicit owner request or an operator-scheduled update; the runtime coordinates restart and completion notices. If refused, explain why and relay the tool's exact recovery instructions; any manual update command is for the operator to run outside the Gateway service."
+            : "For a chat update request, direct the user to `/update`. Outside chat, use the Control UI or ask the operator to run `openclaw update` in a terminal.",
+          "Missing chat ownership needs owner setup in the Control UI or help from the Gateway operator.",
+          "Never run openclaw update, npm install -g openclaw, swap installations, or stop/restart the gateway service via exec or detached jobs.",
+        ].join(" "),
+        hasExec &&
+          "For a user-requested update on another host, verify it is not this Gateway, then use exec/SSH with `openclaw update --yes`; normal exec approvals still apply.",
+        "",
+      ],
       ...skillsSection,
       ...skillWorkshopSection,
       ...memorySection,
@@ -767,7 +786,10 @@ export function buildAgentSystemPrompt(params: {
           "Model override: aliases are shortcuts for unqualified model requests. Use explicit provider/model references verbatim; do not substitute an alias or another provider.",
           params.modelAliasLines.join("\n"),
         ],
-      ...directorySection,
+      // Injected workspace files are also located by this section.
+      ...(hostFileToolsAvailable || hasSeparateRuntimeCwd || contextFiles.length > 0
+        ? directorySection
+        : []),
       workspaceOnlyGuidance,
       ...workspaceNotes,
       "",
@@ -950,6 +972,7 @@ export function buildAgentSystemPrompt(params: {
       requireExplicitMessageTarget: params.requireExplicitMessageTarget,
       silentReplyPromptMode,
       delegationSectionRenders: subagentDelegationPreferenceSection.length > 0,
+      canRunCommands: canRunHostCommands,
     }),
     // Capability-gated reply guidance stays below the cache boundary so channel changes
     // cannot alter the byte-identical stable prefix shared across sessions.

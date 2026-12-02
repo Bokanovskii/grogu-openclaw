@@ -52,6 +52,36 @@ function expectPromptCase(
 }
 
 describe("buildAgentSystemPrompt", () => {
+  it("omits host, control and CLI guidance for a known tool set that cannot use them", () => {
+    const hostOnly = [
+      "## Care",
+      "## OpenClaw Control",
+      "Working directory: ",
+      "/approve is user command",
+      "never shell commands, the CLI",
+    ];
+    const chatOnly = buildAgentSystemPrompt({
+      workspaceDir: "/tmp/openclaw",
+      promptMode: "minimal",
+      toolNames: ["web_search", "sessions_send", "show_widget"],
+    });
+    for (const text of hostOnly) {
+      expect(chatOnly).not.toContain(text);
+    }
+    const cliBackend = buildAgentSystemPrompt({
+      workspaceDir: "/tmp/openclaw",
+      promptMode: "minimal",
+      promptSurface: "cli_backend",
+      toolNames: ["sessions_send"],
+    });
+    const unknownTools = buildAgentSystemPrompt({ workspaceDir: "/tmp/openclaw" });
+    for (const prompt of [cliBackend, unknownTools]) {
+      for (const text of hostOnly) {
+        expect(prompt).toContain(text);
+      }
+    }
+  });
+
   it("resolves helper session keys to scoped prompt surfaces", () => {
     expect(resolveAgentPromptSurfaceForSessionKey("agent:main:subagent:child")).toBe("subagent");
     expect(resolveAgentPromptSurfaceForSessionKey("agent:codex:acp:child")).toBe("acp_backend");
@@ -801,7 +831,7 @@ describe("system prompt memory and runtime cache boundary", () => {
       { proactiveSubagentOrchestration: true },
       [
         [
-          "## Care",
+          "## Runtime Context",
           "Execute work directly by default. Delegate a bounded, independent task only when parallel execution or an independent review provides a concrete benefit. Keep dependent steps with the same owner.",
         ],
         ["## Proactive Sub-Agent Orchestration"],

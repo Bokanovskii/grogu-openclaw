@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 // GitHub Copilot source-token validation and account endpoint resolution.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { PUBLIC_GITHUB_COPILOT_DOMAIN, resolveGithubCopilotDomain } from "./domain.js";
 import { CopilotRuntimeAuthError } from "./runtime-auth-error.js";
@@ -8,8 +9,13 @@ import { CopilotRuntimeAuthError } from "./runtime-auth-error.js";
 export const DEFAULT_COPILOT_API_BASE_URL = "https://api.individual.githubcopilot.com";
 const COPILOT_RUNTIME_AUTH_TIMEOUT_MS = 30_000;
 const VALIDATED_ROUTES_MAX = 64;
-// Digest of endpoint and token -> account API base and when GitHub last confirmed it.
-const validatedRoutes = new Map<string, { baseUrl: string; at: number }>();
+// Digest of endpoint and token -> account API base and when GitHub last confirmed it. Shared
+// process-wide because the runtime plugin and the host that admits a turn can load this module
+// separately, and the run should reuse the check its admission just made.
+const validatedRoutes = resolveGlobalMap<string, { baseUrl: string; at: number }>(
+  Symbol.for("openclaw.githubCopilot.validatedRoutes"),
+  "close-and-restart",
+);
 
 function validatedRouteKey(userUrl: string, githubToken: string): string {
   return createHash("sha256").update(`${userUrl}\0${githubToken}`).digest("hex");

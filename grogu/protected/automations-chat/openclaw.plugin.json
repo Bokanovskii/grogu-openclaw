@@ -18,11 +18,13 @@
       "automation_draft_update",
       "automation_draft_save",
       "next_check",
-      "notification_decision"
+      "notification_decision",
+      "automation_complete"
     ]
   },
   "toolMetadata": {
     "next_check": { "optional": true },
-    "notification_decision": { "optional": true }
+    "notification_decision": { "optional": true },
+    "automation_complete": { "optional": true }
   }
 }

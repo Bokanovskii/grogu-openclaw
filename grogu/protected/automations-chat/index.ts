@@ -7,8 +7,10 @@ import {
   type OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { createAutomationCompleteTool } from "./automation-complete.ts";
 // The captured source plugin resolves its TypeScript sibling directly.
 import {
+  AUTOMATION_COMPLETE_TOOL_NAME,
   AUTOMATIONS_AUTHORING_TOOL_NAMES,
   AUTOMATIONS_CHAT_TOOL_NAMES,
   AUTOMATIONS_CHAT_PLUGIN_ID,
@@ -235,6 +237,10 @@ export default definePluginEntry({
     api.registerTool(
       { contextVersion: 2, create: createNotificationDecisionTool },
       { name: NOTIFICATION_DECISION_TOOL_NAME, optional: true },
+    );
+    api.registerTool(
+      { contextVersion: 2, create: createAutomationCompleteTool },
+      { name: AUTOMATION_COMPLETE_TOOL_NAME, optional: true },
     );
   },
 });

@@ -62,6 +62,7 @@ const toolPresentation: Partial<Record<string, { label: string; tool: string }>>
   automation_draft_save: { label: "Saving the automation", tool: "Automation draft" },
   next_check: { label: "Choosing the next check", tool: "Schedule" },
   notification_decision: { label: "Deciding whether to notify", tool: "Notification" },
+  automation_complete: { label: "Marking the automation complete", tool: "Automations" },
   temporary_file_read: { label: "Reading a temporary file", tool: "Temporary file" },
   temporary_file_write: { label: "Writing a temporary file", tool: "Temporary file" },
   temporary_file_edit: { label: "Editing a temporary file", tool: "Temporary file" },

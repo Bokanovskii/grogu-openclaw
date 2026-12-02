@@ -2447,6 +2447,14 @@ to quiet. Older results without a decision are unclassified and excluded from
 Notifications, but remain readable in Results. No historical prose is interpreted
 as a decision and no retroactive phone pushes are sent. Empty results and exact
 `NO_REPLY` or `HEARTBEAT_OK` acknowledgements never alert.
+Runs of an automation with `doneWhen` also get the run-bound `automation_complete`
+tool, which takes only a `reason` of at most 500 characters. The host binds it
+to the running automation and its owner, rechecks ownership and the active run,
+and pauses the automation with the same enabled-only patch as a member pause, so
+the current run keeps its revision and still saves and delivers its result. That
+result starts with the completion rule and reason and always alerts. Repeat calls
+in a run are idempotent. Ordinary, setup, managed Research, and follower contexts
+never receive the tool.
 
 After an eligible inbox commit, the configured service owner's existing enabled,
 profile-bound Web Push subscriptions receive only a generic `automation-alert`

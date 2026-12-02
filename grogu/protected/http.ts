@@ -4210,26 +4210,12 @@ export function createProtectedHttp(options: {
       !researchLane &&
       !isManagedResearchAutomation(member.profileId, automation.id);
     let completedReason: string | undefined;
-    let completing: Promise<AutomationCompleteResult> | undefined;
-    // The host binds this run's automation; repeated calls in one run share the first outcome.
-    const completeAutomation = (reason: string) =>
-      (completing ??= pauseCompletedProtectedAutomation(
-        member,
-        { automationId: automation.id, runId, version: admission.definitionRevision },
-        authority,
-      ).then(
-        () => {
-          completedReason = reason;
-          return { status: "completed" as const };
-        },
-        (error: unknown) => {
-          completing = undefined;
-          process.stderr.write(
-            `Protected automation completion could not pause the automation (${publicError(error).code}).\n`,
-          );
-          return { status: "unavailable" as const };
-        },
-      ));
+    // Only the intent is recorded here. The host pauses after this run saves its result, so a
+    // failed or interrupted run keeps its schedule instead of pausing without a report.
+    const completeAutomation = async (reason: string): Promise<AutomationCompleteResult> => {
+      completedReason ??= reason;
+      return { status: "recorded" };
+    };
     const prompt = [
       `Automation: ${definition.name}`,
       definition.instructions,
@@ -5176,6 +5162,18 @@ export function createProtectedHttp(options: {
           );
           if (finished.status !== "created" && finished.status !== "duplicate") {
             throw new ProtectedError(500, "result_failed", "The result could not be saved.");
+          }
+          if (turn.completed) {
+            // Pausing before the finish write keeps the lifecycle owner from planning a next check.
+            await pauseCompletedProtectedAutomation(
+              member,
+              { automationId: automation.id, runId, version: admission.definitionRevision },
+              runAuthority,
+            ).catch((error: unknown) => {
+              process.stderr.write(
+                `Protected automation completion could not pause the automation (${publicError(error).code}).\n`,
+              );
+            });
           }
           const completed = await writeProtectedAutomationLifecycle(
             options.stateDir,

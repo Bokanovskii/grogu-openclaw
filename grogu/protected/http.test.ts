@@ -1766,6 +1766,14 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
         "Prove temporary script delivery",
       );
       const toolResults = currentMessages.filter((message) => message.role === "tool");
+      if (
+        toolResults.length > 0 &&
+        JSON.stringify(currentMessages[0]?.content).includes("Fail after completing")
+      ) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "Synthetic provider failure." } }));
+        return;
+      }
       const completable = body.tools?.some(
         (tool: { function: { name: string } }) => tool.function.name === "automation_complete",
       );
@@ -2405,7 +2413,7 @@ void test("a done-when watch pauses itself once and still delivers its result", 
         : [];
     }),
   );
-  const completedReceipt = /"status": "completed"/u;
+  const completedReceipt = /"status": "recorded"/u;
   assert.match(receipts.get("completeforeign") ?? "", /Validation failed/u);
   assert.match(receipts.get("completefirst") ?? "", completedReceipt);
   assert.match(receipts.get("completerepeat") ?? "", completedReceipt, "repeats are idempotent");
@@ -2435,6 +2443,69 @@ void test("a done-when watch pauses itself once and still delivers its result", 
     ["manual"],
     "no scheduled run is admitted after completion",
   );
+});
+
+void test("a done-when run that fails after completing keeps its schedule", async (t) => {
+  const { app, call, completed, user } = await getScriptHttpFixture();
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  assert.ok(stateDir);
+  await app.startAutomations(() => {});
+  const created = await call("/automations", {
+    method: "POST",
+    body: JSON.stringify({
+      name: "Synthetic failing watch",
+      instructions: "Fail after completing the synthetic booking watch.",
+      whenToNotify: "Only when a spot opens.",
+      doneWhen: "A synthetic spot is booked.",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "synthetic" },
+      contextAccess: "member",
+      schedule: { kind: "every", everyMs: 3_600_000 },
+    }),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  const draft = (await created.json()).automation;
+  const enabled = await call(`/automations/${draft.id}`, {
+    method: "PATCH",
+    headers: { "if-match": draft.version },
+    body: '{"enabled":true}',
+  });
+  assert.equal(enabled.status, 200, await enabled.clone().text());
+  const watched = (await enabled.json()).automation;
+  const completion = Promise.withResolvers<void>();
+  completion.promise.catch(() => {});
+  completed.set("member", completion);
+  const watchAbort = new AbortController();
+  t.after(() => watchAbort.abort());
+  const failed = (async () => {
+    for await (const event of watch(path.join(stateDir, "state"), {
+      signal: watchAbort.signal,
+    })) {
+      void event;
+      const runs = await listProtectedAutomationLifecycleRuns(stateDir, watched.id, {
+        profileId: user.id,
+        assertCurrent() {},
+        async revalidate() {},
+      });
+      const run = runs?.find((entry) => entry.trigger === "manual");
+      if (run && run.status !== "running") {
+        return run;
+      }
+    }
+    assert.fail("Automation watcher stopped before the run settled.");
+  })();
+  const started = await call(`/automations/${watched.id}/run`, { method: "POST" });
+  assert.equal(started.status, 202, await started.clone().text());
+  const run = await failed;
+
+  assert.equal(run.status, "failed");
+  const current = (await (await call(`/automations/${watched.id}`)).json()).automation;
+  assert.equal(current.enabled, true, "a failed run does not pause the automation");
+  assert.ok(current.nextCheckAt, "the automation keeps its schedule");
+  const results = (await (await call(`/automations/${watched.id}/runs`)).json()).runs as Array<{
+    text?: string;
+  }>;
+  assert.ok(!results.some((row) => row.text?.startsWith("Completed:")));
 });
 
 beforeTests(async () => {

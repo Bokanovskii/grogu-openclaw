@@ -11153,31 +11153,47 @@ void test("automation definitions consume member and global storage quota", asyn
       },
     },
   };
-  const app = createProtectedHttp({
-    ...options,
-    storageLimits: { globalBytes: 12_000, userBytes: 8_000, freeFloorBytes: 1 },
-  });
-  t.after(() => app.shutdown());
-  const call = (subject: string, route: string, init?: RequestInit) =>
-    app.fetch(
-      new Request(`${origin}/api/protected/v1${route}`, {
-        ...init,
-        headers: {
-          origin,
-          cookie: `synthetic=${subject}`,
-          "content-type": "application/json",
-          ...init?.headers,
-        },
-      }),
-    );
-  await call("alice", "/me");
-  const bob = (await (await call("bob", "/me")).json()).user;
+  const fetchFrom =
+    (target: ReturnType<typeof createProtectedHttp>) =>
+    (subject: string, route: string, init?: RequestInit) =>
+      target.fetch(
+        new Request(`${origin}/api/protected/v1${route}`, {
+          ...init,
+          headers: {
+            origin,
+            cookie: `synthetic=${subject}`,
+            "content-type": "application/json",
+            ...init?.headers,
+          },
+        }),
+      );
+  // A member's first /me creates base state; budget the definitions on top of it.
+  const setup = createProtectedHttp(options);
+  const setupCall = fetchFrom(setup);
+  const used: Record<string, number> = {};
+  let bob: { id: string } | undefined;
   for (const subject of ["alice", "bob"]) {
     assert.equal(
       await addProtectedSubject(stateDir, { issuer: "https://identity.example", subject }),
       "added",
     );
+    const me = await (await setupCall(subject, "/me")).json();
+    bob = subject === "bob" ? me.user : bob;
+    used[subject] = (await (await setupCall(subject, "/storage/chats")).json()).usedBytes;
   }
+  await setup.shutdown();
+  assert.ok(bob);
+  const baseBytes = Math.max(used.alice!, used.bob!);
+  const app = createProtectedHttp({
+    ...options,
+    storageLimits: {
+      globalBytes: used.alice! + used.bob! + 12_000,
+      userBytes: baseBytes + 8_000,
+      freeFloorBytes: 1,
+    },
+  });
+  t.after(() => app.shutdown());
+  const call = fetchFrom(app);
   const draft = {
     name: "Synthetic quota test",
     instructions: "Summarize public project updates.",
@@ -11822,10 +11838,19 @@ void test("the owner sets member storage limits and is exempt from them", async 
   assert.equal(unknown.status, 404);
   assert.equal(await errorCode(unknown), "person_not_found");
 
-  // With a tiny budget the owner can exceed both limits; members then see the shared-budget reason.
+  // With a tiny budget above each member's base state, the owner can exceed both limits;
+  // members then see the shared-budget reason.
+  const used = async (id: string) =>
+    (await (await call("alice", route(id))).json()).usedBytes as number;
+  const aliceUsed = await used(aliceId);
+  const bobUsed = await used(bobId);
   const small = createProtectedHttp({
     ...options,
-    storageLimits: { globalBytes: 12_000, userBytes: 8_000, freeFloorBytes: 1 },
+    storageLimits: {
+      globalBytes: aliceUsed + bobUsed + 12_000,
+      userBytes: Math.max(aliceUsed, bobUsed) + 8_000,
+      freeFloorBytes: 1,
+    },
   });
   t.after(() => small.shutdown());
   const smallCall = fetchFrom(small);
@@ -12147,11 +12172,11 @@ void test("automation authoring chats hold a server binding and save only the se
     );
   const profiles: Record<string, string> = {};
   for (const subject of ["alice", "bob"]) {
-    profiles[subject] = (await (await call(subject, "/me")).json()).user.id;
     assert.equal(
       await addProtectedSubject(stateDir, { issuer: "https://identity.example", subject }),
       "added",
     );
+    profiles[subject] = (await (await call(subject, "/me")).json()).user.id;
   }
   const draft = {
     name: "Synthetic authoring draft",
@@ -12282,7 +12307,7 @@ void test("automation authoring chats hold a server binding and save only the se
 
   // A first save that stopped before binding left its record under the chat id; a retry reuses it.
   const orphan = await createProtectedAutomationWithAdmission(
-    captureOpenClawStateWorkerContext({ env: { OPENCLAW_STATE_DIR: stateDir } }),
+    captureProtectedStateWorkerContext(stateDir),
     {
       profileId: profiles.alice!,
       definition: { ...draft, name: "Saved before binding" },
@@ -12617,7 +12642,7 @@ void test("automation authoring chats hold a server binding and save only the se
 
   // A first save can commit an older definition before it binds the chat.
   const earlier = await createProtectedAutomationWithAdmission(
-    captureOpenClawStateWorkerContext({ env: { OPENCLAW_STATE_DIR: stateDir } }),
+    captureProtectedStateWorkerContext(stateDir),
     { profileId: profiles.alice!, definition: draft, now: Date.now(), automationId: draftChat.id },
     { profileId: profiles.alice!, assertCurrent() {} },
   );
@@ -12709,7 +12734,7 @@ void test("automation authoring chats hold a server binding and save only the se
 
   // Seed the historic bytes so the pause assertion catches accidental normalization.
   const historic = await createProtectedAutomationWithAdmission(
-    captureOpenClawStateWorkerContext({ env: { OPENCLAW_STATE_DIR: stateDir } }),
+    captureProtectedStateWorkerContext(stateDir),
     { profileId: profiles.alice!, definition: intradayDraft, now: Date.now() },
     { profileId: profiles.alice!, assertCurrent() {} },
   );

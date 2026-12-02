@@ -3461,6 +3461,30 @@ that connection. Configuration, another account's health, and a successful
 tool call are not status evidence. If the source revokes the connection before
 HTTP sends the status, the response omits its row.
 
+For guidance, send `personal-connections-status-v2` on both requests. Use
+`capabilities.personalConnectionsStatusV2: true` from `/me` to discover support.
+If the client sends both versions, v2 takes precedence. A v1-only client still
+receives the original fields. Both versions use the same profile and read checks.
+
+V2 adds `nextStep: { kind: "contact_administrator" }` only to a Gmail row with
+`state: "reauthorization_required"`. Settings cannot sign in to Gmail. Show
+the next step as guidance, not as a button or a link.
+
+Show a read control only after a successful status response for the current
+profile. Require exactly one row for that control's connector kind, a
+`connected` state on that row, and its matching owner capability from `/me`:
+
+| Read            | Connector kind | Required capability        |
+| --------------- | -------------- | -------------------------- |
+| Recent Messages | `seaglass`     | `foregroundRecentMessages` |
+| List Calendar   | `calendar`     | `foregroundCalendarList`   |
+| Search Gmail    | `gmail`        | `foregroundGmailSearch`    |
+
+Hide the control while status is missing, loading, or failed, or if multiple
+rows match its kind. Do not select a source by row order or use general health
+as evidence. A visible control does not grant access. The read route still
+checks the current member and source.
+
 To export fixture responses from the isolated HTTP harness, set
 `OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE` to a new absolute file path and run
 `bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts --test-name-pattern='personal connection status'`

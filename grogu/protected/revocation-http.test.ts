@@ -8,11 +8,13 @@ import {
   isProtectedForegroundGmailSearchFrame,
   isProtectedForegroundRecentMessagesResult,
   isProtectedPersonalConnectionsStatus,
+  isProtectedPersonalConnectionsStatusV2,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
   PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   ProtectedForegroundCalendarChoicesSchema,
   ProtectedForegroundCalendarListApprovalSchema,
   ProtectedForegroundRecentMessagesApprovalSchema,
@@ -91,9 +93,14 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
     { id: "c_H3sW", kind: "calendar", state: "unavailable" },
     { id: "c_V7nB", kind: "gmail", state: "reauthorization_required" },
   ] as const;
+  const otherStates = [
+    { id: "c_M2rA", kind: "gmail", state: "connected" },
+    { id: "c_J5sK", kind: "gmail", state: "unavailable" },
+    { id: "c_T8nC", kind: "calendar", state: "reauthorization_required" },
+  ] as const;
   const started = Promise.withResolvers<void>();
   const lateRead = Promise.withResolvers<typeof rows>();
-  let reader: "ready" | "held" | "failed" | "revoking" = "ready";
+  let reader: "ready" | "other_states" | "held" | "failed" | "revoking" = "ready";
   const revokedObservation = new AbortController();
   let revokeOnRevalidation = false;
   let memberProfile = "";
@@ -158,9 +165,14 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       }
       if (reader === "revoking") {
         revokeOnRevalidation = true;
-        return [{ ...rows[0], revoked: revokedObservation.signal }];
+        return [{ ...rows[2], revoked: revokedObservation.signal }];
       }
-      return rows.map((row) => ({ ...row, privateMetadata: "must not reach the wire" }));
+      return (reader === "other_states" ? otherStates : rows).map(({ id, kind, state }) => ({
+        id,
+        kind,
+        state,
+        privateMetadata: "must not reach the wire",
+      }));
     },
   });
   t.after(async () => {
@@ -188,6 +200,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
     {
       profileId,
       negotiated = true,
+      statusV2 = false,
       read = app.fetch,
       method = "GET",
       data,
@@ -196,6 +209,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
     }: {
       profileId?: string;
       negotiated?: boolean;
+      statusV2?: boolean;
       read?: typeof app.fetch;
       method?: "GET" | "POST" | "PUT";
       data?: object;
@@ -212,6 +226,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
           "x-alcove-capabilities": [
             "profile-v1",
             ...(negotiated ? [PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY] : []),
+            ...(statusV2 ? [PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY] : []),
             ...(usage ? ["feedback-v1", "owner-usage-v2"] : []),
             ...(usageCoverage ? ["owner-usage-coverage-v1"] : []),
           ].join(", "),
@@ -240,6 +255,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   const memberMe = me.body as ProtectedMe;
   assert.equal(me.status, 200);
   assert.equal(memberMe.capabilities.personalConnectionsStatus, true);
+  assert.equal("personalConnectionsStatusV2" in memberMe.capabilities, false);
   assert.equal(memberMe.user.setupRequired, false);
   assert.equal(me.headers.vary, "X-Alcove-Capabilities");
   memberProfile = memberMe.user.id;
@@ -270,6 +286,47 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   assert.equal(empty.status, 200);
   assert.deepEqual(empty.body, { connections: [] });
 
+  const v2 = { negotiated: false, statusV2: true };
+  const v2Member = { ...v2, profileId: memberProfile };
+  const v2Me = await capture(await call(member, "/me", v2));
+  assert.equal(v2Me.status, 200);
+  assert.equal(v2Me.headers.vary, "X-Alcove-Capabilities");
+  assert.ok(Value.Check(ProtectedMeSchema, v2Me.body));
+  assert.equal(v2Me.body.capabilities.personalConnectionsStatusV2, true);
+  assert.equal("personalConnectionsStatus" in v2Me.body.capabilities, false);
+  assert.equal("foregroundRecentMessages" in v2Me.body.capabilities, false);
+  assert.equal("foregroundCalendarList" in v2Me.body.capabilities, false);
+  assert.equal("foregroundGmailSearch" in v2Me.body.capabilities, false);
+  const v2Status = await capture(await call(member, statusPath, v2Member));
+  assert.equal(v2Status.status, 200);
+  assert.equal(v2Status.headers.vary, "X-Alcove-Capabilities");
+  assert.ok(isProtectedPersonalConnectionsStatusV2(v2Status.body));
+  assert.equal(isProtectedPersonalConnectionsStatus(v2Status.body), false);
+  assert.deepEqual(v2Status.body, {
+    connections: [rows[0], rows[1], { ...rows[2], nextStep: { kind: "contact_administrator" } }],
+  });
+  const [connected, , needsSignIn] = v2Status.body.connections;
+  assert.ok(needsSignIn && "nextStep" in needsSignIn);
+  assert.equal(
+    isProtectedPersonalConnectionsStatusV2({
+      connections: [{ ...connected, nextStep: needsSignIn.nextStep }],
+    }),
+    false,
+  );
+  const bothStatus = await capture(
+    await call(member, statusPath, { ...v2Member, negotiated: true }),
+  );
+  assert.deepEqual(bothStatus, v2Status);
+  reader = "other_states";
+  const v2OtherStates = await capture(await call(member, statusPath, v2Member));
+  assert.equal(v2OtherStates.status, 200);
+  assert.deepEqual(v2OtherStates.body, { connections: otherStates });
+  reader = "ready";
+  const v2Empty = await capture(
+    await call(owner, statusPath, { ...v2, profileId: ownerMe.user.id }),
+  );
+  assert.deepEqual(v2Empty, empty);
+
   const legacyMe = await capture(await call(member, "/me", { negotiated: false }));
   const missingReaderMe = await capture(await call(member, "/me", { read: noReader.fetch }));
   const developmentMe = await capture(await call(development, "/me"));
@@ -290,6 +347,16 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
     assert.equal(result.status, 404);
     assert.deepEqual(result.body, { error: { code: "not_found", message: "Not found." } });
   }
+  const v2MissingReaderMe = await capture(
+    await call(member, "/me", { ...v2, read: noReader.fetch }),
+  );
+  assert.equal(v2MissingReaderMe.status, 200);
+  assert.ok(Value.Check(ProtectedMeSchema, v2MissingReaderMe.body));
+  assert.equal("personalConnectionsStatusV2" in v2MissingReaderMe.body.capabilities, false);
+  const v2MissingReaderStatus = await capture(
+    await call(member, statusPath, { ...v2Member, read: noReader.fetch }),
+  );
+  assert.deepEqual(v2MissingReaderStatus, missingReaderStatus);
   const wrongMember = await capture(await call(owner, statusPath, { profileId: memberProfile }));
   assert.equal(wrongMember.status, 403);
   assert.deepEqual(wrongMember.body, {
@@ -298,6 +365,8 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       message: "Reload before viewing the current account's personal connections.",
     },
   });
+  const v2WrongMember = await capture(await call(owner, statusPath, v2Member));
+  assert.deepEqual(v2WrongMember, wrongMember);
   const denied = await capture(
     await call("not-admitted", statusPath, { profileId: memberProfile }),
   );
@@ -309,8 +378,10 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   assert.deepEqual(unavailable.body, {
     error: { code: "unavailable", message: "Personal connection status is unavailable." },
   });
+  const v2Unavailable = await capture(await call(member, statusPath, v2Member));
+  assert.deepEqual(v2Unavailable, unavailable);
   reader = "revoking";
-  const revoked = await capture(await call(member, statusPath, { profileId: memberProfile }));
+  const revoked = await capture(await call(member, statusPath, v2Member));
   assert.equal(revoked.status, 200);
   assert.deepEqual(revoked.body, { connections: [] });
 
@@ -366,7 +437,7 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
   assert.equal(coverage.status, 200);
   assert.equal((await coverage.json()).providerRequests.sinceAt, null);
   reader = "held";
-  const pending = call(member, statusPath, { profileId: memberProfile });
+  const pending = call(member, statusPath, v2Member);
   await Promise.race([
     started.promise,
     pending.then(() => assert.fail("Status returned before the deferred read started.")),
@@ -395,6 +466,18 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
           mismatch: wrongMember,
           denied,
           revoked: removedDuringRead,
+          v2: {
+            me: v2Me,
+            populated: v2Status,
+            otherStates: v2OtherStates,
+            empty: v2Empty,
+            missingReaderMe: v2MissingReaderMe,
+            missingReaderStatus: v2MissingReaderStatus,
+            mismatch: v2WrongMember,
+            unavailable: v2Unavailable,
+            sourceRevoked: revoked,
+            revoked: removedDuringRead,
+          },
         },
         null,
         2,

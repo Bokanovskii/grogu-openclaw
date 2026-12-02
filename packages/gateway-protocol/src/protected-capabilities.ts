@@ -27,6 +27,7 @@ export const protectedMeCapabilities = node({
   artifactRetention: Type.Optional(Type.Boolean()),
   specialistRetry: Type.Optional(Type.Boolean()),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
+  personalConnectionsStatusV2: Type.Optional(Type.Literal(true)),
   personalConnectionReadApproval: Type.Optional(Type.Literal(true)),
   foregroundCalendarList: Type.Optional(Type.Literal(true)),
   foregroundGmailSearch: Type.Optional(Type.Literal(true)),
@@ -46,20 +47,20 @@ export const protectedMeCapabilities = node({
 });
 
 export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY = "personal-connections-status-v1";
+export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY = "personal-connections-status-v2";
 export const PROTECTED_CHAT_TITLE_WORK_CAPABILITY = "chat-title-work-v1";
 
+const personalConnectionStatus = node({
+  id,
+  kind: Type.Union([Type.Literal("seaglass"), Type.Literal("calendar"), Type.Literal("gmail")]),
+  state: Type.Union([
+    Type.Literal("connected"),
+    Type.Literal("unavailable"),
+    Type.Literal("reauthorization_required"),
+  ]),
+});
 export const ProtectedPersonalConnectionsStatusSchema = node({
-  connections: Type.Array(
-    node({
-      id,
-      kind: Type.Union([Type.Literal("seaglass"), Type.Literal("calendar"), Type.Literal("gmail")]),
-      state: Type.Union([
-        Type.Literal("connected"),
-        Type.Literal("unavailable"),
-        Type.Literal("reauthorization_required"),
-      ]),
-    }),
-  ),
+  connections: Type.Array(personalConnectionStatus),
 });
 export type ProtectedPersonalConnectionsStatus = Static<
   typeof ProtectedPersonalConnectionsStatusSchema
@@ -68,3 +69,24 @@ export const isProtectedPersonalConnectionsStatus = (
   value: unknown,
 ): value is ProtectedPersonalConnectionsStatus =>
   Value.Check(ProtectedPersonalConnectionsStatusSchema, value);
+
+export const ProtectedPersonalConnectionsStatusV2Schema = node({
+  connections: Type.Array(
+    Type.Union([
+      personalConnectionStatus,
+      node({
+        id,
+        kind: Type.Literal("gmail"),
+        state: Type.Literal("reauthorization_required"),
+        nextStep: node({ kind: Type.Literal("contact_administrator") }),
+      }),
+    ]),
+  ),
+});
+export type ProtectedPersonalConnectionsStatusV2 = Static<
+  typeof ProtectedPersonalConnectionsStatusV2Schema
+>;
+export const isProtectedPersonalConnectionsStatusV2 = (
+  value: unknown,
+): value is ProtectedPersonalConnectionsStatusV2 =>
+  Value.Check(ProtectedPersonalConnectionsStatusV2Schema, value);

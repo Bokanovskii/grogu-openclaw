@@ -3075,6 +3075,15 @@ the helper, and only confirmed retirement can release the metadata. The
 installed entry point does not supply this source. Do not configure it
 together with `syntheticForegroundRecentMessages`.
 
+The local source's operator can also supply a read-only `observeStatus`
+callback. It must report the current state for the exact profile, login,
+connection, and generation without starting the helper. The operator must
+signal revocation through the source's revocation signal. For this composed
+source, status v1 and v2 report a connected row only for a matching, current
+observation. The server requires that observation again to prepare, dispatch,
+and release a read. Without this callback, the existing independent injection
+behavior is unchanged.
+
 The loopback fixture uses an admitted fake shaped from the
 [pinned Messages-only source](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L343-L401).
 It does not start Seaglass, open Messages, or enable provider access.

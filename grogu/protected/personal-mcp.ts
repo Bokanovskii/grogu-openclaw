@@ -97,6 +97,7 @@ export function createForegroundRecentMessages(
   source: SyntheticForegroundRecentMessages | LocalForegroundRecentMessages,
 ) {
   const { id, profileId, revoked } = source;
+  const operator = "operator" in source ? source.operator : undefined;
   const transport =
     "operator" in source
       ? {
@@ -116,8 +117,45 @@ export function createForegroundRecentMessages(
   ]);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
+  const observer = operator?.observeStatus;
+  const binding =
+    observer && operator
+      ? Object.freeze({
+          profileId,
+          sessionId: operator.sessionId,
+          connectionId: id,
+          generation: operator.generation,
+        })
+      : undefined;
+  async function observeStatus(
+    member: string,
+    sessionId: string,
+    requestSignal: AbortSignal,
+  ): Promise<ObservedPersonalConnection | undefined> {
+    if (!observer || !binding || !available(member, sessionId)) {
+      return;
+    }
+    const signal = AbortSignal.any([requestSignal, revoked, AbortSignal.timeout(operationMs)]);
+    try {
+      const observed = await racePromiseWithAbortSignal(() => observer(binding, signal), signal);
+      signal.throwIfAborted();
+      if (
+        observed?.state === "connected" &&
+        observed.binding.profileId === binding.profileId &&
+        observed.binding.sessionId === binding.sessionId &&
+        observed.binding.connectionId === binding.connectionId &&
+        observed.binding.generation === binding.generation
+      ) {
+        return { id, kind: "seaglass", state: "connected", revoked };
+      }
+    } catch {
+      // Operator diagnostics are private; no observation grants no read.
+    }
+    return undefined;
+  }
   return {
     available,
+    status: binding ? { id, observe: observeStatus } : undefined,
     prepare(
       authority: RunAuthority,
       sessionId: string,

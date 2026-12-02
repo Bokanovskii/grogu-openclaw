@@ -52,6 +52,7 @@ import {
 } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import { CONVERSATION_TITLE_PROMPT } from "../../src/auto-reply/reply/conversation-title.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
@@ -6816,9 +6817,13 @@ void test("automation setup uses common chat tools and keeps its draft tools sco
   await exerciseCanonicalTurns(t, "automation-setup-tools");
 });
 
-void test("Family Copilot specialist completes with the selected account model", async (t) => {
-  await exerciseCanonicalTurns(t, "copilot-specialist");
-});
+void test(
+  "Family Copilot specialist completes with the selected account model",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "copilot-specialist");
+  },
+);
 
 void test(
   "Family server accounts serve two clients and scheduled explicit fallback without replay",
@@ -9410,6 +9415,7 @@ async function exerciseCanonicalTurns(
   });
   assert.equal(seen[0]?.auth, "Bearer synthetic-request-only-key");
   const sharedTools = [
+    "file",
     "sessions_history",
     "sessions_list",
     "sessions_search",
@@ -9418,11 +9424,14 @@ async function exerciseCanonicalTurns(
     "web_fetch",
     "web_search",
   ];
-  const mainRunTools = ["route_to_agent", ...sharedTools];
+  const mainRunTools = ["route_to_agent", ...sharedTools].toSorted();
   // Core subagent policy withholds sessions_send from native children; they answer through the announce chain.
   const childTools = sharedTools.filter((name) => name !== "sessions_send");
   const toolNames = (request: (typeof seen)[number] | undefined) =>
     request?.body.tools?.map((tool) => tool.function.name).toSorted();
+  // Automatic chat titles call the same provider but are not part of the turn under test.
+  const isTurnRequest = (request: (typeof seen)[number]) =>
+    !JSON.stringify(request.body).includes(CONVERSATION_TITLE_PROMPT);
   const systemText = (request: (typeof seen)[number] | undefined) => {
     const content = (request?.body.messages?.[0] as { content?: unknown } | undefined)?.content;
     assert.equal(typeof content, "string", "the system prompt is the first request message");
@@ -9917,7 +9926,10 @@ async function exerciseCanonicalTurns(
     0,
   );
   assert.deepEqual(
-    seen.slice(firstMentionedRequest).map(({ body }) => [body.model, body.reasoning_effort]),
+    seen
+      .slice(firstMentionedRequest)
+      .filter(isTurnRequest)
+      .map(({ body }) => [body.model, body.reasoning_effort]),
     [
       ["synthetic", "low"],
       ["synthetic", "low"],
@@ -10023,7 +10035,8 @@ async function exerciseCanonicalTurns(
   ).json();
   assert.equal(deletedTelemetry.totals.ratingsDown, 0);
   assert.equal(deletedTelemetry.totals.reports, 2);
-  assert.equal((await reopened(`/chats/${chat.id}/widgets/${widget.id}`)).status, 404);
+  // Deleting a chat retains its artifacts by default, so the owner can still open the widget.
+  assert.equal((await reopened(`/chats/${chat.id}/widgets/${widget.id}`)).status, 200);
 
   const { chat: travelChat } = await (
     await reopened("/chats", { method: "POST", body: "{}" })
@@ -10112,7 +10125,8 @@ async function exerciseCanonicalTurns(
       .map((event) => [event.agentId, event.text]),
     [["travel", `${routePreview.content} Take the tram.`]],
   );
-  const routedRequests = seen.slice(firstRoutedRequest);
+  // A new chat's automatic title request can land in this window; it is not part of routing.
+  const routedRequests = seen.slice(firstRoutedRequest).filter(isTurnRequest);
   assert.equal(routedRequests.length, 3, "Grogu routes once and Travel creates a widget");
   assert.match(systemText(routedRequests[0]), /\n## Current agent: Grogu \(grogu\)\n/);
   const routedChild = routedRequests[1];
@@ -10249,8 +10263,20 @@ async function exerciseCanonicalTurns(
     assert.equal(removed.status, 204, await removed.text());
   }
 
+  // Members are admitted before their first /me, so the foreign member needs its own admission.
+  assert.equal(
+    await addProtectedSubject(stateDir, {
+      issuer: "https://synthetic.example",
+      subject: "synthetic-foreign",
+    }),
+    "added",
+  );
   const foreignApp = createProtectedHttp({
     ...options,
+    directory: {
+      issuer: "https://synthetic.example",
+      allowedSubjects: ["synthetic-sparky", "synthetic-foreign"],
+    },
     verifyIdentity: identityFor("synthetic-foreign", "synthetic-foreign-session"),
   });
   t.after(() => foreignApp.shutdown());
@@ -10310,9 +10336,10 @@ async function exerciseCanonicalTurns(
     }),
     "added",
   );
+  // Reuse the running listener's state environment; a different one cannot share its worker.
   const foreignAutomationProfile = await ensureCanonicalUserProfileForVerifiedIdentity(
     { issuer: "https://synthetic.example", subject: foreignAutomationSubject },
-    { env: { OPENCLAW_STATE_DIR: stateDir } },
+    { env: process.env },
   );
   assert.equal(
     await bindProtectedProfile(stateDir, {
@@ -10323,7 +10350,7 @@ async function exerciseCanonicalTurns(
     true,
   );
   const foreignAutomation = await createProtectedAutomationWithAdmission(
-    captureOpenClawStateWorkerContext({ env: { OPENCLAW_STATE_DIR: stateDir } }),
+    captureOpenClawStateWorkerContext({ env: process.env }),
     {
       profileId: foreignAutomationProfile.id,
       definition: { ...automationDraft, name: "Foreign member automation" },
@@ -10409,6 +10436,7 @@ async function exerciseCanonicalTurns(
   assert.match(automationChatStream, /Proposed only; nothing was saved\./);
   const sessionHistoryRequests = seen
     .slice(toolTurnRequestStart)
+    .filter(isTurnRequest)
     .filter(({ body }) => JSON.stringify(body.messages).includes(sessionHistoryPrompt));
   assert.ok(
     sessionHistoryRequests.length >= 2,
@@ -10432,6 +10460,7 @@ async function exerciseCanonicalTurns(
   );
   const automationChatRequests = seen
     .slice(toolTurnRequestStart)
+    .filter(isTurnRequest)
     .filter(({ body }) => JSON.stringify(body.messages).includes(automationChatPrompt));
   assert.equal(automationChatRequests.length, 2);
   const automationTools = automationChatRequests[0]!.body.tools ?? [];

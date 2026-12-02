@@ -355,7 +355,11 @@ import {
 } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
 import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
-import { createProtectedResearchStorage, readProtectedResearchTopics } from "./research-storage.js";
+import {
+  createProtectedResearchStorage,
+  readProtectedResearchTopic,
+  readProtectedResearchTopics,
+} from "./research-storage.js";
 import { protectedTurnTimeoutMs, subjectPattern } from "./settings.js";
 import {
   authorizeProtectedChatRead,
@@ -388,7 +392,7 @@ import {
   withoutOwnerActivityDetails,
   type Widget,
 } from "./tool-events.js";
-import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
+import { getProtectedTopicOutcome, listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
@@ -7482,6 +7486,32 @@ export function createProtectedHttp(options: {
           ),
         );
       }
+      const topicDetail = /^\/research\/topics\/([a-z0-9][a-z0-9._-]{0,95})$/u.exec(pathname);
+      if (
+        topicDetail &&
+        hasClientCapability(request.headers, protectedConversationsCapability) &&
+        method === "GET"
+      ) {
+        requireProfile();
+        if (!admitStorage) {
+          throw new ProtectedError(503, "unavailable", "Research topics are unavailable.");
+        }
+        const params = new URL(request.url).searchParams;
+        const lane = params.get("lane");
+        if (
+          [...params.keys()].some((key) => key !== "lane" || params.getAll(key).length !== 1) ||
+          (lane !== "member" && lane !== "isolated")
+        ) {
+          return invalid();
+        }
+        return json(
+          await readProtectedResearchTopic(
+            options.stateDir,
+            { id: topicDetail[1]!, lane },
+            { ...authority, revalidate },
+          ),
+        );
+      }
       const closeTopic = /^\/research\/topics\/([a-z0-9][a-z0-9._-]{0,95})\/close$/u.exec(pathname);
       if (
         closeTopic &&
@@ -7568,6 +7598,38 @@ export function createProtectedHttp(options: {
             { ...authority, revalidate },
           ),
         );
+      }
+      const outcomeDetail = /^\/research\/outcomes\/([^/]+)$/u.exec(pathname);
+      if (
+        outcomeDetail &&
+        hasClientCapability(request.headers, protectedConversationsCapability) &&
+        method === "GET"
+      ) {
+        requireProfile();
+        if (!admitStorage) {
+          throw new ProtectedError(503, "unavailable", "Topic outcomes are unavailable.");
+        }
+        let outcomeId: string;
+        try {
+          outcomeId = decodeURIComponent(outcomeDetail[1]!);
+        } catch {
+          return invalid();
+        }
+        if (new URL(request.url).search || outcomeId.length > 256) {
+          return invalid();
+        }
+        const outcome = await getProtectedTopicOutcome(options.stateDir, outcomeId, {
+          ...authority,
+          revalidate,
+        });
+        if (!outcome) {
+          throw new ProtectedError(
+            404,
+            "outcome_unavailable",
+            "This topic outcome is unavailable.",
+          );
+        }
+        return json({ outcome });
       }
       if (
         pathname === "/automations/start" &&

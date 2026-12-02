@@ -310,6 +310,7 @@ export type TopicRecord = Topic & {
   sessionRefs: SessionRef[];
   destinations: (Omit<CompletionDestination, "receiptJson"> & { receipt: unknown })[];
 };
+export type TopicDetailRecord = TopicRecord & { aliases: string[]; tags: string[] };
 export type ResearchPublication = {
   operationId: string;
   automationId: string | null;

@@ -31,6 +31,7 @@ import {
   isProtectedPersonalConnectionRead,
   isProtectedPersonalConnectionReadAnswer,
   isProtectedPersonalConnectionsStatus,
+  isProtectedPersonalConnectionsStatusV2,
   PROTECTED_FILES_CAPABILITY,
   PROTECTED_ACCESS_INVITES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
@@ -40,6 +41,7 @@ import {
   PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
@@ -60,7 +62,7 @@ import {
   type ProtectedMessage,
   type ProtectedModel,
   type ProtectedModelAccountGrant,
-  type ProtectedPersonalConnectionsStatus,
+  type ProtectedPersonalConnectionsStatusV2,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
   type ProtectedSpecialistRetryRequest,
@@ -6952,9 +6954,14 @@ export function createProtectedHttp(options: {
       };
       const profileCapability = hasClientCapability(request.headers, "profile-v1");
       const memoryV2 = hasClientCapability(request.headers, "memory-v2");
+      const personalConnectionsStatusV2 = hasClientCapability(
+        request.headers,
+        PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
+      );
       const readPersonalConnectionsStatus =
         identity.kind === "human" &&
-        hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY)
+        (personalConnectionsStatusV2 ||
+          hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY))
           ? options.readPersonalConnectionsStatus
           : undefined;
       const personalConnectionReadApproval =
@@ -7046,7 +7053,11 @@ export function createProtectedHttp(options: {
             ...(hasClientCapability(request.headers, "specialist-retry-v1")
               ? { specialistRetry: true }
               : {}),
-            ...(readPersonalConnectionsStatus ? { personalConnectionsStatus: true } : {}),
+            ...(readPersonalConnectionsStatus
+              ? personalConnectionsStatusV2
+                ? { personalConnectionsStatusV2: true }
+                : { personalConnectionsStatus: true }
+              : {}),
             ...(personalConnectionReadApproval ? { personalConnectionReadApproval: true } : {}),
             ...(negotiatedForegroundCalendar() ? { foregroundCalendarList: true } : {}),
             ...(negotiatedForegroundGmail() ? { foregroundGmailSearch: true } : {}),
@@ -7366,12 +7377,24 @@ export function createProtectedHttp(options: {
         }
         assertCurrent();
         // The connection can be revoked while HTTP revalidates the member.
-        const status: ProtectedPersonalConnectionsStatus = {
-          connections: rows.flatMap(({ id, kind, state, revoked }) =>
-            revoked?.aborted ? [] : [{ id, kind, state }],
+        const status: ProtectedPersonalConnectionsStatusV2 = {
+          connections: rows.flatMap<ProtectedPersonalConnectionsStatusV2["connections"][number]>(
+            ({ id, kind, state, revoked }) => {
+              if (revoked?.aborted) {
+                return [];
+              }
+              return personalConnectionsStatusV2 &&
+                kind === "gmail" &&
+                state === "reauthorization_required"
+                ? [{ id, kind, state, nextStep: { kind: "contact_administrator" } }]
+                : [{ id, kind, state }];
+            },
           ),
         };
-        if (!isProtectedPersonalConnectionsStatus(status)) {
+        const validateStatus = personalConnectionsStatusV2
+          ? isProtectedPersonalConnectionsStatusV2
+          : isProtectedPersonalConnectionsStatus;
+        if (!validateStatus(status)) {
           throw new ProtectedError(
             503,
             "unavailable",

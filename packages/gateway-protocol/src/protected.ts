@@ -68,10 +68,14 @@ export * from "./protected-model-accounts.js";
 export * from "./protected-model-defaults.js";
 export {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
   ProtectedPersonalConnectionsStatusSchema,
   isProtectedPersonalConnectionsStatus,
   type ProtectedPersonalConnectionsStatus,
+  ProtectedPersonalConnectionsStatusV2Schema,
+  isProtectedPersonalConnectionsStatusV2,
+  type ProtectedPersonalConnectionsStatusV2,
 } from "./protected-capabilities.js";
 export * from "./protected-personal-connection-read.js";
 

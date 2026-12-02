@@ -1276,6 +1276,50 @@ safe. A topic the schema rejects, or one already closed in Alcove, is listed in
 `skipped` with its reason. `dryRun` reports what would be imported and writes
 nothing. A failed write stops the run; rerun it after fixing the cause.
 
+### Import the owner's personal Grogu memory notes
+
+`run memory-import --json` copies the owner's personal Grogu memory notes into
+that member's encrypted Alcove memory, once. It uses the same offline lock,
+member matching, and JSON stdin/stdout/stderr contract as
+`run automations --json`. Stop the protected listener first. Only the member
+bound to `ownerSubject` can import; other members are refused with `owner_only`.
+
+The command never reads the personal Gateway or its workspace. As the personal
+user, write an export file the protected user can read, review it, and record
+its SHA-256:
+
+```json
+{
+  "format": "grogu-personal-memory-export",
+  "version": 1,
+  "notes": [{ "path": "MEMORY.md", "content": "..." }]
+}
+```
+
+Each `path` is relative to the personal workspace: `MEMORY.md`, `memory.md`,
+`USER.md`, or a Markdown file under `memory/`. Then run:
+
+```sh
+shasum -a 256 /path/memory-export.json
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run memory-import --json <<'JSON'
+{"email":"owner@example.test","sourceExport":"/path/memory-export.json","sha256":"<64 hex>","dryRun":true}
+JSON
+```
+
+The export is refused unless its bytes match `sha256`, it is at most 4 MiB, and
+it has at most 500 notes with unique paths. A note is listed in `skipped`, not
+imported, when its path is not a memory note, it is empty, it exceeds 256 KiB,
+or the built-in secret redaction patterns match it. Remove secrets from the
+export and rerun. Imported notes are written under
+`memory/imports/personal-grogu/` with the member's storage quota, so they are
+searchable and reviewable like other member notes without changing existing
+ones.
+
+The result is `{ dryRun, imported, exists, skipped }`. A note whose imported
+copy already has the same text is reported in `exists`, so rerunning is safe; a
+different existing copy is skipped and left unchanged. `dryRun` reports what
+would be imported and writes nothing.
+
 ### Remove legacy `web_fetch` spill files
 
 Older runtimes saved truncated `web_fetch` output under each chat's

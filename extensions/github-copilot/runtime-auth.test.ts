@@ -35,6 +35,21 @@ describe("resolveCopilotRuntimeAuth", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
+  it("shares a confirmed account with a separately loaded copy of this module", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
+    await resolveCopilotRuntimeAuth({ githubToken: "shared-token", env: {}, fetchImpl });
+    vi.resetModules();
+    const separate = await import("./runtime-auth.js");
+    expect(separate.resolveCopilotRuntimeAuth).not.toBe(resolveCopilotRuntimeAuth);
+    await separate.resolveCopilotRuntimeAuth({
+      githubToken: "shared-token",
+      env: {},
+      fetchImpl,
+      reuseValidatedMs: 60_000,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("forgets an account that GitHub rejects", async () => {
     let status = 200;
     const fetchImpl = vi.fn<typeof fetch>(async () =>

@@ -710,7 +710,10 @@ void test("Protected turns load skills on request and retain credentials during 
     body: JSON.stringify(pushSubscription),
   });
   assert.equal(subscribed.status, 200, await subscribed.clone().text());
-  const created = await call("/chats", { method: "POST", body: "{}" });
+  const created = await call("/chats", {
+    method: "POST",
+    body: JSON.stringify({ title: "Skill and travel fixture" }),
+  });
   assert.equal(created.status, 200, await created.clone().text());
   const { chat } = await created.json();
   const historicalRequestId = randomUUID();
@@ -755,6 +758,7 @@ void test("Protected turns load skills on request and retain credentials during 
   assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => !toolNames.includes(name)));
   const allowedTools = new Set<string>([
     "route_to_agent",
+    "research_topics",
     ...protectedAgentTools,
     ...SCRIPT_TOOL_NAMES,
   ]);

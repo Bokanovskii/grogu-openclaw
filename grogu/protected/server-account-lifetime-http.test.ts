@@ -21,32 +21,9 @@ const modelId = "gpt-6-luna";
 
 // Server accounts are prepared with the turn's authority; their liveness checks must outlive
 // the HTTP request that admitted the turn.
-async function serverAccountFixture(
-  t: TestContext,
-  turns: Pick<ProtectedTurns, "run"> & Partial<Pick<ProtectedTurns, "generateChatTitle">>,
-) {
+async function serverAccountFixture(t: TestContext, turns: Pick<ProtectedTurns, "run">) {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
-  const savedTitle = createDeferred<string>();
-  const account: {
-    revoked: boolean;
-    // Holds the next account revalidation, which only the automatic title performs after admission.
-    hold?: { entered: Deferred<void>; release: Deferred<void>; outcome: Deferred<string> };
-  } = { revoked: false };
-  t.mock.module(new URL("./chats.ts", import.meta.url).href, {
-    namedExports: {
-      ...chatStorage,
-      createProtectedChats(options: Parameters<typeof chatStorage.createProtectedChats>[0]) {
-        const chats = chatStorage.createProtectedChats(options);
-        return {
-          ...chats,
-          async saveAutomaticTitle(...args: Parameters<typeof chats.saveAutomaticTitle>) {
-            await chats.saveAutomaticTitle(...args);
-            savedTitle.resolve(args[3]);
-          },
-        };
-      },
-    },
-  });
+  const account = { revoked: false };
   t.mock.module(new URL("./model-accounts.ts", import.meta.url).href, {
     namedExports: {
       ...modelAccountStorage,
@@ -69,23 +46,8 @@ async function serverAccountFixture(
               }
             };
             const revalidate = async () => {
-              const hold = account.hold;
-              if (!hold) {
-                await authority.revalidate();
-                assertCurrent();
-                return;
-              }
-              account.hold = undefined;
-              hold.entered.resolve();
-              await hold.release.promise;
-              try {
-                await authority.revalidate();
-                assertCurrent();
-                hold.outcome.resolve("current");
-              } catch (error) {
-                hold.outcome.resolve(String(error));
-                throw error;
-              }
+              await authority.revalidate();
+              assertCurrent();
             };
             return {
               requestProfileId: authority.profileId,
@@ -204,7 +166,7 @@ async function serverAccountFixture(
       messages: { role: string; text: string }[];
     };
   };
-  return { account, savedTitle, firstTurn, readChat };
+  return { account, firstTurn, readChat };
 }
 
 void test("server-account turns outlive the request that admitted them", async (t) => {
@@ -214,14 +176,6 @@ void test("server-account turns outlive the request that admitted them", async (
     outcome: Deferred<string>;
   };
   const gates = new Map<string, Gate>();
-  const titledText = "Plan a quiet weekend in the mountains";
-  let titleSignal: AbortSignal | undefined;
-  const titleHold = {
-    entered: createDeferred<void>(),
-    release: createDeferred<void>(),
-    outcome: createDeferred<string>(),
-  };
-  t.after(() => titleHold.release.resolve());
   const fixture = await serverAccountFixture(t, {
     async run(turn) {
       await turn.saveUserMessage();
@@ -233,12 +187,7 @@ void test("server-account turns outlive the request that admitted them", async (
           text: `Answer to ${turn.input.text}`,
           timestamp: Date.now(),
         });
-      if (!gate) {
-        await turn.delta("Synthetic answer");
-        await answer();
-        fixture.account.hold = titleHold;
-        return;
-      }
+      assert.ok(gate);
       gate.started.resolve();
       await gate.release.promise;
       try {
@@ -250,13 +199,6 @@ void test("server-account turns outlive the request that admitted them", async (
         gate.outcome.resolve(error instanceof ProtectedError ? error.code : String(error));
         throw error;
       }
-    },
-    async generateChatTitle(_input, text, { signal }) {
-      if (text !== titledText) {
-        return null;
-      }
-      titleSignal = signal;
-      return "Luna planning";
     },
   });
 
@@ -285,23 +227,8 @@ void test("server-account turns outlive the request that admitted them", async (
     const away = await disconnect("while away");
     assert.equal(away.outcome, "saved");
     const saved = await fixture.readChat(away.id);
+    assert.equal(saved.title, "while away");
     assert.ok(saved.messages.some((message) => message.text === "Answer to while away"));
-  });
-
-  await t.test("the automatic title saves after the reply closes its request", async () => {
-    const client = new AbortController();
-    const turn = fixture.firstTurn(titledText, client.signal);
-    const response = await turn.response;
-    assert.equal(response.status, 200, response.ok ? "" : await response.text());
-    assert.match(await response.text(), /"type":"done"/u);
-    // The server adapter aborts the request once its response closes, before the title checks access.
-    await withinTest(titleHold.entered.promise, t.signal);
-    client.abort();
-    titleHold.release.resolve();
-    assert.equal(await withinTest(titleHold.outcome.promise, t.signal), "current");
-    assert.equal(await withinTest(fixture.savedTitle.promise, t.signal), "Luna planning");
-    assert.equal(titleSignal?.aborted, false);
-    assert.equal((await fixture.readChat(turn.id)).title, "Luna planning");
   });
 
   await t.test("account revocation still stops a detached reply", async () => {

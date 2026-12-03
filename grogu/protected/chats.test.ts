@@ -30,14 +30,9 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
-import { createProtectedChats } from "./chats.js";
+import { chatTitleFromFirstInput, createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
@@ -69,70 +64,36 @@ async function createChats(t: TestContext) {
   });
 }
 
-void test("an automatic title uses the current owned chat and never replaces a manual name", async (t) => {
+void test("the first input names an unnamed chat without disturbing a manual name", async (t) => {
   const chats = await createChats(t);
   const authority = { profileId: "title-owner", assertCurrent() {} };
   const pending = await chats.create(authority);
   const original = await chats.readEntry(authority, pending.id);
-  const originalLease = chats.automaticTitleLease(authority, original);
-  assert.ok(originalLease);
-  await chats.saveAutomaticTitle(authority, original, originalLease, "Alpine train trip");
-  const [named] = await chats.list(authority);
-  assert.equal(named?.title, "Alpine train trip");
-  assert.notEqual(named?.version, pending.version);
-  await chats.saveAutomaticTitle(authority, original, originalLease, "Duplicate title");
-  assert.equal((await chats.read(authority, pending.id)).title, "Alpine train trip");
+  await chats.nameFromFirstInput(authority, original, "### Alpine\n\n**train** trip");
+  await chats.nameFromFirstInput(authority, original, "Do not replace the first title");
+  const named = await chats.read(authority, pending.id);
+  assert.equal(named.title, "Alpine train trip");
+  assert.equal(named.version, pending.version);
 
   const manual = await chats.create(authority);
   const before = await chats.readEntry(authority, manual.id);
-  const manualLease = chats.automaticTitleLease(authority, before);
-  assert.ok(manualLease);
   await chats.rename(authority, manual.id, manual.version, "New chat");
-  await chats.saveAutomaticTitle(authority, before, manualLease, "Do not replace the manual title");
+  await chats.nameFromFirstInput(authority, before, "Do not replace the manual title");
   assert.equal((await chats.read(authority, manual.id)).title, "New chat");
+});
 
-  const deleting = await chats.create(authority);
-  const deleteEntry = await chats.readEntry(authority, deleting.id);
-  const deleteLease = chats.automaticTitleLease(authority, deleteEntry);
-  assert.ok(deleteLease);
-  const cleanupStarted = createDeferred();
-  const finishCleanup = createDeferred();
-  const deletion = chats.delete(authority, deleting.id, deleting.version, async () => {
-    cleanupStarted.resolve();
-    await finishCleanup.promise;
-  });
-  let lateTitle: Promise<void> | undefined;
-  try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        cleanupStarted.promise,
-        deletion,
-        "Deletion did not reach cleanup.",
-      ),
-      t.signal,
-    );
-    lateTitle = chats.saveAutomaticTitle(
-      authority,
-      deleteEntry,
-      deleteLease,
-      "Do not interrupt deletion",
-    );
-    // Let the same SQLite writer service another title while the deletion fence is held.
-    await chats.saveAutomaticTitle(
-      authority,
-      original,
-      originalLease,
-      "Still not replacing the first title",
-    );
-  } finally {
-    finishCleanup.resolve();
-    await Promise.all([deletion, lateTitle]);
-  }
-  await assert.rejects(chats.read(authority, deleting.id), { code: "not_found" });
-  const reopened = chats.reopen();
-  assert.equal((await reopened.read(authority, pending.id)).title, "Alpine train trip");
-  assert.equal((await reopened.read(authority, manual.id)).title, "New chat");
-  await assert.rejects(reopened.read(authority, deleting.id), { code: "not_found" });
+void test("default chat titles fit the first 48 characters without splitting words when possible", () => {
+  assert.equal(chatTitleFromFirstInput("  \r\n\t "), "New chat");
+  assert.equal(
+    chatTitleFromFirstInput("## Plan\n\n**a trip** to [Oslo](https://example.test)"),
+    "Plan a trip to Oslo",
+  );
+  assert.equal(
+    chatTitleFromFirstInput("Plan a train trip from London to Edinburgh tomorrow"),
+    "Plan a train trip from London to Edinburgh",
+  );
+  assert.equal(chatTitleFromFirstInput("a".repeat(60)), "a".repeat(48));
+  assert.equal(chatTitleFromFirstInput(`${"a".repeat(47)}🙂`), "a".repeat(47));
 });
 
 void test("an unnamed automation draft is named from its first request until it names itself", async (t) => {
@@ -179,47 +140,6 @@ void test("an unnamed automation draft is named from its first request until it 
   });
   await chats.nameAutomationDraftFromRequest(authority, command.id, "/help", charge);
   assert.equal((await chats.read(authority, command.id)).title, "New automation");
-});
-
-void test("a fresh title owner cannot overwrite names changed by the predecessor writer", async (t) => {
-  const chats = await createChats(t);
-  const authority = { profileId: "rollback-title-owner", assertCurrent() {} };
-  const cases = [];
-  for (const title of ["New chat", "Manual title"]) {
-    const created = await chats.create(authority);
-    const entry = await chats.readEntry(authority, created.id);
-    const lease = chats.automaticTitleLease(authority, entry);
-    assert.ok(lease);
-    cases.push({ entry, lease, title });
-  }
-  for (const { entry, title } of cases) {
-    // The 4f metadata writer advances the version even for a same-name rename.
-    const renamed = await applySessionEntryOperation(
-      chats.scope(authority, entry.sessionId),
-      {
-        kind: "fields",
-        expected: {
-          sessionId: entry.sessionId,
-          createdVia: "plugin",
-          createdActorProfileId: authority.profileId,
-          updatedAt: entry.updatedAt,
-        },
-        patch: { displayName: title, updatedAt: entry.updatedAt + 1 },
-      },
-      { workerGuard: { assertCurrent: authority.assertCurrent }, requireWriteSuccess: true },
-    );
-    assert.equal(renamed?.protectedTitlePending, true);
-    assert.notEqual(renamed?.updatedAt, entry.updatedAt);
-  }
-  const reopened = chats.reopen();
-  for (const { entry, title, lease } of cases) {
-    const current = await reopened.readEntry(authority, entry.sessionId);
-    assert.equal(reopened.automaticTitleLease(authority, current), undefined);
-    await reopened.saveAutomaticTitle(authority, current, lease, "Late generated title");
-    const after = await reopened.read(authority, entry.sessionId);
-    assert.equal(after.title, title);
-    assert.equal(after.version, String(current.updatedAt));
-  }
 });
 
 test("automation conversations use private native Main anchors and replay-bound linked chats", async (t) => {

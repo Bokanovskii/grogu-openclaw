@@ -9303,6 +9303,9 @@ async function exerciseCanonicalTurns(
       );
       assert.equal(seen.length - beforeRequests, 1, "a final widget needs no follow-up model call");
       const saved = await (await call(route)).json();
+      if (!withNote) {
+        assert.equal(saved.chat.title, "Finish this answer with only a widget.");
+      }
       assert.deepEqual(
         saved.chat.messages
           .slice(1)

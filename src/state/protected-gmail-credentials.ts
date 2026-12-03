@@ -21,6 +21,7 @@ import {
 } from "./protected-gmail-recovery-authority.js";
 
 const namePrefix = "gmail-connection:";
+const namePrefixEnd = "gmail-connection;";
 type StoreDatabase = Pick<DB, "secret_store_entries"> &
   Pick<ProtectedAdmissionDatabase, "protected_admissions">;
 const recordFields = {
@@ -113,7 +114,7 @@ function readProtectedGmailHead(db: DatabaseSync): string {
         .select(["scope_id", "name", "value", "kind", "allowed_hosts", "deleted_at_ms"])
         .where("scope_kind", "=", "identity")
         .where("name", ">=", namePrefix)
-        .where("name", "<", "gmail-connection;")
+        .where("name", "<", namePrefixEnd)
         .orderBy("scope_id")
         .orderBy("name"),
     ).rows;
@@ -256,7 +257,7 @@ export function retireProtectedGmailMember(
   }
   const rows = executeSqliteQuerySync(
     db,
-    records(db, profileId).where("name", ">=", namePrefix).where("name", "<", "gmail-connection;"),
+    records(db, profileId).where("name", ">=", namePrefix).where("name", "<", namePrefixEnd),
   ).rows;
   if (rows.length === 0) {
     return {};
@@ -305,4 +306,66 @@ export function inspectProtectedGmailRecovery(
     throw new Error("Protected Gmail recovery authority changed before settlement.");
   }
   return readProtectedGmailHead(database.db);
+}
+
+export function inspectInitialProtectedGmailState(
+  db: DatabaseSync,
+  owner: { issuer: string; subject: string },
+) {
+  const tables = getAdmittedSqliteSchemaFacts(db)?.tables;
+  if (!tables?.has("protected_admissions")) {
+    return {
+      ok: false as const,
+      reason: "Protected Gmail provisioning requires admitted owner state.",
+    };
+  }
+  const query = getNodeSqliteKysely<StoreDatabase>(db);
+  const admissions = executeSqliteQuerySync(
+    db,
+    query
+      .selectFrom("protected_admissions")
+      .select(["status", "profile_id"])
+      .where("issuer", "=", owner.issuer)
+      .where("subject", "=", owner.subject)
+      .limit(2),
+  ).rows;
+  if (
+    admissions.length !== 1 ||
+    admissions[0]?.status !== "approved" ||
+    !admissions[0].profile_id
+  ) {
+    return {
+      ok: false as const,
+      reason: "Protected Gmail provisioning requires exactly one approved owner profile.",
+    };
+  }
+  if (tables.has("secret_store_entries")) {
+    const prior = executeSqliteQuerySync(
+      db,
+      query
+        .selectFrom("secret_store_entries")
+        .select("name")
+        .where("name", ">=", namePrefix)
+        .where("name", "<", namePrefixEnd)
+        .limit(1),
+    ).rows;
+    if (prior.length !== 0) {
+      return {
+        ok: false as const,
+        reason: "Protected Gmail provisioning refused: prior credential records exist.",
+      };
+    }
+  } else if (
+    db
+      .prepare(
+        "SELECT 1 FROM main.sqlite_schema WHERE name = 'secret_store_entries' COLLATE NOCASE",
+      )
+      .get()
+  ) {
+    return {
+      ok: false as const,
+      reason: "Protected Gmail credential storage could not be verified.",
+    };
+  }
+  return { ok: true as const, head: readProtectedGmailHead(db) };
 }

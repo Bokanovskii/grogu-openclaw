@@ -3013,17 +3013,63 @@ runtime. The host must retain its own fence across protected runtime restarts.
 Use one fixed private admission directory for both connectors and keep the used
 markers. A later read needs its own approval and grant.
 
-The release owner still needs a reviewed host adapter for those three operations.
-The Grogu deployment target is `ai.grogu.personal-reader` in the verified
-owner's GUI domain. It requires a dedicated launcher at
-`/Library/PrivilegedHelperTools/ai.grogu.personal-reader` and a dedicated
-listener on `127.0.0.1:18792`. Do not use the Gateway listener or a Unix socket.
-The release owner must pin immutable artifact paths and separate mutual TLS
-credentials for the reader and protected runtime. The privileged host owner
-must publish and retire the manifest at a fixed root-owned path. The protected
-runtime must not write it or supply native paths or commands. The
-[synthetic pilot](#source-only-personal-mcp-service) renderer and preflight do
-not install, authorize, or configure this target.
+#### macOS host control source (not installed)
+
+[`personal_reader_control.py`](../deploy/personal_reader_control.py) is the
+root-side command. It accepts no arguments and reads one JSON object, at most
+4096 bytes, from standard input. Requests have only `action` and `binding`.
+`status` takes `profileId`, `sessionId` (a lowercase SHA-256 hex digest),
+`connectionId`, and `registrationGeneration`. `admit` and `retire` also take
+`generation` and `runId`, both lowercase version-4 UUIDs. The other IDs are
+1–256 ASCII letters, digits, underscores, or hyphens. Responses are
+`{"status":"unavailable"}`, status-only `{"status":"connected"}`, or
+`{"status":"launched","binding":...}` / `{"status":"retired","binding":...}`
+with the exact grant binding. `launched` acknowledges the native command;
+it does not attest mTLS readiness. Status never launches or contacts a provider.
+`connected` confirms the current registration, not a free launch slot. During
+an active launch it is available only for that exact, enabled registration
+while its grant is unexpired. Launch admission checks the slot separately.
+
+The trust principal is the whole `groguProtected` Unix account. It must enforce
+owner Settings, current human login, and exact `allow_once` approval before
+calling the command. Code under that UID can fabricate a request within the
+configured owner, connector, and rate limits. The helper does not distinguish
+processes under that UID or independently prove human presence. It also checks
+the configured login and registration fields and requires the `charlieward`
+console login (UID 501) to launch. The policy helper and its sudo rule do not
+grant access to reader control.
+
+The fixed directory is `/private/var/db/ai.grogu.personal-reader`. Its root-only
+`host.json` pins `profileId`, `sessionId`, `runtimeUid`, reader-only `readerTls`
+paths (`ca`, `cert`, `key`), and two `connectors`: Calendar, then Messages. Each
+registration pins `connectionId`, `registrationGeneration`, explicit `enabled`,
+and its reviewed `provider` from the existing reader manifest contract. Keep both
+disabled until qualified. Rotate registration generations when rebinding a
+login. Requests never supply paths, arguments, or provider fields.
+
+The command publishes one `manifest.json` to the root-owned directory, then
+loads and starts `gui/501/ai.grogu.personal-reader` using the pinned
+`launch.plist`. The plist can name only the fixed no-argument
+`/Library/PrivilegedHelperTools/ai.grogu.personal-reader` launcher. The reader
+listens on `127.0.0.1:18792` with the existing mutual TLS roles. A root-only
+lock and SQLite settlement ledger cover both connectors and survive protected
+runtime restart. The command records the run before publication and a launch
+intent before calling launchd. It accepts at most one new grant per second.
+Retirement can fence a delayed admit before it starts. An uncertain launch or
+stop leaves the slot fenced; retrying, restarting the runtime, or a free port by
+itself does not clear it. At the replay ledger's size limit, new runs fail
+closed rather than evicting old approvals.
+
+This source does not install a launcher, control wrapper, sudo rule, or TCC
+permission. The next wiring must use a separate fixed no-argv control wrapper
+with sudo's authenticated UID preserved, protect the host directory and ledger
+from both non-root roles, and give only the reader account traversal to the
+manifest and its private admission directory. Pin the launcher, artifacts, and
+separate TLS keys. Wire durable owner Settings and live revocation to the
+existing retirement-before-release contract, and require an authenticated
+exact-grant readiness observation before returning a runtime admission. Do not
+enable this target until those paths and native settlement are qualified. The
+[synthetic pilot](#source-only-personal-mcp-service) does not configure it.
 
 The launch label is not a macOS privacy identity. The Calendar reader never
 requests permission. Before enabling either connection, the release owner must

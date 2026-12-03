@@ -9,22 +9,24 @@ import type { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 
 type Exchange = Parameters<typeof createGmailOAuthAdmission>[0]["exchange"];
 type VerifyAccount = Parameters<typeof createGmailCredentialCustody>[0]["verifyGoogleAccount"];
+type Revoke = Parameters<typeof createGmailCredentialCustody>[0]["revoke"];
 type LiveOperation = Pick<Parameters<Exchange>[0], "signal" | "assertCurrent">;
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const KEYS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+const REVOCATION_URL = "https://oauth2.googleapis.com/revoke";
 
 function decode(segment: string): unknown {
   return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
 }
 
-/** Source only. Construct from the same reviewed client configuration as the admission owner. */
+/** Construct from the same reviewed client configuration as the admission owner. */
 export function createGmailGoogleOAuth(params: {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
   fetchImpl?: typeof fetch;
-}): { exchange: Exchange; verifyGoogleAccount: VerifyAccount } {
+}): { exchange: Exchange; verifyGoogleAccount: VerifyAccount; revoke: Revoke } {
   const { clientId, clientSecret, redirectUri, fetchImpl = fetch } = params;
   if (!clientId || !clientSecret || !redirectUri) {
     throw new Error("Gmail Google OAuth client configuration is incomplete.");
@@ -53,6 +55,26 @@ export function createGmailGoogleOAuth(params: {
   }
 
   return {
+    async revoke(live) {
+      try {
+        const signal = AbortSignal.any([live.signal, AbortSignal.timeout(10_000)]);
+        signal.throwIfAborted();
+        live.assertCurrent();
+        const response = await fetchImpl(REVOCATION_URL, {
+          method: "POST",
+          body: new URLSearchParams({ token: live.credential.accessToken }),
+          redirect: "error",
+          signal,
+        });
+        await cancelUnreadResponseBody(response);
+        if (response.status !== 200 || signal.aborted) {
+          throw new Error("Unconfirmed Gmail revocation.");
+        }
+      } catch {
+        throw new Error("Unconfirmed Gmail revocation.");
+      }
+    },
+
     async exchange(request) {
       try {
         if (

@@ -268,7 +268,7 @@ async function requestGmailApproval(operation: AdmittedGmailMcpOperation, result
   };
 }
 
-/** Source-only provider adapter. Keep unregistered until the broker and data-policy gates exist. */
+/** Provider adapter for an already admitted Gmail operation. */
 export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperation) {
   const request = requestSchema.safeParse(operation.request);
   if (!request.success) {

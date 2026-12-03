@@ -62,7 +62,7 @@ async function revalidate(authority: Authority) {
   assertAdmission(authority);
 }
 
-/** Source only. No transport, member request parser, or credential store. */
+/** No transport, member request parser, or credential store. */
 export function createGmailOAuthAdmission(params: {
   operator: Readonly<{ clientId: string; redirectUri: string }>;
   // The transport must check live authority immediately before sending the code.
@@ -121,6 +121,8 @@ export function createGmailOAuthAdmission(params: {
   }
 
   return {
+    hasPendingAttempt: () => flows.size > 0,
+
     async start(authority: Authority) {
       const { profileId, sessionHash, signal } = authority;
       await revalidate(authority);

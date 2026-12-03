@@ -38,6 +38,9 @@ import {
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
+  PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
+  PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+  PROTECTED_OWNER_GMAIL_CONNECTION_PATH,
   PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
   PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY,
@@ -298,8 +301,8 @@ import {
   settleFirstTurnFiles,
 } from "./first-turn-files.js";
 import {
-  createSyntheticForegroundGmailSearch,
-  type SyntheticForegroundGmailSearch,
+  createForegroundGmailSearch,
+  type ForegroundGmailSearchSource,
 } from "./gmail-foreground-http.js";
 import {
   iconImageMime,
@@ -317,6 +320,7 @@ import {
 import {
   createProtectedMaintenance,
   isProtectedMaintenanceControl,
+  isProtectedUserMutation,
   protectedMaintenanceResponse,
 } from "./maintenance.js";
 import {
@@ -339,6 +343,7 @@ import {
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
+import type { createOwnerGmail } from "./owner-gmail.js";
 import {
   createSyntheticScheduledPersonalRead,
   type SyntheticScheduledPersonalRead,
@@ -703,7 +708,8 @@ export function createProtectedHttp(options: {
   syntheticForegroundRecentMessages?: SyntheticForegroundRecentMessages;
   localForegroundRecentMessages?: LocalForegroundRecentMessages;
   syntheticForegroundMessagesConversation?: SyntheticForegroundMessagesConversation;
-  syntheticForegroundGmailSearch?: SyntheticForegroundGmailSearch;
+  syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
+  ownerGmail?: ReturnType<typeof createOwnerGmail>;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   /** Off unless the host injects a reader; unchanged sources skip scheduled model runs. */
   readAutomationSourceCursor?: ProtectedAutomationSourceCursorReader;
@@ -1081,8 +1087,12 @@ export function createProtectedHttp(options: {
   }
   const calendarSource = localForegroundCalendarList ?? syntheticForegroundCalendarList;
   const foregroundCalendar = calendarSource && createForegroundCalendarList(calendarSource);
-  const foregroundGmail = options.syntheticForegroundGmailSearch
-    ? createSyntheticForegroundGmailSearch(options.syntheticForegroundGmailSearch)
+  const { ownerGmail, syntheticForegroundGmailSearch } = options;
+  if (ownerGmail && syntheticForegroundGmailSearch) {
+    throw new Error("Configure only one foreground Gmail source.");
+  }
+  const fixtureGmail = syntheticForegroundGmailSearch
+    ? createForegroundGmailSearch(syntheticForegroundGmailSearch)
     : undefined;
   const { localForegroundRecentMessages, syntheticForegroundRecentMessages } = options;
   if (localForegroundRecentMessages && syntheticForegroundRecentMessages) {
@@ -1115,7 +1125,8 @@ export function createProtectedHttp(options: {
   ) => {
     foregroundCalendar?.forgetChoices(matches);
     foregroundConversation?.forgetChoices(matches);
-    foregroundGmail?.abort(matches);
+    fixtureGmail?.abort(matches);
+    ownerGmail?.abort(matches);
     for (const action of foregroundReadActions.values()) {
       if (matches(action)) {
         action.controller.abort();
@@ -5435,7 +5446,7 @@ export function createProtectedHttp(options: {
       }
       if (
         releaseMaintenance.active &&
-        !["GET", "HEAD"].includes(request.method) &&
+        isProtectedUserMutation(request, path) &&
         !isProtectedMaintenanceControl(request)
       ) {
         return protectedMaintenanceResponse();
@@ -5473,10 +5484,11 @@ export function createProtectedHttp(options: {
         return await options.answerAccessProof(request);
       }
       const origin = request.headers.get("origin");
+      const gmailCallback = path === PROTECTED_OWNER_GMAIL_CALLBACK_PATH && method === "GET";
       if (
         (origin !== null && origin !== options.origin) ||
         (method !== "GET" && origin !== options.origin) ||
-        request.headers.get("sec-fetch-site") === "cross-site"
+        (!gmailCallback && request.headers.get("sec-fetch-site") === "cross-site")
       ) {
         throw new ProtectedError(
           403,
@@ -6649,10 +6661,88 @@ export function createProtectedHttp(options: {
       const negotiatedForegroundGmail = () =>
         isOwner &&
         identity.kind === "human" &&
-        hasClientCapability(request.headers, PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY) &&
-        foregroundGmail?.available(profile.id)
-          ? foregroundGmail
+        hasClientCapability(request.headers, PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY)
+          ? ownerGmail?.canSearch(profile.id)
+            ? ownerGmail.search
+            : fixtureGmail?.available(profile.id)
+              ? fixtureGmail
+              : undefined
           : undefined;
+      const admittedOwnerGmail =
+        isOwner && identity.kind === "human" && ownerGmail?.available(profile.id)
+          ? ownerGmail
+          : undefined;
+      const negotiatedOwnerGmail =
+        admittedOwnerGmail &&
+        hasClientCapability(request.headers, PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY)
+          ? admittedOwnerGmail
+          : undefined;
+      const assertGmailSession = () => {
+        assertGrant();
+        if (retiringProfiles.has(profile.id)) {
+          unauthorized();
+        }
+      };
+      const gmailAuthority = (detached = false) => {
+        const signal = detached ? shutdown.signal : request.signal;
+        const assertGmailCurrent = () => {
+          signal.throwIfAborted();
+          assertGmailSession();
+        };
+        return {
+          ...session,
+          signal,
+          assertCurrent: assertGmailCurrent,
+          revalidate: () => checkGrant(assertGmailCurrent),
+        };
+      };
+      if (gmailCallback) {
+        if (!admittedOwnerGmail) {
+          return notFound();
+        }
+        const { search, searchParams } = new URL(request.url);
+        const state = searchParams.get("state");
+        const code = searchParams.get("code");
+        const error = searchParams.get("error");
+        if (
+          search.length > 8192 ||
+          !state ||
+          !/^[a-zA-Z0-9_-]{43}$/u.test(state) ||
+          [...searchParams.keys()].some((key) => searchParams.getAll(key).length !== 1) ||
+          (code === null) === (error === null)
+        ) {
+          return invalid();
+        }
+        let outcome = "failed";
+        try {
+          await admittedOwnerGmail.complete(gmailAuthority(), { state, code });
+          outcome = "connected";
+        } catch {
+          // Neither Google errors nor callback parameters can cross the browser boundary.
+        }
+        return new Response(null, {
+          status: 303,
+          headers: { ...commonHeaders, location: `/?gmailSignIn=${outcome}` },
+        });
+      }
+      if (path === PROTECTED_OWNER_GMAIL_CONNECTION_PATH) {
+        if (!negotiatedOwnerGmail || (method !== "POST" && method !== "DELETE")) {
+          return notFound();
+        }
+        requireProfile("Reload before changing the Gmail connection.");
+        if (Object.keys(await body(request, true, 1024)).length !== 0) {
+          return invalid();
+        }
+        try {
+          await revalidate();
+          if (method === "POST") {
+            return profileJson(await negotiatedOwnerGmail.start(gmailAuthority(true)));
+          }
+          return profileJson(await negotiatedOwnerGmail.disconnect(gmailAuthority()));
+        } catch {
+          throw new ProtectedError(503, "unavailable", "Gmail is unavailable. Try again.");
+        }
+      }
       if (gmailRoute) {
         const gmail = negotiatedForegroundGmail();
         if (!gmail) {
@@ -6661,7 +6751,10 @@ export function createProtectedHttp(options: {
         requireProfile("Reload before using a personal connection.");
         const assertGmailGrant = () => {
           assertCurrent();
-          if (retiringProfiles.has(profile.id)) {
+          if (
+            retiringProfiles.has(profile.id) ||
+            (ownerGmail && !ownerGmail.canSearch(profile.id))
+          ) {
             unauthorized();
           }
         };
@@ -7351,6 +7444,7 @@ export function createProtectedHttp(options: {
         observedForegroundConnections.length > 0 &&
         (personalConnectionsStatusV2 ||
           hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY));
+      const gmailStatus = personalConnectionsStatusV2 ? negotiatedOwnerGmail : undefined;
       const personalConnectionReadApproval =
         identity.kind === "human" &&
         hasClientCapability(
@@ -7467,7 +7561,7 @@ export function createProtectedHttp(options: {
             ...(hasClientCapability(request.headers, "specialist-retry-v1")
               ? { specialistRetry: true }
               : {}),
-            ...(readPersonalConnectionsStatus || hasObservedForegroundStatus
+            ...(readPersonalConnectionsStatus || hasObservedForegroundStatus || gmailStatus
               ? personalConnectionsStatusV2
                 ? { personalConnectionsStatusV2: true }
                 : { personalConnectionsStatus: true }
@@ -7478,6 +7572,7 @@ export function createProtectedHttp(options: {
               ? { foregroundCalendarList: true }
               : {}),
             ...(negotiatedForegroundGmail() ? { foregroundGmailSearch: true } : {}),
+            ...(negotiatedOwnerGmail ? { ownerGmailConnection: true } : {}),
             ...(recentMessages &&
             (!recentMessages.status ||
               (recentMessagesStatus && !recentMessagesStatus.revoked?.aborted))
@@ -7839,7 +7934,7 @@ export function createProtectedHttp(options: {
         return json(reply);
       }
       if (pathname === "/personal-connections/status" && method === "GET") {
-        if (!readPersonalConnectionsStatus && !hasObservedForegroundStatus) {
+        if (!readPersonalConnectionsStatus && !hasObservedForegroundStatus && !gmailStatus) {
           return notFound();
         }
         requireProfile("Reload before viewing the current account's personal connections.");
@@ -7856,6 +7951,7 @@ export function createProtectedHttp(options: {
             ...(independent ?? [])
               .filter(
                 ({ id, kind }) =>
+                  !(gmailStatus && kind === "gmail") &&
                   !observedForegroundConnections.some(
                     (status) => status.kind === kind && status.id === id,
                   ),
@@ -7873,6 +7969,23 @@ export function createProtectedHttp(options: {
         } finally {
           await revalidate();
         }
+        let ownerGmailRow: ProtectedPersonalConnectionsStatusV2["connections"][number] | undefined;
+        if (gmailStatus) {
+          try {
+            const state = await gmailStatus.status(gmailAuthority());
+            ownerGmailRow =
+              state === "connected"
+                ? { id: gmailStatus.connectionId, kind: "gmail", state }
+                : {
+                    id: gmailStatus.connectionId,
+                    kind: "gmail",
+                    state,
+                    nextStep: { kind: "sign_in" },
+                  };
+          } catch {
+            throw new ProtectedError(503, "unavailable", "Gmail status is unavailable.");
+          }
+        }
         assertCurrent();
         // The connection can be revoked while HTTP revalidates the member.
         const status: ProtectedPersonalConnectionsStatusV2 = {
@@ -7889,6 +8002,9 @@ export function createProtectedHttp(options: {
             },
           ),
         };
+        if (ownerGmailRow) {
+          status.connections.push(ownerGmailRow);
+        }
         const validateStatus = personalConnectionsStatusV2
           ? isProtectedPersonalConnectionsStatusV2
           : isProtectedPersonalConnectionsStatus;
@@ -11082,14 +11198,24 @@ export function createProtectedHttp(options: {
   };
   return {
     fetch(this: void, request: Request) {
+      const pathname = new URL(request.url).pathname;
       const release =
-        !releaseMaintenance.active && !["GET", "HEAD"].includes(request.method)
+        !releaseMaintenance.active && isProtectedUserMutation(request, pathname)
           ? releaseMaintenance.trackUser()
           : () => {};
-      return track(handle(request).finally(release));
+      const response = handle(request).finally(release);
+      return track(
+        pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH
+          ? response.then((value) => {
+              value.headers.set("referrer-policy", "no-referrer");
+              return value;
+            })
+          : response,
+      );
     },
     async drainUserRequests(signal?: AbortSignal) {
       releaseMaintenance.begin();
+      ownerGmail?.disable();
       automationScheduler.beginClose();
       return releaseMaintenance.drain(signal);
     },
@@ -11307,6 +11433,7 @@ export function createProtectedHttp(options: {
     async shutdown() {
       automationScheduler.beginClose();
       shutdown.abort();
+      ownerGmail?.disable();
       options.providerRelay?.close();
       for (const run of runs.values()) {
         run.controller.abort();
@@ -11319,6 +11446,7 @@ export function createProtectedHttp(options: {
         await options.memberMemory?.close();
         await researchStorage?.close();
       } finally {
+        ownerGmail?.close();
         ownedEncryption?.dispose();
       }
     },

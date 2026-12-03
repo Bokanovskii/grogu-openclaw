@@ -74,7 +74,7 @@ export async function startProtectedRuntime(
     throw new Error("Protected runtime requires isolated process state and an unprivileged user");
   }
   const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
-  resolveProtectedStorageKeyFile();
+  const storageKeyPath = resolveProtectedStorageKeyFile();
   await prepareProtectedRuntimeDistribution(serviceRoot);
   const { acquireProtectedStateOwner } = await import("./state-owner.js");
   const stateOwner = await acquireProtectedStateOwner(stateDir);
@@ -251,6 +251,31 @@ export async function startProtectedRuntime(
           },
         })
       : undefined;
+  const ownerGmail = settings.ownerGmail
+    ? await (async () => {
+        if (process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY !== "1") {
+          throw new ProtectedStartupError("Owner Gmail requires the installed protected release.");
+        }
+        const { createOwnerGmail, readOwnerGmailOperator } = await import("./owner-gmail.js");
+        const { createProtectedGmailCredentialStore } = await import("./gmail-credential-store.js");
+        const operator = await readOwnerGmailOperator(storageKeyPath);
+        const owner = admissions.find(
+          (entry) =>
+            entry.status === "approved" &&
+            entry.issuer === accessIssuer &&
+            entry.subject === settings.ownerSubject &&
+            entry.profileId === operator.profileId,
+        );
+        if (!owner) {
+          throw new ProtectedStartupError("Owner Gmail requires the admitted owner profile.");
+        }
+        return createOwnerGmail({
+          origin,
+          operator,
+          store: createProtectedGmailCredentialStore(stateDir, stateOwner.assertCurrent),
+        });
+      })()
+    : undefined;
   const app = createProtectedHttp({
     origin,
     stateDir,
@@ -282,6 +307,7 @@ export async function startProtectedRuntime(
     memberMemory,
     memoryReview: createProtectedMemoryReview(),
     ...personalConnection,
+    ownerGmail,
     turns: createCanonicalProtectedTurns({
       config,
       workspaceDir,

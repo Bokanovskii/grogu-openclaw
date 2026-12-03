@@ -3396,15 +3396,15 @@ Invalid replies and loss of authority prevent release.
 The existing isolated recent Messages test also exercises this route with one
 fake provider. It does not start Seaglass or access real Messages.
 
-### Standalone Gmail search (synthetic only)
+### Standalone Gmail search
 
-The protected HTTP fixture can inject `syntheticForegroundGmailSearch` for one
-owner and one admitted connection. Send
-`X-Alcove-Capabilities: foreground-gmail-search-v1` on `/me` and every Gmail
+The installed protected release uses the owner's admitted Google grant with
+the hosted Gmail MCP endpoint. It never uses the synthetic fixture source.
+Send `X-Alcove-Capabilities: foreground-gmail-search-v1` on `/me` and every search
 request. `/me` advertises `capabilities.foregroundGmailSearch: true` only for
 the verified human owner of the live source. Without negotiation or eligibility,
 the flag is absent and the routes return `404` to otherwise authorized requests.
-The installed runtime does not supply this source or register a connector.
+Require a connected Gmail row before showing the search control.
 Use the input, answer, and frame validators from
 `@openclaw/gateway-protocol/protected`.
 
@@ -3711,7 +3711,32 @@ the helper recovery procedure above. Keep every `used-*` marker and the same
 admission directory. Retire the operator file and generation even after a
 clean exit. A new run ID does not renew either one.
 
-### Gmail sign-in admission (source only)
+### Owner Gmail sign-in and disconnect
+
+The installed protected release leaves Gmail off unless `ownerGmail: true` is
+set in `protected.json`. It requires an approved admission for the configured
+Access owner and the exact canonical profile. Provision a separate reviewed
+Google AI-agent client, the owner's exact Google `sub`, and a settled recovery
+witness before enabling it. The release reads `secrets/owner-gmail-oauth.json`
+next to its storage key: a regular, service-owned `0600` file with exactly
+`profileId`, `googleAccountId` (the pinned `sub`), `clientId`, and `clientSecret`.
+Do not use the Gateway client or an email address as the account ID.
+
+The exact Google redirect URI is
+`https://chat.bokanovski.com/api/protected/v1/personal-connections/gmail/callback`.
+Negotiate `owner-gmail-connection-v1` and check `capabilities.ownerGmailConnection`
+on `/me`. Send that capability, the exact service `Origin`, and
+`x-grogu-profile` with both mutations. `POST /api/protected/v1/personal-connections/gmail`
+returns `{ authorizationUrl, expiresAt }` (Unix milliseconds); open the URL
+in the same browser login. The top-level Google callback needs no client headers:
+it uses the current Access identity and one-use state tied to the original
+login. It returns a no-store, no-referrer `303` to `/?gmailSignIn=connected`
+or `/?gmailSignIn=failed`; reload `/me` and status rather than trusting that
+browser hint. Malformed or ambiguous callbacks do not exchange the code.
+`DELETE` on the same mutation path removes local access and returns
+`{ kind: "disconnected", providerRevocation }`. `"unconfirmed"` means Google
+may still have the grant. `"not-attempted"` means no local grant was present,
+not that an earlier revocation succeeded.
 
 `gmail-oauth-admission.ts` binds one Google OAuth attempt per member to an
 admitted Alcove session for five minutes. OAuth grants access without sharing
@@ -3744,10 +3769,17 @@ The ID token and nonce stay in the sign-in attempt. Do not log callback URLs,
 authorization codes, verifiers, or tokens. Cancellation cannot undo a write
 that already took place.
 
-This source does not install a client, register the exchange or read adapter,
-or expose routes or UI. It does not request or accept refresh tokens.
+The installed runtime requests online access and does not request or accept
+refresh tokens. Expiration requires signing in again. Ordinary restarts keep
+valid grants without contacting Google. No scheduled or model access is enabled.
 
-### Gmail credential custody (source only)
+Run the fake-network HTTP boundary proof with
+`bash grogu/protected/test-http-isolated.sh --file owner-gmail.test.ts`. Set
+`OPENCLAW_OWNER_GMAIL_CAPTURE_FILE` to an absolute output path to capture the
+synthetic wire responses for Settings, with OAuth attempt identifiers removed.
+This proof does not contact Google.
+
+### Gmail credential custody
 
 `gmail-credential-custody.ts` defines the boundary between protected admission,
 encrypted storage, and the Gmail adapter. Bind each OAuth attempt to its own
@@ -3771,7 +3803,7 @@ stays disconnected and the caller must surface that Google may still have the
 grant. A subsequent disconnect
 with no retained credential does not retry or attest to earlier revocation.
 
-The source-only binding uses private member/connection records in the existing
+The binding uses private member/connection records in the existing
 encrypted `secret_store_entries` table. It rejects unencrypted shared state.
 The protected worker compares and replaces inside the writer transaction. The
 listener fences the old version before releasing the commit grant and installs
@@ -3799,18 +3831,16 @@ database with the worker. Records from earlier generations cannot authorize
 access; members must sign in again. Ordinary restart, deployment, and
 compatible code-only rollback leave the generation alone.
 
-The binding remains unregistered. There is no OAuth attempt wiring, refresh,
-or revoke transport. The protected runtime has no installed publisher for
-replacing shared state. Archive staging is not publication.
-Before activation, wire and qualify the supported publisher and mechanically
-exclude raw replacement outside it, or add a stronger independent detection
-boundary: a same-inode raw copy with the same Gmail rows is indistinguishable
-to this fence. This includes a raw rollback across a membership removal whose
-external witness could not be updated. Also prove exact member admission,
-Google's account binding, grant-level revocation under concurrent reconnect,
-and exact release compatibility. An older runtime that cannot enforce this fence must leave
-Gmail disabled. A local tombstone is not forensic erasure or proof that Google
-revoked the grant. Gmail results are not persisted or sent to model requests.
+The owner-only pilot accepts the residual raw-restore risk; do not extend that
+exception to other members. The protected runtime has no installed publisher
+for replacing shared state. Archive staging is not publication. A same-inode
+raw copy with the same Gmail rows is indistinguishable to this fence, including
+rollback across a membership removal whose witness could not be updated.
+Before activating the pilot, verify real Google narrow scope, signed token
+binding, hosted MCP access and revocation behavior, plus callback login
+continuity through Cloudflare and exact release compatibility. An older runtime
+that cannot enforce the fence must leave Gmail disabled. A local tombstone is not
+forensic erasure or proof that Google revoked the grant.
 
 ### Personal connection status
 
@@ -3841,9 +3871,11 @@ For guidance, send `personal-connections-status-v2` on both requests. Use
 If the client sends both versions, v2 takes precedence. A v1-only client still
 receives the original fields. Both versions use the same profile and read checks.
 
-V2 adds `nextStep: { kind: "contact_administrator" }` only to a Gmail row with
-`state: "reauthorization_required"`. Settings cannot sign in to Gmail. Show
-the next step as guidance, not as a button or a link.
+V2 with `owner-gmail-connection-v1` adds the provisioned owner's Gmail row.
+`disconnected` and `reauthorization_required` include
+`nextStep: { kind: "sign_in" }`. A legacy Gmail row can still report
+`nextStep: { kind: "contact_administrator" }`; show that as guidance rather
+than a sign-in control.
 
 Show a read control only after a successful status response for the current
 profile. Require exactly one row for that control's connector kind, a

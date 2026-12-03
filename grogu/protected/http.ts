@@ -3384,14 +3384,6 @@ export function createProtectedHttp(options: {
                   });
                 const taskTracking =
                   !authoring && !context.automationId && !sessionEntry.protectedAutomationRunId;
-                if (
-                  taskTracking &&
-                  !originalTask &&
-                  !firstRecorder &&
-                  !before.messages.some((message) => message.role === "user")
-                ) {
-                  await chats.nameFromFirstInput(runAuthority, sessionEntry, input.text);
-                }
                 if (originalTask) {
                   activeTask = await createTask(originalTask.agentId, originalTask.text);
                 } else if (taskTracking) {
@@ -3710,6 +3702,18 @@ export function createProtectedHttp(options: {
             let { chat, usage } = await chats.readWithUsage(runAuthority, id);
             timing.at("resultRead");
             await checkRun();
+            if (
+              !firstRecorder &&
+              !originalTask &&
+              !authoring &&
+              !context.automationId &&
+              sessionEntry.protectedTitlePending
+            ) {
+              const firstUserMessage = chat.messages.find((message) => message.role === "user");
+              if (firstUserMessage) {
+                await chats.nameFromFirstInput(runAuthority, sessionEntry, firstUserMessage.text);
+              }
+            }
             const newMessages = chat.messages.slice(before.messages.length);
             messageCount = newMessages.length;
             const latestMessage = newMessages.at(-1);
@@ -9693,9 +9697,15 @@ export function createProtectedHttp(options: {
               authorizedUserFilesDirectory(profile.id),
               firstInput.requestId,
             );
-            const starter = firstInput.text.slice(0, CONVERSATION_TITLE_MAX_CHARS).trim();
+            const starter = (
+              firstInput.text.trim() ||
+              firstInput.attachments?.[0]?.name ||
+              "New chat"
+            )
+              .slice(0, CONVERSATION_TITLE_MAX_CHARS)
+              .trimEnd();
             const firstTitle =
-              !starter || title === undefined || title === starter
+              title === undefined || title === starter
                 ? chatTitleFromFirstInput(firstInput.text)
                 : title;
             const entry = await chats.prepareNewEntry(authority, id, firstTitle, selectedAgentId, {

@@ -2231,6 +2231,8 @@ export function createProtectedChats(options: {
           authority.assertCurrent();
           return current.sessionId === entry.sessionId &&
             current.lifecycleRevision === entry.lifecycleRevision &&
+            current.createdVia === "plugin" &&
+            sessionCreatorProfileId(current.createdActor) === authority.profileId &&
             current.protectedTitlePending &&
             current.displayName === "New chat"
             ? {

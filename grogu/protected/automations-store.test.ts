@@ -32,7 +32,9 @@ import { bindProtectedAutomationJobWithAdmission } from "./automation-binding.te
 import {
   readProtectedAutomationStorageUsage,
   createProtectedAutomationRecord,
+  saveProtectedAutomationPatch,
 } from "./automations-store.js";
+import { createProtectedAutomationCatalog } from "./automations.js";
 import { createStorageAdmission } from "./capacity.js";
 import {
   captureProtectedStateWorkerContext,
@@ -667,4 +669,55 @@ void test("encrypted automation writes admit and settle actual stored bytes", as
     }),
     changedDefinition,
   );
+
+  const legacy = await createProtectedAutomationWithAdmission(
+    context,
+    { profileId: profile.id, definition: { ...definition, agentId: "travel" }, now: 4 },
+    authority,
+  );
+  assert.equal(legacy.status, "created");
+  if (legacy.status !== "created") {
+    return;
+  }
+  const { id: automationId } = legacy.automation;
+  const enabled = await patchProtectedAutomationWithAdmission(
+    context,
+    { profileId: profile.id, automationId, expectedRevision: 1, enabled: true, now: 5 },
+    authority,
+  );
+  assert.equal(enabled.status, "updated");
+  const catalog = createProtectedAutomationCatalog({
+    agents: {
+      defaultAgentId: "grogu",
+      agents: [{ id: "grogu", name: "Grogu", description: "Test agent", tools: [] }],
+    },
+    models: [
+      { ...definition.model, label: "Synthetic", thinking: { levels: ["low"], default: "low" } },
+    ],
+  });
+  assert.ok(catalog);
+  const paused = await saveProtectedAutomationPatch(
+    stateDir,
+    {
+      automationId,
+      expectedVersion: "2",
+      patch: { enabled: false },
+      catalog,
+      retainedAgent: () => undefined,
+    },
+    authority,
+    {
+      revalidate: async () => {},
+      admitStorage: async () => ({
+        chargeAutomationPatch() {},
+        settleAutomationPatch() {},
+        assertResult() {},
+        release() {},
+      }),
+    },
+  );
+  assert.equal(paused.status, "updated");
+  if (paused.status === "updated") {
+    assert.equal(paused.automation.enabled, false);
+  }
 });

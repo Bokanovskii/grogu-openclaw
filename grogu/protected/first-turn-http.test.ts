@@ -89,7 +89,7 @@ void test("first turn admission at the member storage limit", async (t) => {
           await turn.saveUserMessage();
           await turn.saveChildResult({
             runId: randomUUID(),
-            agentId: "travel",
+            agentId: "grogu",
             text: "Saved",
             timestamp: Date.now(),
           });
@@ -103,7 +103,7 @@ void test("first turn admission at the member storage limit", async (t) => {
           await detachedReply.promise;
           await turn.saveChildResult({
             runId: randomUUID(),
-            agentId: "travel",
+            agentId: "grogu",
             text: "Still saved",
             timestamp: Date.now(),
           });
@@ -132,7 +132,7 @@ void test("first turn admission at the member storage limit", async (t) => {
         await turn.file(file);
         await turn.saveChildResult({
           runId: randomUUID(),
-          agentId: "travel",
+          agentId: "grogu",
           text: "Synthetic answer",
           timestamp: Date.now(),
         });
@@ -176,6 +176,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const explicit = await call("alice", "/chats", alice, { title: "Keep" });
   assert.equal(explicit.status, 200, await explicit.clone().text());
   const retained = (await explicit.json()).chat;
+  const initialChats = (await (await call("alice", "/chats")).json()).chats as { id: string }[];
   // Use a sparse file to exercise the initialized member limit without allocating that much disk.
   const dir = path.join(usersDir, authorizedUserFilesDirectory(alice), "chats", retained.id);
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -190,7 +191,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const draft = {
     ...request,
     title: "Trip",
-    selectedAgentId: "travel",
+    selectedAgentId: "grogu",
     attachments: [
       { name: "draft.txt", mimeType: "text/plain", data: draftFile.toString("base64") },
     ],
@@ -202,7 +203,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal((await call("alice", recovery, alice)).status, 404);
   assert.deepEqual(
     (await (await call("alice", "/chats")).json()).chats.map((c: { id: string }) => c.id),
-    [retained.id],
+    initialChats.map((chat) => chat.id),
   );
   // An explicit create is still authoritative, even if its later first turn fails.
   const created = await call("alice", "/chats", alice, {});
@@ -212,7 +213,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(rejection.status, 413, await rejection.clone().text());
   assert.equal((await rejection.json()).error.code, "quota_exceeded");
   const listed = (await (await call("alice", "/chats")).json()).chats;
-  assert.equal(listed.length, 2);
+  assert.equal(listed.length, initialChats.length + 1);
   const reloaded = (await (await call("alice", `/chats/${chat.id}`)).json()).chat;
   assert.equal(reloaded.title, "New chat");
   assert.deepEqual(reloaded.messages, []);
@@ -276,7 +277,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const running = await (await call("alice", recovery, alice)).json();
   assert.equal(running.activeRun.id, start.runId);
   assert.equal(running.chat.id, start.chatId);
-  assert.equal(running.chat.selectedAgentId, "travel");
+  assert.equal(running.chat.selectedAgentId, "grogu");
   assert.equal(running.chat.messages.length, 1);
   assert.equal(running.chat.messages[0].requestId, draft.requestId);
   assert.equal((await readdir(actualFiles)).length, 1);

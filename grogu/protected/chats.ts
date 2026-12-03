@@ -93,7 +93,7 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
-import { legacyDefaultProtectedAgentId, type ProtectedAgentCatalog } from "./agents.js";
+import type { ProtectedAgentCatalog } from "./agents.js";
 import {
   protectedSavedAttachments,
   protectedUserMessage,
@@ -269,7 +269,7 @@ function chargesChatBudget(entry: SessionEntry) {
   return conversationOf(entry)?.kind !== "main";
 }
 
-function summary(entry: SessionEntry): ProtectedChatSummary {
+function summarizeChat(entry: SessionEntry, selectedAgentId: string): ProtectedChatSummary {
   const side = sideOf(entry);
   const conversation = conversationOf(entry);
   return {
@@ -277,11 +277,7 @@ function summary(entry: SessionEntry): ProtectedChatSummary {
     title: entry.displayName ?? "New chat",
     version: String(entry.updatedAt),
     updatedAt: entry.updatedAt,
-    selectedAgentId:
-      typeof entry.protectedAgentId === "string" &&
-      /^[a-z][a-z0-9-]{0,47}$/u.test(entry.protectedAgentId)
-        ? entry.protectedAgentId
-        : legacyDefaultProtectedAgentId,
+    selectedAgentId,
     ...(entry.protectedAutomationRunId
       ? { automationRun: { automationId: entry.protectedAutomationRunId } }
       : {}),
@@ -351,6 +347,8 @@ export function createProtectedChats(options: {
     storePath,
     sessionKey: `${prefix(authority.profileId)}${id}`,
   });
+  const summary = (entry: SessionEntry) =>
+    summarizeChat(entry, options.agentCatalog.resolveStoredAgent(entry.protectedAgentId).id);
   const removeFiles = async (profileId: string, sessionId: string, assertCurrent: () => void) => {
     const files = await createAuthorizedUserFiles({
       usersRoot: options.usersRoot,

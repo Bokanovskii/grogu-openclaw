@@ -44,6 +44,7 @@ export async function createSharingFixture(
     stateDir?: string;
     maxChatsPerUser?: number;
     maxFileBytes?: number | null;
+    agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
     managedResearchOwnerFactory?: Parameters<
       typeof createProtectedHttp
     >[0]["managedResearchOwnerFactory"];
@@ -100,6 +101,7 @@ export async function createSharingFixture(
     },
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
     maxFileBytes,
+    agentExtensions: options.agentExtensions,
     managedResearchOwnerFactory: options.managedResearchOwnerFactory,
     storageLimits,
     turns: {
@@ -144,7 +146,7 @@ export async function createSharingFixture(
   const chats = createProtectedChats({
     stateDir,
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
-    agentCatalog: createProtectedAgentCatalog(),
+    agentCatalog: createProtectedAgentCatalog(options.agentExtensions),
     usersRoot,
     maxFileBytes,
   });

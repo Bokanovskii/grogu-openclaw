@@ -2988,39 +2988,54 @@ The host must supply the exact configured Access issuer and owner subject, the
 owner's canonical protected profile ID, and the current human login's verified
 session ID (the Access verifier's token hash, never the token). It must provide
 two distinct public-safe opaque connector IDs (letters, digits, `_`, or `-`),
-one current generation and
-revocation signal per connector, and the same reviewed Calendar IDs used in the
-native manifest, with public-safe labels. A different login needs a new trusted
-binding. Nothing is selected by client-supplied account or source data.
+one registration generation and revocation signal per connector, and the
+same reviewed Calendar IDs used in the native manifest, with public-safe
+labels. A different login needs a new trusted binding. Client-supplied account
+or source data cannot select a binding.
 
-For each connector the host must observe current readiness for that exact binding
+For each connector the host must observe current readiness for that registration
 without launching a helper or querying the provider. `connected` means the
-operator can attest readiness of the binding, not that a helper is running.
+operator can attest readiness of the registration, not that a helper is running.
 Missing, stale, or revoked observations cannot enable a read. Abort the
-binding's revocation signal when its live authority ends. For an
-`allow_once` approval the host must recheck its live grant at launch, use the
-server-supplied approval ID as the helper run ID, and return the exact binding
-and authenticated runtime-side loopback RPC configuration only after readiness.
+registration's revocation signal when its live authority ends. After each
+`allow_once` approval, the protected runtime supplies a fresh grant generation
+and uses the approval ID as the helper run ID. The host must recheck the exact
+login and registration generation before it issues that grant and launches the
+helper. Return the exact binding and runtime-side mutual TLS configuration only
+after readiness. The login and registration generation stay at the host
+boundary. The helper uses only the profile, connection, grant generation, and
+run ID.
 Retirement must fence any pending launch and confirm that the helper, provider
-child, and listener are gone before the result is released. Use one fixed private
-admission directory across both connector generations; preserve used markers and
-block further launches if settlement is uncertain.
+child, listener, and live grant are gone before the result is released. The
+runtime holds one launch slot across both connectors until retirement succeeds.
+If retirement is uncertain, it blocks both connectors for the life of that
+runtime. The host must retain its own fence across protected runtime restarts.
+Use one fixed private admission directory for both connectors and keep the used
+markers. A later read needs its own approval and grant.
 
 The release owner still needs a reviewed host adapter for those three operations.
-It must pin `user/<SERVICE_UID>/ai.openclaw.personal-mcp-pilot`, the distinct
-helper and runtime UIDs, the exact Node, loader, immutable helper source, argument
-array and root-owned manifest digest, and the provider artifacts and policies.
-Provision the fixed loopback port and separate mutual TLS credentials for both
-roles. Bind the reviewed Calendar selection and Messages source privately in the
-native manifests; do not expose credentials or paths in status or diagnostics.
-See the [Personal MCP service handoff](#source-only-personal-mcp-service).
+The Grogu deployment target is `ai.grogu.personal-reader` in the verified
+owner's GUI domain. It requires a dedicated launcher at
+`/Library/PrivilegedHelperTools/ai.grogu.personal-reader` and a dedicated
+listener on `127.0.0.1:18792`. Do not use the Gateway listener or a Unix socket.
+The release owner must pin immutable artifact paths and separate mutual TLS
+credentials for the reader and protected runtime. The privileged host owner
+must publish and retire the manifest at a fixed root-owned path. The protected
+runtime must not write it or supply native paths or commands. The
+[synthetic pilot](#source-only-personal-mcp-service) renderer and preflight do
+not install, authorize, or configure this target.
 
 The launch label is not a macOS privacy identity. The Calendar reader never
 requests permission. Before enabling either connection, the release owner must
 identify the exact signed or otherwise approved TCC-responsible executable or
 app and account for each provider, then establish and verify a supported grant
 path for full Calendar access and approved Messages data access under those
-identities. This source supplies neither that identity nor a grant flow.
+identities. This source supplies neither that identity nor a grant flow. Calendar needs
+an approved executable or app with a Calendar usage description and an
+explicit GUI action that requests full EventKit access under the identity
+that performs the reads. The user must grant Full Disk Access separately for
+the approved Messages reader identity. Leave both connections off until the
+release owner supplies and qualifies these artifacts and permission paths.
 
 ### Exact-operation approval (synthetic only)
 
@@ -3134,16 +3149,16 @@ This result handling does not connect or enable the native Calendar provider.
 
 The host registration supplies `localForegroundCalendarList`, which uses the same
 approval and result handling. The ordinary release launcher does not set it.
-The injected operator owns one reviewed connector generation for an exact
-member and human session. The helper run ID is the approval ID. The operator
-receives it only after the member allows that approval.
+The host registers the connector for the exact owner and login. The runtime
+sends a fresh grant generation and the approval ID only after the owner allows
+the read. The helper uses that approval ID as its run ID.
 
-The operator must prevent reuse of that generation across application
-instances. Retirement uses the original binding, even if admission fails or
-returns a different binding. The operator must confirm that a pending launch
-cannot start and that any started helper has stopped. If it cannot confirm
-retirement, the application withholds the result and does not reuse the
-generation. This option does not install a launcher or pair a live provider.
+The operator must prevent reuse of a grant across runtime restarts.
+Retirement uses the original binding, even if admission fails or returns a
+different binding. If retirement is uncertain, the application withholds the
+result and blocks new launches. See
+[owner-only host registration](#owner-only-host-registration-off-by-default)
+for the host contract. This option does not install a launcher or pair a live provider.
 
 The isolated HTTP fixture exercises this option from Calendar choices through
 approval and loopback mTLS to a fake stdio provider. It checks that only the

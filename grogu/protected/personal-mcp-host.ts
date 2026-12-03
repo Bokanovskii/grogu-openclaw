@@ -1,4 +1,7 @@
-import type { ForegroundPersonalReadOperator } from "./personal-mcp-foreground-admission.js";
+import {
+  createForegroundPersonalReadSlot,
+  type ForegroundPersonalReadOperator,
+} from "./personal-mcp-foreground-admission.js";
 import type { LocalForegroundCalendarList } from "./personal-mcp.js";
 import type { parseRuntimeSettings } from "./settings.js";
 
@@ -6,7 +9,7 @@ type Connector = Readonly<{
   /** Public identifier; never a source path, credential, or native account identifier. */
   id: string;
   revoked: AbortSignal;
-  operator: Omit<ForegroundPersonalReadOperator, "sessionId" | "observeStatus"> &
+  operator: Omit<ForegroundPersonalReadOperator, "sessionId" | "slot" | "observeStatus"> &
     Required<Pick<ForegroundPersonalReadOperator, "observeStatus">>;
 }>;
 
@@ -45,6 +48,7 @@ export function composeProtectedPersonalConnectionHost(
     );
   }
   const { profileId, sessionId } = host;
+  const slot = createForegroundPersonalReadSlot();
   const bind = ({
     id,
     revoked,
@@ -53,7 +57,7 @@ export function composeProtectedPersonalConnectionHost(
     id,
     revoked,
     profileId,
-    operator: { sessionId, generation, observeStatus, admit, retire },
+    operator: { sessionId, generation, slot, observeStatus, admit, retire },
   });
   return {
     localForegroundCalendarList: {

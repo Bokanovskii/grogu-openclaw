@@ -3,7 +3,16 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_pr
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
 import { createConnection, createServer as createTcpServer, type Server } from "node:net";
@@ -295,6 +304,7 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
         issuer,
         ownerSubject: owner,
       };
+      let siblingAdmissions = 0;
       function hostOptions() {
         assert.ok(registration && observeStatus);
         const connector = {
@@ -311,6 +321,7 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
               return { binding, state: "connected" };
             },
             async admit() {
+              siblingAdmissions++;
               assert.fail("Status inspection cannot start the sibling helper.");
             },
             async retire() {
@@ -417,6 +428,15 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
       return {
         read: (suffix: string, method: "GET" | "POST" | "DELETE", body?: object, login?: string) =>
           send(`${route}${suffix}`, method, body, login),
+        siblingMessages: (suffix: string, body: object) =>
+          send(
+            `/api/protected/v1/personal-connections/recent-messages${suffix}`,
+            "POST",
+            body,
+            "primary",
+            PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
+          ),
+        siblingAdmissions: () => siblingAdmissions,
         inspect: (path: "/me" | "/personal-connections/status", v2: boolean, login?: string) =>
           send(
             `/api/protected/v1${path}`,
@@ -533,7 +553,7 @@ async function proveForegroundReads(
         const rpc = { ...tls.client, port };
         const revoked = new AbortController();
         const requestAbort = new AbortController();
-        const shutdown = new AbortController();
+        let shutdown = new AbortController();
         const retirementStarted = Promise.withResolvers<void>();
         const retired = Promise.withResolvers<void>();
         const confirmRetirement = Promise.withResolvers<void>();
@@ -557,8 +577,12 @@ async function proveForegroundReads(
           const ready = createDeferredCore();
           service = runPersonalMcpService(
             {
-              binding:
-                mode === "wrong receiver run" ? { ...binding, runId: randomUUID() } : binding,
+              binding: {
+                profileId: binding.profileId,
+                connectionId: binding.connectionId,
+                generation: binding.generation,
+                runId: mode === "wrong receiver run" ? randomUUID() : binding.runId,
+              },
               expiresAtMs: Date.now() + 30_000,
               rpc: { ...tls.server, port },
               provider: {
@@ -627,6 +651,12 @@ async function proveForegroundReads(
                 }
               : undefined,
             async admit(binding, signal) {
+              if (admissions.length) {
+                assert.equal(retirementConfirmed, true);
+                retirementConfirmed = false;
+                shutdown = new AbortController();
+                await rm(join(stateDir, "provider-stopped"));
+              }
               admissions.push(binding);
               admitted.resolve(signal);
               if (mode === "cancel admission" || mode === "revoke during admission" || cancelHttp) {
@@ -651,7 +681,7 @@ async function proveForegroundReads(
               return { binding, rpc };
             },
             async retire(binding) {
-              assert.equal(binding, admissions[0]);
+              assert.equal(binding, admissions.at(-1));
               retirements.push(binding);
               launchFenced = true;
               retirementStarted.resolve();
@@ -678,7 +708,12 @@ async function proveForegroundReads(
         };
         if (http) {
           try {
-            const { read: send, inspect } = await http.listen(
+            const {
+              read: send,
+              inspect,
+              siblingMessages,
+              siblingAdmissions,
+            } = await http.listen(
               messages ? source : calendarSource,
               () => {
                 assert.equal(retirementConfirmed, true);
@@ -730,7 +765,7 @@ async function proveForegroundReads(
                 await rejected(await inspect("/personal-connections/status", true, login), 404);
                 await rejected(await send("", "POST", messagesInput, login), 404);
               }
-              assert.deepEqual(admissions, []);
+              assert.equal(admissions.length, 0);
               if (blocked) {
                 return;
               }
@@ -748,7 +783,7 @@ async function proveForegroundReads(
                   { id: messages ? "connector" : "sibling", kind: "seaglass", state: "connected" },
                 ],
               });
-              assert.deepEqual(admissions, []);
+              assert.equal(admissions.length, 0);
               observation = "wrong-generation";
               await rejected(
                 await send(
@@ -782,7 +817,7 @@ async function proveForegroundReads(
               const capabilities = await me.text();
               assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
               assert.match(capabilities, /"foregroundRecentMessages":true/u);
-              assert.deepEqual(admissions, []);
+              assert.equal(admissions.length, 0);
               assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
             }
             const prepared = await send("", "POST", await requestInput());
@@ -810,7 +845,7 @@ async function proveForegroundReads(
               await rejected(await answer("second"), 404);
               await rejected(await answer("primary", randomUUID()), 403);
             }
-            assert.deepEqual(admissions, []);
+            assert.equal(admissions.length, 0);
             assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
             if (mode === "HTTP host Calendar revoked before approval") {
               revoked.abort();
@@ -820,7 +855,7 @@ async function proveForegroundReads(
               assert.deepEqual(await status.json(), {
                 connections: [{ id: "sibling", kind: "seaglass", state: "connected" }],
               });
-              assert.deepEqual(admissions, []);
+              assert.equal(admissions.length, 0);
               assert.deepEqual(retirements, []);
               return;
             }
@@ -830,7 +865,7 @@ async function proveForegroundReads(
               assert.equal(me.status, 200);
               assert.doesNotMatch(await me.text(), /"foregroundRecentMessages":true/u);
               await rejected(await answer(), 403);
-              assert.deepEqual(admissions, []);
+              assert.equal(admissions.length, 0);
               assert.deepEqual(retirements, []);
               assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
               observation = "connected";
@@ -839,6 +874,15 @@ async function proveForegroundReads(
               await rejected(status, 404);
               await rejected(await send("", "POST", messagesInput), 404);
               return;
+            }
+            const repeat = mode === "HTTP host Calendar owner allow";
+            let siblingApproval: string | undefined;
+            if (repeat) {
+              const sibling = await siblingMessages("", messagesInput);
+              assert.equal(sibling.status, 201);
+              const disclosure: unknown = await sibling.json();
+              assert.ok(Value.Check(http.messagesApprovalSchema, disclosure));
+              siblingApproval = disclosure.id;
             }
             const completion = answer();
             if (cancelHttp) {
@@ -866,6 +910,16 @@ async function proveForegroundReads(
                 assert.equal(admissions.length, 1);
                 assert.ok(existsSync(join(stateDir, "calendar-calls")));
                 observation = "unavailable";
+              }
+              if (siblingApproval) {
+                await rejected(
+                  await siblingMessages("/approval", {
+                    id: siblingApproval,
+                    decision: "allow_once",
+                  }),
+                  403,
+                );
+                assert.equal(siblingAdmissions(), 0);
               }
               confirmRetirement.resolve();
               const response = await completion;
@@ -903,18 +957,35 @@ async function proveForegroundReads(
               );
             }
             await rejected(await answer(), 404);
-            if (messages) {
-              await rejected(await send("", "POST", messagesInput), 403);
+            let nextId: string | undefined;
+            if (repeat) {
+              const next = await send("", "POST", await requestInput());
+              assert.equal(next.status, 201);
+              const disclosure: unknown = await next.json();
+              assert.ok(Value.Check(http.approvalSchema, disclosure));
+              nextId = disclosure.id;
+              assert.notEqual(nextId, id);
+              assert.equal(admissions.length, 1);
+              const response = await answer("primary", nextId);
+              assert.equal(response.status, 200);
+              assert.deepEqual(JSON.parse(await response.text()), {
+                events: [event],
+                truncated: false,
+              });
             }
-            assert.deepEqual(admissions, [
-              {
+            assert.deepEqual(
+              admissions.map(({ generation: _generation, ...binding }) => binding),
+              (nextId ? [id, nextId] : [id]).map((runId) => ({
                 profileId,
                 sessionId,
                 connectionId: "connector",
-                generation: "reviewed-generation",
-                runId: id,
-              },
-            ]);
+                registrationGeneration: "reviewed-generation",
+                runId,
+              })),
+            );
+            if (nextId) {
+              assert.notEqual(admissions[0]?.generation, admissions[1]?.generation);
+            }
             assert.deepEqual(retirements, admissions);
           } finally {
             confirmRetirement.resolve();
@@ -969,18 +1040,18 @@ async function proveForegroundReads(
               await denied.complete({ id: denied.disclosure.id, decision: "deny" }, delivery),
               null,
             );
-            assert.deepEqual(admissions, []);
+            assert.equal(admissions.length, 0);
           }
           const action = prepare();
           const answer = { id: action.disclosure.id, decision: "allow_once" } as const;
-          assert.deepEqual(admissions, []);
+          assert.equal(admissions.length, 0);
           if (mode === "cancel before admission" || mode === "revoke before admission") {
             (mode === "cancel before admission" ? requestAbort : revoked).abort();
             await assert.rejects(
               action.complete(answer, delivery),
               mode === "cancel before admission" ? /ended/ : /unavailable/,
             );
-            assert.deepEqual(admissions, []);
+            assert.equal(admissions.length, 0);
             assert.deepEqual(retirements, []);
             return;
           }
@@ -1018,16 +1089,21 @@ async function proveForegroundReads(
             assert.deepEqual(released, []);
           }
           await assert.rejects(action.complete(answer, delivery), /unavailable/);
-          assert.throws(prepare, /unavailable/);
-          assert.deepEqual(admissions, [
-            {
-              profileId: "member",
-              sessionId: "owner-session",
-              connectionId: "connector",
-              generation: "reviewed-generation",
-              runId: action.disclosure.id,
-            },
-          ]);
+          if (mode === "uncertain retirement") {
+            assert.throws(prepare, /unavailable/);
+          }
+          assert.deepEqual(
+            admissions.map(({ generation: _generation, ...binding }) => binding),
+            [
+              {
+                profileId: "member",
+                sessionId: "owner-session",
+                connectionId: "connector",
+                registrationGeneration: "reviewed-generation",
+                runId: action.disclosure.id,
+              },
+            ],
+          );
           assert.deepEqual(retirements, admissions);
           const calls = join(stateDir, "calendar-calls");
           if (

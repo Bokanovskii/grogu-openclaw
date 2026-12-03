@@ -26,7 +26,9 @@ import type {
 import {
   createProtectedAutomationWithAdmission,
   patchProtectedAutomationWithAdmission,
+  runProtectedAutomationPersonalReadGrantForOwner,
 } from "../../src/state/protected-automation-operations.js";
+import type { ProtectedAutomationPersonalReadGrantCommand } from "../../src/state/protected-automation-personal-read-grants.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import {
@@ -1146,6 +1148,292 @@ void test("scheduled personal reads dispatch and release only for a live worker 
     db.close();
   }
   assert.equal(await lastScope.check(operation), false);
+});
+
+void test("scheduled personal read grants install on review and retire with the automation", async (t) => {
+  const f = await fixture(t, { contextAccess: "isolated" });
+  const dbPath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: f.stateDir });
+  const context = () => captureProtectedStateWorkerContext(f.stateDir);
+  const admissions = await listProtectedAdmissions(f.stateDir);
+  const identity = (profileId: string, subject: string) => {
+    const admission = admissions.find((entry) => entry.profileId === profileId);
+    assert.ok(admission);
+    return { id: admission.id, revision: admission.revision, issuer, subject, profileId };
+  };
+  const human = identity(f.ownerId, f.ownerSubject);
+  const other = identity(f.otherId, f.operatorSubject);
+  const assertCurrent = () => {};
+  const configuredOwner = { issuer, subject: f.ownerSubject };
+  const run = (command: ProtectedAutomationPersonalReadGrantCommand, member = human) =>
+    runProtectedAutomationPersonalReadGrantForOwner(context(), command, {
+      human: member,
+      configuredOwner,
+      assertCurrent,
+    });
+  const inspectDb = <T>(inspect: (db: DatabaseSync) => T) => {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return inspect(db);
+    } finally {
+      db.close();
+    }
+  };
+  const table = "protected_automation_personal_read_grants";
+  const schema = () =>
+    inspectDb((db) => ({
+      version: db.prepare("PRAGMA user_version").get()?.user_version,
+      table: db.prepare("SELECT name FROM sqlite_schema WHERE name = ?").get(table)?.name,
+    }));
+  const persistedDefinition = () =>
+    inspectDb((db) =>
+      db.prepare("SELECT * FROM protected_automations WHERE id = ?").get(f.automationId),
+    );
+  const lifecycleAuthority = authority(f.ownerId).admission;
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      { ...lifecycleAuthority, retireDefinition() {} },
+    );
+  const patch = (
+    expectedRevision: number,
+    change: { enabled: boolean } | { definition: ProtectedAutomationDraft },
+  ) =>
+    patchProtectedAutomationWithAdmission(
+      context(),
+      { ...change, profileId: f.ownerId, automationId: f.automationId, expectedRevision, now: 20 },
+      { profileId: f.ownerId, assertCurrent },
+    );
+  const scope = {
+    automationId: f.automationId,
+    definitionRevision: f.revision,
+    kind: "calendar" as const,
+  };
+  const binding = {
+    connectionId: "synthetic-calendar",
+    connectionGeneration: "generation-1",
+    policyId: "bounded-calendar-list-v1",
+  };
+  const review = { ...scope, action: "prepare", binding } as const;
+  const check = { ...scope, action: "check", binding } as const;
+  const approve = async (
+    requested: Extract<ProtectedAutomationPersonalReadGrantCommand, { action: "prepare" }>,
+  ) => {
+    const prepared = await run(requested);
+    assert.equal(prepared.status, "review_prepared");
+    const { automationId, kind, definitionRevision } = requested;
+    const decision = {
+      automationId,
+      kind,
+      definitionRevision,
+      action: "approve" as const,
+      epoch: prepared.epoch,
+    };
+    const recorded = await run(decision);
+    assert.equal(recorded.status, "grant_recorded");
+    return { epoch: recorded.epoch, decision };
+  };
+
+  const before = schema();
+  assert.equal(before.table, undefined);
+  await closeOpenClawStateDatabaseByPathAsync(dbPath);
+  assert.deepEqual(await run({ ...check, epoch: randomUUID() }), { status: "needs_review" });
+  assert.deepEqual(await run(review, other), { status: "owner_required" });
+  assert.deepEqual(await run(review, { ...human, revision: human.revision + 1 }), {
+    status: "owner_required",
+  });
+  assert.deepEqual(await run(review, { ...human, profileId: other.profileId }), {
+    status: "owner_required",
+  });
+  assert.deepEqual(
+    await runProtectedAutomationPersonalReadGrantForOwner(context(), review, {
+      human: other,
+      configuredOwner: { issuer, subject: other.subject },
+      assertCurrent,
+    }),
+    { status: "not_found" },
+  );
+  assert.deepEqual(schema(), before);
+  const definitionBeforeReview = persistedDefinition();
+  const first = await approve(review);
+  assert.deepEqual(schema(), { ...before, table });
+  assert.deepEqual(persistedDefinition(), definitionBeforeReview);
+  assert.deepEqual(await run(first.decision), { status: "binding_mismatch" });
+  assert.deepEqual(await run({ ...check, epoch: first.epoch }), { status: "grant_matches" });
+  let atStorageAdmission = false;
+  await assert.rejects(
+    patchProtectedAutomationWithAdmission(
+      context(),
+      {
+        profileId: human.profileId,
+        automationId: f.automationId,
+        expectedRevision: f.revision,
+        enabled: false,
+        now: 20,
+      },
+      {
+        profileId: human.profileId,
+        admitStorage() {
+          atStorageAdmission = true;
+        },
+        assertCurrent() {
+          if (atStorageAdmission) {
+            throw new Error("Synthetic pause commit denied.");
+          }
+        },
+      },
+    ),
+    /Synthetic pause commit denied/u,
+  );
+  assert.deepEqual(persistedDefinition(), definitionBeforeReview);
+  assert.deepEqual(await run({ ...check, epoch: first.epoch }), { status: "grant_matches" });
+  for (const change of [
+    { connectionId: "other-calendar" },
+    { connectionGeneration: "other-generation" },
+    { policyId: "other-policy" },
+  ]) {
+    assert.deepEqual(
+      await run({ ...check, epoch: first.epoch, binding: { ...binding, ...change } }),
+      {
+        status: "binding_mismatch",
+      },
+    );
+  }
+  assert.deepEqual(await run({ ...check, kind: "gmail", epoch: first.epoch }), {
+    status: "needs_review",
+  });
+  assert.deepEqual(
+    await run({ ...check, definitionRevision: f.revision + 1, epoch: first.epoch }),
+    {
+      status: "version_mismatch",
+    },
+  );
+  assert.deepEqual(await run({ ...check, automationId: randomUUID(), epoch: first.epoch }), {
+    status: "not_found",
+  });
+  assert.deepEqual(await run({ ...scope, action: "revoke", epoch: first.epoch }), {
+    status: "revoked",
+  });
+  await closeOpenClawStateDatabaseByPathAsync(dbPath);
+  assert.deepEqual(await run({ ...check, epoch: first.epoch }), { status: "needs_review" });
+  assert.deepEqual(await run(first.decision), { status: "needs_review" });
+
+  const second = await approve(review);
+  const pending = await run({ ...review, kind: "messages" });
+  assert.equal(pending.status, "review_prepared");
+  assert.deepEqual(await run({ ...check, kind: "messages", epoch: pending.epoch }), {
+    status: "needs_review",
+  });
+  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
+  const runId = randomUUID();
+  assert.deepEqual(
+    await write({
+      kind: "queue",
+      runId,
+      definitionRevision: f.revision,
+      contextAccess: "isolated",
+      trigger: "scheduled",
+      scheduledAtMs: 10,
+      now: 11,
+    }),
+    queuedAdmission(f.revision, "isolated"),
+  );
+  assert.equal(
+    (await write({ kind: "start", runId, chatId: randomUUID(), now: 12 })).status,
+    "committed",
+  );
+  for (const enabled of [false, true]) {
+    const changed = await patch(f.revision, { enabled });
+    assert.equal(changed.status, "updated");
+    assert.equal(changed.automation.definitionRevision, f.revision);
+    assert.equal(changed.automation.updatedAt, 20);
+    assert.deepEqual(await run({ ...check, epoch: second.epoch }), {
+      status: enabled ? "needs_review" : "automation_paused",
+    });
+  }
+  assert.deepEqual(
+    await run({ ...scope, action: "approve", kind: "messages", epoch: pending.epoch }),
+    { status: "needs_review" },
+  );
+  assert.equal(
+    (
+      await write({
+        kind: "finish",
+        runId,
+        now: 21,
+        outcome: { status: "failed", errorCode: "interrupted" },
+      })
+    ).status,
+    "committed",
+  );
+  const beforeEdit = await approve(review);
+  const edited = await patch(f.revision, {
+    definition: { ...f.definition, name: "Synthetic edited" },
+  });
+  assert.equal(edited.status, "updated");
+  const newRevision = edited.automation.definitionRevision;
+  assert.deepEqual(
+    await run({ ...check, definitionRevision: newRevision, epoch: beforeEdit.epoch }),
+    {
+      status: "needs_review",
+    },
+  );
+  await approve({ ...review, definitionRevision: newRevision });
+  assert.deepEqual(await write({ kind: "remove", expectedRevision: newRevision }), {
+    status: "committed",
+  });
+  assert.equal(
+    inspectDb((db) => db.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count),
+    0,
+  );
+
+  const created = await createProtectedAutomationWithAdmission(
+    context(),
+    { profileId: human.profileId, definition: f.definition, now: 22 },
+    { profileId: human.profileId, assertCurrent },
+  );
+  assert.equal(created.status, "created");
+  const memberJob = await patchProtectedAutomationWithAdmission(
+    context(),
+    {
+      profileId: human.profileId,
+      automationId: created.automation.id,
+      expectedRevision: 1,
+      enabled: true,
+      now: 23,
+    },
+    { profileId: human.profileId, assertCurrent },
+  );
+  assert.equal(memberJob.status, "updated");
+  await approve({
+    ...review,
+    kind: "gmail",
+    automationId: memberJob.automation.id,
+    definitionRevision: memberJob.automation.definitionRevision,
+  });
+  const paused = await patchProtectedAutomationWithAdmission(
+    context(),
+    {
+      profileId: human.profileId,
+      automationId: memberJob.automation.id,
+      expectedRevision: memberJob.automation.definitionRevision,
+      enabled: false,
+      now: 24,
+    },
+    { profileId: human.profileId, assertCurrent },
+  );
+  assert.equal(paused.status, "updated");
+  await removeProtectedAdmission(
+    f.stateDir,
+    { id: human.id, issuer, ownerSubject: other.subject },
+    assertCurrent,
+    () => {},
+    () => {},
+  );
+  assert.equal(
+    inspectDb((db) => db.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count),
+    0,
+  );
 });
 
 void test("pause and resume during an active isolated run keep its revision and admit no other run", async (t) => {

@@ -1,5 +1,9 @@
 import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
 import {
+  runProtectedAutomationPersonalReadGrant,
+  type ProtectedAutomationPersonalReadGrantInput,
+} from "./protected-automation-personal-read-grants.js";
+import {
   bindProtectedAutomationJob,
   createProtectedAutomation,
   listProtectedAutomations,
@@ -28,6 +32,10 @@ export const protectedAutomationOperations = {
     readProtectedAutomation(open(), input),
   "protectedAutomations.patch": (input: Parameters<typeof patchProtectedAutomation>[1], { open }) =>
     patchProtectedAutomation(open(), input),
+  "protectedAutomations.personalReadGrant": (
+    input: ProtectedAutomationPersonalReadGrantInput,
+    { open },
+  ) => runProtectedAutomationPersonalReadGrant(open(), input),
   "protectedAutomations.bindJob": (
     input: Parameters<typeof bindProtectedAutomationJob>[1],
     { open },

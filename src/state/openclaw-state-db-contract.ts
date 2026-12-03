@@ -47,6 +47,7 @@ export const FIRST_USE_STATE_TABLES = [
   "protected_response_feedback",
   "protected_report_chat_evidence",
   "protected_automations",
+  "protected_automation_personal_read_grants",
   "protected_automation_members",
   "protected_automation_job_bindings",
   "protected_automation_runs",

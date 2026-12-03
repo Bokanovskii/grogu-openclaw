@@ -3523,6 +3523,26 @@ inputs, actual NDJSON, and selected response headers without login or provider d
 
 ### Scheduled personal reads
 
+The private grant store records an owner's review and approval. It does not
+permit connector execution. The protected automation worker verifies the
+current owner admission and exact automation revision. A grant matches one
+connection, connector generation, and immutable bounded read policy. The store
+holds only their opaque IDs, not account details, arguments, or results.
+
+An explicit review creates or replaces one slot for that connector kind.
+Approval consumes the review token. Revoke and a committed job patch clear
+the slot and change its token in the same transaction. Resume cannot restore
+permission, even if the revision and timestamp did not change. Deletion
+removes the slot. The private check returns `needs_review` for absent or
+retired grants and `binding_mismatch` for a different token or read binding.
+It has no HTTP, UI, or runner caller, and it does not authorize an occurrence.
+
+The worker installs the table on first review. No global schema version changes.
+Existing databases receive no grants, and startup and ordinary job patches do
+not create the table. Qualify the exact predecessor before rollout. Keep
+execution off after rollback or restore unless a separate authority can prove
+that retirement records are current. This change does not supply that proof.
+
 Scheduled personal reads are default-off. A private synthetic host injection
 matches the reviewed paused job, member, revision, connector, tool, and
 arguments before enable. The worker rechecks that paused state and the exact

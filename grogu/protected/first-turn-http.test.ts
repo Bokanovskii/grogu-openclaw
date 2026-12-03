@@ -89,7 +89,7 @@ void test("first turn admission at the member storage limit", async (t) => {
           await turn.saveUserMessage();
           await turn.saveChildResult({
             runId: randomUUID(),
-            agentId: "travel",
+            agentId: "grogu",
             text: "Saved",
             timestamp: Date.now(),
           });
@@ -103,7 +103,7 @@ void test("first turn admission at the member storage limit", async (t) => {
           await detachedReply.promise;
           await turn.saveChildResult({
             runId: randomUUID(),
-            agentId: "travel",
+            agentId: "grogu",
             text: "Still saved",
             timestamp: Date.now(),
           });
@@ -132,7 +132,7 @@ void test("first turn admission at the member storage limit", async (t) => {
         await turn.file(file);
         await turn.saveChildResult({
           runId: randomUUID(),
-          agentId: "travel",
+          agentId: "grogu",
           text: "Synthetic answer",
           timestamp: Date.now(),
         });

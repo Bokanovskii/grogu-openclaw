@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedPersonalConnectionRead } from "@openclaw/gateway-protocol/protected";
+import type { ProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import type { ProtectedAutomationStorageRecord } from "../../src/state/protected-automations.js";
@@ -72,12 +73,31 @@ type SyntheticExecution = {
   releaseForTest: (this: void, text: string) => undefined;
 };
 
+type ScheduledPersonalReadFailureReason =
+  | "needs_review"
+  | "binding_mismatch"
+  | "unavailable"
+  | "reauthorization_required";
+
+const scheduledPersonalReadFailureCodes = {
+  needs_review: "personal_read_needs_review",
+  binding_mismatch: "personal_read_needs_review",
+  unavailable: "personal_read_connection_unavailable",
+  reauthorization_required: "personal_read_reauthorization_required",
+} as const satisfies Record<
+  ScheduledPersonalReadFailureReason,
+  ProtectedScheduledPersonalReadFailure
+>;
+
 /** Private host injection with no production connector registration or delivery. */
 export type SyntheticScheduledPersonalRead = {
   grant: SyntheticPausedGrant;
   member: ProtectedAdmissionIdentity;
   operation: ProtectedPersonalConnectionRead;
   executionForTest?: SyntheticExecution;
+  inspectFailureForTest?(
+    occurrence: Readonly<Occurrence>,
+  ): Promise<ScheduledPersonalReadFailureReason | undefined>;
   onOccurrence(scope: SyntheticOccurrence, completion?: Promise<"released" | "discarded">): void;
 };
 
@@ -88,7 +108,10 @@ export function createSyntheticScheduledPersonalRead(
   if (!injection) {
     return undefined;
   }
-  const { grant, onOccurrence, executionForTest } = injection;
+  const { grant, onOccurrence, executionForTest, inspectFailureForTest } = injection;
+  if (executionForTest && inspectFailureForTest) {
+    throw new Error("Use only one scheduled personal read fixture.");
+  }
   const member = structuredClone(injection.member);
   const operation = structuredClone(injection.operation);
   const matches = createSyntheticPausedPersonalReadPolicy(grant);
@@ -161,10 +184,24 @@ export function createSyntheticScheduledPersonalRead(
         occurrence.automationId !== automationId ||
         occurrence.definitionRevision !== boundRevision
       ) {
-        return;
+        return undefined;
       }
       const captured = Object.freeze({ ...occurrence });
       const context = captureProtectedStateWorkerContext(stateDir);
+      const occurrenceCurrent = async () => {
+        live.assertCurrent();
+        const allowed = await runOpenClawStateWorkerOperation(
+          context,
+          (worker) =>
+            worker.execute({
+              type: "protectedAutomationLifecycle.scheduledOccurrenceCurrent",
+              input: { occurrence: captured, member },
+            }),
+          { assertCurrent: live.assertCurrent, signal: live.signal },
+        );
+        live.assertCurrent();
+        return allowed;
+      };
       const currentAt = (generation: number) =>
         !pendingPatches &&
         generation === patchGeneration &&
@@ -178,18 +215,7 @@ export function createSyntheticScheduledPersonalRead(
           if (!currentAt(generation) || !isDeepStrictEqual(requested, operation)) {
             return false;
           }
-          live.assertCurrent();
-          const allowed = await runOpenClawStateWorkerOperation(
-            context,
-            (worker) =>
-              worker.execute({
-                type: "protectedAutomationLifecycle.scheduledOccurrenceCurrent",
-                input: { occurrence: captured, member },
-              }),
-            { assertCurrent: live.assertCurrent, signal: live.signal },
-          );
-          live.assertCurrent();
-          return allowed && currentAt(generation);
+          return (await occurrenceCurrent()) && currentAt(generation);
         },
       };
       // The settled fresh-start branch reaches this once per occurrence. A worker
@@ -221,6 +247,39 @@ export function createSyntheticScheduledPersonalRead(
           () => "discarded" as const,
         );
       onOccurrence(scope, completion);
+      if (!inspectFailureForTest) {
+        return undefined;
+      }
+      // The occurrence and the synthetic fixture lifetime are separate from the durable grant.
+      const occurrenceStillLive = () =>
+        !pendingPatches &&
+        generation === patchGeneration &&
+        !retirement.signal.aborted &&
+        !live.signal.aborted;
+      return async () => {
+        if (!occurrenceStillLive() || !(await occurrenceCurrent()) || !occurrenceStillLive()) {
+          return undefined;
+        }
+        const failure = await inspectFailureForTest(captured);
+        if (failure === undefined || !occurrenceStillLive()) {
+          return undefined;
+        }
+        if (!Object.hasOwn(scheduledPersonalReadFailureCodes, failure)) {
+          throw new Error("Invalid scheduled personal read failure.");
+        }
+        if (!(await occurrenceCurrent()) || !occurrenceStillLive()) {
+          return undefined;
+        }
+        return {
+          code: scheduledPersonalReadFailureCodes[failure],
+          assertCurrent() {
+            if (!occurrenceStillLive()) {
+              throw unavailable();
+            }
+            live.assertCurrent();
+          },
+        };
+      };
     },
   };
 }

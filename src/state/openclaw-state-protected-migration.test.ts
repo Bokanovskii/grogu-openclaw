@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { createStorageValueEncryption } from "../storage/encryption.js";
 import {
   disposeSqliteStorageValueEncryption,
@@ -21,6 +22,7 @@ import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-prot
 import {
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
 import { migrateProtectedSharedStateInTransaction } from "./openclaw-state-protected-migration.js";
@@ -366,7 +368,11 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
   });
 });
 
-it("preserves v21 rows and refuses a pruning predecessor after protected startup", async () => {
+const predecessors = [
+  LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
+] as const;
+it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
     const stateDir = path.join(directory, "service");
     const databaseDir = path.join(stateDir, "state");
@@ -436,14 +442,37 @@ it("preserves v21 rows and refuses a pruning predecessor after protected startup
       expect(migrated.prepare("SELECT value FROM secret_store_entries").get()?.value).toMatch(
         /^OCSEAL1:/,
       );
+      const lifecycleIndexes = migrated
+        .prepare(
+          "SELECT sql FROM sqlite_schema WHERE tbl_name = 'protected_automation_run_lifecycle' AND type = 'index' AND sql IS NOT NULL",
+        )
+        .all();
       migrated.exec(`
-        PRAGMA user_version = ${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION};
-        UPDATE schema_meta SET schema_version = ${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION};
-        UPDATE config_machine_state SET value_json = '${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION}'
+        PRAGMA user_version = ${previousVersion};
+        UPDATE schema_meta SET schema_version = ${previousVersion};
+        UPDATE config_machine_state SET value_json = '${previousVersion}'
          WHERE state_key = 'state.schema.contentVersion';
+        DROP TABLE protected_automation_run_lifecycle;
+        ${extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "protected_automation_run_lifecycle")}
+        ${lifecycleIndexes.map((row) => `${row.sql};`).join("\n")}
+        INSERT INTO protected_automation_run_lifecycle
+          VALUES (2, 'old', 'automation', 'member', 1, 'scheduled', 10, 11,
+                  'failed', 12, 13, 'provider_busy', NULL, NULL, 0);
+        INSERT INTO protected_automation_run_lifecycle
+          VALUES (20, 'retired', 'automation', 'member', 1, 'scheduled', 20, 21,
+                  'failed', 22, 23, 'interrupted', NULL, NULL, 0);
+        DELETE FROM protected_automation_run_lifecycle WHERE id = 'retired';
+        INSERT INTO protected_usage_daily VALUES ('synthetic','2020-01-01',2,3,'[]',0,0,0);
+      `);
+      expect(() =>
+        migrated.exec(
+          "UPDATE protected_automation_run_lifecycle SET error_code = 'personal_read_needs_review'",
+        ),
+      ).toThrow(/CHECK constraint/u);
+      if (previousVersion === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+        migrated.exec(`
         DROP TABLE protected_usage_coverage;
         DROP TABLE protected_automation_usage_daily;
-        INSERT INTO protected_usage_daily VALUES ('synthetic','2020-01-01',2,3,'[]',0,0,0);
         ALTER TABLE protected_automations DROP COLUMN pacing_min_ms;
         ALTER TABLE protected_automations DROP COLUMN pacing_max_ms;
         ALTER TABLE protected_automation_run_chats DROP COLUMN pacing_revision;
@@ -451,7 +480,8 @@ it("preserves v21 rows and refuses a pruning predecessor after protected startup
         ALTER TABLE protected_automation_run_chats DROP COLUMN pacing_reason;
         ALTER TABLE protected_automation_run_chats DROP COLUMN pacing_failures;
         UPDATE grogu_protected_shared_state SET cleanup_pending = 1;
-      `);
+        `);
+      }
       oldDefinition = migrated.prepare("SELECT * FROM protected_automations").get();
       oldChat = migrated.prepare("SELECT * FROM protected_automation_run_chats").get();
     } finally {
@@ -473,13 +503,38 @@ it("preserves v21 rows and refuses a pruning predecessor after protected startup
       });
       const predecessor = inspectStateDatabaseSchema(reader, {
         pathname,
-        supportedVersion: LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+        supportedVersion: previousVersion,
         inspectOwnProtectedFormats: false,
         scope: "state",
         purpose: "runtime",
       });
       expect(predecessor.schemas.incompatible).toEqual([
         expect.objectContaining({ foundVersion: PROTECTED_SHARED_STATE_SCHEMA_VERSION }),
+      ]);
+      expect(
+        reader
+          .prepare(
+            "SELECT sequence, id, status, error_code FROM protected_automation_run_lifecycle",
+          )
+          .all(),
+      ).toEqual([{ sequence: 2, id: "old", status: "failed", error_code: "provider_busy" }]);
+      expect(
+        reader
+          .prepare(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'protected_automation_run_lifecycle'",
+          )
+          .get(),
+      ).toEqual({ seq: 20 });
+      expect(
+        reader
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE tbl_name = 'protected_automation_run_lifecycle' AND sql IS NOT NULL AND type = 'index' ORDER BY name",
+          )
+          .all(),
+      ).toEqual([
+        { name: "idx_protected_automation_lifecycle_active" },
+        { name: "idx_protected_automation_lifecycle_history" },
+        { name: "idx_protected_automation_lifecycle_scheduled" },
       ]);
       expect(reader.prepare("SELECT messages, tokens FROM protected_usage_daily").get()).toEqual({
         messages: 2,

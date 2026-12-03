@@ -2971,7 +2971,7 @@ valid key and encryption marker. It refuses a missing or plaintext database
 instead of creating or migrating it. Stop the listener and use the maintenance
 command below to provision or migrate plaintext state.
 Protected encrypted agent databases use schema version 26 so older builds
-refuse them. Protected shared-state databases use schema version 21. Ordinary
+refuse them. Protected shared-state databases use schema version 23. Ordinary
 personal Grogu databases keep the upstream schemas and versions. When merging
 this fork with upstream, select unused protected versions above the updated
 upstream versions. Update the protected-version contracts, migration checks,
@@ -3567,6 +3567,34 @@ definition edit generation, and connector lifetime. The private test sink
 receives only the broker's text projection, up to 32 KiB. No production
 connector, model input, transcript, notification, or result store receives it.
 This fixture does not admit unattended Gmail reads.
+
+The configured owner can negotiate `scheduled-personal-read-failures-v1`
+alongside `automation-runs-v1` on `GET /automations/:id/run-history`. A run chat
+uses its existing `automationRun.automationId` link to that same private
+history. No chat message, transcript, result, notification, or public/follower
+activity is created for a personal read failure. Older clients and admin
+inventories see the generic `turn_failed` code.
+
+| Private failure code                     | Suggested run-chat copy                                                                               |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `personal_read_needs_review`             | This automation doesn't have a current read grant. Review what it can read before approving it again. |
+| `personal_read_connection_unavailable`   | The personal connection is unavailable. Check it in Personal Connections.                             |
+| `personal_read_reauthorization_required` | The personal connection needs permission again. Reconnect it in Personal Connections.                 |
+
+These are `failed` outcomes of actual started scheduled runs. Missing, revoked,
+or changed grants need review; retired occurrences and unrelated failures keep
+their ordinary outcomes. The source-only synthetic path does not mount grant
+review routes, turn on connectors, or change manual or recovery runs.
+
+Protected schema 23 widens the existing lifecycle error field at startup. The
+migration preserves retained rows, sequence, and indexes. Personal/global
+schema 20 and the gateway wire version are unchanged. The schema-22 predecessor
+([#542](https://github.com/Bokanovskii/grogu-openclaw/pull/542),
+`7a30f120de03f4f4cff9d4f139e765fcb59025d7`) refuses protected schema 23 even when
+no new failure codes have been written. Reinstalling the predecessor does not
+roll back migrated state. Use forward recovery, keep connector execution off,
+and do not trust grants from older writers or restored state without independent
+revocation continuity. Release qualification is separate from this source change.
 
 The [personal automation fixtures](personal-automation-mirrors.fixture.ts)
 use placeholder schedules and synthetic inputs. They create paused records

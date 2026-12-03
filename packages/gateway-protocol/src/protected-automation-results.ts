@@ -3,6 +3,46 @@ import { Type, type Static } from "typebox";
 const id = Type.String({ minLength: 1 });
 const timestamp = Type.Integer({ minimum: 0 });
 
+export const PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY =
+  "scheduled-personal-read-failures-v1";
+
+const personalReadFailureCodes = [
+  Type.Literal("personal_read_needs_review"),
+  Type.Literal("personal_read_connection_unavailable"),
+  Type.Literal("personal_read_reauthorization_required"),
+] as const;
+export type ProtectedScheduledPersonalReadFailure =
+  (typeof personalReadFailureCodes)[number]["const"];
+
+export function isProtectedScheduledPersonalReadFailure(
+  code: unknown,
+): code is ProtectedScheduledPersonalReadFailure {
+  return personalReadFailureCodes.some((schema) => schema.const === code);
+}
+
+const lifecycleRunErrorCodes = [
+  Type.Literal("interrupted"),
+  Type.Literal("member_inactive"),
+  Type.Literal("automation_disabled"),
+  Type.Literal("definition_changed"),
+  Type.Literal("quota_exceeded"),
+  Type.Literal("provider_timeout"),
+  Type.Literal("provider_busy"),
+  Type.Literal("provider_rejected"),
+  Type.Literal("provider_failed"),
+  Type.Literal("plan_limit"),
+  Type.Literal("model_unavailable"),
+  Type.Literal("chat_too_long"),
+  Type.Literal("turn_failed"),
+  Type.Literal("result_failed"),
+  ...personalReadFailureCodes,
+] as const;
+export type ProtectedAutomationRunError = (typeof lifecycleRunErrorCodes)[number]["const"];
+
+export function isProtectedAutomationRunError(code: unknown): code is ProtectedAutomationRunError {
+  return lifecycleRunErrorCodes.some((schema) => schema.const === code);
+}
+
 /** One finished run kept for its owner. `text` is the private final text, never a published message. */
 export const ProtectedAutomationFinishedRunSchema = Type.Object(
   {
@@ -68,23 +108,7 @@ export const ProtectedAutomationLifecycleRunSchema = Type.Object(
     runChatId: Type.Union([id, Type.Null()]),
     startedAtMs: Type.Union([timestamp, Type.Null()]),
     finishedAtMs: Type.Union([timestamp, Type.Null()]),
-    errorCode: Type.Union([
-      Type.Literal("interrupted"),
-      Type.Literal("member_inactive"),
-      Type.Literal("automation_disabled"),
-      Type.Literal("definition_changed"),
-      Type.Literal("quota_exceeded"),
-      Type.Literal("provider_timeout"),
-      Type.Literal("provider_busy"),
-      Type.Literal("provider_rejected"),
-      Type.Literal("provider_failed"),
-      Type.Literal("plan_limit"),
-      Type.Literal("model_unavailable"),
-      Type.Literal("chat_too_long"),
-      Type.Literal("turn_failed"),
-      Type.Literal("result_failed"),
-      Type.Null(),
-    ]),
+    errorCode: Type.Union([...lifecycleRunErrorCodes, Type.Null()]),
     resultId: Type.Union([id, Type.Null()]),
     delivery: Type.Union([Type.Literal("pending"), Type.Literal("delivered"), Type.Null()]),
   },

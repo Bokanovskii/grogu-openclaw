@@ -14,6 +14,10 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { Value } from "typebox/value";
 import {
+  ProtectedAutomationLifecycleListResponseSchema,
+  PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
+} from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import {
   ProtectedCloseTopicResponseSchema,
   ProtectedResearchStateSchema,
   ProtectedResearchTopicDetailResponseSchema,
@@ -48,6 +52,7 @@ import {
 import { getPluginRuntimeGenerationRegistry } from "../../src/plugins/runtime/generation-scope.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
+import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
 import researchPlugin from "../plugins/research-topics/index.js";
 import { parseRequest, type ResearchPublication } from "../plugins/research-topics/schema.js";
 import {
@@ -146,6 +151,222 @@ after(async () => {
       process.env[name] = value;
     }
   }
+});
+
+void test("a settled scheduled personal read failure is visible only in its owner's run history", async (t) => {
+  let modelTurns = 0;
+  const { call, ok, restart, stateDir, id } = await createSharingFixture(t, async () => {
+    modelTurns++;
+    throw new Error("Unrelated synthetic model failure");
+  });
+  const legacy =
+    "sharing-v1,automation-runs-v1,automation-results-v1,automations-public-v1,automations-context-v1";
+  const capabilities = `${legacy},${PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY}`;
+  const { automation } = await ok(
+    await call(
+      "admin",
+      "/automations",
+      {
+        method: "POST",
+        body: {
+          name: "Synthetic scheduled read",
+          instructions: "Check the synthetic source.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: "sparky", id: "synthetic" },
+          contextAccess: "isolated",
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        },
+      },
+      capabilities,
+    ),
+    201,
+  );
+  const memberAdmission = (await listProtectedAdmissions(stateDir)).find(
+    (entry) => entry.profileId === id("admin"),
+  );
+  assert.ok(memberAdmission?.subject);
+  const member = { ...memberAdmission, profileId: id("admin"), subject: memberAdmission.subject };
+  const operation = { connectionId: "synthetic", tool: "read_events", arguments: {} };
+  const key = `protected-automation:${automation.id}`;
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== key) {
+        return schedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  let connection: "unavailable" | "reauthorization_required" | undefined;
+  let inspected = 0;
+  let occurrenceId: string | undefined;
+  const binding = {
+    connectionId: operation.connectionId,
+    connectionGeneration: "generation",
+    policyId: "synthetic-policy",
+  };
+  let epoch = randomUUID();
+  const grantCommand = (
+    fields: Parameters<typeof runProtectedAutomationPersonalReadGrantForOwner>[1],
+  ) =>
+    runProtectedAutomationPersonalReadGrantForOwner(
+      captureProtectedStateWorkerContext(stateDir),
+      fields,
+      {
+        human: member,
+        configuredOwner: { issuer: member.issuer, subject: member.subject },
+        assertCurrent() {},
+      },
+    );
+  const grantScope = {
+    automationId: automation.id,
+    definitionRevision: Number(automation.version),
+    kind: "calendar" as const,
+  };
+  await restart({
+    grant: {
+      profileId: member.profileId,
+      automationId: automation.id,
+      definitionRevision: Number(automation.version),
+      operation,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      revoked: new AbortController().signal,
+    },
+    member: {
+      id: member.id,
+      profileId: member.profileId,
+      issuer: member.issuer,
+      subject: member.subject,
+      revision: member.revision,
+    },
+    operation,
+    onOccurrence(scope) {
+      occurrenceId = scope.occurrence.runId;
+    },
+    async inspectFailureForTest(occurrence) {
+      inspected++;
+      const decision = await grantCommand({
+        ...grantScope,
+        definitionRevision: occurrence.definitionRevision,
+        action: "check",
+        binding,
+        epoch,
+      });
+      if (decision.status === "needs_review" || decision.status === "binding_mismatch") {
+        return decision.status;
+      }
+      assert.equal(decision.status, "grant_matches");
+      return connection;
+    },
+  });
+  const item = `/automations/${automation.id}`;
+  const setEnabled = async (version: string, enabled: boolean) =>
+    (
+      await ok(
+        await call(
+          "admin",
+          item,
+          {
+            method: "PATCH",
+            headers: { "if-match": version },
+            body: { enabled },
+          },
+          capabilities,
+        ),
+      )
+    ).automation;
+  const enabled = await setEnabled(automation.version, true);
+  const runScheduled = async () => {
+    assert.ok(scheduled && "atMs" in scheduled);
+    const { atMs, run } = scheduled;
+    await run();
+    const result = await ok(await call("admin", `${item}/run-history`, {}, capabilities));
+    assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, result));
+    const [row] = result.runs;
+    assert.ok(row);
+    assert.equal(row.scheduledAtMs, atMs);
+    assert.equal(row.trigger, "scheduled");
+    assert.equal(row.status, "failed");
+    assert.equal(row.resultId, null);
+    return row;
+  };
+
+  const missing = await runScheduled();
+  assert.equal(missing.id, occurrenceId);
+  assert.equal(missing.errorCode, "personal_read_needs_review");
+  const scope = { ...grantScope, definitionRevision: Number(enabled.version) };
+  const review = await grantCommand({ ...scope, action: "prepare", binding });
+  assert.equal(review.status, "review_prepared");
+  const approved = await grantCommand({ ...scope, action: "approve", epoch: review.epoch });
+  assert.equal(approved.status, "grant_recorded");
+  const changed = await runScheduled(); // Stale epoch cannot match the newly approved binding.
+  assert.equal(changed.errorCode, "personal_read_needs_review");
+  epoch = approved.epoch;
+  connection = "unavailable";
+  const unavailable = await runScheduled();
+  assert.equal(unavailable.errorCode, "personal_read_connection_unavailable");
+  connection = "reauthorization_required";
+  const reconnect = await runScheduled();
+  assert.equal(reconnect.errorCode, "personal_read_reauthorization_required");
+  assert.equal(reconnect.id, occurrenceId);
+  const revoked = await grantCommand({ ...scope, action: "revoke", epoch });
+  assert.equal(revoked.status, "revoked");
+  assert.equal((await runScheduled()).errorCode, "personal_read_needs_review");
+  assert.equal(modelTurns, 0);
+  assert.equal(inspected, 5);
+  await ok(await call("admin", `${item}/publication`, { method: "PUT" }, capabilities));
+  await ok(await call("owner", `${item}/follow`, { method: "PUT", body: {} }, capabilities));
+  assert.equal((await call("owner", `${item}/run-history`, {}, capabilities)).status, 404);
+  assert.equal(
+    (await call("owner", `/chats/${reconnect.runChatId}`, {}, capabilities)).status,
+    404,
+  );
+  const { chat } = await ok(await call("admin", `/chats/${reconnect.runChatId}`, {}, capabilities));
+  assert.deepEqual(chat.automationRun, { automationId: automation.id });
+  assert.deepEqual(chat.messages, [], "failure codes must not become model or chat messages");
+  assert.deepEqual((await ok(await call("admin", `${item}/runs`, {}, capabilities))).runs, []);
+  assert.deepEqual(
+    (await ok(await call("owner", `/automations/public/${automation.id}/runs`, {}, capabilities)))
+      .runs,
+    [],
+  );
+  assert.deepEqual(
+    (await ok(await call("owner", "/automations/inbox", {}, capabilities))).entries,
+    [],
+  );
+  const old = await ok(await call("admin", `${item}/run-history`, {}, legacy));
+  assert.ok(old.runs.every((row: { errorCode: string }) => row.errorCode === "turn_failed"));
+  const inventory = await ok(
+    await call(
+      "admin",
+      "/admin/automations",
+      {},
+      "feedback-v1,owner-usage-v2,owner-automation-inventory-v1",
+    ),
+  );
+  assert.equal(
+    inventory.items.find((row: { id: string }) => row.id === automation.id)?.lastRun?.errorCode,
+    "turn_failed",
+  );
+
+  const paused = await setEnabled(enabled.version, false);
+  await setEnabled(paused.version, true);
+  const ordinary = await runScheduled();
+  assert.equal(ordinary.errorCode, "turn_failed");
+  assert.notEqual(ordinary.id, occurrenceId);
+  assert.equal(inspected, 5, "retired injection cannot project a personal read failure");
+  assert.equal(modelTurns, 1);
+  t.diagnostic(
+    `scheduled-personal-read-http ${JSON.stringify({
+      runs: [missing, unavailable, reconnect],
+      runChat: { automationRun: chat.automationRun, messages: chat.messages },
+    })}`,
+  );
 });
 
 void test("protected Research pages encrypted member lanes with quota and retirement fences", async (t) => {

@@ -261,9 +261,11 @@ export async function createSharingFixture(
       profiles.set(member, me.user.id);
     },
     stop: () => app.shutdown(),
-    restart: async () => {
+    restart: async (
+      syntheticScheduledPersonalRead?: typeof httpOptions.syntheticScheduledPersonalRead,
+    ) => {
       await app.shutdown();
-      app = createProtectedHttp(httpOptions);
+      app = createProtectedHttp({ ...httpOptions, syntheticScheduledPersonalRead });
       await app.startAutomations(() => {});
     },
   };

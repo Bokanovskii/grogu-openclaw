@@ -353,20 +353,25 @@ async function writeLifecycle(
       // The exact native receipt matched this plan. This is commit evidence, not live authority.
       if (outcome.value.status === "committed" && receipt.write.scheduledStart) {
         const scheduledRead = options?.scheduledRead;
-        if (scheduledRead && !scheduledRead.signal.aborted) {
-          scheduledRead.owner.start(
-            { [freshScheduledStart]: true, occurrence: receipt.write.scheduledStart },
-            {
-              member: scheduledRead.member,
-              signal: scheduledRead.signal,
-              assertCurrent: () => {
-                assertCurrent();
-                scheduledRead.assertCurrent();
-              },
-            },
-          );
-        }
-        return { ...outcome.value, scheduledStart: receipt.write.scheduledStart };
+        const inspectScheduledReadFailure =
+          scheduledRead && !scheduledRead.signal.aborted
+            ? scheduledRead.owner.start(
+                { [freshScheduledStart]: true, occurrence: receipt.write.scheduledStart },
+                {
+                  member: scheduledRead.member,
+                  signal: scheduledRead.signal,
+                  assertCurrent: () => {
+                    assertCurrent();
+                    scheduledRead.assertCurrent();
+                  },
+                },
+              )
+            : undefined;
+        return {
+          ...outcome.value,
+          scheduledStart: receipt.write.scheduledStart,
+          ...(inspectScheduledReadFailure ? { inspectScheduledReadFailure } : {}),
+        };
       }
       return outcome.value;
     }

@@ -8,7 +8,8 @@ import {
 
 export const PROTECTED_SHARED_STATE_ENCRYPTION_TABLE = "grogu_protected_shared_state";
 export const LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION = 21;
-export const PROTECTED_SHARED_STATE_SCHEMA_VERSION = 22;
+export const PROTECTED_USAGE_RETENTION_SCHEMA_VERSION = 22;
+export const PROTECTED_SHARED_STATE_SCHEMA_VERSION = 23;
 const KEY_CHECK = "grogu-protected-shared-state-v21";
 const KEY_CHECK_CONTEXT = protectedStorageValueContext(
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
@@ -16,9 +17,15 @@ const KEY_CHECK_CONTEXT = protectedStorageValueContext(
   [1],
 );
 
-export function isProtectedSharedStateSchemaVersion(version: number): boolean {
+export function isProtectedSharedStateSchemaVersion(
+  version: number,
+): version is
+  | typeof LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
+  | typeof PROTECTED_USAGE_RETENTION_SCHEMA_VERSION
+  | typeof PROTECTED_SHARED_STATE_SCHEMA_VERSION {
   return (
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
+    version === PROTECTED_USAGE_RETENTION_SCHEMA_VERSION ||
     version === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

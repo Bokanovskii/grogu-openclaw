@@ -1,6 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Selectable } from "kysely";
+import {
+  isProtectedAutomationRunError,
+  isProtectedScheduledPersonalReadFailure,
+} from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   deferSqliteWorkerCommitReceipt,
@@ -368,24 +372,7 @@ export function prepareProtectedAutomationLifecycle(
         if (!matchingResult(database, row, outcome.resultId)) {
           return { status: "result-missing" };
         }
-      } else if (
-        ![
-          "interrupted",
-          "member_inactive",
-          "automation_disabled",
-          "definition_changed",
-          "quota_exceeded",
-          "provider_timeout",
-          "provider_busy",
-          "provider_rejected",
-          "provider_failed",
-          "plan_limit",
-          "model_unavailable",
-          "chat_too_long",
-          "turn_failed",
-          "result_failed",
-        ].includes(outcome.errorCode)
-      ) {
+      } else if (!isProtectedAutomationRunError(outcome.errorCode)) {
         throw new Error("Protected automation error code is invalid.");
       }
       if (row.status !== "queued" && row.status !== "running") {
@@ -400,6 +387,17 @@ export function prepareProtectedAutomationLifecycle(
         };
       }
       if (outcome.status === "succeeded" && row.status !== "running") {
+        return { status: "conflict" };
+      }
+      if (
+        outcome.status !== "succeeded" &&
+        isProtectedScheduledPersonalReadFailure(outcome.errorCode) &&
+        (outcome.status !== "failed" ||
+          row.trigger !== "scheduled" ||
+          row.status !== "running" ||
+          !automation.enabled ||
+          row.definition_revision !== automation.definitionRevision)
+      ) {
         return { status: "conflict" };
       }
       if (

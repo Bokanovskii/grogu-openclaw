@@ -1,3 +1,4 @@
+import { isProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -154,7 +155,17 @@ export function readProtectedAutomationUsage(
             ),
         ).rows
       : [];
-  const lastRuns = new Map(latest.map(({ automationId, ...run }) => [automationId, run] as const));
+  const lastRuns = new Map(
+    latest.map(({ automationId, ...run }) => [
+      automationId,
+      {
+        ...run,
+        errorCode: isProtectedScheduledPersonalReadFailure(run.errorCode)
+          ? ("turn_failed" as const)
+          : run.errorCode,
+      },
+    ]),
+  );
   return {
     ...counts,
     paused: counts.total - counts.active,

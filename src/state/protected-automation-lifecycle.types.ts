@@ -1,4 +1,5 @@
 import type { Generated } from "kysely";
+import type { ProtectedAutomationRunError } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import type { SqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import type { KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
@@ -54,22 +55,6 @@ export type ProtectedAutomationRunStatus =
   | "succeeded"
   | "failed"
   | "skipped";
-export type ProtectedAutomationRunError =
-  | "interrupted"
-  | "member_inactive"
-  | "automation_disabled"
-  | "definition_changed"
-  | "quota_exceeded"
-  | "provider_timeout"
-  | "provider_busy"
-  | "provider_rejected"
-  | "provider_failed"
-  | "plan_limit"
-  | "model_unavailable"
-  | "chat_too_long"
-  | "turn_failed"
-  | "result_failed";
-
 export type ProtectedAutomationLifecycleRun = {
   id: string;
   automationId: string;

@@ -3,9 +3,18 @@ import {
   CRON_JOB_SCRATCH_MAX_BYTES,
   CRON_JOB_SCRATCH_PROTECTED_MAX_STORED_BYTES,
 } from "../cron/scratch-contract.js";
+import {
+  assertSqliteSchemaContains,
+  createSqliteTableContractReader,
+  getCanonicalSqliteNamedIndexContracts,
+} from "../infra/sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
-import { PROTECTED_SHARED_STATE_ENCRYPTION_TABLE } from "./openclaw-state-protected-marker.js";
+import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
+import {
+  PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
+  PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+} from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const scratchSchema = extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "cron_job_scratch", {
@@ -20,7 +29,7 @@ const protectedScratchSchema = scratchSchema.replace(
   `length(CAST(content AS BLOB)) <= ${CRON_JOB_SCRATCH_PROTECTED_MAX_STORED_BYTES}`,
 );
 
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${OPENCLAW_STATE_SCHEMA_SQL.replace(
+const predecessorSchema = `${OPENCLAW_STATE_SCHEMA_SQL.replace(
   scratchSchema,
   protectedScratchSchema,
 )}
@@ -30,11 +39,84 @@ CREATE TABLE IF NOT EXISTS ${PROTECTED_SHARED_STATE_ENCRYPTION_TABLE} (
   cleanup_pending INTEGER NOT NULL CHECK (cleanup_pending IN (0, 1))
 ) STRICT;
 `;
+const lifecycleTable = "protected_automation_run_lifecycle";
+const predecessorLifecycle = extractSqliteTableSchema(predecessorSchema, lifecycleTable);
+const protectedLifecycle = predecessorLifecycle.replace(
+  "'turn_failed', 'result_failed'\n  ))",
+  "'turn_failed', 'result_failed'\n  ) OR (trigger = 'scheduled' AND status = 'failed' AND started_at_ms IS NOT NULL AND error_code IN (\n" +
+    "    'personal_read_needs_review', 'personal_read_connection_unavailable',\n" +
+    "    'personal_read_reauthorization_required'\n  )))",
+);
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = predecessorSchema.replace(
+  predecessorLifecycle,
+  protectedLifecycle,
+);
 
 export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
-  return isSqliteStorageValueEncryptionStrict(db)
+  if (!isSqliteStorageValueEncryptionStrict(db)) {
+    return OPENCLAW_STATE_SCHEMA_SQL;
+  }
+  return getAdmittedStateSchemaVersion(db) === PROTECTED_SHARED_STATE_SCHEMA_VERSION
     ? PROTECTED_SHARED_STATE_SCHEMA_SQL
-    : OPENCLAW_STATE_SCHEMA_SQL;
+    : predecessorSchema;
+}
+
+export function widenProtectedAutomationRunFailuresInDatabase(
+  db: DatabaseSync,
+  existing: boolean,
+): void {
+  if (!db.isTransaction || protectedLifecycle === predecessorLifecycle) {
+    throw new Error("Protected automation run failures require canonical migration DDL.");
+  }
+  const previous = `${lifecycleTable}_pre_v23`;
+  const contracts = getCanonicalSqliteNamedIndexContracts(predecessorSchema).filter(
+    (index) => index.tableName === lifecycleTable,
+  );
+  const indexes = contracts
+    .map(
+      (index) => `CREATE ${index.unique ? "UNIQUE " : ""}INDEX ${index.name} ${index.definition};`,
+    )
+    .join("\n");
+  if (existing) {
+    const readTable = createSqliteTableContractReader(db);
+    assertSqliteSchemaContains(
+      db,
+      "Protected run history",
+      `${predecessorLifecycle}\n${indexes}`,
+      {},
+      readTable,
+    );
+    if (
+      readTable(lifecycleTable)?.indexes.some(
+        (index) =>
+          index.origin === "c" && !contracts.some((contract) => contract.name === index.name),
+      )
+    ) {
+      throw new Error("Protected run history has a noncanonical index; migration would drop it.");
+    }
+  }
+  // sqlite-allow-raw: SQLite cannot alter an existing CHECK constraint in place.
+  db.exec(`
+    ${existing ? `ALTER TABLE ${lifecycleTable} RENAME TO ${previous};` : ""}
+    ${protectedLifecycle}
+    ${
+      existing
+        ? `INSERT INTO ${lifecycleTable}
+             SELECT sequence, id, automation_id, profile_id, definition_revision, trigger,
+                    scheduled_at_ms, queued_at_ms, status, started_at_ms, finished_at_ms,
+                    error_code, result_id, delivered_at_ms, charged_bytes FROM ${previous};
+           INSERT INTO sqlite_sequence (name, seq)
+             SELECT '${lifecycleTable}', seq FROM sqlite_sequence WHERE name = '${previous}'
+               AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = '${lifecycleTable}');
+           UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+             (SELECT seq FROM sqlite_sequence WHERE name = '${previous}'), seq))
+             WHERE name = '${lifecycleTable}';
+           DROP TABLE ${previous};`
+        : ""
+    }
+    ${indexes}
+  `);
+  assertSqliteSchemaContains(db, "Protected run history", `${protectedLifecycle}\n${indexes}`);
 }
 
 /** Rebuild the protected-only constraint without changing personal v20's canonical schema. */

@@ -679,10 +679,28 @@ export function bindProtectedProfile(
 export function bindProtectedProfileInTransaction(
   db: DatabaseSync,
   input: { issuer: string; subject: string; profileId: string; now: number },
+  refreshAfterMs?: number,
 ): boolean {
+  const queries = getNodeSqliteKysely(db);
+  if (
+    refreshAfterMs !== undefined &&
+    executeSqliteQuerySync(
+      db,
+      queries
+        .selectFrom("protected_admissions")
+        .select("profile_id")
+        .where("status", "=", "approved")
+        .where("issuer", "=", input.issuer)
+        .where("subject", "=", input.subject)
+        .where("profile_id", "=", input.profileId)
+        .where("last_active_at", ">", input.now - refreshAfterMs),
+    ).rows.length
+  ) {
+    return true;
+  }
   const result = executeSqliteQuerySync(
     db,
-    getNodeSqliteKysely(db)
+    queries
       .updateTable("protected_admissions")
       .set((eb) => ({
         profile_id: input.profileId,

@@ -2821,9 +2821,9 @@ parts spent in web search and web fetch. Tool names, arguments, and results are 
 `loopBusyMs` is the time the server's main thread spent running code during the turn, and
 `loopMaxStallMs` is the longest delay of a 50 ms timer on it (delays under 100 ms count as
 zero, and a stall that began before the turn counts from the turn's start). `sqliteWrites`,
-`sqliteWriteQueueMs`, and `sqliteWriteMs` count the SQLite writes that finished, the time they
-waited for the writer, and the time they took, including each write's wait for the main thread
-to admit it, so a long write next to a long stall points at a busy main thread. `transcriptTasks`,
+`sqliteWriteQueueMs`, and `sqliteWriteMs` count completed SQLite writer-broker requests (including
+reads and no-op transactions), their queue time, and their time after dispatch, including any
+wait for admission on the main thread. `transcriptTasks`,
 `transcriptQueueMs`, and `transcriptMs` give the same three totals for the transcript worker,
 and `workerTasks`, `workerQueueMs`, and `workerMs` for every other worker (for example state
 reads, read-only snapshots, and memory). These eleven fields cover the whole server, not only
@@ -4391,6 +4391,9 @@ Access to confirm the identity. It refreshes signing keys in the background ever
 four minutes after first use. An unknown key or a key set older than five minutes
 requires a fresh key set before the request can proceed. The profile worker
 records session admission and approved profile binding in the same transaction.
+Every admission still checks the exact session expiry and revocation. While
+requests continue, the worker refreshes the stored last-active time and sweeps
+expired session rows at most once per minute; new bindings are written immediately.
 `init --deploy-json FILE` creates the deny-all configuration; `add-subject UUID`
 adds an exact subject to canonical admission storage. Stop the protected listener
 before this maintenance and restart it afterward; active turns can be interrupted.

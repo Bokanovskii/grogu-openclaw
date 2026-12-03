@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
@@ -12,6 +13,9 @@ import { selectResolvedUserProfileMetadataById } from "./user-profiles-internal.
 import type { WorkerOperationContext } from "./worker-operation-registry.js";
 
 type Session = { sessionHash: string; profileId: string; expiresAt: number };
+const sessionExpirySweepIntervalMs = 60_000;
+const protectedActivityRefreshMs = 60_000;
+const lastSessionExpirySweep = new WeakMap<DatabaseSync, number>();
 const ensureSessions = createOpenClawStateSchemaEnsurer({
   table: "user_profile_access_sessions",
   operationLabel: "userProfiles.access.sessions.schema",
@@ -46,28 +50,30 @@ export function updateUserProfileAccess(
         .select("profile_id")
         .where("profile_id", "=", input.profileId),
     ).rows.length !== 0;
-  const isCurrentSession = (session: Session) => {
-    const row = executeSqliteQuerySync(
+  const readSession = (sessionHash: string) =>
+    executeSqliteQuerySync(
       database.db,
       queries
         .selectFrom("user_profile_access_sessions")
         .selectAll()
-        .where("session_hash", "=", session.sessionHash),
+        .where("session_hash", "=", sessionHash),
     ).rows[0];
-    return (
-      row?.profile_id === session.profileId &&
-      row.expires_at === session.expiresAt &&
-      row.revoked === 0
-    );
-  };
+  const isCurrentSession = (session: Session, row: ReturnType<typeof readSession>) =>
+    row?.profile_id === session.profileId &&
+    row.expires_at === session.expiresAt &&
+    row.revoked === 0;
   if (input.action === "validate") {
     return runSqliteDeferredTransactionSync(
       database.db,
       () =>
-        currentProfile() && !isDenied() && input.expiresAt > Date.now() && isCurrentSession(input),
+        currentProfile() &&
+        !isDenied() &&
+        input.expiresAt > Date.now() &&
+        isCurrentSession(input, readSession(input.sessionHash)),
     );
   }
-  return runOpenClawStateWriteTransaction(
+  let sweptAt: number | undefined;
+  const result = runOpenClawStateWriteTransaction(
     ({ db }) => {
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: input.action });
       let accepted = false;
@@ -91,32 +97,49 @@ export function updateUserProfileAccess(
               .where("profile_id", "=", input.profileId),
           );
           accepted = true;
-        } else if (!isDenied() && input.expiresAt > Date.now()) {
-          executeSqliteQuerySync(
-            db,
-            queries
-              .deleteFrom("user_profile_access_sessions")
-              .where("expires_at", "<=", Date.now()),
-          );
-          executeSqliteQuerySync(
-            db,
-            queries
-              .insertInto("user_profile_access_sessions")
-              .values({
-                session_hash: input.sessionHash,
-                profile_id: input.profileId,
-                expires_at: input.expiresAt,
-                revoked: 0,
-              })
-              .onConflict((conflict) => conflict.doNothing()),
-          );
-          accepted = isCurrentSession(input);
-          if (accepted && input.action === "admit" && input.protectedIdentity) {
-            bindProtectedProfileInTransaction(db, {
-              ...input.protectedIdentity,
-              profileId: input.profileId,
-              now: Date.now(),
-            });
+        } else if (!isDenied()) {
+          const now = Date.now();
+          if (input.expiresAt > now) {
+            const lastSweep = lastSessionExpirySweep.get(db);
+            const sweepTime = performance.now();
+            if (lastSweep === undefined || sweepTime - lastSweep >= sessionExpirySweepIntervalMs) {
+              executeSqliteQuerySync(
+                db,
+                queries.deleteFrom("user_profile_access_sessions").where("expires_at", "<=", now),
+              );
+              sweptAt = sweepTime;
+            }
+            const row = readSession(input.sessionHash);
+            if (!row || row.expires_at <= now) {
+              // Preserve renewal of an expired hash even between full sweeps.
+              if (row) {
+                executeSqliteQuerySync(
+                  db,
+                  queries
+                    .deleteFrom("user_profile_access_sessions")
+                    .where("session_hash", "=", input.sessionHash),
+                );
+              }
+              executeSqliteQuerySync(
+                db,
+                queries.insertInto("user_profile_access_sessions").values({
+                  session_hash: input.sessionHash,
+                  profile_id: input.profileId,
+                  expires_at: input.expiresAt,
+                  revoked: 0,
+                }),
+              );
+              accepted = true;
+            } else {
+              accepted = isCurrentSession(input, row);
+            }
+            if (accepted && input.action === "admit" && input.protectedIdentity) {
+              bindProtectedProfileInTransaction(
+                db,
+                { ...input.protectedIdentity, profileId: input.profileId, now },
+                protectedActivityRefreshMs,
+              );
+            }
           }
         }
       }
@@ -126,4 +149,8 @@ export function updateUserProfileAccess(
     options,
     { operationLabel: "userProfiles.access.update" },
   );
+  if (sweptAt !== undefined) {
+    lastSessionExpirySweep.set(database.db, sweptAt);
+  }
+  return result;
 }

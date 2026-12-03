@@ -1752,24 +1752,11 @@ name and returns `{ chat }` with its new version. Messages and the selected
 agent remain unchanged. A later chat read, list, export, or storage view uses
 the saved title.
 
-New ordinary chats can get a short automatic title. Alcove sends a preview of
-the first message as a starter title. The server keeps it until an automatic
-title is ready. The title request uses only a short excerpt from the current
-message and the same model and credential as the reply. It does not send files
-or chat history. Naming does not delay the reply. If Sparky cannot name the
-chat during the reply, it can try once after the reply finishes. If naming
-stays unavailable, a later message in the same server process can try again.
-Unfinished naming stops when the server restarts, so it never replaces a name
-saved meanwhile, even one that matches the starter title. Saved titles stay.
-A chat read or list refresh shows the saved title. Manual names, existing
-chats, side chats, and automation chats do not get automatic titles.
-
-With `X-Alcove-Capabilities: chat-title-work-v1`, `GET /chats/:id` can return
-`titleWork: true` beside `chat`. The marker applies only to the same signed-in
-session that started the work. If naming finishes during a read, the response
-can still include the marker. When it clears, use the title and version from
-that final read. Chat lists and first-turn recovery responses do not include
-the marker.
+An unnamed ordinary chat takes its title from the first accepted message. The
+server removes Markdown, joins lines, and uses up to 48 characters. It cuts
+at a word boundary when possible. A message without text keeps `New chat`.
+Naming does not call a model or change the chat ID. Manual titles and existing
+conversations keep their names. Side chats and automation chats are unchanged.
 
 The route returns 428 without `If-Match`, 422 with code `invalid_title` for
 an invalid title, 412 with code `version_conflict` for a stale version, and
@@ -4361,10 +4348,6 @@ fixture. It proves chunk publication and durable completion, immediate local
 invalidation, coalesced validation, five-second remote revocation, and the timing
 record's privacy boundary. Its synthetic identity-latency accounting is a model
 of delivery overhead, not a measured Cloudflare or Copilot response time.
-
-Run `grogu/protected/chat-title-http.test.ts` with the same isolated Node
-environment to check automatic titles. The fixture simulates a busy Sparky
-request and checks that a reply can finish while its title is still pending.
 
 The isolated listener may be installed and checked with an empty admission
 store. Keep admission deny-all until the Cloudflare

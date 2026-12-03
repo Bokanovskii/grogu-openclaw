@@ -17,6 +17,7 @@ import {
   type ProtectedAuthoringDraft,
 } from "@openclaw/gateway-protocol/protected-authoring";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
@@ -84,6 +85,7 @@ import {
   runExclusiveSessionLifecycleMutation,
 } from "../../src/sessions/session-lifecycle-admission.js";
 import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
+import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
 import {
   isTranscriptOnlyOpenClawAssistantMessage,
   OPENCLAW_DELIVERY_MIRROR_MODEL,
@@ -126,15 +128,6 @@ import {
 } from "./tool-events.js";
 
 export type ProtectedChatAuthority = { profileId: string; assertCurrent: () => void };
-
-function hasPendingProtectedChatTitle(entry: SessionEntry): boolean {
-  return (
-    entry.protectedTitlePending === true &&
-    !entry.protectedSideParentId &&
-    !entry.protectedAutomationRunId &&
-    !entry.protectedAuthoringKind
-  );
-}
 
 function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
@@ -181,6 +174,21 @@ export function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft
 }
 
 export const blankAutomationDraftName = "New automation";
+
+export function chatTitleFromFirstInput(text: string): string {
+  const plain = stripMarkdown(text, { stripHtml: true, linkStyle: "label" })
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!plain) {
+    return "New chat";
+  }
+  const prefix = truncateUtf16Safe(plain, 48);
+  if (prefix === plain || plain.charAt(prefix.length) === " ") {
+    return prefix.trimEnd();
+  }
+  const space = prefix.lastIndexOf(" ");
+  return space > 0 ? prefix.slice(0, space) : prefix;
+}
 
 /** A local name for an unnamed automation draft from the member's first request; no model call. */
 export function automationNameFromRequest(text: string): string | null {
@@ -343,21 +351,6 @@ export function createProtectedChats(options: {
     storePath,
     sessionKey: `${prefix(authority.profileId)}${id}`,
   });
-  // Never recover eligibility from the persisted flag alone. A predecessor can
-  // rename a chat without clearing that flag, including to the same title.
-  const pendingTitleLeases = new Map<string, symbol>();
-  const registerTitleLease = (authority: ProtectedChatAuthority, entry: SessionEntry) => {
-    if (hasPendingProtectedChatTitle(entry)) {
-      pendingTitleLeases.set(
-        scope(authority, entry.sessionId).sessionKey,
-        Symbol("chat-title-lease"),
-      );
-    }
-  };
-  const automaticTitleLease = (authority: ProtectedChatAuthority, entry: SessionEntry) =>
-    hasPendingProtectedChatTitle(entry)
-      ? pendingTitleLeases.get(scope(authority, entry.sessionId).sessionKey)
-      : undefined;
   const removeFiles = async (profileId: string, sessionId: string, assertCurrent: () => void) => {
     const files = await createAuthorizedUserFiles({
       usersRoot: options.usersRoot,
@@ -494,7 +487,7 @@ export function createProtectedChats(options: {
     id: string,
     title: string | undefined,
     selectedAgentId: string,
-    { firstTurn = false, autoTitle = false, budgetExempt = false } = {},
+    { firstTurn = false, budgetExempt = false, needsFirstTitle = false } = {},
   ): Promise<SessionEntry> => {
     const owned = await ownedEntries(authority);
     if (firstTurn && owned.some((entry) => entry.sessionId === id)) {
@@ -518,7 +511,7 @@ export function createProtectedChats(options: {
       updatedAt: now,
       createdAt: now,
       displayName: title ?? "New chat",
-      ...(autoTitle ? { protectedTitlePending: true } : {}),
+      ...(needsFirstTitle ? { protectedTitlePending: true } : {}),
       protectedAgentId: selectedAgentId,
       createdVia: "plugin",
       createdActor: { type: "human", source: "profile", id: authority.profileId },
@@ -1171,7 +1164,6 @@ export function createProtectedChats(options: {
     scope,
     readEntry,
     prepareNewEntry,
-    automaticTitleLease,
     async admitFirstMessage(
       authority: ProtectedChatAuthority,
       entry: SessionEntry,
@@ -1194,7 +1186,6 @@ export function createProtectedChats(options: {
         throw new ProtectedError(409, "request_conflict", "Read the first turn before retrying.");
       }
       authority.assertCurrent();
-      registerTitleLease(authority, saved.sessionEntry);
       return { recorder, entry: saved.sessionEntry };
     },
     list,
@@ -1812,8 +1803,8 @@ export function createProtectedChats(options: {
         throw new ProtectedError(400, "invalid_request", "The chat identity is invalid.");
       }
       const entry = await prepareNewEntry(authority, id, title, selectedAgentId, {
-        autoTitle: title === undefined && !authoring && !automationRun,
         budgetExempt: conversation?.kind === "main",
+        needsFirstTitle: title === undefined && !authoring && !automationRun && !conversation,
       });
       const result = await createSessionEntryWithTranscript(
         scope(authority, id),
@@ -1861,7 +1852,6 @@ export function createProtectedChats(options: {
       if (!result.ok) {
         throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
       }
-      registerTitleLease(authority, result.entry);
       return { ...summary(result.entry), messages: [] };
     },
     /**
@@ -2223,53 +2213,40 @@ export function createProtectedChats(options: {
       version: string,
       title: string,
     ): Promise<ProtectedChatSummary> {
-      const renamed = await updateMetadata(
+      return await updateMetadata(
         authority,
         id,
         version,
         { displayName: title, protectedTitlePending: false },
         new ProtectedError(412, "version_conflict", "This chat changed. Reload before renaming."),
       );
-      pendingTitleLeases.delete(scope(authority, id).sessionKey);
-      return renamed;
     },
-    async saveAutomaticTitle(
-      authority: ProtectedChatAuthority,
-      original: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
-      lease: symbol,
-      title: string,
-      signal?: AbortSignal,
-    ) {
-      const target = scope(authority, original.sessionId);
-      // Deletion validates the version before and after removing the chat's files.
-      await runExclusiveSessionLifecycle({
-        scope: storePath,
-        identities: [original.sessionId, target.sessionKey],
-        signal,
-        run: () =>
-          patchSessionEntryCore(
-            target,
-            (current) => {
-              authority.assertCurrent();
-              return automaticTitleLease(authority, current) === lease &&
-                current.sessionId === original.sessionId &&
-                current.lifecycleRevision === original.lifecycleRevision &&
-                current.createdVia === "plugin" &&
-                sessionCreatorProfileId(current.createdActor) === authority.profileId
-                ? {
-                    displayName: title,
-                    protectedTitlePending: false,
-                    updatedAt: Math.max(Date.now(), current.updatedAt + 1),
-                  }
-                : null;
-            },
-            {
-              workerGuard: { assertCurrent: authority.assertCurrent },
-              requireWriteSuccess: true,
-              onCommitted: () => pendingTitleLeases.delete(target.sessionKey),
-            },
-          ),
-      });
+    async nameFromFirstInput(authority: ProtectedChatAuthority, entry: SessionEntry, text: string) {
+      if (!entry.protectedTitlePending || entry.displayName !== "New chat") {
+        return;
+      }
+      await patchSessionEntryCore(
+        scope(authority, entry.sessionId),
+        (current) => {
+          authority.assertCurrent();
+          return current.sessionId === entry.sessionId &&
+            current.lifecycleRevision === entry.lifecycleRevision &&
+            current.createdVia === "plugin" &&
+            sessionCreatorProfileId(current.createdActor) === authority.profileId &&
+            current.protectedTitlePending &&
+            current.displayName === "New chat"
+            ? {
+                displayName: chatTitleFromFirstInput(text),
+                protectedTitlePending: false,
+              }
+            : null;
+        },
+        {
+          workerGuard: { assertCurrent: authority.assertCurrent },
+          requireWriteSuccess: true,
+          preserveActivity: true,
+        },
+      );
     },
     async delete(
       authority: ProtectedChatAuthority,
@@ -2345,7 +2322,6 @@ export function createProtectedChats(options: {
             if (!result.deletedEntry) {
               throw conflict();
             }
-            pendingTitleLeases.delete(selectedTarget.sessionKey);
           }
         },
       });

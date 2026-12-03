@@ -2650,7 +2650,8 @@ void test("a done-when run that fails after completing keeps its schedule", asyn
         async revalidate() {},
       });
       const run = runs?.find((entry) => entry.trigger === "manual");
-      if (run && run.status !== "running") {
+      // A run is visible as queued before it starts; only a terminal status has settled.
+      if (run && run.status !== "queued" && run.status !== "running") {
         return run;
       }
     }

@@ -3122,6 +3122,9 @@ void test("member memory review reads only the current member's encrypted notes"
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   await prepareProtectedSharedState(stateDir, () => {});
+  for (const subject of ["alice", "bob"]) {
+    await addProtectedSubject(stateDir, { issuer: "https://identity.example", subject });
+  }
   const usersRoot = await root(stateDir);
   const encryption = createStorageValueEncryption(randomBytes(32));
   t.after(() => encryption.dispose());
@@ -3291,32 +3294,58 @@ void test("member memory review reads only the current member's encrypted notes"
   assert.equal(changedBytes.status, 409);
 });
 
-void test("member memory follows the authenticated member across protected chats", async (t) => {
-  await exerciseMemberMemoryBoundary(t, "cross-chat");
-});
+const memberMemorySetupBudget = { timeout: 240_000 };
 
-void test("side chats answer with small and overflowing inherited member history", async (t) => {
-  await exerciseMemberMemoryBoundary(t, "side-history");
-});
+void test(
+  "member memory follows the authenticated member across protected chats",
+  memberMemorySetupBudget,
+  async (t) => {
+    await exerciseMemberMemoryBoundary(t, "cross-chat");
+  },
+);
 
-void test("side chats reject a failed final memory excerpt and recover on retry", async (t) => {
-  await exerciseMemberMemoryBoundary(t, "side-history-failure");
-});
+void test(
+  "side chats answer with small and overflowing inherited member history",
+  memberMemorySetupBudget,
+  async (t) => {
+    await exerciseMemberMemoryBoundary(t, "side-history");
+  },
+);
 
-void test("a failed member memory flush stops overflow compaction", async (t) => {
-  await exerciseMemberMemoryBoundary(t, "overflow-failure");
-});
+void test(
+  "side chats reject a failed final memory excerpt and recover on retry",
+  memberMemorySetupBudget,
+  async (t) => {
+    await exerciseMemberMemoryBoundary(t, "side-history-failure");
+  },
+);
 
-void test("in-turn compaction flushes member memory before summarizing", async (t) => {
-  await exerciseMemberMemoryBoundary(t, "threshold");
-});
+void test(
+  "a failed member memory flush stops overflow compaction",
+  memberMemorySetupBudget,
+  async (t) => {
+    await exerciseMemberMemoryBoundary(t, "overflow-failure");
+  },
+);
 
-void test("isolated automation requests exclude member context", async (t) => {
-  await exerciseMemberMemoryBoundary(t, "automation-isolation");
-});
+void test(
+  "in-turn compaction flushes member memory before summarizing",
+  memberMemorySetupBudget,
+  async (t) => {
+    await exerciseMemberMemoryBoundary(t, "threshold");
+  },
+);
+
+void test(
+  "isolated automation requests exclude member context",
+  memberMemorySetupBudget,
+  async (t) => {
+    await exerciseMemberMemoryBoundary(t, "automation-isolation");
+  },
+);
 
 async function exerciseMemberMemoryBoundary(
-  t: TestContext,
+  setup: TestContext,
   scenario:
     | "cross-chat"
     | "overflow-failure"
@@ -3333,7 +3362,7 @@ async function exerciseMemberMemoryBoundary(
   );
   const stateDir = path.join(stateRoot, scenario);
   process.env.OPENCLAW_STATE_DIR = stateDir;
-  t.after(() => {
+  setup.after(() => {
     process.env.OPENCLAW_STATE_DIR = stateRoot;
   });
   protectedTestStateDirs.add(stateDir);
@@ -3612,7 +3641,7 @@ async function exerciseMemberMemoryBoundary(
     })().catch(() => response.destroy());
   });
   const providerOrigin = await listen(provider);
-  t.after(() => close(provider));
+  setup.after(() => close(provider));
   const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
   const base = protectedOpenClawConfig(stateDir, serviceRoot);
   const config: OpenClawConfig = {
@@ -3650,17 +3679,22 @@ async function exerciseMemberMemoryBoundary(
     },
   };
   const encryption = createStorageValueEncryption(randomBytes(32));
-  t.after(() => encryption.dispose());
+  setup.after(() => encryption.dispose());
   const origin = "https://family.example";
   const expiresAt = Date.now() + 300_000;
-  if (scenario === "automation-isolation") {
-    await addProtectedSubject(stateDir, { issuer: "https://synthetic.example", subject: "alice" });
-    await addProtectedSubject(stateDir, { issuer: "https://synthetic.example", subject: "bob" });
+  for (const subject of ["alice", "bob"]) {
+    await addProtectedSubject(stateDir, { issuer: "https://synthetic.example", subject });
   }
   const memory = createProtectedMemberMemory();
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");
   await publishConfiguredModelRuntimeSnapshots({ cfg: config, workspaceDir });
+  const { warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
+  const warmup = await warmProtectedTurnRuntimes(
+    { config, agentId: "protected", agentDir, workspaceDir },
+    [{ provider: "sparky", id: "synthetic" }],
+  );
+  assert.equal(warmup.warmed, 1);
   const app = createProtectedHttp({
     origin,
     accessIssuer: "https://synthetic.example",
@@ -3704,770 +3738,801 @@ async function exerciseMemberMemoryBoundary(
   });
   const server = createProtectedServer(origin, app.fetch);
   const url = await listen(server);
-  t.after(() => closeProtectedServer(server, app, stateDir));
+  setup.after(() => closeProtectedServer(server, app, stateDir));
   const call = (user: string, route: string, init?: RequestInit) =>
     fetch(`${url}/api/protected/v1${route}`, {
       ...init,
       headers: { origin, cookie: user, "content-type": "application/json", ...init?.headers },
     });
-  const alice = (await (await call("alice", "/me")).json()).user;
-  const chat = async (user: string, selectedAgentId: string) => {
-    const response = await call(user, "/chats", {
-      method: "POST",
-      body: JSON.stringify({ selectedAgentId }),
-    });
-    assert.equal(response.status, 200, await response.clone().text());
-    return (await response.json()).chat.id as string;
-  };
-  const turn = async (
-    user: string,
-    profileId: string,
-    id: string,
-    text: string,
-    expectFailure = false,
-    automationsChat = false,
-  ) => {
-    const response = await call(user, `/chats/${id}/turns`, {
-      method: "POST",
-      headers: {
-        "x-grogu-profile": profileId,
-        ...(sideHistory ? { "x-alcove-capabilities": "side-chats-v1,specialist-stream-v1" } : {}),
-        ...(automationsChat ? { "x-alcove-capabilities": "automations-chat-v1" } : {}),
-      },
-      body: JSON.stringify({ provider: "sparky", text }),
-    });
-    assert.equal(response.status, 200, await response.clone().text());
-    const events = await response.text();
-    assert.match(
-      events,
-      expectFailure ? /"type":"error".*"code":"unavailable"/u : /"type":"done"/u,
-      events,
-    );
-    return events;
-  };
-  const aliceGrogu = await chat("alice", "grogu");
-  if (sideHistory) {
-    const seeder = createProtectedChats({
-      stateDir,
-      maxChatsPerUser: 4,
-      agentCatalog: createProtectedAgentCatalog(),
-      usersRoot: await root(usersDir),
-      maxFileBytes: 64_000,
-    });
-    const authority = { profileId: alice.id, assertCurrent() {} };
-    const parentScope = { ...seeder.scope(authority, aliceGrogu), sessionId: aliceGrogu };
-    const seed = (content: string) =>
-      appendTranscriptMessages(parentScope, {
-        messages: [
-          { message: { role: "user", content, timestamp: Date.now() } },
-          {
-            message: {
-              role: "assistant",
-              content: [{ type: "text", text: "Synthetic parent reply." }],
-              api: "openai-completions",
-              provider: "sparky",
-              model: "synthetic",
-              usage: makeZeroUsageSnapshot(),
-              stopReason: "stop",
-              timestamp: Date.now(),
-            },
-          },
-        ],
-      });
-    const fork = async () => {
-      const response = await call("alice", `/chats/${aliceGrogu}/side`, {
+  await setup.test("exercises the member memory boundary", { timeout: 90_000 }, async (t) => {
+    const alice = (await (await call("alice", "/me")).json()).user;
+    const chat = async (user: string, selectedAgentId: string) => {
+      const response = await call(user, "/chats", {
         method: "POST",
-        headers: { "x-grogu-profile": alice.id, "x-alcove-capabilities": "side-chats-v1" },
-        body: JSON.stringify({ requestId: randomUUID() }),
+        body: JSON.stringify({ selectedAgentId }),
       });
-      assert.equal(response.status, 201, await response.clone().text());
+      assert.equal(response.status, 200, await response.clone().text());
       return (await response.json()).chat.id as string;
     };
-    const largeHistory = `Synthetic inherited start sentinel. ${"history ".repeat(8_000)}Synthetic inherited end sentinel.`;
-    if (scenario === "side-history") {
-      await seed("Synthetic inherited small-parent sentinel.");
-      const smallSide = await fork();
-      const smallStart = requests.length;
-      await turn("alice", alice.id, smallSide, "Recall my preference in the small side chat");
-      assert.match(JSON.stringify(requests.slice(smallStart)), /small-parent sentinel/u);
-      await seed(largeHistory);
-      const largeSide = await fork();
-      const largeStart = requests.length;
-      await turn("alice", alice.id, largeSide, "Recall my preference in the large side chat");
-      const captured = requests.slice(largeStart);
-      const flushes = captured.filter((request) =>
-        JSON.stringify(request.messages).includes("Pre-compaction memory flush"),
-      );
-      assert.ok(flushes.length > 0, "the inherited conversation must reach real memory execution");
-      assert.match(JSON.stringify(flushes), /inherited start sentinel/u);
-      assert.match(JSON.stringify(flushes), /inherited end sentinel/u);
-      const excerpts = flushes
-        .filter((request) => request.messages.at(-1)?.role === "user")
-        .flatMap((request) =>
-          request.messages.flatMap((message) => {
-            const parts =
-              typeof message.content === "string"
-                ? [message.content]
-                : Array.isArray(message.content)
-                  ? message.content.flatMap((part) =>
-                      isRecord(part) && part.type === "text" && typeof part.text === "string"
-                        ? [part.text]
-                        : [],
-                    )
-                  : [];
-            return parts
-              .filter((text) => text.includes("<conversation-data>\n"))
-              .map((text) =>
-                text.slice(
-                  text.indexOf("<conversation-data>\n") + "<conversation-data>\n".length,
-                  text.indexOf("\n</conversation-data>"),
-                ),
-              );
-          }),
-        );
-      assert.ok(excerpts.length > 1, "oversized memory inference must use bounded excerpts");
-      assert.ok(
-        excerpts.join("").includes(largeHistory),
-        "memory inference must retain all parent text",
-      );
-      for (const request of captured) {
-        assert.equal(request.authorization, "Bearer synthetic-request-only-key");
-      }
-      const parent = await seeder.read(authority, aliceGrogu);
-      assert.ok(parent.messages.some((message) => message.text === largeHistory));
-      return;
-    }
-    await seed(largeHistory);
-    const failureSide = await fork();
-    failFlush = true;
-    const failureStart = requests.length;
-    await turn("alice", alice.id, failureSide, "Recall with a failing final memory excerpt", true);
-    const failedRequests = requests.slice(failureStart);
-    assert.match(JSON.stringify(failedRequests), /inherited start sentinel/u);
-    assert.match(JSON.stringify(failedRequests), /inherited end sentinel/u);
-    assert.ok(
-      failedRequests.every(
-        (request) => !JSON.stringify(request.messages).includes("context summarization assistant"),
-      ),
-      "a later failed excerpt must prevent compaction despite earlier successful excerpts",
-    );
-    failFlush = false;
-    await turn("alice", alice.id, failureSide, "Recall after the memory tool recovers");
-    return;
-  }
-  if (scenario === "automation-isolation") {
-    await turn(
-      "alice",
-      alice.id,
-      aliceGrogu,
-      "Remember my lighthouse preference. Synthetic other chat history sentinel.",
-    );
-    const files = await createAuthorizedUserFiles({
-      usersRoot: await root(usersDir),
-      profileId: alice.id,
-      assertCurrent() {},
-      maxBytes: 64_000,
-      encryption,
-    });
-    t.after(() => files.dispose());
-    await files.create(`chats/${aliceGrogu}/sentinel.txt`, "Synthetic other chat file sentinel.");
-    const now = Math.floor(Date.now() / 60_000) * 60_000;
-    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
-    await app.startAutomations(() => {});
-    const headers = {
-      "x-grogu-profile": alice.id,
-      "x-alcove-capabilities":
-        "automations-context-v1, automation-runs-v1, automation-results-v1, automations-pacing-v1",
-    };
-    const automationCall = (route: string, init?: RequestInit) =>
-      call("alice", route, { ...init, headers: { ...headers, ...init?.headers } });
-    const createAutomation = async (
-      instructions: string,
-      contextAccess: "isolated" | "member" = "isolated",
-      subject = "alice",
-      profileId = alice.id,
-    ) => {
-      const response = await call(subject, "/automations", {
-        method: "POST",
-        headers: { ...headers, "x-grogu-profile": profileId },
-        body: JSON.stringify({
-          name: "Synthetic isolated automation",
-          instructions,
-          whenToNotify: "After each run.",
-          agentId: "grogu",
-          model: { provider: "sparky", id: "synthetic" },
-          contextAccess,
-          schedule: { kind: "every", everyMs: 60_000 },
-          ...(instructions === "Synthetic isolation probe"
-            ? { pacing: { minMs: 60_000, maxMs: 180_000 } }
-            : {}),
-        }),
-      });
-      assert.equal(response.status, 201, await response.clone().text());
-      return (await response.json()).automation;
-    };
-    const watchAbort = new AbortController();
-    t.after(() => watchAbort.abort());
-    const waitForDelivery = async (
+    const turn = async (
+      user: string,
+      profileId: string,
       id: string,
-      trigger: "manual" | "scheduled",
-      profileId = alice.id,
-      excludedRunId?: string,
+      text: string,
+      expectFailure = false,
+      automationsChat = false,
     ) => {
-      for await (const event of watch(path.join(stateDir, "state"), {
-        signal: watchAbort.signal,
-      })) {
-        void event;
-        const runs = await listProtectedAutomationLifecycleRuns(stateDir, id, {
-          profileId,
-          assertCurrent() {},
-          async revalidate() {},
-        });
-        assert.ok(runs);
-        const failed = runs.find(
-          (entry) =>
-            entry.trigger === trigger &&
-            entry.id !== excludedRunId &&
-            ["failed", "skipped"].includes(entry.status),
-        );
-        assert.equal(failed, undefined, JSON.stringify(failed));
-        const run = runs.find(
-          (entry) =>
-            entry.trigger === trigger &&
-            entry.id !== excludedRunId &&
-            entry.delivery === "delivered",
-        );
-        if (run) {
-          return run;
-        }
-      }
-      throw new Error("Automation storage watcher stopped before delivery.");
-    };
-    const runNow = async (
-      id: string,
-      subject = "alice",
-      profileId = alice.id,
-      excludedRunId?: string,
-    ) => {
-      const delivery = waitForDelivery(id, "manual", profileId, excludedRunId);
-      void delivery.catch(() => {});
-      const response = await call(subject, `/automations/${id}/run`, {
+      const response = await call(user, `/chats/${id}/turns`, {
         method: "POST",
-        headers: { ...headers, "x-grogu-profile": profileId },
+        headers: {
+          "x-grogu-profile": profileId,
+          ...(sideHistory ? { "x-alcove-capabilities": "side-chats-v1,specialist-stream-v1" } : {}),
+          ...(automationsChat ? { "x-alcove-capabilities": "automations-chat-v1" } : {}),
+        },
+        body: JSON.stringify({ provider: "sparky", text }),
       });
-      assert.equal(response.status, 202, await response.clone().text());
-      return await delivery;
-    };
-    const checkRequest = (request: (typeof requests)[number]) => {
-      const names = request.tools?.map((tool) => tool.function.name) ?? [];
-      assert.ok(
-        names.every(
-          (name) =>
-            !name.startsWith("memory_") &&
-            (!name.startsWith("sessions_") ||
-              name === "sessions_list" ||
-              name === "sessions_history") &&
-            name !== "message" &&
-            name !== "session_status" &&
-            name !== "intent",
-        ),
-      );
-      const serialized = JSON.stringify(request);
-      assert.doesNotMatch(serialized, /Synthetic blue lighthouse preference/u);
-      assert.doesNotMatch(serialized, /Synthetic other chat (history|file) sentinel/u);
-      assert.doesNotMatch(serialized, /Synthetic forbidden workspace memory/u);
-      if (!serialized.includes("context summarization assistant")) {
-        assert.equal(
-          serialized.split(
-            "This automation is isolated. You may list and read only this member's other isolated automation runs with `sessions_list` and `sessions_history`. Saved memory, ordinary chats, sending messages, and other members' data are unavailable.",
-          ).length - 1,
-          1,
-        );
-      }
-    };
-    const checkToolResults = (request: (typeof requests)[number]) => {
-      assert.ok(isolationTargets);
-      const currentTurn = request.messages.slice(
-        request.messages.findLastIndex((message) => message.role === "user") + 1,
-      );
-      const results = currentTurn.filter((message) => message.role === "tool");
-      const forbidden = results.filter((message) => message.tool_call_id?.startsWith("isolation"));
-      assert.equal(forbidden.length, 9);
-      for (const result of forbidden.filter(
-        (entry) => !entry.tool_call_id?.startsWith("isolationcall6"),
-      )) {
-        assert.match(
-          JSON.stringify(result.content),
-          /unavailable in isolated automations/u,
-          `Forbidden tool result ${result.tool_call_id}`,
-        );
-      }
+      assert.equal(response.status, 200, await response.clone().text());
+      const events = await response.text();
       assert.match(
-        JSON.stringify(
-          forbidden.find((entry) => entry.tool_call_id?.startsWith("isolationcall6"))?.content,
-        ),
-        /Tool message not found/u,
+        events,
+        expectFailure ? /"type":"error".*"code":"unavailable"/u : /"type":"done"/u,
+        events,
       );
-      const list = results.find((message) => message.tool_call_id?.startsWith("listsessions"));
-      assert.ok(
-        list,
-        `Missing list result: ${results.map((result) => result.tool_call_id).join(", ")}`,
-      );
-      const listContent = JSON.stringify(list.content);
-      const sessionId = (key: string) => key.slice(key.lastIndexOf(":") + 1);
-      assert.ok(listContent.includes(sessionId(isolationTargets.isolated)));
-      for (const kind of ["member", "unclassified", "foreign"] as const) {
-        assert.ok(!listContent.includes(sessionId(isolationTargets[kind])));
-      }
-      const allowed = results.find((message) => message.tool_call_id?.startsWith("readisolated"));
-      assert.ok(allowed);
-      assert.match(JSON.stringify(allowed.content), /Synthetic allowed isolated run/u);
-      for (const kind of ["member", "unclassified", "foreign"]) {
-        const denied = results.find((message) => message.tool_call_id?.startsWith(`read${kind}`));
-        assert.ok(denied, `${kind} history must return a tool result`);
-        assert.match(JSON.stringify(denied.content), /unavailable|not available/iu);
-      }
+      return events;
     };
-    const checkIsolatedRequests = (start: number) => {
-      const captured = requests.slice(start);
-      assert.ok(captured.length >= 2, "the provider must receive tool results");
-      for (const name of ["sessions_list", "sessions_history"]) {
+    const aliceGrogu = await chat("alice", "grogu");
+    if (sideHistory) {
+      const seeder = createProtectedChats({
+        stateDir,
+        maxChatsPerUser: 4,
+        agentCatalog: createProtectedAgentCatalog(),
+        usersRoot: await root(usersDir),
+        maxFileBytes: 64_000,
+      });
+      const authority = { profileId: alice.id, assertCurrent() {} };
+      const parentScope = { ...seeder.scope(authority, aliceGrogu), sessionId: aliceGrogu };
+      const seed = (content: string) =>
+        appendTranscriptMessages(parentScope, {
+          messages: [
+            { message: { role: "user", content, timestamp: Date.now() } },
+            {
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: "Synthetic parent reply." }],
+                api: "openai-completions",
+                provider: "sparky",
+                model: "synthetic",
+                usage: makeZeroUsageSnapshot(),
+                stopReason: "stop",
+                timestamp: Date.now(),
+              },
+            },
+          ],
+        });
+      const fork = async () => {
+        const response = await call("alice", `/chats/${aliceGrogu}/side`, {
+          method: "POST",
+          headers: { "x-grogu-profile": alice.id, "x-alcove-capabilities": "side-chats-v1" },
+          body: JSON.stringify({ requestId: randomUUID() }),
+        });
+        assert.equal(response.status, 201, await response.clone().text());
+        return (await response.json()).chat.id as string;
+      };
+      const largeHistory = `Synthetic inherited start sentinel. ${"history ".repeat(8_000)}Synthetic inherited end sentinel.`;
+      if (scenario === "side-history") {
+        await seed("Synthetic inherited small-parent sentinel.");
+        const smallSide = await fork();
+        const smallStart = requests.length;
+        await turn("alice", alice.id, smallSide, "Recall my preference in the small side chat");
+        assert.match(JSON.stringify(requests.slice(smallStart)), /small-parent sentinel/u);
+        await seed(largeHistory);
+        const largeSide = await fork();
+        const largeStart = requests.length;
+        await turn("alice", alice.id, largeSide, "Recall my preference in the large side chat");
+        const captured = requests.slice(largeStart);
+        const flushes = captured.filter((request) =>
+          JSON.stringify(request.messages).includes("Pre-compaction memory flush"),
+        );
         assert.ok(
-          captured.some((request) => request.tools?.some((tool) => tool.function.name === name)),
-          `the provider must receive ${name}`,
+          flushes.length > 0,
+          "the inherited conversation must reach real memory execution",
         );
+        assert.match(JSON.stringify(flushes), /inherited start sentinel/u);
+        assert.match(JSON.stringify(flushes), /inherited end sentinel/u);
+        const excerpts = flushes
+          .filter((request) => request.messages.at(-1)?.role === "user")
+          .flatMap((request) =>
+            request.messages.flatMap((message) => {
+              const parts =
+                typeof message.content === "string"
+                  ? [message.content]
+                  : Array.isArray(message.content)
+                    ? message.content.flatMap((part) =>
+                        isRecord(part) && part.type === "text" && typeof part.text === "string"
+                          ? [part.text]
+                          : [],
+                      )
+                    : [];
+              return parts
+                .filter((text) => text.includes("<conversation-data>\n"))
+                .map((text) =>
+                  text.slice(
+                    text.indexOf("<conversation-data>\n") + "<conversation-data>\n".length,
+                    text.indexOf("\n</conversation-data>"),
+                  ),
+                );
+            }),
+          );
+        assert.ok(excerpts.length > 1, "oversized memory inference must use bounded excerpts");
+        assert.ok(
+          excerpts.join("").includes(largeHistory),
+          "memory inference must retain all parent text",
+        );
+        for (const request of captured) {
+          assert.equal(request.authorization, "Bearer synthetic-request-only-key");
+        }
+        const parent = await seeder.read(authority, aliceGrogu);
+        assert.ok(parent.messages.some((message) => message.text === largeHistory));
+        return;
       }
-      for (const request of captured) {
-        checkRequest(request);
-      }
-      const last = captured.at(-1);
-      assert.ok(last);
-      checkToolResults(last);
-    };
-    const member = await createAutomation("Synthetic member baseline", "member");
-    const memberStart = requests.length;
-    const memberRun = await runNow(member.id);
-    const memberRequests = requests.slice(memberStart);
-    assert.ok(memberRequests[0]?.tools?.some((tool) => tool.function.name === "memory_search"));
-    assert.ok(memberRequests[0]?.tools?.some((tool) => tool.function.name === "sessions_list"));
-    assert.match(JSON.stringify(memberRequests), /Synthetic blue lighthouse preference/u);
-
-    const seed = await createAutomation("Synthetic allowed isolated run");
-    const seedRun = await runNow(seed.id);
-    const bob = (await (await call("bob", "/me")).json()).user;
-    assert.ok(seedRun.resultId);
-    const publicHeaders = (profileId: string) => ({
-      "x-grogu-profile": profileId,
-      "x-alcove-capabilities": "automations-public-v1, automation-results-v1",
-    });
-    const publicCall = (subject: string, profileId: string, route: string, init?: RequestInit) =>
-      call(subject, route, { ...init, headers: { ...publicHeaders(profileId), ...init?.headers } });
-    const publish = (id: string, method: "PUT" | "DELETE") =>
-      publicCall("alice", alice.id, `/automations/${id}/publication`, { method });
-    const follow = (method: "PUT" | "DELETE") =>
-      publicCall("bob", bob.id, `/automations/${seed.id}/follow`, { method });
-    const publicRuns = `/automations/public/${seed.id}/runs`;
-    assert.equal((await publish(member.id, "PUT")).status, 404);
-    assert.equal((await publish(seed.id, "PUT")).status, 200);
-    assert.equal((await publicCall("bob", bob.id, publicRuns)).status, 404);
-    assert.equal((await follow("PUT")).status, 200);
-    const ownerResultResponse = await publicCall(
-      "alice",
-      alice.id,
-      `/automations/${seed.id}/runs/${seedRun.resultId}`,
-    );
-    assert.equal(ownerResultResponse.status, 200);
-    const ownerResult = (await ownerResultResponse.json()).run;
-    const followerResultResponse = await publicCall(
-      "bob",
-      bob.id,
-      `${publicRuns}/${seedRun.resultId}`,
-    );
-    assert.equal(followerResultResponse.status, 200);
-    const followerResult = (await followerResultResponse.json()).run;
-    assert.deepEqual(followerResult, {
-      id: seedRun.resultId,
-      runAtMs: ownerResult.runAtMs,
-      completedAtMs: ownerResult.completedAtMs,
-      text: ownerResult.text,
-    });
-    assert.deepEqual((await (await publicCall("bob", bob.id, publicRuns)).json()).runs, [
-      followerResult,
-    ]);
-    assert.equal(
-      (await publicCall("bob", bob.id, `/automations/${seed.id}/runs/${seedRun.resultId}`)).status,
-      404,
-    );
-    assert.equal((await follow("DELETE")).status, 204);
-    assert.equal((await publicCall("bob", bob.id, publicRuns)).status, 404);
-    assert.equal((await follow("PUT")).status, 200);
-    assert.equal((await publish(seed.id, "DELETE")).status, 200);
-    assert.equal(
-      (await publicCall("bob", bob.id, `${publicRuns}/${seedRun.resultId}`)).status,
-      404,
-    );
-    const foreign = await createAutomation(
-      "Synthetic foreign isolated run",
-      "isolated",
-      "bob",
-      bob.id,
-    );
-    const foreignRun = await runNow(foreign.id, "bob", bob.id);
-    assert.ok(seedRun.runChatId);
-    assert.ok(memberRun.runChatId);
-    assert.ok(foreignRun.runChatId);
-    isolationTargets = {
-      isolated: `agent:protected:family:${alice.id}:${seedRun.runChatId}`,
-      member: `agent:protected:family:${alice.id}:${memberRun.runChatId}`,
-      unclassified: `agent:protected:family:${alice.id}:${aliceGrogu}`,
-      foreign: `agent:protected:family:${bob.id}:${foreignRun.runChatId}`,
-    };
-    const isolated = await createAutomation("Synthetic isolation probe");
-    const manualStart = requests.length;
-    const manualRun = await runNow(isolated.id);
-    checkIsolatedRequests(manualStart);
-    const enabled = await automationCall(`/automations/${isolated.id}`, {
-      method: "PATCH",
-      headers: { "if-match": isolated.version },
-      body: JSON.stringify({ enabled: true }),
-    });
-    assert.equal(enabled.status, 200, await enabled.clone().text());
-    const delivery = waitForDelivery(isolated.id, "scheduled");
-    const scheduledStart = requests.length;
-    t.mock.timers.tick(60_000);
-    await delivery;
-    checkIsolatedRequests(scheduledStart);
-    const paced = await automationCall(`/automations/${isolated.id}`);
-    assert.equal(paced.status, 200, await paced.clone().text());
-    const pacedAutomation = (await paced.json()).automation;
-    assert.equal(pacedAutomation.nextCheckReason, "model");
-    assert.equal(pacedAutomation.nextCheckAt, new Date(now + 180_000).toISOString());
-
-    overflowPending = true;
-    const compactionStart = requests.length;
-    await runNow(isolated.id, "alice", alice.id, manualRun.id);
-    const compactionRequests = requests.slice(compactionStart);
-    assert.ok(
-      compactionRequests.some((request) =>
-        JSON.stringify(request.messages).includes("context summarization assistant"),
-      ),
-      "the isolated run must reach compaction",
-    );
-    assert.ok(
-      compactionRequests.every(
-        (request) => !JSON.stringify(request.messages).includes("Pre-compaction memory flush"),
-      ),
-      "isolated compaction must not flush member memory",
-    );
-    checkIsolatedRequests(compactionStart);
-
-    t.mock.timers.reset();
-    const child = await createAutomation("Synthetic child isolation probe");
-    const childStart = requests.length;
-    await runNow(child.id);
-    const childRequests = requests.slice(childStart);
-    const childContinuation = childRequests.find(
-      (request) =>
-        JSON.stringify(request.messages).includes("## Current agent: Travel (travel)") &&
-        request.messages.some((message) => message.role === "tool"),
-    );
-    assert.ok(childContinuation, "a real specialist child must return tool results");
-    for (const name of ["sessions_list", "sessions_history"]) {
+      await seed(largeHistory);
+      const failureSide = await fork();
+      failFlush = true;
+      const failureStart = requests.length;
+      await turn(
+        "alice",
+        alice.id,
+        failureSide,
+        "Recall with a failing final memory excerpt",
+        true,
+      );
+      const failedRequests = requests.slice(failureStart);
+      assert.match(JSON.stringify(failedRequests), /inherited start sentinel/u);
+      assert.match(JSON.stringify(failedRequests), /inherited end sentinel/u);
       assert.ok(
-        childContinuation.tools?.some((tool) => tool.function.name === name),
-        `the specialist must receive ${name}`,
-      );
-    }
-    for (const request of childRequests) {
-      checkRequest(request);
-    }
-    checkToolResults(childContinuation);
-    return;
-  }
-  if (scenario === "overflow-failure") {
-    await turn("alice", alice.id, aliceGrogu, "Remember my lighthouse preference");
-    const beforeFailedOverflow = requests.length;
-    failOverflowFlush = true;
-    overflowPending = true;
-    await turn("alice", alice.id, aliceGrogu, "Trigger overflow failure", true);
-    const failedRequests = requests.slice(beforeFailedOverflow);
-    assert.ok(
-      failedRequests.some((request) => {
-        const messages = JSON.stringify(request.messages);
-        return (
-          messages.includes("Pre-compaction memory flush") &&
-          messages.includes("Trigger overflow failure")
-        );
-      }),
-      "the failed overflow must attempt to save the current conversation",
-    );
-    assert.ok(
-      failedRequests.every(
-        (request) => !JSON.stringify(request.messages).includes("context summarization assistant"),
-      ),
-      "a failed member flush must prevent compaction",
-    );
-    return;
-  }
-  if (scenario === "threshold") {
-    await turn("alice", alice.id, aliceGrogu, "Remember my lighthouse preference");
-    const beforeThreshold = requests.length;
-    await turn("alice", alice.id, aliceGrogu, "Trigger threshold");
-    const thresholdRequests = requests.slice(beforeThreshold);
-    const summaryIndex = thresholdRequests.findIndex((request) =>
-      JSON.stringify(request.messages).includes("context summarization assistant"),
-    );
-    assert.notEqual(summaryIndex, -1, "the turn must reach in-turn compaction");
-    const summaryRequest = thresholdRequests[summaryIndex];
-    assert.ok(summaryRequest);
-    assert.equal(summaryRequest.authorization, "Bearer synthetic-request-only-key");
-    assert.ok(
-      thresholdRequests.slice(0, summaryIndex).some((request) => {
-        const messages = JSON.stringify(request.messages);
-        return (
-          messages.includes("Pre-compaction memory flush") && messages.includes("Trigger threshold")
-        );
-      }),
-      "in-turn compaction must flush the current conversation first",
-    );
-    failThresholdFlush = true;
-    const beforeFailure = requests.length;
-    await turn("alice", alice.id, aliceGrogu, "Trigger threshold failure");
-    const failureRequests = requests.slice(beforeFailure);
-    assert.ok(
-      failureRequests.some((request) => {
-        const messages = JSON.stringify(request.messages);
-        return (
-          messages.includes("Pre-compaction memory flush") &&
-          messages.includes("Trigger threshold failure")
-        );
-      }),
-    );
-    assert.ok(
-      failureRequests.every(
-        (request) => !JSON.stringify(request.messages).includes("context summarization assistant"),
-      ),
-      "a failed in-turn flush must prevent compaction",
-    );
-    failThresholdFlush = false;
-    overflowThresholdFlush = true;
-    const beforeFlushOverflow = requests.length;
-    await turn("alice", alice.id, aliceGrogu, "Trigger threshold flush overflow");
-    const flushOverflowRequests = requests.slice(beforeFlushOverflow);
-    const failedFlushIndex = flushOverflowRequests.findIndex((request) => {
-      const messages = JSON.stringify(request.messages);
-      return (
-        messages.includes("Pre-compaction memory flush") &&
-        messages.includes("Trigger threshold flush overflow")
-      );
-    });
-    assert.notEqual(
-      failedFlushIndex,
-      -1,
-      "the current conversation must reach the overflowing flush",
-    );
-    assert.ok(
-      flushOverflowRequests
-        .slice(failedFlushIndex)
-        .every(
+        failedRequests.every(
           (request) =>
             !JSON.stringify(request.messages).includes("context summarization assistant"),
         ),
-      "an overflowing member flush must not compact its detached snapshot",
-    );
-    assert.doesNotMatch(JSON.stringify(requests), /Synthetic forbidden workspace memory/u);
-    return;
-  }
-  const bob = (await (await call("bob", "/me")).json()).user;
-  const aliceTravel = await chat("alice", "travel");
-  const bobGrogu = await chat("bob", "grogu");
-  const bobTravel = await chat("bob", "travel");
-  const automationCatalogResponse = await call("alice", "/automations/catalog", {
-    headers: {
-      "x-grogu-profile": alice.id,
-      "x-alcove-capabilities": "automations-chat-v1",
-    },
-  });
-  assert.equal(
-    automationCatalogResponse.status,
-    200,
-    await automationCatalogResponse.clone().text(),
-  );
-  const automationCatalog = await automationCatalogResponse.json();
-  assert.equal(automationCatalog.capabilities.automations.chat?.list, true);
-  const beforeCombined = requests.length;
-  await turn("alice", alice.id, aliceGrogu, "Remember and inspect my automations", false, true);
-  const combinedRequests = requests.slice(beforeCombined);
-  const toolSets = combinedRequests.map((request) =>
-    (request.tools ?? []).map((tool) => tool.function.name),
-  );
-  assert.ok(
-    toolSets.some((names) => names.includes("memory_store") && names.includes("automations_list")),
-    JSON.stringify(toolSets),
-  );
-  const toolOutputs = combinedRequests.flatMap((request) =>
-    request.messages.flatMap((message) =>
-      message.role === "tool" && typeof message.content === "string"
-        ? [JSON.parse(message.content)]
-        : [],
-    ),
-  );
-  assert.ok(toolOutputs.some((output) => output.writeApplied === false));
-  const authoringCapabilities = "automations-chat-v1, automations-authoring-v1";
-  const authoringResponse = await call("alice", "/automations/authoring", {
-    method: "POST",
-    headers: {
-      "x-grogu-profile": alice.id,
-      "x-alcove-capabilities": authoringCapabilities,
-    },
-  });
-  assert.equal(authoringResponse.status, 201, await authoringResponse.clone().text());
-  const authoringChat = (await authoringResponse.json()).chat;
-  const beforeAuthoring = requests.length;
-  const authoringTurn = await call("alice", `/chats/${authoringChat.id}/turns`, {
-    method: "POST",
-    headers: {
-      "x-grogu-profile": alice.id,
-      "x-alcove-capabilities": authoringCapabilities,
-    },
-    body: JSON.stringify({
-      provider: "sparky",
-      text: "Recall in authoring",
-      authoring: {
-        draftRevision: "1",
-        draft: {
-          name: "Synthetic authoring draft",
-          instructions: "Summarize public project updates.",
-          whenToNotify: "Only when there is a meaningful update.",
-          agentId: "travel",
-          model: { provider: "sparky", id: "synthetic" },
-          thinking: "low",
-          schedule: { kind: "every", everyMs: 60_000 },
-        },
+        "a later failed excerpt must prevent compaction despite earlier successful excerpts",
+      );
+      failFlush = false;
+      await turn("alice", alice.id, failureSide, "Recall after the memory tool recovers");
+      return;
+    }
+    if (scenario === "automation-isolation") {
+      await turn(
+        "alice",
+        alice.id,
+        aliceGrogu,
+        "Remember my lighthouse preference. Synthetic other chat history sentinel.",
+      );
+      const files = await createAuthorizedUserFiles({
+        usersRoot: await root(usersDir),
+        profileId: alice.id,
+        assertCurrent() {},
+        maxBytes: 64_000,
+        encryption,
+      });
+      t.after(() => files.dispose());
+      await files.create(`chats/${aliceGrogu}/sentinel.txt`, "Synthetic other chat file sentinel.");
+      const now = Math.floor(Date.now() / 60_000) * 60_000;
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+      await app.startAutomations(() => {});
+      const headers = {
+        "x-grogu-profile": alice.id,
+        "x-alcove-capabilities":
+          "automations-context-v1, automation-runs-v1, automation-results-v1, automations-pacing-v1",
+      };
+      const automationCall = (route: string, init?: RequestInit) =>
+        call("alice", route, { ...init, headers: { ...headers, ...init?.headers } });
+      const createAutomation = async (
+        instructions: string,
+        contextAccess: "isolated" | "member" = "isolated",
+        subject = "alice",
+        profileId = alice.id,
+      ) => {
+        const response = await call(subject, "/automations", {
+          method: "POST",
+          headers: { ...headers, "x-grogu-profile": profileId },
+          body: JSON.stringify({
+            name: "Synthetic isolated automation",
+            instructions,
+            whenToNotify: "After each run.",
+            agentId: "grogu",
+            model: { provider: "sparky", id: "synthetic" },
+            contextAccess,
+            schedule: { kind: "every", everyMs: 60_000 },
+            ...(instructions === "Synthetic isolation probe"
+              ? { pacing: { minMs: 60_000, maxMs: 180_000 } }
+              : {}),
+          }),
+        });
+        assert.equal(response.status, 201, await response.clone().text());
+        return (await response.json()).automation;
+      };
+      const watchAbort = new AbortController();
+      t.after(() => watchAbort.abort());
+      const waitForDelivery = async (
+        id: string,
+        trigger: "manual" | "scheduled",
+        profileId = alice.id,
+        excludedRunId?: string,
+      ) => {
+        for await (const event of watch(path.join(stateDir, "state"), {
+          signal: watchAbort.signal,
+        })) {
+          void event;
+          const runs = await listProtectedAutomationLifecycleRuns(stateDir, id, {
+            profileId,
+            assertCurrent() {},
+            async revalidate() {},
+          });
+          assert.ok(runs);
+          const failed = runs.find(
+            (entry) =>
+              entry.trigger === trigger &&
+              entry.id !== excludedRunId &&
+              ["failed", "skipped"].includes(entry.status),
+          );
+          assert.equal(failed, undefined, JSON.stringify(failed));
+          const run = runs.find(
+            (entry) =>
+              entry.trigger === trigger &&
+              entry.id !== excludedRunId &&
+              entry.delivery === "delivered",
+          );
+          if (run) {
+            return run;
+          }
+        }
+        throw new Error("Automation storage watcher stopped before delivery.");
+      };
+      const runNow = async (
+        id: string,
+        subject = "alice",
+        profileId = alice.id,
+        excludedRunId?: string,
+      ) => {
+        const delivery = waitForDelivery(id, "manual", profileId, excludedRunId);
+        void delivery.catch(() => {});
+        const response = await call(subject, `/automations/${id}/run`, {
+          method: "POST",
+          headers: { ...headers, "x-grogu-profile": profileId },
+        });
+        assert.equal(response.status, 202, await response.clone().text());
+        return await delivery;
+      };
+      const checkRequest = (request: (typeof requests)[number]) => {
+        const names = request.tools?.map((tool) => tool.function.name) ?? [];
+        assert.ok(
+          names.every(
+            (name) =>
+              !name.startsWith("memory_") &&
+              (!name.startsWith("sessions_") ||
+                name === "sessions_list" ||
+                name === "sessions_history" ||
+                name === "sessions_send") &&
+              name !== "message" &&
+              name !== "session_status" &&
+              name !== "intent",
+          ),
+        );
+        const serialized = JSON.stringify(request);
+        assert.doesNotMatch(serialized, /Synthetic blue lighthouse preference/u);
+        assert.doesNotMatch(serialized, /Synthetic other chat (history|file) sentinel/u);
+        assert.doesNotMatch(serialized, /Synthetic forbidden workspace memory/u);
+        if (!serialized.includes("context summarization assistant")) {
+          assert.equal(
+            serialized.split(
+              "This automation is isolated. You can list and read only admitted isolated automation runs.",
+            ).length - 1,
+            1,
+          );
+          assert.match(
+            serialized,
+            /sessions_send mode=post is available, it stages a result only for host-authorized Main or linked destinations/u,
+          );
+        }
+      };
+      const checkToolResults = (request: (typeof requests)[number], specialist = false) => {
+        assert.ok(isolationTargets);
+        const currentTurn = request.messages.slice(
+          request.messages.findLastIndex((message) => message.role === "user") + 1,
+        );
+        const results = currentTurn.filter((message) => message.role === "tool");
+        const forbidden = results.filter((message) =>
+          message.tool_call_id?.startsWith("isolation"),
+        );
+        assert.equal(forbidden.length, 9);
+        for (const result of forbidden) {
+          const denied = result.tool_call_id?.startsWith("isolationcall4")
+            ? specialist
+              ? /Tool sessions_send not found/u
+              : /Only request-bound steering is available/u
+            : result.tool_call_id?.startsWith("isolationcall6")
+              ? /Tool message not found/u
+              : /unavailable in isolated automations/u;
+          assert.match(
+            JSON.stringify(result.content),
+            denied,
+            `Forbidden tool result ${result.tool_call_id}`,
+          );
+        }
+        const list = results.find((message) => message.tool_call_id?.startsWith("listsessions"));
+        assert.ok(
+          list,
+          `Missing list result: ${results.map((result) => result.tool_call_id).join(", ")}`,
+        );
+        const listContent = JSON.stringify(list.content);
+        const sessionId = (key: string) => key.slice(key.lastIndexOf(":") + 1);
+        assert.ok(listContent.includes(sessionId(isolationTargets.isolated)));
+        for (const kind of ["member", "unclassified", "foreign"] as const) {
+          assert.ok(!listContent.includes(sessionId(isolationTargets[kind])));
+        }
+        const allowed = results.find((message) => message.tool_call_id?.startsWith("readisolated"));
+        assert.ok(allowed);
+        assert.match(JSON.stringify(allowed.content), /Synthetic allowed isolated run/u);
+        for (const kind of ["member", "unclassified", "foreign"]) {
+          const denied = results.find((message) => message.tool_call_id?.startsWith(`read${kind}`));
+          assert.ok(denied, `${kind} history must return a tool result`);
+          assert.match(JSON.stringify(denied.content), /unavailable|not available/iu);
+        }
+      };
+      const checkIsolatedRequests = (start: number) => {
+        const captured = requests.slice(start);
+        assert.ok(captured.length >= 2, "the provider must receive tool results");
+        for (const name of ["sessions_list", "sessions_history", "sessions_send"]) {
+          assert.ok(
+            captured.some((request) => request.tools?.some((tool) => tool.function.name === name)),
+            `the provider must receive ${name}`,
+          );
+        }
+        for (const request of captured) {
+          checkRequest(request);
+        }
+        const last = captured.at(-1);
+        assert.ok(last);
+        checkToolResults(last);
+      };
+      const member = await createAutomation("Synthetic member baseline", "member");
+      const memberStart = requests.length;
+      const memberRun = await runNow(member.id);
+      const memberRequests = requests.slice(memberStart);
+      assert.ok(memberRequests[0]?.tools?.some((tool) => tool.function.name === "memory_search"));
+      assert.ok(memberRequests[0]?.tools?.some((tool) => tool.function.name === "sessions_list"));
+      assert.match(JSON.stringify(memberRequests), /Synthetic blue lighthouse preference/u);
+
+      const seed = await createAutomation("Synthetic allowed isolated run");
+      const seedRun = await runNow(seed.id);
+      const bob = (await (await call("bob", "/me")).json()).user;
+      assert.ok(seedRun.resultId);
+      const publicHeaders = (profileId: string) => ({
+        "x-grogu-profile": profileId,
+        "x-alcove-capabilities": "automations-public-v1, automation-results-v1",
+      });
+      const publicCall = (subject: string, profileId: string, route: string, init?: RequestInit) =>
+        call(subject, route, {
+          ...init,
+          headers: { ...publicHeaders(profileId), ...init?.headers },
+        });
+      const publish = (id: string, method: "PUT" | "DELETE") =>
+        publicCall("alice", alice.id, `/automations/${id}/publication`, { method });
+      const follow = (method: "PUT" | "DELETE") =>
+        publicCall("bob", bob.id, `/automations/${seed.id}/follow`, { method });
+      const publicRuns = `/automations/public/${seed.id}/runs`;
+      assert.equal((await publish(member.id, "PUT")).status, 404);
+      assert.equal((await publish(seed.id, "PUT")).status, 200);
+      assert.equal((await publicCall("bob", bob.id, publicRuns)).status, 404);
+      assert.equal((await follow("PUT")).status, 200);
+      const ownerResultResponse = await publicCall(
+        "alice",
+        alice.id,
+        `/automations/${seed.id}/runs/${seedRun.resultId}`,
+      );
+      assert.equal(ownerResultResponse.status, 200);
+      const ownerResult = (await ownerResultResponse.json()).run;
+      const followerResultResponse = await publicCall(
+        "bob",
+        bob.id,
+        `${publicRuns}/${seedRun.resultId}`,
+      );
+      assert.equal(followerResultResponse.status, 200);
+      const followerResult = (await followerResultResponse.json()).run;
+      assert.deepEqual(followerResult, {
+        id: seedRun.resultId,
+        runAtMs: ownerResult.runAtMs,
+        completedAtMs: ownerResult.completedAtMs,
+        text: ownerResult.text,
+      });
+      assert.deepEqual((await (await publicCall("bob", bob.id, publicRuns)).json()).runs, [
+        followerResult,
+      ]);
+      assert.equal(
+        (await publicCall("bob", bob.id, `/automations/${seed.id}/runs/${seedRun.resultId}`))
+          .status,
+        404,
+      );
+      assert.equal((await follow("DELETE")).status, 204);
+      assert.equal((await publicCall("bob", bob.id, publicRuns)).status, 404);
+      assert.equal((await follow("PUT")).status, 200);
+      assert.equal((await publish(seed.id, "DELETE")).status, 200);
+      assert.equal(
+        (await publicCall("bob", bob.id, `${publicRuns}/${seedRun.resultId}`)).status,
+        404,
+      );
+      const foreign = await createAutomation(
+        "Synthetic foreign isolated run",
+        "isolated",
+        "bob",
+        bob.id,
+      );
+      const foreignRun = await runNow(foreign.id, "bob", bob.id);
+      assert.ok(seedRun.runChatId);
+      assert.ok(memberRun.runChatId);
+      assert.ok(foreignRun.runChatId);
+      isolationTargets = {
+        isolated: `agent:protected:family:${alice.id}:${seedRun.runChatId}`,
+        member: `agent:protected:family:${alice.id}:${memberRun.runChatId}`,
+        unclassified: `agent:protected:family:${alice.id}:${aliceGrogu}`,
+        foreign: `agent:protected:family:${bob.id}:${foreignRun.runChatId}`,
+      };
+      const isolated = await createAutomation("Synthetic isolation probe");
+      const manualStart = requests.length;
+      const manualRun = await runNow(isolated.id);
+      checkIsolatedRequests(manualStart);
+      const enabled = await automationCall(`/automations/${isolated.id}`, {
+        method: "PATCH",
+        headers: { "if-match": isolated.version },
+        body: JSON.stringify({ enabled: true }),
+      });
+      assert.equal(enabled.status, 200, await enabled.clone().text());
+      const delivery = waitForDelivery(isolated.id, "scheduled");
+      const scheduledStart = requests.length;
+      t.mock.timers.tick(60_000);
+      await delivery;
+      checkIsolatedRequests(scheduledStart);
+      const paced = await automationCall(`/automations/${isolated.id}`);
+      assert.equal(paced.status, 200, await paced.clone().text());
+      const pacedAutomation = (await paced.json()).automation;
+      assert.equal(pacedAutomation.nextCheckReason, "model");
+      assert.equal(pacedAutomation.nextCheckAt, new Date(now + 180_000).toISOString());
+
+      overflowPending = true;
+      const compactionStart = requests.length;
+      await runNow(isolated.id, "alice", alice.id, manualRun.id);
+      const compactionRequests = requests.slice(compactionStart);
+      assert.ok(
+        compactionRequests.some((request) =>
+          JSON.stringify(request.messages).includes("context summarization assistant"),
+        ),
+        "the isolated run must reach compaction",
+      );
+      assert.ok(
+        compactionRequests.every(
+          (request) => !JSON.stringify(request.messages).includes("Pre-compaction memory flush"),
+        ),
+        "isolated compaction must not flush member memory",
+      );
+      checkIsolatedRequests(compactionStart);
+
+      t.mock.timers.reset();
+      const child = await createAutomation("Synthetic child isolation probe");
+      const childStart = requests.length;
+      await runNow(child.id);
+      const childRequests = requests.slice(childStart);
+      const childContinuation = childRequests.find(
+        (request) =>
+          JSON.stringify(request.messages).includes("## Current agent: Travel (travel)") &&
+          request.messages.some((message) => message.role === "tool"),
+      );
+      assert.ok(childContinuation, "a real specialist child must return tool results");
+      assert.ok(!childContinuation.tools?.some((tool) => tool.function.name === "sessions_send"));
+      for (const name of ["sessions_list", "sessions_history"]) {
+        assert.ok(
+          childContinuation.tools?.some((tool) => tool.function.name === name),
+          `the specialist must receive ${name}`,
+        );
+      }
+      for (const request of childRequests) {
+        checkRequest(request);
+      }
+      checkToolResults(childContinuation, true);
+      return;
+    }
+    if (scenario === "overflow-failure") {
+      await turn("alice", alice.id, aliceGrogu, "Remember my lighthouse preference");
+      const beforeFailedOverflow = requests.length;
+      failOverflowFlush = true;
+      overflowPending = true;
+      await turn("alice", alice.id, aliceGrogu, "Trigger overflow failure", true);
+      const failedRequests = requests.slice(beforeFailedOverflow);
+      assert.ok(
+        failedRequests.some((request) => {
+          const messages = JSON.stringify(request.messages);
+          return (
+            messages.includes("Pre-compaction memory flush") &&
+            messages.includes("Trigger overflow failure")
+          );
+        }),
+        "the failed overflow must attempt to save the current conversation",
+      );
+      assert.ok(
+        failedRequests.every(
+          (request) =>
+            !JSON.stringify(request.messages).includes("context summarization assistant"),
+        ),
+        "a failed member flush must prevent compaction",
+      );
+      return;
+    }
+    if (scenario === "threshold") {
+      await turn("alice", alice.id, aliceGrogu, "Remember my lighthouse preference");
+      const beforeThreshold = requests.length;
+      await turn("alice", alice.id, aliceGrogu, "Trigger threshold");
+      const thresholdRequests = requests.slice(beforeThreshold);
+      const summaryIndex = thresholdRequests.findIndex((request) =>
+        JSON.stringify(request.messages).includes("context summarization assistant"),
+      );
+      assert.notEqual(summaryIndex, -1, "the turn must reach in-turn compaction");
+      const summaryRequest = thresholdRequests[summaryIndex];
+      assert.ok(summaryRequest);
+      assert.equal(summaryRequest.authorization, "Bearer synthetic-request-only-key");
+      assert.ok(
+        thresholdRequests.slice(0, summaryIndex).some((request) => {
+          const messages = JSON.stringify(request.messages);
+          return (
+            messages.includes("Pre-compaction memory flush") &&
+            messages.includes("Trigger threshold")
+          );
+        }),
+        "in-turn compaction must flush the current conversation first",
+      );
+      failThresholdFlush = true;
+      const beforeFailure = requests.length;
+      await turn("alice", alice.id, aliceGrogu, "Trigger threshold failure");
+      const failureRequests = requests.slice(beforeFailure);
+      assert.ok(
+        failureRequests.some((request) => {
+          const messages = JSON.stringify(request.messages);
+          return (
+            messages.includes("Pre-compaction memory flush") &&
+            messages.includes("Trigger threshold failure")
+          );
+        }),
+      );
+      assert.ok(
+        failureRequests.every(
+          (request) =>
+            !JSON.stringify(request.messages).includes("context summarization assistant"),
+        ),
+        "a failed in-turn flush must prevent compaction",
+      );
+      failThresholdFlush = false;
+      overflowThresholdFlush = true;
+      const beforeFlushOverflow = requests.length;
+      await turn("alice", alice.id, aliceGrogu, "Trigger threshold flush overflow");
+      const flushOverflowRequests = requests.slice(beforeFlushOverflow);
+      const failedFlushIndex = flushOverflowRequests.findIndex((request) => {
+        const messages = JSON.stringify(request.messages);
+        return (
+          messages.includes("Pre-compaction memory flush") &&
+          messages.includes("Trigger threshold flush overflow")
+        );
+      });
+      assert.notEqual(
+        failedFlushIndex,
+        -1,
+        "the current conversation must reach the overflowing flush",
+      );
+      assert.ok(
+        flushOverflowRequests
+          .slice(failedFlushIndex)
+          .every(
+            (request) =>
+              !JSON.stringify(request.messages).includes("context summarization assistant"),
+          ),
+        "an overflowing member flush must not compact its detached snapshot",
+      );
+      assert.doesNotMatch(JSON.stringify(requests), /Synthetic forbidden workspace memory/u);
+      return;
+    }
+    const bob = (await (await call("bob", "/me")).json()).user;
+    const aliceTravel = await chat("alice", "travel");
+    const bobGrogu = await chat("bob", "grogu");
+    const bobTravel = await chat("bob", "travel");
+    const automationCatalogResponse = await call("alice", "/automations/catalog", {
+      headers: {
+        "x-grogu-profile": alice.id,
+        "x-alcove-capabilities": "automations-chat-v1",
       },
-    }),
-  });
-  assert.equal(authoringTurn.status, 200, await authoringTurn.clone().text());
-  assert.match(await authoringTurn.text(), /"type":"done"/u);
-  const authoringRequests = requests.slice(beforeAuthoring);
-  assert.ok(
-    authoringRequests.some((request) => {
-      const names = new Set((request.tools ?? []).map((tool) => tool.function.name));
-      return names.has("memory_search") && names.has("automation_draft_read");
-    }),
-    "authoring must offer both member memory and draft tools",
-  );
-  const authoringOutputs = authoringRequests.flatMap((request) =>
-    request.messages
-      .filter((message) => message.role === "tool" && typeof message.content === "string")
-      .map((message) => message.content),
-  );
-  assert.match(JSON.stringify(authoringOutputs), /Synthetic blue lighthouse preference/u);
-  assert.match(JSON.stringify(authoringOutputs), /Synthetic authoring draft/u);
-  await turn("alice", alice.id, aliceGrogu, "Recall lighthouse");
-  const list = await (
-    await call("alice", "/memory", { headers: { "x-grogu-profile": alice.id } })
-  ).json();
-  assert.equal(list.notes.length, 1);
-  assert.match(
-    await turn("alice", alice.id, aliceTravel, "Recall lighthouse"),
-    /Synthetic blue lighthouse preference/u,
-  );
-  const bobSearch = await turn("bob", bob.id, bobGrogu, "Recall lighthouse");
-  assert.match(bobSearch, /results/u);
-  assert.doesNotMatch(bobSearch, /Synthetic blue lighthouse preference/u);
-  const bobRead = await turn("bob", bob.id, bobTravel, `Read ${list.notes[0].name}`);
-  assert.match(bobRead, /not_found/u);
-  assert.doesNotMatch(bobRead, /Synthetic blue lighthouse preference/u);
-  const note = await (
-    await call("alice", `/memory/${list.notes[0].id}`, { headers: { "x-grogu-profile": alice.id } })
-  ).json();
-  assert.match(note.text, /Synthetic blue lighthouse preference/u);
-  assert.match(note.text, /Synthetic flush preserved memory/u);
-  const ciphertext = await readFile(
-    path.join(
+    });
+    assert.equal(
+      automationCatalogResponse.status,
+      200,
+      await automationCatalogResponse.clone().text(),
+    );
+    const automationCatalog = await automationCatalogResponse.json();
+    assert.equal(automationCatalog.capabilities.automations.chat?.list, true);
+    const beforeCombined = requests.length;
+    await turn("alice", alice.id, aliceGrogu, "Remember and inspect my automations", false, true);
+    const combinedRequests = requests.slice(beforeCombined);
+    const toolSets = combinedRequests.map((request) =>
+      (request.tools ?? []).map((tool) => tool.function.name),
+    );
+    assert.ok(
+      toolSets.some(
+        (names) => names.includes("memory_store") && names.includes("automations_list"),
+      ),
+      JSON.stringify(toolSets),
+    );
+    const toolOutputs = combinedRequests.flatMap((request) =>
+      request.messages.flatMap((message) =>
+        message.role === "tool" && typeof message.content === "string"
+          ? [JSON.parse(message.content)]
+          : [],
+      ),
+    );
+    assert.ok(toolOutputs.some((output) => output.writeApplied === false));
+    const authoringCapabilities = "automations-chat-v1, automations-authoring-v1";
+    const authoringResponse = await call("alice", "/automations/authoring", {
+      method: "POST",
+      headers: {
+        "x-grogu-profile": alice.id,
+        "x-alcove-capabilities": authoringCapabilities,
+      },
+    });
+    assert.equal(authoringResponse.status, 201, await authoringResponse.clone().text());
+    const authoringChat = (await authoringResponse.json()).chat;
+    const beforeAuthoring = requests.length;
+    const authoringTurn = await call("alice", `/chats/${authoringChat.id}/turns`, {
+      method: "POST",
+      headers: {
+        "x-grogu-profile": alice.id,
+        "x-alcove-capabilities": authoringCapabilities,
+      },
+      body: JSON.stringify({
+        provider: "sparky",
+        text: "Recall in authoring",
+        authoring: {
+          draftRevision: "1",
+          draft: {
+            name: "Synthetic authoring draft",
+            instructions: "Summarize public project updates.",
+            whenToNotify: "Only when there is a meaningful update.",
+            agentId: "travel",
+            model: { provider: "sparky", id: "synthetic" },
+            thinking: "low",
+            schedule: { kind: "every", everyMs: 60_000 },
+          },
+        },
+      }),
+    });
+    assert.equal(authoringTurn.status, 200, await authoringTurn.clone().text());
+    assert.match(await authoringTurn.text(), /"type":"done"/u);
+    const authoringRequests = requests.slice(beforeAuthoring);
+    assert.ok(
+      authoringRequests.some((request) => {
+        const names = new Set((request.tools ?? []).map((tool) => tool.function.name));
+        return names.has("memory_search") && names.has("automation_draft_read");
+      }),
+      "authoring must offer both member memory and draft tools",
+    );
+    const authoringOutputs = authoringRequests.flatMap((request) =>
+      request.messages
+        .filter((message) => message.role === "tool" && typeof message.content === "string")
+        .map((message) => message.content),
+    );
+    assert.match(JSON.stringify(authoringOutputs), /Synthetic blue lighthouse preference/u);
+    assert.match(JSON.stringify(authoringOutputs), /Synthetic authoring draft/u);
+    await turn("alice", alice.id, aliceGrogu, "Recall lighthouse");
+    const list = await (
+      await call("alice", "/memory", { headers: { "x-grogu-profile": alice.id } })
+    ).json();
+    assert.equal(list.notes.length, 1);
+    assert.match(
+      await turn("alice", alice.id, aliceTravel, "Recall lighthouse"),
+      /Synthetic blue lighthouse preference/u,
+    );
+    const bobSearch = await turn("bob", bob.id, bobGrogu, "Recall lighthouse");
+    assert.match(bobSearch, /results/u);
+    assert.doesNotMatch(bobSearch, /Synthetic blue lighthouse preference/u);
+    const bobRead = await turn("bob", bob.id, bobTravel, `Read ${list.notes[0].name}`);
+    assert.match(bobRead, /not_found/u);
+    assert.doesNotMatch(bobRead, /Synthetic blue lighthouse preference/u);
+    const note = await (
+      await call("alice", `/memory/${list.notes[0].id}`, {
+        headers: { "x-grogu-profile": alice.id },
+      })
+    ).json();
+    assert.match(note.text, /Synthetic blue lighthouse preference/u);
+    assert.match(note.text, /Synthetic flush preserved memory/u);
+    const ciphertext = await readFile(
+      path.join(
+        usersDir,
+        authorizedUserFilesDirectory(alice.id),
+        "member-memory",
+        list.notes[0].name,
+      ),
+    );
+    assert.equal(isStorageValueEncrypted(ciphertext), true);
+    assert.equal(ciphertext.includes("Synthetic blue lighthouse preference"), false);
+    assert.deepEqual(
+      (await (await call("bob", "/memory", { headers: { "x-grogu-profile": bob.id } })).json())
+        .notes,
+      [],
+    );
+    assert.equal(
+      (await call("bob", `/memory/${list.notes[0].id}`, { headers: { "x-grogu-profile": bob.id } }))
+        .status,
+      404,
+    );
+    assert.doesNotMatch(
+      await turn("bob", bob.id, bobTravel, "Recall forbidden workspace"),
+      /Synthetic forbidden workspace memory/u,
+    );
+    assert.equal(
+      (
+        await call("bob", `/chats/${aliceGrogu}/turns`, {
+          method: "POST",
+          headers: { "x-grogu-profile": alice.id },
+          body: JSON.stringify({ provider: "sparky", text: "Recall lighthouse" }),
+        })
+      ).status,
+      404,
+    );
+    assert.equal(
+      (await call("bob", "/memory", { headers: { "x-grogu-profile": alice.id } })).status,
+      403,
+    );
+    const beforeOverflow = requests.length;
+    overflowPending = true;
+    await turn("alice", alice.id, aliceGrogu, "Trigger overflow");
+    const overflowRequests = requests.slice(beforeOverflow);
+    const summaryIndex = overflowRequests.findIndex((request) =>
+      JSON.stringify(request.messages).includes("context summarization assistant"),
+    );
+    assert.notEqual(summaryIndex, -1, "the overflow must reach native compaction");
+    const summaryRequest = overflowRequests[summaryIndex];
+    assert.ok(summaryRequest);
+    assert.equal(summaryRequest.authorization, "Bearer synthetic-request-only-key");
+    assert.ok(
+      overflowRequests.slice(0, summaryIndex).some((request) => {
+        const messages = JSON.stringify(request.messages);
+        return (
+          messages.includes("Pre-compaction memory flush") && messages.includes("Trigger overflow")
+        );
+      }),
+      "native compaction must flush the current member conversation first",
+    );
+    assert.ok(
+      requests.some((request) =>
+        request.tools?.some((tool) => tool.function.name === "memory_store"),
+      ),
+    );
+    const failureChat = await chat("alice", "grogu");
+    await turn("alice", alice.id, failureChat, "Recall lighthouse");
+    failFlush = true;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await turn("alice", alice.id, failureChat, "Recall lighthouse", true);
+    }
+    failFlush = false;
+    await turn("alice", alice.id, failureChat, "Recall lighthouse");
+    const notePath = path.join(
       usersDir,
       authorizedUserFilesDirectory(alice.id),
       "member-memory",
       list.notes[0].name,
-    ),
-  );
-  assert.equal(isStorageValueEncrypted(ciphertext), true);
-  assert.equal(ciphertext.includes("Synthetic blue lighthouse preference"), false);
-  assert.deepEqual(
-    (await (await call("bob", "/memory", { headers: { "x-grogu-profile": bob.id } })).json()).notes,
-    [],
-  );
-  assert.equal(
-    (await call("bob", `/memory/${list.notes[0].id}`, { headers: { "x-grogu-profile": bob.id } }))
-      .status,
-    404,
-  );
-  assert.doesNotMatch(
-    await turn("bob", bob.id, bobTravel, "Recall forbidden workspace"),
-    /Synthetic forbidden workspace memory/u,
-  );
-  assert.equal(
-    (
-      await call("bob", `/chats/${aliceGrogu}/turns`, {
-        method: "POST",
-        headers: { "x-grogu-profile": alice.id },
-        body: JSON.stringify({ provider: "sparky", text: "Recall lighthouse" }),
-      })
-    ).status,
-    404,
-  );
-  assert.equal(
-    (await call("bob", "/memory", { headers: { "x-grogu-profile": alice.id } })).status,
-    403,
-  );
-  const beforeOverflow = requests.length;
-  overflowPending = true;
-  await turn("alice", alice.id, aliceGrogu, "Trigger overflow");
-  const overflowRequests = requests.slice(beforeOverflow);
-  const summaryIndex = overflowRequests.findIndex((request) =>
-    JSON.stringify(request.messages).includes("context summarization assistant"),
-  );
-  assert.notEqual(summaryIndex, -1, "the overflow must reach native compaction");
-  const summaryRequest = overflowRequests[summaryIndex];
-  assert.ok(summaryRequest);
-  assert.equal(summaryRequest.authorization, "Bearer synthetic-request-only-key");
-  assert.ok(
-    overflowRequests.slice(0, summaryIndex).some((request) => {
-      const messages = JSON.stringify(request.messages);
-      return (
-        messages.includes("Pre-compaction memory flush") && messages.includes("Trigger overflow")
-      );
-    }),
-    "native compaction must flush the current member conversation first",
-  );
-  assert.ok(
-    requests.some((request) =>
-      request.tools?.some((tool) => tool.function.name === "memory_store"),
-    ),
-  );
-  const failureChat = await chat("alice", "grogu");
-  await turn("alice", alice.id, failureChat, "Recall lighthouse");
-  failFlush = true;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await turn("alice", alice.id, failureChat, "Recall lighthouse", true);
-  }
-  failFlush = false;
-  await turn("alice", alice.id, failureChat, "Recall lighthouse");
-  const notePath = path.join(
-    usersDir,
-    authorizedUserFilesDirectory(alice.id),
-    "member-memory",
-    list.notes[0].name,
-  );
-  const beforeRevocation = await readFile(notePath);
-  assert.equal(await app.revokeProfile(alice.id), true);
-  assert.notEqual(
-    (await call("alice", "/memory", { headers: { "x-grogu-profile": alice.id } })).status,
-    200,
-  );
-  assert.deepEqual(await readFile(notePath), beforeRevocation);
-  assert.doesNotMatch(JSON.stringify(requests), /Synthetic forbidden workspace memory/u);
+    );
+    const beforeRevocation = await readFile(notePath);
+    assert.equal(await app.revokeProfile(alice.id), true);
+    assert.notEqual(
+      (await call("alice", "/memory", { headers: { "x-grogu-profile": alice.id } })).status,
+      200,
+    );
+    assert.deepEqual(await readFile(notePath), beforeRevocation);
+    assert.doesNotMatch(JSON.stringify(requests), /Synthetic forbidden workspace memory/u);
+  });
 }
 
 void test("deleting another member's chat frees quota for a running turn", async (t) => {
@@ -4475,6 +4540,9 @@ void test("deleting another member's chat frees quota for a running turn", async
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   await prepareProtectedSharedState(stateDir, () => {});
+  for (const subject of ["alice", "bob"]) {
+    await addProtectedSubject(stateDir, { issuer: "https://identity.example", subject });
+  }
   const started = Promise.withResolvers<void>();
   const proceed = Promise.withResolvers<void>();
   const written = Promise.withResolvers<void>();
@@ -4498,7 +4566,8 @@ void test("deleting another member's chat frees quota for a running turn", async
     }),
     maxChatsPerUser: 3,
     maxFileBytes: 60_000,
-    storageLimits: { globalBytes: 130_000, userBytes: 130_000, freeFloorBytes: 1 },
+    // Include the private Main created by Alice's /me, in addition to the two ordinary chats.
+    storageLimits: { globalBytes: 165_000, userBytes: 165_000, freeFloorBytes: 1 },
     turns: {
       models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic only" }],
       async run(turn) {
@@ -4556,6 +4625,9 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   await prepareProtectedSharedState(stateDir, () => {});
+  for (const subject of ["alice", "bob"]) {
+    await addProtectedSubject(stateDir, { issuer: "https://identity.example", subject });
+  }
   // Sending a reply to the main chat writes through the process-wide state directory.
   const ambientStateDir = process.env.OPENCLAW_STATE_DIR;
   process.env.OPENCLAW_STATE_DIR = stateDir;
@@ -4700,15 +4772,21 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   assert.equal(read.chat.side.parentId, parent.id);
   assert.deepEqual(read.chat.messages, []);
   assert.equal((await readChat("alice", sideChat.id, "")).chat.side, undefined);
+  const mainResponse = await call(
+    "alice",
+    "/conversations/main",
+    { headers: { "x-grogu-profile": aliceId } },
+    "automation-conversations-v1",
+  );
+  assert.equal(mainResponse.status, 200, await mainResponse.clone().text());
+  const { chatId: mainId } = await mainResponse.json();
+  assert.equal(typeof mainId, "string");
   assert.deepEqual(
     (await listed("alice")).map(({ id }) => id).toSorted(),
-    [parent.id, sideChat.id].toSorted(),
+    [mainId, parent.id, sideChat.id].toSorted(),
   );
   const legacyList = await listed("alice", "");
-  assert.deepEqual(
-    legacyList.map(({ id }) => id),
-    [parent.id],
-  );
+  assert.deepEqual(legacyList.map(({ id }) => id).toSorted(), [mainId, parent.id].toSorted());
   assert.equal(legacyList[0]?.side, undefined);
   const artifactsOf = (chatId: string, capabilities = negotiated) =>
     call(
@@ -4877,6 +4955,7 @@ void test("chat reads return one page only to clients that ask for it", async (t
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   await prepareProtectedSharedState(stateDir, () => {});
+  await addProtectedSubject(stateDir, { issuer: "https://identity.example", subject: "alice" });
   const ambientStateDir = process.env.OPENCLAW_STATE_DIR;
   process.env.OPENCLAW_STATE_DIR = stateDir;
   t.after(() => {
@@ -5013,6 +5092,7 @@ void test("the widget stream event names the earlier widget of the same title in
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   await prepareProtectedSharedState(stateDir, () => {});
+  await addProtectedSubject(stateDir, { issuer: "https://identity.example", subject: "alice" });
   const origin = "https://family.example";
   const expiresAt = Date.now() + 120_000;
   const usersRoot = await root(stateDir);
@@ -6812,7 +6892,12 @@ void test("Family directory lists admitted people and isolates the development i
     (await put("alice", "/account/name", { id: bob.id, displayName: "Not Bob" })).status,
     400,
   );
-  const stateOptions = { env: { OPENCLAW_STATE_DIR: stateDir } };
+  const stateOptions = {
+    env: {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_PROTECTED_STORAGE_KEY_FILE: sqliteEncryptionKeyFile,
+    },
+  };
   assert.equal(
     (
       await setCanonicalUserPreferences(
@@ -11322,7 +11407,12 @@ void test("An in-flight session capability stops when its profile is merged", as
   });
   assert.equal(turn.status, 200);
   await entered.promise;
-  await mergeCanonicalUserProfiles(alice.id, bob.id, { env: { OPENCLAW_STATE_DIR: stateDir } });
+  await mergeCanonicalUserProfiles(alice.id, bob.id, {
+    env: {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_PROTECTED_STORAGE_KEY_FILE: sqliteEncryptionKeyFile,
+    },
+  });
   release.resolve();
   const events = await turn.text();
   assert.equal(staleAuthorityAccepted, false);
@@ -11789,6 +11879,9 @@ void test("automation deletion opts in to owned run chats and retries failed cle
   await prepareProtectedSharedState(stateDir, () => {});
   const origin = "https://delete.example";
   const issuer = "https://identity.example";
+  for (const subject of ["alice", "bob"]) {
+    await addProtectedSubject(stateDir, { issuer, subject });
+  }
   const expiresAt = Date.now() + 120_000;
   const usersRoot = await root(stateDir);
   const options = {
@@ -11851,9 +11944,6 @@ void test("automation deletion opts in to owned run chats and retries failed cle
     );
   const alice = (await (await call("alice", "/me")).json()).user;
   const bob = (await (await call("bob", "/me")).json()).user;
-  for (const subject of ["alice", "bob"]) {
-    await addProtectedSubject(stateDir, { issuer, subject });
-  }
   await app.startAutomations(() => {});
   const createAutomation = async () => {
     const response = await call("alice", "/automations", {

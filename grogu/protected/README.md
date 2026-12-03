@@ -2986,18 +2986,25 @@ automation authoring and run chats, side chats, and specialist retries are ineli
 Leave `localPersonalConnections` absent or `false` in protected settings.
 Setting it to `true` requires trusted native code to call
 `startProtectedRuntime(configPath, host)` with a `ProtectedPersonalConnectionHost`.
-The existing release launcher does not supply that binding and rejects the enabled
-flag. This is a source contract, not an installed launch or permission mechanism.
-The entrypoint cannot consume synthetic sources.
+The installed launcher does not supply that binding and rejects the enabled
+flag. The source `calendarReader` binding composes Calendar alone, without
+Messages. It requires a trusted `assertEnabled` callback that checks the durable
+owner Settings record for the exact registration and rejects stale generations.
+Status rechecks it, as do reads before dispatch and after successful retirement.
+The owner Settings writer, revocation lifecycle and production binding are not
+supplied by this bridge. The root registration's `enabled` bit is a second
+operator gate, not a substitute for the owner's Settings authority. The
+entrypoint cannot consume synthetic sources.
 
 The host must supply the exact configured Access issuer and owner subject, the
 owner's canonical protected profile ID, and the current human login's verified
 session ID (the Access verifier's token hash, never the token). It must provide
-two distinct public-safe opaque connector IDs (letters, digits, `_`, or `-`),
+a public-safe opaque ID (letters, digits, `_`, or `-`) for each connector,
 one registration generation and revocation signal per connector, and the
 same reviewed Calendar IDs used in the native manifest, with public-safe
-labels. A different login needs a new trusted binding. Client-supplied account
-or source data cannot select a binding.
+labels. A browser refresh or sign-in that supplies a different Access assertion
+fails closed rather than rebinding. No approved durable rebind mechanism is
+provided here. Client-supplied account or source data cannot select a binding.
 
 For each connector the host must observe current readiness for that registration
 without launching a helper or querying the provider. `connected` means the
@@ -3030,8 +3037,11 @@ root-side command. It accepts no arguments and reads one JSON object, at most
 1–256 ASCII letters, digits, underscores, or hyphens. Responses are
 `{"status":"unavailable"}`, status-only `{"status":"connected"}`, or
 `{"status":"launched","binding":...}` / `{"status":"retired","binding":...}`
-with the exact grant binding. `launched` acknowledges the native command;
-it does not attest mTLS readiness. Status never launches or contacts a provider.
+with the exact grant binding. `launched` acknowledges the native command; it does not attest mTLS readiness.
+The runtime checks the exact receipt and then uses loopback mTLS at
+`127.0.0.1:18792` to verify the reader's exact profile, connector, grant and
+run after provider startup. This check calls no provider tool and cannot
+dispatch a read. Status never launches or contacts a provider.
 `connected` confirms the current registration, not a free launch slot. During
 an active launch it is available only for that exact, enabled registration
 while its grant is unexpired. Launch admission checks the slot separately.
@@ -3047,7 +3057,8 @@ grant access to reader control.
 
 The fixed directory is `/private/var/db/ai.grogu.personal-reader`. Its root-only
 `host.json` pins `profileId`, `sessionId`, `runtimeUid`, reader-only `readerTls`
-paths (`ca`, `cert`, `key`), and two `connectors`: Calendar, then Messages. Each
+paths (`ca`, `cert`, `key`), and `connectors`: Calendar, optionally followed by
+a legacy Messages registration. Each
 registration pins `connectionId`, `registrationGeneration`, explicit `enabled`,
 and its reviewed `provider` from the existing reader manifest contract. Keep both
 disabled until qualified. Rotate registration generations when rebinding a
@@ -3066,11 +3077,18 @@ stop leaves the slot fenced; retrying, restarting the runtime, or a free port by
 itself does not clear it. At the replay ledger's size limit, new runs fail
 closed rather than evicting old approvals.
 
-This source does not install a launcher, control wrapper, sudo rule, or privacy
-grant. Remaining wiring needs a separate fixed no-argument control wrapper
-preserving sudo's authenticated caller UID, durable owner Settings and live
-revocation, and an authenticated exact-grant readiness check before returning an
-admission to the runtime. Leave both registrations disabled until qualified.
+This source does not install any executable, sudo rule, or privacy grant. For
+a future qualified release, the reviewed controller is the fixed root-owned
+`/Library/PrivilegedHelperTools/ai.grogu.personal-reader-control` executable
+(0755, with a trusted system Python supporting its isolated interpreter mode).
+The only sudo rule needed for this command is for `groguProtected` to run
+that exact root command with **no arguments** (`""` in sudoers). The runtime
+uses `/usr/bin/sudo -n --` with that fixed path and sends only bounded JSON on
+stdin. The controller checks sudo's authenticated caller UID. Supply the
+separate reviewed runtime mTLS credentials to the trusted binding and use the
+matching reader release, since older readers cannot attest readiness. Keep
+Calendar disabled until the durable owner Settings authority and exact session
+provisioning are available and qualified. Leave Messages absent or disabled.
 
 #### Personal reader release companion
 

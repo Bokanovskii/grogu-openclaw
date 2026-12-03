@@ -3084,13 +3084,30 @@ The launcher rejects Messages until the release owner supplies and qualifies a
 separate reviewed Messages executable and its macOS Full Disk Access identity.
 
 Build from the reviewed backend revision as an unprivileged arm64 macOS build
-user. Use an existing canonical absolute, private `0700` staging directory:
+user. For a build that stays on Grogubot, use `--signing local` and an existing
+canonical absolute, private `0700` staging directory:
 
 ```sh
 /usr/bin/python3 grogu/deploy/personal-reader-build.py \
-  --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
-  --identity "$G_DEVELOPER_ID_APPLICATION_SHA1" --team "$G_APPLE_TEAM_ID"
+  --signing local --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON"
+(
+  cd "$G_PRIVATE_STAGE/personal-reader" &&
+  /usr/bin/shasum -a 256 -c SHA256SUMS &&
+  /usr/bin/codesign --verify --strict --all-architectures \
+    '-R=identifier "ai.grogu.calendar-reader"' 'Grogu Calendar Reader.app' &&
+  /usr/bin/codesign --verify --strict --all-architectures \
+    '-R=identifier "ai.grogu.personal-reader"' ai.grogu.personal-reader
+)
+/usr/bin/shasum -a 256 "$G_READER_PINS_JSON" "$G_PRIVATE_STAGE/personal-reader/SHA256SUMS"
 ```
+
+Record the exact backend revision, reviewed pins and their digest, and the
+`SHA256SUMS` digest in the release record. Keep the local output on that host:
+it uses ad-hoc signatures (`codesign -s -`), not Developer ID or notarization.
+Do not strip quarantine or change Gatekeeper settings. The identifier and
+signature alone do not authenticate an ad-hoc app. The local launcher checks
+the exact bundle layout, all three file digests (executable, `Info.plist`,
+and `CodeResources`), and the strict signature before starting the service.
 
 The pins file has exactly `node`, `source`, `nodeSha256`, `loaderSha256`,
 `entrySha256`, and `tls` (`ca`, `cert`, `key`). `node` is the canonical installed
@@ -3106,12 +3123,16 @@ bundle, reader certificate, and reader private key. Use separate runtime-side
 trust and credentials. Do not include private keys, manifests, config, or data
 in the companion.
 
-The build produces `personal-reader/ai.grogu.personal-reader`,
-`personal-reader/Grogu Calendar Reader.app`, and `personal-reader/launch.plist`
-only after verifying both Developer ID Application signatures against the pinned
-Team ID and their distinct identifiers. Package the companion for G separately:
+For distribution, omit `--signing local`. The default still requires a
+Developer ID Application certificate fingerprint and Team ID. It verifies
+both signatures against the pinned Team ID and their distinct identifiers
+before staging the launcher, app, and `launch.plist`. Package that companion
+for G separately:
 
 ```sh
+/usr/bin/python3 grogu/deploy/personal-reader-build.py \
+  --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
+  --identity "$G_DEVELOPER_ID_APPLICATION_SHA1" --team "$G_APPLE_TEAM_ID"
 /usr/bin/ditto -c -k --keepParent \
   "$G_PRIVATE_STAGE/personal-reader" "$G_PRIVATE_STAGE/personal-reader.zip"
 /usr/bin/shasum -a 256 "$G_PRIVATE_STAGE/personal-reader.zip"
@@ -3137,6 +3158,13 @@ templates assume absent destinations and a precreated controller root:
   /private/var/db/ai.grogu.personal-reader/launch.plist
 ```
 
+For local builds, before activation, compare the installed launcher, launch
+plist, and all three app files to the digests in the reviewed `SHA256SUMS`
+record. Verify the app and launcher signatures again at their installed
+paths. Give the app, launcher, Node, loader, service entry, and their path
+ancestors no extended ACLs; the local launcher rejects them. The controller
+manifest's separate read-only traversal arrangement below is unchanged.
+
 Keep the fixed controller root root-owned and mode `0700`. On the intended
 host, qualify a non-inherited named-user `search` ACL for `charlieward` only.
 As UID 501, verify that a synthetic `0644` manifest can be read by exact path
@@ -3161,7 +3189,9 @@ macOS shows that identity. The same signed app executable handles stdio
 Calendar requests without prompting. Before enabling, verify that macOS
 attributes an actual controller-launched synthetic read to that app, not to
 the launch label, Node, Terminal, or another process. A signature and a
-successful GUI grant alone do not prove this. Do not grant Full Disk Access to
+successful GUI grant alone do not prove this. When replacing a locally built
+app, keep the same path and identifier, but re-grant Calendar access for the
+new build and requalify attribution. Do not grant Full Disk Access to
 the Calendar app or the launcher. There is no supported Messages permission
 step until the intended Messages reader's responsible identity is qualified.
 

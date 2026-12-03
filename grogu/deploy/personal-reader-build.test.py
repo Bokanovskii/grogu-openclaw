@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -36,18 +37,80 @@ class PackageTest(unittest.TestCase):
                     build.read_pins(file)
 
     @unittest.skipUnless(os.uname().sysname == "Darwin" and os.uname().machine == "arm64", "arm64 Mac")
+    def test_refuses_unsupported_mode_or_mixed_signing_options(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary).resolve()
+            pins = stage / "pins.json"
+            pins.write_text(json.dumps(PINS))
+            for options, message in (
+                (["--signing", "unsigned"], b"invalid choice"),
+                (["--signing", "local", "--team", "TESTTEAM01"], b"does not accept"),
+                ([], b"certificate fingerprint is required"),
+            ):
+                result = subprocess.run(
+                    ["/usr/bin/python3", HERE / "personal-reader-build.py",
+                     "--stage", stage, "--pins", pins, *options], capture_output=True,
+                )
+                self.assertIn(message, result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((stage / "personal-reader").exists())
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin" and os.uname().machine == "arm64", "arm64 Mac")
+    def test_local_calendar_binds_exact_app_to_launcher_even_after_resigning(self):
+        compile_launcher = build.compile_launcher
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary).resolve()
+            pins_source = stage / "ReaderPins.swift"
+
+            def capture_pins(*args):
+                compile_launcher(*args)
+                shutil.copyfile(args[1], pins_source)
+
+            with patch.object(build, "compile_launcher", side_effect=capture_pins):
+                output = build.package(stage, PINS, signing="local")
+            app = output / "Grogu Calendar Reader.app"
+            for path, identifier in ((app, "ai.grogu.calendar-reader"), (output / LABEL, LABEL)):
+                signature = subprocess.run(
+                    ["/usr/bin/codesign", "-dv", path], capture_output=True, check=True,
+                ).stderr.splitlines()
+                self.assertIn(b"Signature=adhoc", signature)
+                self.assertIn(f"Identifier={identifier}".encode(), signature)
+            subprocess.run(
+                ["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=output, check=True,
+            )
+            tests = stage / "launch-tests"
+            subprocess.run([
+                "/usr/bin/xcrun", "swiftc", "-warnings-as-errors", "-swift-version", "6",
+                HERE / "personal-reader-launch.swift", HERE / "personal-reader-launch-tests.swift",
+                pins_source, "-o", tests,
+            ], check=True)
+            subprocess.run([tests, app], check=True)
+            info = app / "Contents" / "Info.plist"
+            plist = plistlib.loads(info.read_bytes())
+            plist["CFBundleVersion"] = "2"
+            info.write_bytes(plistlib.dumps(plist))
+            subprocess.run([
+                "/usr/bin/codesign", "--force", "--sign", "-", "--identifier",
+                "ai.grogu.calendar-reader", "--options", "runtime", "--timestamp=none",
+                "--entitlements", build.CALENDAR / "CalendarReader.entitlements", app,
+            ], check=True)
+            subprocess.run([tests, app, "--reject-calendar"], check=True)
+            receipt = subprocess.run(
+                ["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=output, capture_output=True,
+            )
+            self.assertNotEqual(receipt.returncode, 0)
+            self.assertIn(b"Info.plist: FAILED", receipt.stdout)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin" and os.uname().machine == "arm64", "arm64 Mac")
     def test_compiles_and_stages_only_after_signing_checks(self):
         run = subprocess.run
         verifications = []
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary).resolve()
-            pins_source = stage / "ReaderPins.swift"
             failed = True
 
             def qualified_fixture(argv, **kwargs):
                 if argv[0] != "/usr/bin/codesign":
-                    if argv[-1].name == LABEL:
-                        pins_source.write_bytes(argv[-3].read_bytes())
                     return run(argv, **kwargs)
                 if "--sign" in argv:
                     flags = argv[1:-1]
@@ -88,13 +151,6 @@ class PackageTest(unittest.TestCase):
             result = run([output / LABEL, "unexpected"], capture_output=True, check=False)
             self.assertEqual(result.returncode, 78)
             self.assertEqual(result.stderr, b"Personal reader launch refused.\n")
-            tests = stage / "launch-tests"
-            run([
-                "/usr/bin/xcrun", "swiftc", "-warnings-as-errors", "-swift-version", "6",
-                HERE / "personal-reader-launch.swift", HERE / "personal-reader-launch-tests.swift",
-                pins_source, "-o", tests,
-            ], check=True)
-            run([tests], check=True)
 
 
 if __name__ == "__main__":

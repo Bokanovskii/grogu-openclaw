@@ -2239,7 +2239,11 @@ export function createProtectedChats(options: {
               }
             : null;
         },
-        { workerGuard: { assertCurrent: authority.assertCurrent }, requireWriteSuccess: true },
+        {
+          workerGuard: { assertCurrent: authority.assertCurrent },
+          requireWriteSuccess: true,
+          preserveActivity: true,
+        },
       );
     },
     async delete(

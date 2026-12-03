@@ -9695,7 +9695,7 @@ export function createProtectedHttp(options: {
             );
             const starter = firstInput.text.slice(0, CONVERSATION_TITLE_MAX_CHARS).trim();
             const firstTitle =
-              title === undefined || title === starter
+              !starter || title === undefined || title === starter
                 ? chatTitleFromFirstInput(firstInput.text)
                 : title;
             const entry = await chats.prepareNewEntry(authority, id, firstTitle, selectedAgentId, {

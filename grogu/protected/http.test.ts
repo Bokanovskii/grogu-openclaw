@@ -119,6 +119,7 @@ import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { closeProtectedServer } from "./server-close.js";
 import { createProtectedServer } from "./server.js";
 import { protectedOpenClawConfig } from "./settings.js";
+import { travelFixtureAgent } from "./specialist-agent.test-support.js";
 import {
   captureProtectedStateWorkerContext,
   prepareProtectedSharedState,
@@ -682,6 +683,7 @@ void test(
     );
     const appOptions = {
       origin,
+      agentExtensions: [travelFixtureAgent],
       accessIssuer: "https://synthetic.example",
       ownerSubject: "synthetic-discovery",
       stateDir,
@@ -755,17 +757,9 @@ void test(
           headers: { "x-grogu-profile": user.id },
         });
         assert.match(await sibling.text(), /"type":"done"/u);
-        assert.doesNotMatch(JSON.stringify(requests[0]?.messages), /## Available skills/u);
-        const readChat = await (await call(`/chats/${chat.id}`)).json();
-        assert.equal(
-          (
-            await call(`/chats/${chat.id}/agent`, {
-              method: "PATCH",
-              headers: { "if-match": readChat.chat.version },
-              body: '{"selectedAgentId":"travel"}',
-            })
-          ).status,
-          200,
+        assert.doesNotMatch(
+          JSON.stringify(requests[0]?.messages),
+          /Work like a careful travel planner/u,
         );
         const firstTravel = requests.length;
         const travel = await call(`/chats/${chat.id}/turns`, {
@@ -775,6 +769,7 @@ void test(
         });
         assert.match(await travel.text(), /"type":"done"/u);
         const discovery = JSON.stringify(requests[firstTravel]?.messages);
+        assert.match(discovery, /Current agent: Grogu \(grogu\)/u);
         const loaded = JSON.stringify(requests[firstTravel + 1]?.messages);
         assert.match(
           discovery,
@@ -2142,6 +2137,7 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
     origin,
     accessIssuer: issuer,
     ownerSubject: "script-member",
+    agentExtensions: [travelFixtureAgent],
     stateDir,
     usersRoot: await root(usersDir),
     maxChatsPerUser: 3,
@@ -3671,6 +3667,7 @@ async function exerciseMemberMemoryBoundary(
     usersRoot: await root(usersDir),
     encryption,
     memberMemory: memory,
+    agentExtensions: [travelFixtureAgent],
     memoryReview: createProtectedMemoryReview(),
     maxChatsPerUser: scenario === "automation-isolation" ? 5 : 4,
     maxFileBytes: 64_000,
@@ -5456,7 +5453,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   };
   const submitted = Promise.withResolvers<void>();
   const origin = "https://family.example";
-  const catalogExtensions = [protectedResearchAgent];
+  const catalogExtensions = [travelFixtureAgent, protectedResearchAgent];
   let privateMainBytes = 0;
   let artifactBaselineBytes = 0;
   const open = async (
@@ -6052,12 +6049,13 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     ]),
     [
       ["grogu", true],
-      ["travel", true],
       ["general", false],
+      ["travel", true],
       ["research", false],
     ],
   );
-  const [groguV1, travelV1] = catalogV1.agents;
+  const groguV1 = catalogV1.agents.find((agent: { id: string }) => agent.id === "grogu");
+  const travelV1 = catalogV1.agents.find((agent: { id: string }) => agent.id === "travel");
   assert.deepEqual(groguV1.presentation, {
     icon: "grogu",
     reasoningIndicator: "grogu-eater",
@@ -6072,7 +6070,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     travelV1.skills.map((skill: { id: string }) => skill.id),
     ["travel-dashboard"],
   );
-  assert.equal(groguV1.examplePrompts.length, 4);
+  assert.deepEqual(groguV1.examplePrompts, ["What can you help me with?"]);
   assert.ok(groguV1.tools.includes("web_search"));
   assert.ok(groguV1.tools.includes("sessions_search"));
   for (const agent of catalogV1.agents) {
@@ -7969,7 +7967,7 @@ async function exerciseCanonicalTurns(
     usersRoot: await root(usersDir),
     encryption,
     ...(serverAccountScenario ? { providerRelay: createProviderRelay() } : {}),
-    agentExtensions: [protectedResearchAgent, protectedCleanupAgent],
+    agentExtensions: [travelFixtureAgent, protectedResearchAgent, protectedCleanupAgent],
     maxChatsPerUser:
       scenario === "turn-concurrency" ? concurrentProviderCount + 3 : serverAccountScenario ? 6 : 3,
     maxFileBytes: 64_000,
@@ -9626,7 +9624,7 @@ async function exerciseCanonicalTurns(
     assert.ok(start >= 0 && end > start, "the request contains the shared Alcove section");
     return text.slice(start, end);
   };
-  assert.deepEqual(toolNames(seen[0]), mainRunTools);
+  assert.deepEqual(toolNames(seen[0]), [...mainRunTools, "skills_read"].toSorted());
   assert.match(systemText(seen[0]), /\n# Alcove\n/);
   const { call: reopened, shutdown: reopenedShutdown } = await open();
   const read = await (await reopened(`/chats/${chat.id}`)).json();
@@ -10241,7 +10239,7 @@ async function exerciseCanonicalTurns(
   assert.match(systemText(travelRequest), /\n## Current agent: Travel \(travel\)\n/);
   assert.match(systemText(travelRequest), /Travel dashboard: Plan a trip step by step/);
   assert.doesNotMatch(systemText(travelRequest), /Work like a careful travel planner/);
-  assert.doesNotMatch(systemText(seen[0]), /## Available skills/);
+  assert.doesNotMatch(systemText(seen[0]), /Work like a careful travel planner/);
   // Earlier child runs must not seed workspace onboarding into later member prompts.
   assert.doesNotMatch(systemText(travelRequest), /## Bootstrap Pending/);
   assert.deepEqual(toolNames(travelRequest), [...mainRunTools, "skills_read"].toSorted());
@@ -12511,7 +12509,7 @@ void test("automation authoring chats hold a server binding and save only the se
   const agentSwitch = await call("alice", `/chats/${chat.id}/agent`, {
     method: "PATCH",
     headers: { "if-match": chat.version },
-    body: JSON.stringify({ selectedAgentId: "travel" }),
+    body: JSON.stringify({ selectedAgentId: "grogu" }),
   });
   assert.equal(agentSwitch.status, 409);
   assert.equal((await agentSwitch.json()).error.code, "authoring_chat");

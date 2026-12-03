@@ -3687,14 +3687,13 @@ with the prerequisites in [isolated verification](#isolated-verification).
 access and a prompt header. Their available skill reader, intent instructions,
 packaged skills, example prompts, and presentation hints can differ.
 
-- **Grogu** (`grogu`) is the default for new chats. It is the generic Alcove
-  agent with no specialty. Its prompt lists the other selectable agents, and it
-  can hand a request to one of them (see routing below).
-- **Travel** (`travel`) plans trips. Its `travel-dashboard` skill gives planning
-  guidance and an HTML dashboard template for `show_widget`.
+- **Grogu** (`grogu`) is the default for new chats. Its prompt lists the other
+  selectable agents and a short description of the `travel-dashboard` skill.
+  For travel requests, Grogu reads the skill with `skills_read` to get planning
+  guidance and the HTML template, without routing to another agent.
 - `general` ("Just chat") and `research` are retired. They are not selectable
   for new chats, mentions, or routing, but saved chats that use them keep
-  working. Chats saved before agent selection was recorded still use Travel.
+  working. Chats that used Travel, or have no saved agent, now use Grogu.
 
 Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
 `sessions_search`, `sessions_history`, and `sessions_send`. They reach only the
@@ -3707,8 +3706,9 @@ such as image, PDF, speech, video, and music generation, stay off.
 
 Protected turns restrict their tools, so OpenClaw builds its minimal system
 prompt and puts the shared Alcove header in its `## Subagent Context` section.
-Then it adds `## Current agent:` with the agent's intent, then each `## Skill:`
-with its guidance. Main-turn requests with the same date and reasoning level
+Then it adds `## Current agent:` with the agent's intent and short skill
+descriptions. Full skill guidance enters the conversation only when read.
+Main-turn requests with the same date and reasoning level
 have the same tool list and the same system text up to `## Current agent:`, for
 every member and agent. That makes the header part of a shared prefix that
 providers can cache. A shared prefix does not guarantee a cache hit; check

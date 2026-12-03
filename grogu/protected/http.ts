@@ -2494,14 +2494,9 @@ export function createProtectedHttp(options: {
         // member's follow-up in a stored run chat gets none.
         const browserEligible =
           context.automationId !== undefined || currentEntry.protectedAutomationRunId === undefined;
-        const selectedAgentId =
-          originalTask?.selectedAgentId ??
-          currentEntry.protectedAgentId ??
-          agentCatalog.legacyDefaultAgentId;
-        const selectedAgent = agentCatalog.get(selectedAgentId);
-        if (!selectedAgent) {
-          throw new ProtectedError(422, "agent_unavailable", "This chat's agent is unavailable.");
-        }
+        const selectedAgent = agentCatalog.resolveStoredAgent(
+          originalTask?.selectedAgentId ?? currentEntry.protectedAgentId,
+        );
         const retryAgent = originalTask
           ? agentCatalog.getSelectable(originalTask.agentId)
           : undefined;
@@ -2510,7 +2505,7 @@ export function createProtectedHttp(options: {
         }
         const mentionedAgents = (data.mentions ?? []).map((mention) => {
           const agent = agentCatalog.getSelectable(mention.agentId);
-          if (!agent || agent.id === selectedAgentId) {
+          if (!agent || agent.id === selectedAgent.id) {
             throw new ProtectedError(
               422,
               "agent_unavailable",

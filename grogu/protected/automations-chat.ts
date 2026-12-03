@@ -83,6 +83,7 @@ function applyUpdate(
       case "not_found":
         return { status: "not_found", writeApplied: false };
     }
+    throw new Error("Unexpected automation patch result");
   };
 }
 

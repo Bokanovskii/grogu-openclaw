@@ -2558,7 +2558,12 @@ export function createProtectedHttp(options: {
           }
         }
         if (authoring && !authoring.automationId && storage) {
-          await chats.nameAutomationDraftFromRequest(authority, id, input.text, storage.charge);
+          await chats.nameAutomationDraftFromRequest(
+            authority,
+            id,
+            input.text,
+            storage.charge.bind(storage),
+          );
           await revalidate();
           profileAuthority.assertCurrent();
         }

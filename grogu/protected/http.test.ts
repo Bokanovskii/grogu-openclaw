@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { access, mkdir, readFile, rm, symlink, watch, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect as connectSocket } from "node:net";
@@ -134,6 +135,12 @@ const protectedCleanupAgent: ProtectedAgentExtension = {
   instructions: "Create a widget so transient files are cleaned.",
   selectable: true,
 };
+
+function mergeRequestHeaders(defaults: HeadersInit, overrides?: HeadersInit): Headers {
+  const headers = new Headers(defaults);
+  new Headers(overrides).forEach((value, name) => headers.set(name, value));
+  return headers;
+}
 
 async function storedFilePaths(directory: string): Promise<string[]> {
   const { entries, failedDirs, truncated } = await walkDirectory(directory, {
@@ -712,7 +719,7 @@ void test(
     const call = (route: string, init?: RequestInit) =>
       fetch(`${url}/api/protected/v1${route}`, {
         ...init,
-        headers: { origin, "content-type": "application/json", ...init?.headers },
+        headers: mergeRequestHeaders({ origin, "content-type": "application/json" }, init?.headers),
       });
     // Keep the 90 s scenario budget separate from starting and warming the listener.
     await setup.test(
@@ -827,7 +834,7 @@ void test(
         const attachmentCall = (route: string, init?: RequestInit) =>
           call(route, {
             ...init,
-            headers: { ...attachmentHeaders, ...init?.headers },
+            headers: mergeRequestHeaders(attachmentHeaders, init?.headers),
           });
         const attachmentMe = await (await attachmentCall("/me")).json();
         assert.equal(attachmentMe.capabilities.attachments.maxTotalBytes, 64_000);
@@ -1154,7 +1161,7 @@ void test(
         const automationCall = (route: string, init?: RequestInit) =>
           call(route, {
             ...init,
-            headers: { "x-alcove-capabilities": capabilities, ...init?.headers },
+            headers: mergeRequestHeaders({ "x-alcove-capabilities": capabilities }, init?.headers),
           });
         assert.equal(
           (await (await call("/automations/catalog")).json()).schedule.pacing,
@@ -1503,63 +1510,42 @@ void test(
         });
         assert.equal(paused.status, 200, await paused.clone().text());
         assert.equal((await paused.clone().json()).automation.pacing, undefined);
-        const originalPost = Worker.prototype.postMessage;
-        const originalEmit = Worker.prototype.emit;
+        const posted = t.mock.method(Worker.prototype, "postMessage");
         const heldQueue = Promise.withResolvers<{ worker: Worker; runId: string }>();
-        let target: { worker: Worker; requestId: number; runId: string } | undefined;
-        t.mock.method(
-          Worker.prototype,
-          "postMessage",
-          function (
-            this: Worker,
-            request: unknown,
-            transferList?: Parameters<Worker["postMessage"]>[1],
-          ) {
-            if (
-              isRecord(request) &&
-              request.type === "execute" &&
-              request.input instanceof Uint8Array
-            ) {
-              const operation: unknown = deserialize(request.input);
-              if (
-                isRecord(operation) &&
-                operation.type === "protectedAutomationLifecycle.commit" &&
-                isRecord(operation.input) &&
-                isRecord(operation.input.command) &&
-                operation.input.command.kind === "queue" &&
-                typeof operation.input.command.runId === "string" &&
-                typeof request.id === "number" &&
-                operation.input.command.automationId === automation.id
-              ) {
-                target = {
-                  worker: this,
-                  requestId: request.id,
-                  runId: operation.input.command.runId,
-                };
-              }
-            }
-            return Reflect.apply(originalPost, this, [request, transferList]);
-          },
-        );
+        let queueHeld = false;
         t.mock.method(
           Worker.prototype,
           "emit",
           function (this: Worker, event: string | symbol, ...args: unknown[]) {
             const reply = args[0];
-            const current = target;
-            if (
-              current &&
-              current.worker === this &&
-              event === "message" &&
-              isRecord(reply) &&
-              reply.id === current.requestId &&
-              reply.ok === true
-            ) {
-              heldQueue.resolve({ worker: this, runId: current.runId });
-              target = undefined;
-              return true;
+            if (!queueHeld && event === "message" && isRecord(reply) && reply.ok === true) {
+              const sent = posted.mock.calls.findLast(
+                ({ this: worker, arguments: [request] }) =>
+                  worker === this && isRecord(request) && request.id === reply.id,
+              );
+              const request: unknown = sent?.arguments[0];
+              if (
+                isRecord(request) &&
+                request.type === "execute" &&
+                request.input instanceof Uint8Array
+              ) {
+                const operation: unknown = deserialize(request.input);
+                if (
+                  isRecord(operation) &&
+                  operation.type === "protectedAutomationLifecycle.commit" &&
+                  isRecord(operation.input) &&
+                  isRecord(operation.input.command) &&
+                  operation.input.command.kind === "queue" &&
+                  typeof operation.input.command.runId === "string" &&
+                  operation.input.command.automationId === automation.id
+                ) {
+                  queueHeld = true;
+                  heldQueue.resolve({ worker: this, runId: operation.input.command.runId });
+                  return true;
+                }
+              }
             }
-            return Reflect.apply(originalEmit, this, [event, ...args]);
+            return EventEmitter.prototype.emit.call(this, event, ...args);
           },
         );
         const uncertainRequest = automationCall(`/automations/${automation.id}/run`, {
@@ -2435,7 +2421,7 @@ function deliveredScriptRun(
         return run;
       }
     }
-    assert.fail("Automation watcher stopped before delivery.");
+    return assert.fail("Automation watcher stopped before delivery.");
   })();
 }
 
@@ -2655,7 +2641,7 @@ void test("a done-when run that fails after completing keeps its schedule", asyn
         return run;
       }
     }
-    assert.fail("Automation watcher stopped before the run settled.");
+    return assert.fail("Automation watcher stopped before the run settled.");
   })();
   const started = await call(`/automations/${watched.id}/run`, { method: "POST" });
   assert.equal(started.status, 202, await started.clone().text());
@@ -6176,8 +6162,8 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
           await reload.call("alice", "/chats")
         ).json();
         assert.deepEqual(
-          listing.chats.map((entry) => entry.id).toSorted(),
-          [aliceMain.id, chat.id].toSorted(),
+          listing.chats.map((entry) => entry.id).toSorted((a, b) => a.localeCompare(b)),
+          [aliceMain.id, chat.id].toSorted((a, b) => a.localeCompare(b)),
         );
         const renamedEntry = listing.chats.find((entry) => entry.id === chat.id);
         assert.ok(renamedEntry);
@@ -11438,12 +11424,10 @@ void test("automation definitions consume member and global storage quota", asyn
       target.fetch(
         new Request(`${origin}/api/protected/v1${route}`, {
           ...init,
-          headers: {
-            origin,
-            cookie: `synthetic=${subject}`,
-            "content-type": "application/json",
-            ...init?.headers,
-          },
+          headers: mergeRequestHeaders(
+            { origin, cookie: `synthetic=${subject}`, "content-type": "application/json" },
+            init?.headers,
+          ),
         }),
       );
   // A member's first /me creates base state; budget the definitions on top of it.
@@ -11654,12 +11638,10 @@ void test("owner automation inventory lists every person's automations behind it
     app.fetch(
       new Request(`${origin}/api/protected/v1${route}`, {
         ...init,
-        headers: {
-          origin,
-          cookie: `synthetic=${subject}`,
-          "content-type": "application/json",
-          ...init?.headers,
-        },
+        headers: mergeRequestHeaders(
+          { origin, cookie: `synthetic=${subject}`, "content-type": "application/json" },
+          init?.headers,
+        ),
       }),
     );
   for (const subject of [alice, bob]) {

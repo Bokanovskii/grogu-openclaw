@@ -374,27 +374,49 @@ export async function processResponsesStream<TApi extends Api>(
         if (!slot) {
           continue;
         }
-        slot.item.summary = slot.item.summary || [];
-        slot.item.summary.push(event.part);
+        const parts = (slot.item.summary ??= []);
+        const index = event.summary_index ?? parts.length;
+        if (!parts[index]) {
+          parts[index] = { ...event.part };
+          if (event.part.text) {
+            appendThinkingDelta(slot, event.part.text);
+          }
+        }
       } else if (
         event.type === "response.reasoning_summary_text.delta" ||
-        event.type === "response.reasoning_summary_part.done" ||
-        event.type === "response.reasoning_text.delta"
+        event.type === "response.reasoning_summary_text.done" ||
+        event.type === "response.reasoning_summary_part.done"
       ) {
         const slot = outputSlots.resolve(event, "thinking");
         if (!slot) {
           continue;
         }
-        const delta = event.type === "response.reasoning_summary_part.done" ? "\n\n" : event.delta;
-        if (event.type !== "response.reasoning_text.delta") {
-          slot.item.summary = slot.item.summary || [];
-          const lastPart = slot.item.summary[slot.item.summary.length - 1];
-          if (!lastPart) {
-            continue;
-          }
-          lastPart.text += delta;
+        const parts = (slot.item.summary ??= []);
+        const index = event.summary_index ?? Math.max(0, parts.length - 1);
+        const part = (parts[index] ??= { type: "summary_text", text: "" });
+        const text =
+          event.type === "response.reasoning_summary_text.delta"
+            ? part.text + event.delta
+            : event.type === "response.reasoning_summary_text.done"
+              ? event.text
+              : event.part?.text;
+        // Completion events can supply text not sent as deltas. Emit only the unseen suffix.
+        const suffix =
+          typeof text === "string" && text.startsWith(part.text)
+            ? text.slice(part.text.length)
+            : "";
+        part.text += suffix;
+        const delta =
+          suffix +
+          (event.type === "response.reasoning_summary_part.done" && part.text ? "\n\n" : "");
+        if (delta) {
+          appendThinkingDelta(slot, delta);
         }
-        appendThinkingDelta(slot, delta);
+      } else if (event.type === "response.reasoning_text.delta") {
+        const slot = outputSlots.resolve(event, "thinking");
+        if (slot) {
+          appendThinkingDelta(slot, event.delta);
+        }
       } else if (event.type === "response.content_part.added") {
         const slot = outputSlots.resolve(event, "text");
         if (!slot) {
@@ -497,7 +519,14 @@ export async function processResponsesStream<TApi extends Api>(
         const outputSlot = existingOutputSlot ?? createOutputSlot(event, item);
         compactionTracker.completed(item, blocks.length);
         if (item.type === "reasoning" && outputSlot?.type === "thinking") {
-          const summaryText = item.summary?.map((s) => s.text).join("\n\n") || "";
+          const summary = Object.fromEntries([
+            ...Object.entries(outputSlot.item.summary ?? []),
+            ...Object.entries(item.summary ?? []).filter(([, part]) => part?.text),
+          ]);
+          const summaryText = Object.values(summary)
+            .map((part) => part.text)
+            .filter(Boolean)
+            .join("\n\n");
           const contentText = item.content?.map((c) => c.text).join("\n\n") || "";
           outputSlot.block.thinking = summaryText || contentText || outputSlot.block.thinking;
           outputSlot.block.thinkingSignature = JSON.stringify(item);

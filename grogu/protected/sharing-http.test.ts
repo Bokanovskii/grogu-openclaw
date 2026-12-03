@@ -1958,15 +1958,14 @@ void test(
   },
 );
 
-void test("a member without room for Main does not stop other members' Research scheduling", async (t) => {
+void test("Main recovers at the private chat limit without blocking other members' Research scheduling", async (t) => {
   const { app, chats, call, ok, id } = await createSharingFixture(t);
   const owner = { profileId: id("owner"), assertCurrent() {} };
   const main = (await chats.list(owner)).find((chat) => chat.main);
   assert.ok(main);
   await chats.delete(owner, main.id, main.version, async () => {});
-  const occupied = [];
   for (let index = 0; index < 5; index += 1) {
-    occupied.push(await chats.create(owner, `Existing private chat ${index}`));
+    await chats.create(owner, `Existing private chat ${index}`);
   }
   await app.startAutomations(() => {});
   const capabilities = "profile-v1,automation-runs-v1,automation-conversations-v1";
@@ -1976,14 +1975,12 @@ void test("a member without room for Main does not stop other members' Research 
     await call("recipient", `/automations/${research.automationId}`, {}, capabilities),
   );
   assert.ok(admitted.automation.nextCheckAt);
-  assert.equal(
-    (await chats.list(owner)).some((chat) => chat.main),
-    false,
+  const ownerChats = await chats.list(owner);
+  assert.deepEqual(
+    ownerChats.filter((chat) => chat.main).map((chat) => chat.id),
+    [main.id],
   );
-  assert.equal((await chats.list(owner)).length, 5);
-  const freed = occupied[0];
-  assert.ok(freed);
-  await chats.delete(owner, freed.id, freed.version, async () => {});
+  assert.equal(ownerChats.filter((chat) => !chat.main).length, 5);
   await app.startAutomations(() => {});
   const recovered = await ok(await call("owner", "/research", {}, capabilities));
   assert.equal(recovered.enabled, true);

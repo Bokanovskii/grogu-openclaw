@@ -64,7 +64,15 @@ export function parseRuntimeSettings(value: unknown) {
   if (!isRecord(value)) {
     throw new Error("Invalid protected runtime settings");
   }
-  const { stateDir, allowedSubjects, sparkySecret, ownerSubject, browser, memberScripts } = value;
+  const {
+    stateDir,
+    allowedSubjects,
+    sparkySecret,
+    ownerSubject,
+    browser,
+    memberScripts,
+    localPersonalConnections,
+  } = value;
   const testClientId =
     value.testClientId === undefined ||
     (typeof value.testClientId === "string" && testClientIdPattern.test(value.testClientId))
@@ -85,6 +93,7 @@ export function parseRuntimeSettings(value: unknown) {
     testClientId === null ||
     (browser !== undefined && browser !== "fresh") ||
     (memberScripts !== undefined && typeof memberScripts !== "boolean") ||
+    (localPersonalConnections !== undefined && typeof localPersonalConnections !== "boolean") ||
     !isRecord(sparkySecret) ||
     sparkySecret.source !== sparkyRef.source ||
     sparkySecret.provider !== sparkyRef.provider ||
@@ -105,6 +114,7 @@ export function parseRuntimeSettings(value: unknown) {
     ...(testClientId === undefined ? {} : { testClientId }),
     ...(browser === "fresh" ? { browser } : {}),
     ...(memberScripts === undefined ? {} : { memberScripts }),
+    ...(localPersonalConnections === undefined ? {} : { localPersonalConnections }),
     sparkySecret: sparkyRef,
     storageLimits: {
       userBytes: limits.userBytes,

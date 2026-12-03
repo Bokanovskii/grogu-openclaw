@@ -12,6 +12,7 @@ type StatusBinding = Omit<Binding, "runId">;
 export type ForegroundPersonalReadOperator = Readonly<{
   sessionId: string;
   generation: string;
+  // Observe host-owned readiness for this generation without launching the helper or provider.
   observeStatus?: (
     this: void,
     binding: StatusBinding,
@@ -23,6 +24,7 @@ export type ForegroundPersonalReadOperator = Readonly<{
       }>
     | undefined
   >;
+  // Recheck the live host grant immediately before the exact launch, and return only after readiness.
   admit: (
     this: void,
     binding: Binding,

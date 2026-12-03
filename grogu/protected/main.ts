@@ -12,7 +12,10 @@ import { loadGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
-import type { ProtectedPersonalConnectionSource } from "./personal-mcp.js";
+import {
+  composeProtectedPersonalConnectionHost,
+  type ProtectedPersonalConnectionHost,
+} from "./personal-mcp-host.js";
 import {
   prepareProtectedRuntimeDistribution,
   ProtectedWorkerBuildError,
@@ -50,12 +53,16 @@ class ProtectedStartupError extends Error {}
 
 export async function startProtectedRuntime(
   configPath: string | undefined,
-  personalConnectionSource?: ProtectedPersonalConnectionSource,
+  personalConnectionHost?: ProtectedPersonalConnectionHost,
 ) {
   if (!configPath || !path.isAbsolute(configPath)) {
     throw new Error("Missing absolute runtime configuration path");
   }
   const settings = parseRuntimeSettings(await readSettingsJson(configPath));
+  const personalConnection = composeProtectedPersonalConnectionHost(
+    settings,
+    personalConnectionHost,
+  );
   const { stateDir, origin, accessIssuer, accessAudience, allowedSubjects, port, sparkySecret } =
     settings;
   const configFile = path.join(path.dirname(configPath), "openclaw.json");
@@ -236,11 +243,6 @@ export async function startProtectedRuntime(
           },
         })
       : undefined;
-  const personalConnection = personalConnectionSource
-    ? (await import("./personal-mcp.js")).composeProtectedPersonalConnection(
-        personalConnectionSource,
-      )
-    : undefined;
   const app = createProtectedHttp({
     origin,
     stateDir,

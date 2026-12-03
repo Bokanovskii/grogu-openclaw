@@ -158,39 +158,45 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
     ]),
   );
   const agents = [...entries.values()];
-  const defaultAgent = agents[0];
+  const defaultAgent = entries.get(defaultProtectedAgentId);
   if (!defaultAgent) {
     throw new Error("Protected agent catalog is missing Grogu.");
   }
-  const routeTool: ClientToolDefinition = Object.freeze({
-    type: "function",
-    function: Object.freeze({
-      name: protectedRouteToolName,
-      description:
-        "Hand the member's request to another Alcove agent. Its answer appears below your reply in this chat.",
-      parameters: Object.freeze({
-        type: "object",
-        additionalProperties: false,
-        required: ["agentId", "brief"],
-        properties: {
-          agentId: {
-            type: "string",
-            enum: selectable.map((agent) => agent.id),
-            description: "Id of the agent that should answer.",
+  const routeToolFor = (currentAgentId: string): ClientToolDefinition | undefined => {
+    const destinations = selectable.filter((agent) => agent.id !== currentAgentId);
+    if (!destinations.length) {
+      return undefined;
+    }
+    return Object.freeze({
+      type: "function",
+      function: Object.freeze({
+        name: protectedRouteToolName,
+        description:
+          "Hand the member's request to another Alcove agent. Its answer appears below your reply in this chat.",
+        parameters: Object.freeze({
+          type: "object",
+          additionalProperties: false,
+          required: ["agentId", "brief"],
+          properties: {
+            agentId: {
+              type: "string",
+              enum: destinations.map((agent) => agent.id),
+              description: "Id of the agent that should answer.",
+            },
+            brief: {
+              type: "string",
+              minLength: 1,
+              maxLength: routeBriefMaxChars,
+              description: "What the member wants and any context that agent needs from this chat.",
+            },
           },
-          brief: {
-            type: "string",
-            minLength: 1,
-            maxLength: routeBriefMaxChars,
-            description: "What the member wants and any context that agent needs from this chat.",
-          },
-        },
+        }),
       }),
-    }),
-  });
+    });
+  };
   return {
     defaultAgentId: defaultProtectedAgentId,
-    routeTool,
+    routeToolFor,
     routeBriefMaxChars,
     /** Resolves any registered agent, including retired ones that saved chats still use. */
     get(agentId: string): ProtectedAgentDefinition | undefined {

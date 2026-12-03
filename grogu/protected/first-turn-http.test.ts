@@ -190,7 +190,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const draft = {
     ...request,
     title: "Trip",
-    selectedAgentId: "travel",
+    selectedAgentId: "grogu",
     attachments: [
       { name: "draft.txt", mimeType: "text/plain", data: draftFile.toString("base64") },
     ],
@@ -276,7 +276,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const running = await (await call("alice", recovery, alice)).json();
   assert.equal(running.activeRun.id, start.runId);
   assert.equal(running.chat.id, start.chatId);
-  assert.equal(running.chat.selectedAgentId, "travel");
+  assert.equal(running.chat.selectedAgentId, "grogu");
   assert.equal(running.chat.messages.length, 1);
   assert.equal(running.chat.messages[0].requestId, draft.requestId);
   assert.equal((await readdir(actualFiles)).length, 1);

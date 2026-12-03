@@ -10428,12 +10428,13 @@ async function exerciseCanonicalTurns(
     .split("\n")
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line));
-  assert.deepEqual(
-    selfRoutedEvents
-      .filter((event) => event.type === "error" || event.type === "child-result")
-      .map((event) => [event.type, event.code]),
-    [["error", "agent_failed"]],
+  assert.ok(
+    !selfRoutedEvents.some(
+      (event) => event.type === "child-start" || event.type === "child-result",
+    ),
+    "A self-route never starts a specialist",
   );
+  assert.equal(selfRoutedEvents.at(-1)?.type, "done");
   for (const id of [travelChat.id, routedChat.id, selfRoutedChat.id]) {
     const current = await (await reopened(`/chats/${id}`)).json();
     const removed = await reopened(`/chats/${id}`, {

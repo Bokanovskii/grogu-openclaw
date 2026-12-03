@@ -728,11 +728,6 @@ export function createProtectedHttp(options: {
   const encryption = options.encryption ?? ownedEncryption;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
-  const agentRouting = {
-    tool: agentCatalog.routeTool,
-    briefMaxChars: agentCatalog.routeBriefMaxChars,
-    resolve: agentCatalog.getSelectable,
-  };
   const chats = createProtectedChats({ ...options, agentCatalog });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
@@ -2727,6 +2722,7 @@ export function createProtectedHttp(options: {
       assertRun();
     };
     const runAuthority = { profileId: profile.id, assertCurrent: assertRun };
+    const routeTool = agentCatalog.routeToolFor(selectedAgent.id);
     // Assigned when the stream starts; authoring tools run only inside that stream.
     let publishAuthoring: ((event: ProtectedAuthoringTurnEvent) => Promise<void>) | undefined;
     let publishCreation:
@@ -3475,7 +3471,15 @@ export function createProtectedHttp(options: {
                         }
                       : {}),
                     agent: selectedAgent,
-                    ...(authoring || researchPass ? {} : { routing: agentRouting }),
+                    ...(!authoring && !researchPass && routeTool
+                      ? {
+                          routing: {
+                            tool: routeTool,
+                            briefMaxChars: agentCatalog.routeBriefMaxChars,
+                            resolve: agentCatalog.getSelectable,
+                          },
+                        }
+                      : {}),
                     sessionAccess,
                     sessionEntry,
                     files: storageFiles ?? owned,

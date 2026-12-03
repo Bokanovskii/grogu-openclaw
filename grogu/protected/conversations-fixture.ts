@@ -25,6 +25,7 @@ import {
   type FixtureCleanup,
   type Member,
 } from "./sharing-fixture.test-support.js";
+import { travelFixtureAgent } from "./specialist-agent.test-support.js";
 import { createProtectedStaticClient } from "./static-client.js";
 
 const capabilities = [
@@ -200,6 +201,7 @@ export async function startConversationsFixture(options: {
       origin,
       stateDir: path.join(directory, "state"),
       maxChatsPerUser: 50,
+      agentExtensions: [travelFixtureAgent],
       managedResearchOwnerFactory: (input) =>
         createManagedResearchOwner(input, {
           schedule: { kind: "every", everyMs: fixtureCadenceMs },

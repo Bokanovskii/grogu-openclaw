@@ -18,6 +18,7 @@ void test("Grogu discovers the Travel skill without offering a Travel agent", ()
   assert.ok(catalog.listV1().every((agent) => agent.id !== "travel"));
   const grogu = catalog.resolveStoredAgent("travel");
   assert.equal(grogu.id, "grogu");
+  assert.equal(catalog.routeToolFor(grogu.id), undefined);
   assert.match(grogu.systemPrompt, /- Travel dashboard: Plan a trip step by step/u);
   assert.doesNotMatch(grogu.systemPrompt, /work like a careful travel planner|trip-head/iu);
   const [skill] = grogu.skillsSnapshot.discoverySkills ?? [];

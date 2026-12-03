@@ -1,3 +1,4 @@
+#!/usr/bin/python3 -I
 """Root-side control for the fixed Grogu personal reader. Not installed by this tree."""
 
 from contextlib import closing, contextmanager
@@ -304,7 +305,7 @@ def load_config(directory):
     if not all(isinstance(value, str) and Path(value).is_absolute() for value in tls.values()):
         raise Refused
     connectors = config["connectors"]
-    if not isinstance(connectors, list) or len(connectors) != 2:
+    if not isinstance(connectors, list) or len(connectors) not in (1, 2):
         raise Refused
     for connector in connectors:
         exact(connector, "connectionId", "registrationGeneration", "enabled", "provider")
@@ -315,7 +316,7 @@ def load_config(directory):
             "connectionId": connector["connectionId"],
             "registrationGeneration": connector["registrationGeneration"],
         }}).encode("utf-8"))
-    if connectors[0]["connectionId"] == connectors[1]["connectionId"]:
+    if len(connectors) == 2 and connectors[0]["connectionId"] == connectors[1]["connectionId"]:
         raise Refused
     for connector, mode in zip(connectors, MODES):
         scope = "selectedCalendarIds" if mode == MODES[0] else "chatDbSource"

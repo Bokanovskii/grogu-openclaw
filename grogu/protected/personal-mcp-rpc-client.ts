@@ -9,6 +9,24 @@ export type LocalPersonalMcpBinding = Readonly<{
   runId: string;
 }>;
 
+export function matchesLocalPersonalMcpBinding(
+  value: object,
+  expected: LocalPersonalMcpBinding,
+): boolean {
+  const { profileId, connectionId, generation, runId } = expected;
+  return (
+    Object.keys(value).length === 4 &&
+    "profileId" in value &&
+    value.profileId === profileId &&
+    "connectionId" in value &&
+    value.connectionId === connectionId &&
+    "generation" in value &&
+    value.generation === generation &&
+    "runId" in value &&
+    value.runId === runId
+  );
+}
+
 export function createBoundLocalPersonalMcpClient(
   { connectionId, generation, runId }: LocalPersonalMcpBinding,
   call: ReturnType<typeof createLocalConnectionRpcClient>,

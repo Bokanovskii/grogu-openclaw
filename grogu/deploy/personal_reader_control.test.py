@@ -134,6 +134,15 @@ class ReaderControlTest(unittest.TestCase):
         self.assertEqual(self.reader.launches, [])
         self.assertEqual(self.reader.stops, 0)
 
+    def test_calendar_only_registration_needs_no_messages_provider(self):
+        self.config["connectors"].pop()
+        binding = self.binding()
+        self.assertEqual(self.status(binding), {"status": "connected"})
+        self.assertEqual(self.status(self.binding("messages")), {"status": "unavailable"})
+        self.assertEqual(self.reader.launches, [])
+        self.assertEqual(self.call("admit", binding), {"status": "launched", "binding": binding})
+        self.assertEqual(self.call("retire", binding), {"status": "retired", "binding": binding})
+
     def test_post_launch_status_confirms_only_the_current_registration(self):
         binding = self.binding()
         self.assertEqual(self.call("admit", binding)["status"], "launched")

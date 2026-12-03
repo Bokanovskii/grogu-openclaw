@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import childProcess, { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
@@ -17,6 +17,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
 import { createConnection, createServer as createTcpServer, type Server } from "node:net";
 import { join } from "node:path";
+import { Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { connect } from "node:tls";
 import { fileURLToPath } from "node:url";
@@ -216,7 +217,7 @@ const serviceFixture = String.raw`
 `;
 const recordProviderStart = '\nfs.appendFileSync("provider-starts", "start\\n");';
 
-async function foregroundReadHttp(t: TestContext, stateDir: string) {
+async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = false) {
   const [
     {
       PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
@@ -255,7 +256,9 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
     issuer,
     subject,
     kind: "human" as const,
-    sessionId: `${subject}:${login}`,
+    sessionId: hashLogin
+      ? createHash("sha256").update(`${subject}:${login}`).digest("hex")
+      : `${subject}:${login}`,
     expiresAt,
     assertCurrent() {},
     async revalidate() {},
@@ -294,6 +297,10 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
       source: LocalForegroundCalendarList | LocalForegroundRecentMessages,
       assertRetired: () => void,
       hostMode?: "off" | "enabled" | "wrong-profile",
+      calendarReader?: Extract<
+        ProtectedPersonalConnectionHost,
+        { calendarReader: unknown }
+      >["calendarReader"],
     ) {
       const calendar = "selectedCalendars" in source;
       const settings = { accessIssuer: issuer, ownerSubject: owner };
@@ -307,11 +314,20 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
       let siblingAdmissions = 0;
       function hostOptions() {
         assert.ok(registration && observeStatus);
+        if (calendarReader) {
+          return composeProtectedPersonalConnectionHost(
+            { ...settings, localPersonalConnections: true },
+            { ...registration, calendarReader },
+          );
+        }
         const connector = {
           ...source,
           operator: { ...source.operator, observeStatus },
         };
-        const sibling: ProtectedPersonalConnectionHost["recentMessages"] = {
+        const sibling: Extract<
+          ProtectedPersonalConnectionHost,
+          { recentMessages: unknown }
+        >["recentMessages"] = {
           ...connector,
           id: "sibling",
           revoked: new AbortController().signal,
@@ -489,17 +505,39 @@ const hostReadCases = [
   "HTTP host Calendar revoked before approval",
   "HTTP host Calendar status changes before release",
 ] as const;
+const fixedCalendarCases = [
+  "HTTP fixed Calendar owner allow",
+  "HTTP fixed Calendar cancel during admission",
+  "HTTP fixed Calendar grant changes during readiness",
+  "HTTP fixed Calendar status changes before release",
+  "HTTP fixed Calendar wrong receipt",
+  "HTTP fixed Calendar wrong receiver profile",
+  "HTTP fixed Calendar wrong retirement receipt",
+] as const;
 
 test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", (t) =>
   proveForegroundReads(t, foregroundReadCases));
 test("foreground owner host gates Calendar and recent Messages status and reads", (t) =>
   proveForegroundReads(t, hostReadCases));
+test("fixed Calendar control requires exact authenticated readiness and retires before release", (t) =>
+  proveForegroundReads(t, fixedCalendarCases));
 
 async function proveForegroundReads(
   t: TestContext,
-  cases: readonly ((typeof foregroundReadCases)[number] | (typeof hostReadCases)[number])[],
+  cases: readonly (
+    | (typeof foregroundReadCases)[number]
+    | (typeof hostReadCases)[number]
+    | (typeof fixedCalendarCases)[number]
+  )[],
 ) {
   await withTestDir({ prefix: "foreground-calendar-rpc-" }, async (dir) => {
+    if (cases.some((mode) => mode.startsWith("HTTP fixed "))) {
+      const reservation = createTcpServer();
+      const listening = once(reservation, "listening");
+      reservation.listen(18792, HOST);
+      await listening;
+      await reservation[Symbol.asyncDispose]();
+    }
     const tls = certificates(dir);
     const calendarId = "fixture-native-calendar";
     const window = { start: "2026-01-01T00:00:00Z", end: "2026-01-31T00:00:00Z", limit: 1 };
@@ -523,6 +561,7 @@ async function proveForegroundReads(
     };
     for (const mode of cases) {
       const overHttp = mode.startsWith("HTTP ");
+      const fixed = mode.startsWith("HTTP fixed ");
       const messages =
         mode.startsWith("HTTP Messages ") || mode === "HTTP host Messages owner allow";
       const cancelHttp = overHttp && mode.endsWith("cancel during admission");
@@ -531,7 +570,7 @@ async function proveForegroundReads(
           ? "off"
           : mode === "HTTP host wrong profile"
             ? "wrong-profile"
-            : mode.startsWith("HTTP host ")
+            : mode.startsWith("HTTP host ") || fixed
               ? "enabled"
               : undefined;
       const observed = hostMode || mode.startsWith("HTTP Messages observed ");
@@ -544,12 +583,15 @@ async function proveForegroundReads(
       await t.test(mode, { skip }, async (subtest) => {
         const stateDir = join(dir, mode);
         await mkdir(stateDir);
-        const http = overHttp ? await foregroundReadHttp(subtest, stateDir) : undefined;
+        const http = overHttp ? await foregroundReadHttp(subtest, stateDir, fixed) : undefined;
         const profileId = http?.profileId ?? "member";
         const sessionId = http?.sessionId ?? "owner-session";
-        const reservation = createTcpServer();
-        const port = await bind(reservation);
-        await reservation[Symbol.asyncDispose]();
+        let port = 18792;
+        if (!fixed) {
+          const reservation = createTcpServer();
+          port = await bind(reservation);
+          await reservation[Symbol.asyncDispose]();
+        }
         const rpc = { ...tls.client, port };
         const revoked = new AbortController();
         const requestAbort = new AbortController();
@@ -567,6 +609,7 @@ async function proveForegroundReads(
         let pendingLaunch: Promise<boolean> | undefined;
         let launchFenced = false;
         let current = true;
+        let enabledGeneration = "reviewed-generation";
         let retirementConfirmed = false;
         const assertCurrent = () => {
           if (!current) {
@@ -578,10 +621,12 @@ async function proveForegroundReads(
           service = runPersonalMcpService(
             {
               binding: {
-                profileId: binding.profileId,
+                profileId: mode.endsWith("wrong receiver profile")
+                  ? "different-profile"
+                  : binding.profileId,
                 connectionId: binding.connectionId,
                 generation: binding.generation,
-                runId: mode === "wrong receiver run" ? randomUUID() : binding.runId,
+                runId: mode.endsWith("wrong receiver run") ? randomUUID() : binding.runId,
               },
               expiresAtMs: Date.now() + 30_000,
               rpc: { ...tls.server, port },
@@ -706,6 +751,96 @@ async function proveForegroundReads(
           ...source,
           selectedCalendars: [{ calendarId, label: "Personal" }],
         };
+        if (fixed) {
+          subtest.mock.method(childProcess, "execFile", (...args: unknown[]) => {
+            const [file, argv, options, callback] = args;
+            assert.equal(file, "/usr/bin/sudo");
+            assert.deepEqual(argv, [
+              "-n",
+              "--",
+              "/Library/PrivilegedHelperTools/ai.grogu.personal-reader-control",
+            ]);
+            assert.ok(typeof callback === "function" && typeof options === "object" && options);
+            assert.deepEqual(Reflect.get(options, "env"), {});
+            const child = new ChildProcess();
+            child.stdin = new Writable({
+              write(chunk, _encoding, done) {
+                done();
+                void (async () => {
+                  const { action, binding } = JSON.parse(String(chunk));
+                  assert.deepEqual(
+                    Object.keys(binding).toSorted(),
+                    [
+                      "profileId",
+                      "sessionId",
+                      "connectionId",
+                      "registrationGeneration",
+                      ...(action === "status" ? [] : ["generation", "runId"]),
+                    ].toSorted(),
+                  );
+                  assert.equal(binding.sessionId, sessionId);
+                  assert.equal(binding.profileId, profileId);
+                  assert.equal(binding.connectionId, "connector");
+                  assert.equal(binding.registrationGeneration, "reviewed-generation");
+                  if (action === "status") {
+                    return { status: "connected" };
+                  }
+                  if (action === "admit") {
+                    if (admissions.length) {
+                      assert.ok(retirementConfirmed);
+                      retirementConfirmed = false;
+                      shutdown = new AbortController();
+                      await rm(join(stateDir, "provider-stopped"));
+                    }
+                    admissions.push(binding);
+                    admitted.resolve(shutdown.signal);
+                    if (mode.endsWith("wrong receipt")) {
+                      return { status: "launched", binding: { ...binding, runId: randomUUID() } };
+                    }
+                    pendingLaunch = (
+                      cancelHttp ? allowPendingLaunch.promise : Promise.resolve()
+                    ).then(async () => {
+                      if (!launchFenced) {
+                        await startHelper(binding);
+                        return true;
+                      }
+                      return false;
+                    });
+                    void pendingLaunch.catch(() => {});
+                    if (mode.endsWith("grant changes during readiness")) {
+                      enabledGeneration = "changed";
+                    }
+                    return { status: "launched", binding };
+                  }
+                  assert.equal(action, "retire");
+                  const expected = admissions.at(-1);
+                  assert.ok(expected);
+                  assert.deepEqual(binding, expected);
+                  retirements.push(binding);
+                  launchFenced = true;
+                  retirementStarted.resolve();
+                  shutdown.abort();
+                  await pendingLaunch;
+                  await service;
+                  await confirmRetirement.promise;
+                  retirementConfirmed = true;
+                  retired.resolve();
+                  launchFenced = false;
+                  return {
+                    status: "retired",
+                    binding: mode.endsWith("wrong retirement receipt")
+                      ? { ...binding, runId: randomUUID() }
+                      : binding,
+                  };
+                })().then(
+                  (result) => callback(null, JSON.stringify(result)),
+                  (error) => callback(error),
+                );
+              },
+            });
+            return child;
+          });
+        }
         if (http) {
           try {
             const {
@@ -720,6 +855,18 @@ async function proveForegroundReads(
                 assert.ok(existsSync(join(stateDir, "provider-stopped")));
               },
               hostMode,
+              fixed
+                ? {
+                    ...calendarSource,
+                    generation: "reviewed-generation",
+                    tls: tls.client,
+                    async assertEnabled(binding) {
+                      if (binding.registrationGeneration !== enabledGeneration) {
+                        throw new Error("Owner changed the Calendar enablement generation.");
+                      }
+                    },
+                  }
+                : undefined,
             );
             const rejected = async (response: Response, status: number) => {
               assert.equal(response.status, status);
@@ -774,17 +921,30 @@ async function proveForegroundReads(
               const capabilities = await me.text();
               assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
               assert.match(capabilities, /"foregroundCalendarList":true/u);
-              assert.match(capabilities, /"foregroundRecentMessages":true/u);
+              if (fixed) {
+                assert.doesNotMatch(capabilities, /"foregroundRecentMessages"/u);
+              } else {
+                assert.match(capabilities, /"foregroundRecentMessages":true/u);
+              }
               const status = await inspect("/personal-connections/status", true);
               assert.equal(status.status, 200);
               assert.deepEqual(await status.json(), {
                 connections: [
                   { id: messages ? "sibling" : "connector", kind: "calendar", state: "connected" },
-                  { id: messages ? "connector" : "sibling", kind: "seaglass", state: "connected" },
+                  ...(fixed
+                    ? []
+                    : [
+                        {
+                          id: messages ? "connector" : "sibling",
+                          kind: "seaglass",
+                          state: "connected",
+                        },
+                      ]),
                 ],
               });
               assert.equal(admissions.length, 0);
               observation = "wrong-generation";
+              enabledGeneration = "changed";
               await rejected(
                 await send(
                   messages ? "" : "/choices",
@@ -793,6 +953,7 @@ async function proveForegroundReads(
                 ),
                 403,
               );
+              enabledGeneration = "reviewed-generation";
               observation = "connected";
             } else if (observed) {
               const status = async (v2: boolean, login = "primary") => {
@@ -875,9 +1036,11 @@ async function proveForegroundReads(
               await rejected(await send("", "POST", messagesInput), 404);
               return;
             }
-            const repeat = mode === "HTTP host Calendar owner allow";
+            const repeat =
+              mode === "HTTP host Calendar owner allow" ||
+              mode === "HTTP fixed Calendar owner allow";
             let siblingApproval: string | undefined;
-            if (repeat) {
+            if (repeat && !fixed) {
               const sibling = await siblingMessages("", messagesInput);
               assert.equal(sibling.status, 201);
               const disclosure: unknown = await sibling.json();
@@ -897,6 +1060,9 @@ async function proveForegroundReads(
               await retirementStarted.promise;
               assert.ok(signal.aborted);
               allowPendingLaunch.resolve();
+              if (fixed) {
+                confirmRetirement.resolve();
+              }
               await retired.promise;
               assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
             } else {
@@ -910,6 +1076,7 @@ async function proveForegroundReads(
                 assert.equal(admissions.length, 1);
                 assert.ok(existsSync(join(stateDir, "calendar-calls")));
                 observation = "unavailable";
+                enabledGeneration = "changed";
               }
               if (siblingApproval) {
                 await rejected(
@@ -923,6 +1090,26 @@ async function proveForegroundReads(
               }
               confirmRetirement.resolve();
               const response = await completion;
+              if (
+                fixed &&
+                (mode.endsWith("wrong receipt") ||
+                  mode.endsWith("wrong receiver profile") ||
+                  mode.endsWith("grant changes during readiness"))
+              ) {
+                await rejected(response, 403);
+                assert.equal(retirementConfirmed, true);
+                assert.equal(existsSync(join(stateDir, "calendar-calls")), false);
+                assert.deepEqual(retirements, admissions);
+                return;
+              }
+              if (fixed && mode.endsWith("wrong retirement receipt")) {
+                await rejected(response, 403);
+                assert.equal(retirementConfirmed, true);
+                assert.ok(existsSync(join(stateDir, "calendar-calls")));
+                await rejected(await send("", "POST", await requestInput()), 403);
+                assert.equal(admissions.length, 1);
+                return;
+              }
               if (staleRelease) {
                 await rejected(response, 403);
                 assert.equal(retirementConfirmed, true);

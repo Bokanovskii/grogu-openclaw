@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 import type { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import {
   createBoundLocalPersonalMcpClient,
+  matchesLocalPersonalMcpBinding,
   type LocalPersonalMcpBinding,
 } from "./personal-mcp-rpc-client.js";
 import {
@@ -27,6 +28,21 @@ const request = Type.Object(
     runId: Type.String(),
     tool: Type.String({ minLength: 1 }),
     arguments: Type.Record(Type.String(), Type.Unknown()),
+  },
+  { additionalProperties: false },
+);
+const ready = Type.Object(
+  {
+    action: Type.Literal("ready"),
+    binding: Type.Object(
+      {
+        profileId: Type.String(),
+        connectionId: Type.String(),
+        generation: Type.String(),
+        runId: Type.String(),
+      },
+      { additionalProperties: false },
+    ),
   },
   { additionalProperties: false },
 );
@@ -75,8 +91,24 @@ export function createLocalPersonalMcpRpcDispatch(
   const readTools = snapshotPersonalMcpReadTools(connection.readTools);
   const unavailableTools = new Map(connection.unavailableTools);
   const seen = new Set<string>();
-
   return async (payload, { requestId, deadlineMs, signal: requestSignal, guardRelease }) => {
+    const signal = AbortSignal.any([requestSignal, lifetime]);
+    const check = () => {
+      if (signal.aborted || Date.now() >= deadlineMs) {
+        throw unavailable();
+      }
+      authority.assertCurrent();
+    };
+    if (Value.Check(ready, payload)) {
+      if (!matchesLocalPersonalMcpBinding(payload.binding, binding)) {
+        throw unavailable();
+      }
+      check();
+      await authority.revalidate();
+      check();
+      guardRelease(check);
+      return { profileId: binding.profileId, connectionId, generation, runId };
+    }
     if (
       !Value.Check(request, payload) ||
       payload.connectionId !== connectionId ||
@@ -90,14 +122,6 @@ export function createLocalPersonalMcpRpcDispatch(
     if (tool ? !Value.Check(tool, payload.arguments) : !unavailableReason) {
       throw unavailable();
     }
-
-    const signal = AbortSignal.any([requestSignal, lifetime]);
-    const check = () => {
-      if (signal.aborted || Date.now() >= deadlineMs) {
-        throw unavailable();
-      }
-      authority.assertCurrent();
-    };
     check();
     if (seen.has(requestId)) {
       throw unavailable();

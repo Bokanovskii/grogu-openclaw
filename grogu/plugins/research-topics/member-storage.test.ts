@@ -146,6 +146,9 @@ describe("encrypted MEMBER research owner", () => {
         false,
       );
     const staged = await stage();
+    if (typeof staged !== "object" || staged === null) {
+      throw new Error("Expected a staged publication receipt");
+    }
     await owner.close();
     owner = open(filename);
     expect(await stage()).toMatchObject({ ...staged, replayed: true });

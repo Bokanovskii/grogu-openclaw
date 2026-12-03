@@ -665,7 +665,6 @@ async function main() {
         const result = await cleanupProtectedWebFetchSpills({
           usersRoot,
           assertCurrent: () => owner.assertCurrent(),
-          maxBytes: protectedMaxFileBytes,
           encryption,
           dryRun,
         });

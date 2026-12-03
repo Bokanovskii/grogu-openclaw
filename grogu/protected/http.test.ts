@@ -3345,7 +3345,7 @@ void test(
 );
 
 async function exerciseMemberMemoryBoundary(
-  t: TestContext,
+  setup: TestContext,
   scenario:
     | "cross-chat"
     | "overflow-failure"
@@ -3362,7 +3362,7 @@ async function exerciseMemberMemoryBoundary(
   );
   const stateDir = path.join(stateRoot, scenario);
   process.env.OPENCLAW_STATE_DIR = stateDir;
-  t.after(() => {
+  setup.after(() => {
     process.env.OPENCLAW_STATE_DIR = stateRoot;
   });
   protectedTestStateDirs.add(stateDir);
@@ -3641,7 +3641,7 @@ async function exerciseMemberMemoryBoundary(
     })().catch(() => response.destroy());
   });
   const providerOrigin = await listen(provider);
-  t.after(() => close(provider));
+  setup.after(() => close(provider));
   const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
   const base = protectedOpenClawConfig(stateDir, serviceRoot);
   const config: OpenClawConfig = {
@@ -3679,7 +3679,7 @@ async function exerciseMemberMemoryBoundary(
     },
   };
   const encryption = createStorageValueEncryption(randomBytes(32));
-  t.after(() => encryption.dispose());
+  setup.after(() => encryption.dispose());
   const origin = "https://family.example";
   const expiresAt = Date.now() + 300_000;
   for (const subject of ["alice", "bob"]) {
@@ -3738,13 +3738,13 @@ async function exerciseMemberMemoryBoundary(
   });
   const server = createProtectedServer(origin, app.fetch);
   const url = await listen(server);
-  t.after(() => closeProtectedServer(server, app, stateDir));
+  setup.after(() => closeProtectedServer(server, app, stateDir));
   const call = (user: string, route: string, init?: RequestInit) =>
     fetch(`${url}/api/protected/v1${route}`, {
       ...init,
       headers: { origin, cookie: user, "content-type": "application/json", ...init?.headers },
     });
-  await t.test("exercises the member memory boundary", { timeout: 90_000 }, async (t) => {
+  await setup.test("exercises the member memory boundary", { timeout: 90_000 }, async (t) => {
     const alice = (await (await call("alice", "/me")).json()).user;
     const chat = async (user: string, selectedAgentId: string) => {
       const response = await call(user, "/chats", {

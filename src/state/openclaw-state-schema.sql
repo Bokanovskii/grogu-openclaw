@@ -2931,6 +2931,28 @@ CREATE TABLE IF NOT EXISTS protected_automation_job_bindings (
 CREATE INDEX IF NOT EXISTS idx_protected_automation_job_bindings_owner
   ON protected_automation_job_bindings(central_owner_profile_id, automation_id);
 
+CREATE TABLE IF NOT EXISTS protected_automation_personal_read_grants (
+  automation_id TEXT NOT NULL REFERENCES protected_automations(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('gmail', 'calendar', 'messages')),
+  epoch TEXT NOT NULL CHECK (length(epoch) = 36),
+  state TEXT NOT NULL CHECK (state IN ('review', 'approved', 'retired')),
+  admission_id TEXT REFERENCES protected_admissions(id) ON DELETE CASCADE,
+  admission_revision INTEGER,
+  definition_revision INTEGER,
+  connection_id TEXT,
+  connection_generation TEXT,
+  policy_id TEXT,
+  PRIMARY KEY (automation_id, kind),
+  CHECK (
+    (state = 'retired' AND admission_id IS NULL AND admission_revision IS NULL
+      AND definition_revision IS NULL AND connection_id IS NULL
+      AND connection_generation IS NULL AND policy_id IS NULL)
+    OR (state <> 'retired' AND admission_id IS NOT NULL AND admission_revision IS NOT NULL
+      AND definition_revision IS NOT NULL AND connection_id IS NOT NULL
+      AND connection_generation IS NOT NULL AND policy_id IS NOT NULL)
+  )
+) STRICT;
+
 -- No foreign key to protected_automations: a cascade would drop charged ciphertext without
 -- releasing its quota, and a restrict would block member removal. Rows are owner-private.
 CREATE TABLE IF NOT EXISTS protected_automation_runs (

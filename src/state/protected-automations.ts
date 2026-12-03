@@ -28,6 +28,7 @@ import {
   assertIsolatedAutomationCreation,
   automationHasActiveRun,
 } from "./protected-automation-lifecycle-retention.js";
+import { retireProtectedAutomationPersonalReadGrants } from "./protected-automation-personal-read-grants.js";
 import {
   assertStoredDefinitionBytes,
   readStoredDefinition,
@@ -142,9 +143,7 @@ type AutomationRow = ProtectedAutomationDatabase["protected_automations"] & {
   member_role: "owner" | "follower" | null;
 };
 
-function typedDatabase(db: DatabaseSync) {
-  return getNodeSqliteKysely<ProtectedAutomationDatabase>(db);
-}
+const typedDatabase = getNodeSqliteKysely<ProtectedAutomationDatabase>;
 
 function ensureSchema(database: OpenClawStateDatabase): void {
   ensureProtectedAdmissionSchema(database);
@@ -541,6 +540,7 @@ export function patchProtectedAutomation(
           .where("central_owner_profile_id", "=", input.profileId)
           .where("definition_revision", "=", input.expectedRevision),
       );
+      retireProtectedAutomationPersonalReadGrants(db, input.automationId);
       const automation = selectOwnedAutomations(db, input.profileId, input.automationId)[0];
       if (!automation || automation.definitionRevision !== nextRevision) {
         throw new Error("Updated protected automation was not visible at its new revision.");

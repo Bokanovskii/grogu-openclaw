@@ -11,6 +11,8 @@ import type {
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.js";
+import type { ProtectedAdmissionIdentity } from "./protected-admission-current.js";
+import type { ProtectedAutomationPersonalReadGrantCommand } from "./protected-automation-personal-read-grants.js";
 import type {
   ProtectedAutomationCommittedBytes,
   ProtectedAutomationStoredBytes,
@@ -173,4 +175,58 @@ export function patchProtectedAutomationWithAdmission(
       createAdmission: createMutationAdmission(context, authority, facts),
     },
   );
+}
+
+/** Private owner boundary. The host supplies the verified human and its configured owner. */
+export async function runProtectedAutomationPersonalReadGrantForOwner(
+  context: OpenClawStateWorkerContext,
+  command: ProtectedAutomationPersonalReadGrantCommand,
+  authority: {
+    human: ProtectedAdmissionIdentity;
+    configuredOwner: { issuer: string; subject: string };
+    assertCurrent(): void;
+  },
+) {
+  const { human, configuredOwner } = authority;
+  authority.assertCurrent();
+  if (human.issuer !== configuredOwner.issuer || human.subject !== configuredOwner.subject) {
+    return { status: "owner_required" as const };
+  }
+  const input = structuredClone({ command, member: human });
+  let committed: unknown;
+  const result = await runOpenClawStateWorkerOperation(
+    context,
+    (scope) => scope.execute({ type: "protectedAutomations.personalReadGrant", input }),
+    {
+      assertCurrent: () => authority.assertCurrent(),
+      createAdmission: () => {
+        const admission = createSqliteWorkerOperationAdmission(({ stage, facts }, grant) => {
+          context.admission.assertCurrent();
+          authority.assertCurrent();
+          if (
+            (stage !== "transaction" && stage !== "commit") ||
+            !isDeepStrictEqual(facts, input) ||
+            !grant()
+          ) {
+            throw new Error("Scheduled personal read grant requires exact owner admission.");
+          }
+        });
+        observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
+          committed = facts;
+        });
+        return { admission, nativeLocations: [context.admission.databasePath] };
+      },
+    },
+  );
+  context.admission.assertCurrent();
+  authority.assertCurrent();
+  if (
+    (result.status === "review_prepared" ||
+      result.status === "grant_recorded" ||
+      result.status === "revoked") &&
+    !isDeepStrictEqual(result, committed)
+  ) {
+    throw new Error("Scheduled personal read grant write has no verified commit receipt.");
+  }
+  return result;
 }

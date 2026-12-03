@@ -779,6 +779,25 @@ When inspecting the JSON body, require `status: 200` and a positive integer
 service/process expectations, and every other explicitly stable field unchanged.
 Never edit saved observations or recapture just to recover the earlier count.
 
+For current process observations, select the configured unaffected service
+identities and their service roles, not historical numeric PIDs alone.
+Compare PID, UID, PPID, process start time, and executable path against the
+expected service identity. Require a direct service process with the expected
+parent relationship. Reject unknown, foreign, or non-direct service processes.
+A numeric PID identifies a process only during that process's lifetime.
+
+After a temporary probe is positively observed absent, preserve that result
+with its observation time and original process identity. Keep it separate from
+current service observations. Do not require the same numeric PID to stay absent
+forever. An unrelated later process can reuse that number without invalidating
+the earlier cleanup result or blocking deployment. Reuse does not establish
+service ownership or authorize an action against the later process.
+
+Keep the existing readiness, exact launch argv, clock, and source guards.
+Keep default-off capabilities disabled unless separately authorized.
+This observation rule does not authorize another probe, process control,
+or a service change.
+
 ### Earlier installations
 
 Place the reviewed client build output in `protected-client/` at the installed

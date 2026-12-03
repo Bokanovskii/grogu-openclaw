@@ -30,7 +30,6 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { chatTitleFromFirstInput, createProtectedChats } from "./chats.js";

@@ -93,18 +93,54 @@ export type SyntheticForegroundRecentMessages = Readonly<
 export type LocalForegroundRecentMessages = Omit<SyntheticForegroundRecentMessages, "client"> &
   Readonly<{ operator: ForegroundPersonalReadOperator }>;
 
+function createForegroundConnectionStatus(
+  kind: "calendar" | "seaglass",
+  { id, profileId, revoked, operator }: LocalForegroundRecentMessages,
+) {
+  const { observeStatus, generation, sessionId } = operator;
+  if (!observeStatus) {
+    return undefined;
+  }
+  const binding = Object.freeze({ profileId, sessionId, connectionId: id, generation });
+  return {
+    id,
+    kind,
+    async observe(requestSignal: AbortSignal): Promise<ObservedPersonalConnection | undefined> {
+      const signal = AbortSignal.any([requestSignal, revoked, AbortSignal.timeout(operationMs)]);
+      try {
+        const observed = await racePromiseWithAbortSignal(
+          () => observeStatus(binding, signal),
+          signal,
+        );
+        signal.throwIfAborted();
+        if (
+          observed?.state === "connected" &&
+          observed.binding.profileId === binding.profileId &&
+          observed.binding.sessionId === binding.sessionId &&
+          observed.binding.connectionId === binding.connectionId &&
+          observed.binding.generation === binding.generation
+        ) {
+          return { id, kind, state: "connected", revoked };
+        }
+      } catch {
+        // Operator diagnostics are private; no observation grants no read.
+      }
+      return undefined;
+    },
+  };
+}
+
 export function createForegroundRecentMessages(
   source: SyntheticForegroundRecentMessages | LocalForegroundRecentMessages,
 ) {
   const { id, profileId, revoked } = source;
-  const operator = "operator" in source ? source.operator : undefined;
-  const transport =
-    "operator" in source
-      ? {
-          admission: createForegroundPersonalReadAdmission(profileId, id, source.operator),
-          provider: "seaglass" as const,
-        }
-      : { client: source.client, syntheticForeground: "seaglass" as const };
+  const local = "operator" in source;
+  const transport = local
+    ? {
+        admission: createForegroundPersonalReadAdmission(profileId, id, source.operator),
+        provider: "seaglass" as const,
+      }
+    : { client: source.client, syntheticForeground: "seaglass" as const };
   const { admission } = transport;
   const broker = createPersonalMcpBroker([
     {
@@ -117,45 +153,9 @@ export function createForegroundRecentMessages(
   ]);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
-  const observer = operator?.observeStatus;
-  const binding =
-    observer && operator
-      ? Object.freeze({
-          profileId,
-          sessionId: operator.sessionId,
-          connectionId: id,
-          generation: operator.generation,
-        })
-      : undefined;
-  async function observeStatus(
-    member: string,
-    sessionId: string,
-    requestSignal: AbortSignal,
-  ): Promise<ObservedPersonalConnection | undefined> {
-    if (!observer || !binding || !available(member, sessionId)) {
-      return;
-    }
-    const signal = AbortSignal.any([requestSignal, revoked, AbortSignal.timeout(operationMs)]);
-    try {
-      const observed = await racePromiseWithAbortSignal(() => observer(binding, signal), signal);
-      signal.throwIfAborted();
-      if (
-        observed?.state === "connected" &&
-        observed.binding.profileId === binding.profileId &&
-        observed.binding.sessionId === binding.sessionId &&
-        observed.binding.connectionId === binding.connectionId &&
-        observed.binding.generation === binding.generation
-      ) {
-        return { id, kind: "seaglass", state: "connected", revoked };
-      }
-    } catch {
-      // Operator diagnostics are private; no observation grants no read.
-    }
-    return undefined;
-  }
   return {
     available,
-    status: binding ? { id, observe: observeStatus } : undefined,
+    status: local ? createForegroundConnectionStatus("seaglass", source) : undefined,
     prepare(
       authority: RunAuthority,
       sessionId: string,
@@ -395,6 +395,7 @@ export function createForegroundCalendarList(
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
   return {
     available,
+    status: "operator" in source ? createForegroundConnectionStatus("calendar", source) : undefined,
     forgetChoices: reviewed.forgetChoices,
     choices(member: string, sessionHash: string): ProtectedForegroundCalendarChoices {
       if (!available(member, sessionHash)) {

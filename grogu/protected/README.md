@@ -2983,17 +2983,57 @@ listener again only after maintenance succeeds.
 
 The protected HTTP owner can release one transient personal read to the signed-in
 owner of the connection. The chat runner does not receive a broker handle or
-the result. Production does not configure a broker or register any model tools.
+the result. The ordinary release launcher does not configure a broker, and
+the connections never register model tools.
 There is no credential flow or worker network access. Development identities,
 automation authoring and run chats, side chats, and specialist retries are ineligible.
 
-The private `startProtectedRuntime(configPath, source)` entrypoint accepts one
-reviewed, operator-supplied source. Direct CLI startup omits that argument.
-The source supplies a canonical protected profile ID, an opaque connection ID,
-an already-connected client bound to that member, and a revocation signal.
-It also supplies fixed read tool names with closed argument schemas and a status
-probe for the same account. The broker never discovers or trusts upstream tool
-metadata. A status source alone cannot enable private reads.
+### Owner-only host registration (off by default)
+
+Leave `localPersonalConnections` absent or `false` in protected settings.
+Setting it to `true` requires trusted native code to call
+`startProtectedRuntime(configPath, host)` with a `ProtectedPersonalConnectionHost`.
+The existing release launcher does not supply that binding and rejects the enabled
+flag. This is a source contract, not an installed launch or permission mechanism.
+The entrypoint cannot consume synthetic sources.
+
+The host must supply the exact configured Access issuer and owner subject, the
+owner's canonical protected profile ID, and the current human login's verified
+session ID (the Access verifier's token hash, never the token). It must provide
+two distinct public-safe opaque connector IDs (letters, digits, `_`, or `-`),
+one current generation and
+revocation signal per connector, and the same reviewed Calendar IDs used in the
+native manifest, with public-safe labels. A different login needs a new trusted
+binding. Nothing is selected by client-supplied account or source data.
+
+For each connector the host must observe current readiness for that exact binding
+without launching a helper or querying the provider. `connected` means the
+operator can attest readiness of the binding, not that a helper is running.
+Missing, stale, or revoked observations cannot enable a read. Abort the
+binding's revocation signal when its live authority ends. For an
+`allow_once` approval the host must recheck its live grant at launch, use the
+server-supplied approval ID as the helper run ID, and return the exact binding
+and authenticated runtime-side loopback RPC configuration only after readiness.
+Retirement must fence any pending launch and confirm that the helper, provider
+child, and listener are gone before the result is released. Use one fixed private
+admission directory across both connector generations; preserve used markers and
+block further launches if settlement is uncertain.
+
+The release owner still needs a reviewed host adapter for those three operations.
+It must pin `user/<SERVICE_UID>/ai.openclaw.personal-mcp-pilot`, the distinct
+helper and runtime UIDs, the exact Node, loader, immutable helper source, argument
+array and root-owned manifest digest, and the provider artifacts and policies.
+Provision the fixed loopback port and separate mutual TLS credentials for both
+roles. Bind the reviewed Calendar selection and Messages source privately in the
+native manifests; do not expose credentials or paths in status or diagnostics.
+See the [Personal MCP service handoff](#source-only-personal-mcp-service).
+
+The launch label is not a macOS privacy identity. The Calendar reader never
+requests permission. Before enabling either connection, the release owner must
+identify the exact signed or otherwise approved TCC-responsible executable or
+app and account for each provider, then establish and verify a supported grant
+path for full Calendar access and approved Messages data access under those
+identities. This source supplies neither that identity nor a grant flow.
 
 ### Exact-operation approval (synthetic only)
 
@@ -3050,7 +3090,7 @@ before resumption and result release. Synthetic answers cannot substitute for
 a Google form. Scheduled operations require separate grant admission and
 revocation; they must never reuse this foreground approval.
 
-### Standalone Calendar event list (synthetic only)
+### Standalone Calendar event list
 
 The protected HTTP fixture can inject `syntheticForegroundCalendarList` for one
 owner. The source supplies one to eight reviewed pairs of display labels and
@@ -3061,9 +3101,10 @@ this source or register a connector or model tool.
 
 Send `X-Alcove-Capabilities: foreground-calendar-list-v2` on `GET /api/protected/v1/me`
 and every action request. The flag `capabilities.foregroundCalendarList` is `true`
-only for the signed-in human owner with the matching, unrevoked synthetic
-source. Without this source and negotiation, the flag is absent and the routes
-return `404` to otherwise authorized requests. The v1 standalone capability and
+only for the signed-in human owner with a matching, unrevoked source. A host
+source also needs a current verified observation. Without a source and
+negotiation, the flag is absent and the routes return `404` to otherwise
+authorized requests. The v1 standalone capability and
 the separate chat approval capability do not enable these routes.
 
 With the v2 capability and exact `x-grogu-profile` header, send
@@ -3104,8 +3145,8 @@ Malformed, oversized, or mismatched results return `403 read_unavailable`
 without any event data. The fixture uses synthetic native-shaped replies only.
 This result handling does not connect or enable the native Calendar provider.
 
-The source-only `localForegroundCalendarList` option uses the same approval
-and result handling. The normal application entry point does not set it.
+The host registration supplies `localForegroundCalendarList`, which uses the same
+approval and result handling. The ordinary release launcher does not set it.
 The injected operator owns one reviewed connector generation for an exact
 member and human session. The helper run ID is the approval ID. The operator
 receives it only after the member allows that approval.
@@ -3658,12 +3699,12 @@ opaque. Kinds are `seaglass`, `calendar`, and `gmail`; states are `connected`,
 with no rows gets `{ connections: [] }`. Missing negotiation or a missing
 reader returns `404`; an admitted profile mismatch returns `403`, a lost
 admission returns `401`, and a reader failure returns a generic `503`.
-Production does not install a status reader yet.
-The private runtime entrypoint uses the same fixed member binding for the
-broker and the status reader. The source must observe the current state of
-that connection. Configuration, another account's health, and a successful
-tool call are not status evidence. If the source revokes the connection before
-HTTP sends the status, the response omits its row.
+The ordinary release launch has no status reader. When owner-only host
+registration is supplied, status is available only to the exact owner profile
+and human login, and reports only current, verified Calendar and recent Messages
+observations. Configuration, another account's health, and a successful tool
+call are not status evidence. If the source revokes the connection before HTTP
+sends the status, the response omits its row.
 
 For guidance, send `personal-connections-status-v2` on both requests. Use
 `capabilities.personalConnectionsStatusV2: true` from `/me` to discover support.

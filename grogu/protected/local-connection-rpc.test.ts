@@ -21,6 +21,10 @@ import {
   listenLocalConnectionRpc,
 } from "./local-connection-rpc.js";
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
+import {
+  composeProtectedPersonalConnectionHost,
+  type ProtectedPersonalConnectionHost,
+} from "./personal-mcp-host.js";
 import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { bindLocalPersonalMcpRun, createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
 import { seaglassRecentMessagesTool } from "./personal-mcp-seaglass-policy.js";
@@ -280,18 +284,79 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
     async listen(
       source: LocalForegroundCalendarList | LocalForegroundRecentMessages,
       assertRetired: () => void,
+      hostMode?: "off" | "enabled" | "wrong-profile",
     ) {
       const calendar = "selectedCalendars" in source;
+      const settings = { accessIssuer: issuer, ownerSubject: owner };
+      const observeStatus = source.operator.observeStatus;
+      const registration = observeStatus && {
+        profileId: hostMode === "wrong-profile" ? memberProfile.id : ownerProfile.id,
+        sessionId: source.operator.sessionId,
+        issuer,
+        ownerSubject: owner,
+      };
+      function hostOptions() {
+        assert.ok(registration && observeStatus);
+        const connector = {
+          ...source,
+          operator: { ...source.operator, observeStatus },
+        };
+        const sibling: ProtectedPersonalConnectionHost["recentMessages"] = {
+          ...connector,
+          id: "sibling",
+          revoked: new AbortController().signal,
+          operator: {
+            ...connector.operator,
+            async observeStatus(binding) {
+              return { binding, state: "connected" };
+            },
+            async admit() {
+              assert.fail("Status inspection cannot start the sibling helper.");
+            },
+            async retire() {
+              assert.fail("Status inspection cannot retire the sibling helper.");
+            },
+          },
+        };
+        const host = {
+          ...registration,
+          calendar: {
+            ...(calendar ? connector : sibling),
+            selectedCalendars: calendar
+              ? source.selectedCalendars
+              : [{ calendarId: "other-native-calendar", label: "Personal" }],
+          },
+          recentMessages: calendar ? sibling : connector,
+        };
+        assert.throws(
+          () =>
+            composeProtectedPersonalConnectionHost({ ...settings, localPersonalConnections: true }),
+          /require a matching owner and trusted host binding/u,
+        );
+        assert.throws(
+          () =>
+            composeProtectedPersonalConnectionHost(
+              { ...settings, localPersonalConnections: true },
+              { ...host, ownerSubject: member },
+            ),
+          /require a matching owner and trusted host binding/u,
+        );
+        return composeProtectedPersonalConnectionHost(
+          { ...settings, localPersonalConnections: hostMode === "off" ? undefined : true },
+          host,
+        );
+      }
       const app = createProtectedHttp({
         origin,
-        accessIssuer: issuer,
-        ownerSubject: owner,
+        ...settings,
         directory: { issuer, allowedSubjects: [owner, member] },
         stateDir,
         usersRoot,
-        ...(calendar
-          ? { localForegroundCalendarList: source }
-          : { localForegroundRecentMessages: source }),
+        ...(hostMode
+          ? hostOptions()
+          : calendar
+            ? { localForegroundCalendarList: source }
+            : { localForegroundRecentMessages: source }),
         async verifyIdentity(incoming) {
           const subject = incoming.headers.get("x-test-subject");
           if (subject !== owner && subject !== member) {
@@ -360,6 +425,13 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
             login,
             [
               capability,
+              ...(hostMode
+                ? [
+                    calendar
+                      ? PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY
+                      : PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+                  ]
+                : []),
               v2
                 ? PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY
                 : PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
@@ -370,7 +442,43 @@ async function foregroundReadHttp(t: TestContext, stateDir: string) {
   };
 }
 
-test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", async (t) => {
+const foregroundReadCases = [
+  "allow",
+  "wrong receipt",
+  "wrong receiver run",
+  "cancel before admission",
+  "cancel admission",
+  "revoke before admission",
+  "revoke during admission",
+  "authority ends before dispatch",
+  "authority ends before release",
+  "uncertain retirement",
+  "HTTP owner allow",
+  "HTTP cancel during admission",
+  "HTTP Messages owner allow",
+  "HTTP Messages cancel during admission",
+  "HTTP Messages observed owner allow",
+  "HTTP Messages observed approval becomes stale",
+  "HTTP Messages observed status changes before release",
+] as const;
+const hostReadCases = [
+  "HTTP host flag off",
+  "HTTP host wrong profile",
+  "HTTP host Calendar owner allow",
+  "HTTP host Messages owner allow",
+  "HTTP host Calendar revoked before approval",
+  "HTTP host Calendar status changes before release",
+] as const;
+
+test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", (t) =>
+  proveForegroundReads(t, foregroundReadCases));
+test("foreground owner host gates Calendar and recent Messages status and reads", (t) =>
+  proveForegroundReads(t, hostReadCases));
+
+async function proveForegroundReads(
+  t: TestContext,
+  cases: readonly ((typeof foregroundReadCases)[number] | (typeof hostReadCases)[number])[],
+) {
   await withTestDir({ prefix: "foreground-calendar-rpc-" }, async (dir) => {
     const tls = certificates(dir);
     const calendarId = "fixture-native-calendar";
@@ -393,31 +501,22 @@ test("foreground Calendar admits one exact approved action and recent Messages s
       sender: "synthetic@example.invalid",
       has_attachment: true,
     };
-    for (const mode of [
-      "allow",
-      "wrong receipt",
-      "wrong receiver run",
-      "cancel before admission",
-      "cancel admission",
-      "revoke before admission",
-      "revoke during admission",
-      "authority ends before dispatch",
-      "authority ends before release",
-      "uncertain retirement",
-      "HTTP owner allow",
-      "HTTP cancel during admission",
-      "HTTP Messages owner allow",
-      "HTTP Messages cancel during admission",
-      "HTTP Messages observed owner allow",
-      "HTTP Messages observed approval becomes stale",
-      "HTTP Messages observed status changes before release",
-    ] as const) {
+    for (const mode of cases) {
       const overHttp = mode.startsWith("HTTP ");
-      const messages = mode.startsWith("HTTP Messages ");
+      const messages =
+        mode.startsWith("HTTP Messages ") || mode === "HTTP host Messages owner allow";
       const cancelHttp = overHttp && mode.endsWith("cancel during admission");
-      const observed = mode.startsWith("HTTP Messages observed ");
+      const hostMode =
+        mode === "HTTP host flag off"
+          ? "off"
+          : mode === "HTTP host wrong profile"
+            ? "wrong-profile"
+            : mode.startsWith("HTTP host ")
+              ? "enabled"
+              : undefined;
+      const observed = hostMode || mode.startsWith("HTTP Messages observed ");
       const staleApproval = mode === "HTTP Messages observed approval becomes stale";
-      const staleRelease = mode === "HTTP Messages observed status changes before release";
+      const staleRelease = mode.endsWith("status changes before release");
       const skip =
         overHttp && process.env.OPENCLAW_PROTECTED_ISOLATED_TEST !== "1"
           ? "Run with test-http-isolated.sh"
@@ -585,6 +684,7 @@ test("foreground Calendar admits one exact approved action and recent Messages s
                 assert.equal(retirementConfirmed, true);
                 assert.ok(existsSync(join(stateDir, "provider-stopped")));
               },
+              hostMode,
             );
             const rejected = async (response: Response, status: number) => {
               assert.equal(response.status, status);
@@ -615,7 +715,51 @@ test("foreground Calendar admits one exact approved action and recent Messages s
               ]);
               return { choiceId: choice.choiceId, ...window };
             };
-            if (observed) {
+            if (hostMode) {
+              const blocked = hostMode !== "enabled";
+              observation = "connected";
+              for (const login of blocked
+                ? ["primary", "member", "second"]
+                : ["member", "second"]) {
+                const me = await inspect("/me", true, login);
+                assert.equal(me.status, 200);
+                assert.doesNotMatch(
+                  await me.text(),
+                  /"foreground(?:CalendarList|RecentMessages)"|"personalConnectionsStatusV2"/u,
+                );
+                await rejected(await inspect("/personal-connections/status", true, login), 404);
+                await rejected(await send("", "POST", messagesInput, login), 404);
+              }
+              assert.deepEqual(admissions, []);
+              if (blocked) {
+                return;
+              }
+              const me = await inspect("/me", true);
+              assert.equal(me.status, 200);
+              const capabilities = await me.text();
+              assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
+              assert.match(capabilities, /"foregroundCalendarList":true/u);
+              assert.match(capabilities, /"foregroundRecentMessages":true/u);
+              const status = await inspect("/personal-connections/status", true);
+              assert.equal(status.status, 200);
+              assert.deepEqual(await status.json(), {
+                connections: [
+                  { id: messages ? "sibling" : "connector", kind: "calendar", state: "connected" },
+                  { id: messages ? "connector" : "sibling", kind: "seaglass", state: "connected" },
+                ],
+              });
+              assert.deepEqual(admissions, []);
+              observation = "wrong-generation";
+              await rejected(
+                await send(
+                  messages ? "" : "/choices",
+                  messages ? "POST" : "GET",
+                  messages ? messagesInput : undefined,
+                ),
+                403,
+              );
+              observation = "connected";
+            } else if (observed) {
               const status = async (v2: boolean, login = "primary") => {
                 const response = await inspect("/personal-connections/status", v2, login);
                 assert.equal(response.status, 200);
@@ -632,7 +776,7 @@ test("foreground Calendar admits one exact approved action and recent Messages s
               };
               assert.deepEqual(await status(false), expected);
               assert.deepEqual(await status(true), expected);
-              assert.deepEqual(await status(true, "second"), { connections: [] });
+              await rejected(await inspect("/personal-connections/status", true, "second"), 404);
               const me = await inspect("/me", true);
               assert.equal(me.status, 200);
               const capabilities = await me.text();
@@ -668,6 +812,18 @@ test("foreground Calendar admits one exact approved action and recent Messages s
             }
             assert.deepEqual(admissions, []);
             assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+            if (mode === "HTTP host Calendar revoked before approval") {
+              revoked.abort();
+              await rejected(await answer(), 404);
+              const status = await inspect("/personal-connections/status", true);
+              assert.equal(status.status, 200);
+              assert.deepEqual(await status.json(), {
+                connections: [{ id: "sibling", kind: "seaglass", state: "connected" }],
+              });
+              assert.deepEqual(admissions, []);
+              assert.deepEqual(retirements, []);
+              return;
+            }
             if (staleApproval) {
               observation = "unavailable";
               const me = await inspect("/me", true);
@@ -680,8 +836,7 @@ test("foreground Calendar admits one exact approved action and recent Messages s
               observation = "connected";
               revoked.abort();
               const status = await inspect("/personal-connections/status", true);
-              assert.equal(status.status, 200);
-              assert.deepEqual(await status.json(), { connections: [] });
+              await rejected(status, 404);
               await rejected(await send("", "POST", messagesInput), 404);
               return;
             }
@@ -896,7 +1051,7 @@ test("foreground Calendar admits one exact approved action and recent Messages s
       });
     }
   });
-});
+}
 
 test("the personal MCP CLI rejects unsupported flags and untrusted configuration", () => {
   const entry = fileURLToPath(new URL("./personal-mcp-service-main.ts", import.meta.url));

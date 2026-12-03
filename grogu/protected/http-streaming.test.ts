@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   ProtectedActivitySchema,
@@ -20,6 +21,7 @@ import {
   loadTranscriptEvents,
 } from "../../src/config/sessions/session-accessor.js";
 import { root } from "../../src/infra/fs-safe.js";
+import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { addProtectedSubject } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
@@ -48,6 +50,7 @@ void test("protected chunks publish without remote access work and stop at local
   let validateRun: (() => Promise<void>) | undefined;
   let releaseHeld = () => {};
   const expiresAt = Date.now() + 120_000;
+  let expiredCredential = false;
   const expired = new Set<string>();
   const deniedRemotely = new Set<string>();
   const timingLogs: string[] = [];
@@ -86,7 +89,7 @@ void test("protected chunks publish without remote access work and stop at local
         issuer: origin,
         subject,
         kind: "human",
-        expiresAt,
+        expiresAt: expiredCredential ? Date.now() - 1 : expiresAt,
         sessionId: createHash("sha256").update(subject).digest("hex"),
         assertCurrent() {
           if (expired.has(subject)) {
@@ -167,6 +170,29 @@ void test("protected chunks publish without remote access work and stop at local
     });
 
   const smooth = await setup("smooth");
+  await t.test(
+    "repeated authenticated GETs do not commit writes and still enforce expiry",
+    async () => {
+      assert.equal((await call("smooth", smooth.route)).status, 200);
+      using reader = new DatabaseSync(resolveOpenClawStateSqlitePath(process.env), {
+        readOnly: true,
+      });
+      const version = reader.prepare("PRAGMA data_version");
+      const before = version.get()?.data_version;
+      assert.equal(typeof before, "number");
+      for (let index = 0; index < 3; index++) {
+        assert.equal((await call("smooth", smooth.route)).status, 200);
+        assert.equal(version.get()?.data_version, before, "GET must not commit a state write");
+      }
+      expiredCredential = true;
+      try {
+        assert.equal((await call("smooth", smooth.route)).status, 401);
+        assert.equal(version.get()?.data_version, before);
+      } finally {
+        expiredCredential = false;
+      }
+    },
+  );
   let streamingChecks = 0;
   let streamingAccessMs = 0;
   let streamingWallMs = 0;

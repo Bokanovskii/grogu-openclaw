@@ -9133,7 +9133,7 @@ async function exerciseCanonicalTurns(
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let body = "";
-    while (!body.includes(routePreview.content)) {
+    while (!body.slice(0, body.lastIndexOf("\n") + 1).includes(routePreview.content)) {
       const part = await reader.read();
       assert.equal(part.done, false, "child text arrives before the provider finishes");
       body += decoder.decode(part.value, { stream: true });
@@ -9148,7 +9148,8 @@ async function exerciseCanonicalTurns(
     await t.test(
       "streams a child preview and saves after disconnect",
       { timeout: 90_000 },
-      async () => {
+      async (scenarioTest) => {
+        scenarioTest.after(() => routedChildRelease.resolve());
         const { chat } = await (await call("/chats", { method: "POST", body: "{}" })).json();
         const route = `/chats/${chat.id}`;
         const headers = {
@@ -9162,8 +9163,9 @@ async function exerciseCanonicalTurns(
         });
         const { reader, body } = await readTravelPreview(response);
         const frames = body
-          .trim()
+          .slice(0, body.lastIndexOf("\n"))
           .split("\n")
+          .filter((line) => line.trim())
           .map((line) => JSON.parse(line));
         const parent = frames.find((event) => event.type === "start");
         const child = frames.find((event) => event.type === "child-start");

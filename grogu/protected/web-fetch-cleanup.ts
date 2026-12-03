@@ -26,7 +26,6 @@ async function statIfPresent(files: AuthorizedUserFiles, name: string) {
 export async function cleanupProtectedWebFetchSpills(options: {
   usersRoot: Parameters<typeof forEachAuthorizedUserFiles>[0]["usersRoot"];
   assertCurrent: () => void;
-  maxBytes: number;
   encryption: StorageValueEncryption;
   dryRun: boolean;
 }): Promise<{
@@ -41,7 +40,7 @@ export async function cleanupProtectedWebFetchSpills(options: {
     {
       usersRoot: options.usersRoot,
       assertCurrent: options.assertCurrent,
-      maxBytes: options.maxBytes,
+      maxBytes: null,
       encryption: options.encryption,
     },
     async (files, userDirectory) => {

@@ -137,6 +137,19 @@ const protectedCleanupAgent: ProtectedAgentExtension = {
   selectable: true,
 };
 
+// The runtime caches the imported object. Keep it stable and scope the sender spy to each test.
+const webPushRuntime = {
+  generateVAPIDKeys: () => ({ publicKey: "synthetic-public", privateKey: "synthetic-private" }),
+  setVapidDetails() {},
+  async sendNotification(
+    ..._args: Parameters<typeof import("web-push").sendNotification>
+  ): Promise<{ statusCode: number }> {
+    throw new Error("Web Push is not configured for this test.");
+  },
+};
+const webPushModule = mock.module("web-push", { exports: { default: webPushRuntime } });
+after(() => webPushModule.restore());
+
 function mergeRequestHeaders(defaults: HeadersInit, overrides?: HeadersInit): Headers {
   const headers = new Headers(defaults);
   new Headers(overrides).forEach((value, name) => headers.set(name, value));
@@ -200,22 +213,10 @@ void test(
     let proposedNextCheck = false;
     let notifyAutomation: boolean | undefined = true;
     const pushDeliveries: Array<{ subscription: unknown; payload: string }> = [];
-    const webPush = mock.module("web-push", {
-      exports: {
-        default: {
-          generateVAPIDKeys: () => ({
-            publicKey: "synthetic-public",
-            privateKey: "synthetic-private",
-          }),
-          setVapidDetails() {},
-          async sendNotification(subscription: unknown, payload: string) {
-            pushDeliveries.push({ subscription, payload });
-            return { statusCode: 201 };
-          },
-        },
-      },
+    setup.mock.method(webPushRuntime, "sendNotification", async (subscription, payload) => {
+      pushDeliveries.push({ subscription, payload: String(payload) });
+      return { statusCode: 201 };
     });
-    setup.after(() => webPush.restore());
     const previousAmbientKey = process.env.SPARKY_API_KEY;
     process.env.SPARKY_API_KEY = "synthetic-ambient-key";
     setup.after(() => {
@@ -8024,19 +8025,9 @@ async function exerciseCanonicalTurns(
       await turn.files.write(`chats/${turn.id}/artifacts/${generatedFileName}`, generatedFileHtml);
     }
   };
-  const sendNotification = mock.fn(
-    async (..._args: Parameters<typeof import("web-push").sendNotification>) => ({
-      statusCode: 201,
-    }),
-  );
-  const webPushMock = mock.module("web-push", {
-    defaultExport: {
-      generateVAPIDKeys: () => ({ publicKey: "synthetic-public", privateKey: "synthetic-private" }),
-      setVapidDetails() {},
-      sendNotification,
-    },
+  const sendNotification = t.mock.method(webPushRuntime, "sendNotification", async () => {
+    return { statusCode: 201 };
   });
-  t.after(() => webPushMock.restore());
   assert.equal(
     await addProtectedSubject(stateDir, {
       issuer: "https://synthetic.example",

@@ -24,13 +24,13 @@ import { assertSupportedStateSchemaVersion } from "./openclaw-state-db-schema-ve
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-protected-cleanup.js";
 import {
-  LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  isProtectedSharedStateSchemaVersion,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
 import {
   migrateProtectedSharedStateInTransaction,
-  migrateProtectedUsageRetentionInTransaction,
+  migrateProtectedRunFailureSchemaInTransaction,
 } from "./openclaw-state-protected-migration.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import type { WorkerWriteOperationContext } from "./worker-operation-registry.js";
@@ -53,10 +53,7 @@ export function prepareProtectedSharedStateInWorker(params: {
       const db = openTrackedStateDatabase(pathname, { existingOnly: true });
       try {
         const version = readSqliteUserVersion(db);
-        if (
-          version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
-          version === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
-        ) {
+        if (isProtectedSharedStateSchemaVersion(version)) {
           const assertCurrent = () => {
             admit("transaction");
             assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
@@ -64,17 +61,17 @@ export function prepareProtectedSharedStateInWorker(params: {
           if (readProtectedSharedStateMarker(db).cleanupPending) {
             cleanupProtectedSharedStateAfterMigration(db, assertCurrent);
           }
-          if (version === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+          if (version !== PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
             assertSqliteIntegrity(db, pathname);
             runSqliteImmediateTransactionSync(
               db,
               () => {
                 assertCurrent();
-                migrateProtectedUsageRetentionInTransaction(db);
+                migrateProtectedRunFailureSchemaInTransaction(db, version);
                 admit("commit");
                 assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
               },
-              { databaseLabel: pathname, operationLabel: "state.protected.usageRetention" },
+              { databaseLabel: pathname, operationLabel: "state.protected.runFailures" },
             );
             invalidateSqliteSchemaFacts(db);
           }

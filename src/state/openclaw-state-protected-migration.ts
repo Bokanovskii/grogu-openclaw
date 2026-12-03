@@ -24,10 +24,12 @@ import {
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
 import {
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
+  widenProtectedAutomationRunFailuresInDatabase,
   widenProtectedCronScratchInDatabase,
 } from "./openclaw-state-protected-schema.js";
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
@@ -89,13 +91,16 @@ export function migrateProtectedSharedStateInTransaction(db: DatabaseSync): void
     if (!marker.cleanupPending) {
       throw new Error("Protected shared-state migration could not verify its cleanup marker.");
     }
-    publishProtectedSharedStateVersion(db, OPENCLAW_STATE_SCHEMA_VERSION);
+    publishProtectedRunFailureSchema(db, OPENCLAW_STATE_SCHEMA_VERSION);
   });
 }
 
-/** Leave every stored row intact, but refuse older binaries that prune protected usage. */
-export function migrateProtectedUsageRetentionInTransaction(db: DatabaseSync): void {
-  const previous = LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION;
+export function migrateProtectedRunFailureSchemaInTransaction(
+  db: DatabaseSync,
+  previous:
+    | typeof LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
+    | typeof PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
+): void {
   if (
     !db.isTransaction ||
     readSqliteUserVersion(db) !== previous ||
@@ -103,14 +108,20 @@ export function migrateProtectedUsageRetentionInTransaction(db: DatabaseSync): v
     readProtectedSharedStateMarker(db).cleanupPending ||
     readStateSchemaPublicationBlocker(db)
   ) {
-    throw new Error("Protected usage retention requires settled v21 shared state.");
+    throw new Error("Protected run failure migration requires settled v21 or v22 shared state.");
   }
-  publishProtectedSharedStateVersion(db, previous);
+  publishProtectedRunFailureSchema(db, previous);
 }
 
-function publishProtectedSharedStateVersion(db: DatabaseSync, previousVersion: number): void {
+function publishProtectedRunFailureSchema(db: DatabaseSync, previousVersion: number): void {
   const now = Date.now();
-  initializeProtectedAutomationUsage(db, now);
+  if (previousVersion < PROTECTED_USAGE_RETENTION_SCHEMA_VERSION) {
+    initializeProtectedAutomationUsage(db, now);
+  }
+  widenProtectedAutomationRunFailuresInDatabase(
+    db,
+    tableExists(db, "protected_automation_run_lifecycle"),
+  );
   const updated = db
     .prepare(
       `UPDATE schema_meta SET schema_version = ?, updated_at = ?

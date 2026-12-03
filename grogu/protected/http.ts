@@ -97,6 +97,12 @@ import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  isProtectedScheduledPersonalReadFailure,
+  PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
+  type ProtectedAutomationRunError,
+  type ProtectedScheduledPersonalReadFailure,
+} from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import {
   protectedConversationsCapability,
   protectedResearchTopicDetailCapability,
   isProtectedAutomationStartRequest,
@@ -126,7 +132,6 @@ import {
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
-import type { ProtectedAutomationRunError } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
 import { protectedFeedbackRetentionMs, uuidPattern } from "../../src/state/protected-feedback.js";
@@ -5098,6 +5103,9 @@ export function createProtectedHttp(options: {
       (async () => {
         let started = false;
         let completedTurn = false;
+        let scheduledReadFailure:
+          | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
+          | undefined;
         let succeeded = false;
         let committedCheck: ProtectedAutomationCheckDecision | undefined;
         let chatCreation: StorageAdmission | undefined;
@@ -5226,6 +5234,19 @@ export function createProtectedHttp(options: {
               protectedAutomationAgentId,
             );
           }
+          if (
+            "inspectScheduledReadFailure" in start &&
+            start.inspectScheduledReadFailure &&
+            isDeepStrictEqual(automationOperator, member)
+          ) {
+            const failure = await start.inspectScheduledReadFailure();
+            if (failure) {
+              await runAuthority.revalidate();
+              failure.assertCurrent();
+              scheduledReadFailure = failure;
+              throw new Error("The scheduled personal read could not run.");
+            }
+          }
           const turn = await executeProtectedAutomationTurn(
             member,
             automation,
@@ -5340,7 +5361,9 @@ export function createProtectedHttp(options: {
           precheck?.succeeded();
           return completed.check;
         } catch (error) {
-          closeScheduledPersonalRead?.();
+          if (!scheduledReadFailure) {
+            closeScheduledPersonalRead?.();
+          }
           if (succeeded) {
             process.stderr.write(
               "Protected automation result was saved but post-result delivery remains pending.\n",
@@ -5371,19 +5394,21 @@ export function createProtectedHttp(options: {
             "chat_too_long",
           ] as const;
           const providerErrorCode = providerError.find((code) => code === issue.code);
-          const errorCode: ProtectedAutomationRunError = skipped
-            ? issue.code === "member_inactive"
-              ? "member_inactive"
-              : issue.code === "automation_disabled"
-                ? "automation_disabled"
-                : issue.code === "definition_changed"
-                  ? "definition_changed"
-                  : "quota_exceeded"
-            : completedTurn
-              ? "result_failed"
-              : started
-                ? (providerErrorCode ?? "turn_failed")
-                : "interrupted";
+          const errorCode: ProtectedAutomationRunError =
+            scheduledReadFailure?.code ??
+            (skipped
+              ? issue.code === "member_inactive"
+                ? "member_inactive"
+                : issue.code === "automation_disabled"
+                  ? "automation_disabled"
+                  : issue.code === "definition_changed"
+                    ? "definition_changed"
+                    : "quota_exceeded"
+              : completedTurn
+                ? "result_failed"
+                : started
+                  ? (providerErrorCode ?? "turn_failed")
+                  : "interrupted");
           const command = {
             kind: "finish" as const,
             profileId: member.profileId,
@@ -5402,7 +5427,22 @@ export function createProtectedHttp(options: {
                   command,
                   automationOwnerAuthority(member.profileId, false),
                 )
-              : await writeProtectedAutomationLifecycle(options.stateDir, command, lifecycle);
+              : await writeProtectedAutomationLifecycle(
+                  options.stateDir,
+                  command,
+                  scheduledReadFailure
+                    ? {
+                        ...lifecycle,
+                        assertCurrent() {
+                          lifecycle.assertCurrent();
+                          if (!isDeepStrictEqual(automationOperator, member)) {
+                            throw new Error("The scheduled personal read owner changed.");
+                          }
+                          scheduledReadFailure?.assertCurrent();
+                        },
+                      }
+                    : lifecycle,
+                );
           if (finished.status !== "committed" && finished.status !== "unchanged") {
             throw new Error("Protected automation failure could not be recorded.", {
               cause: error,
@@ -8798,7 +8838,20 @@ export function createProtectedHttp(options: {
           if (!entries) {
             return notFound();
           }
-          return json({ runs: entries });
+          return profileJson({
+            runs:
+              isOwner &&
+              hasClientCapability(
+                request.headers,
+                PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
+              )
+                ? entries
+                : entries.map((run) =>
+                    isProtectedScheduledPersonalReadFailure(run.errorCode)
+                      ? Object.assign(run, { errorCode: "turn_failed" })
+                      : run,
+                  ),
+          });
         }
       }
       if (hasClientCapability(request.headers, automationResultsCapability)) {

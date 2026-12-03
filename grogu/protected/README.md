@@ -3831,6 +3831,20 @@ database with the worker. Records from earlier generations cannot authorize
 access; members must sign in again. Ordinary restart, deployment, and
 compatible code-only rollback leave the generation alone.
 
+For the first owner Gmail installation only, the release operator runs this once
+from the installed release during its maintenance window, with the protected
+listener stopped, the approved owner profile and encrypted shared state already
+in place, and `ownerGmail` still off:
+
+```sh
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run provision-gmail-witness
+```
+
+The command refuses if any witness entry or prior Gmail credential record
+exists. It does not repair or replace a witness, change settings, or start the
+listener. If it fails or is interrupted, keep Gmail off and inspect the state
+and witness before proceeding; do not delete an existing witness to retry.
+
 The owner-only pilot accepts the residual raw-restore risk; do not extend that
 exception to other members. The protected runtime has no installed publisher
 for replacing shared state. Archive staging is not publication. A same-inode

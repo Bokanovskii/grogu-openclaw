@@ -97,6 +97,31 @@ export function requireSettledProtectedGmailAuthority(filename: string, database
   return authority;
 }
 
+export async function createInitialProtectedGmailAuthority(
+  filename: string,
+  authority: Extract<Authority, { state: "settled" }>,
+  assertCurrent: () => void,
+) {
+  const { root } = await import("../infra/fs-safe.js");
+  const directory = path.dirname(filename);
+  const secrets = await root(directory, { symlinks: "reject" });
+  const fd = fs.openSync(
+    directory,
+    fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+  );
+  try {
+    await secrets.create(path.basename(filename), JSON.stringify(authority), {
+      atomic: true,
+      private: true,
+      durable: "file",
+      assertBeforeMutation: assertCurrent,
+    });
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // The worker must publish this witness durably before native COMMIT can make its
 // matching SQLite head visible. A crash between the two leaves Gmail closed.
 export function publishProtectedGmailAuthority(filename: string, authority: Authority) {

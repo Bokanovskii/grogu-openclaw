@@ -490,6 +490,25 @@ async function main() {
     );
     return;
   }
+  if (action === "provision-gmail-witness" && arg === undefined && rest.length === 0) {
+    const { configureProtectedRuntimeWorkers } = await import("./runtime-workers.js");
+    const { provisionInitialProtectedGmailAuthority, ProtectedGmailProvisionRefused } =
+      await import("./gmail-credential-provision.js");
+    await configureProtectedRuntimeWorkers(codeRoot);
+    try {
+      await provisionInitialProtectedGmailAuthority(stateDir, runtimePath);
+    } catch (error) {
+      throw new MaintenanceRefused(
+        error instanceof ProtectedGmailProvisionRefused
+          ? error.message
+          : "Gmail witness provisioning failed. Keep the listener stopped and Gmail off; inspect shared state and the witness before taking any recovery action.",
+      );
+    }
+    process.stdout.write(
+      "Initial Gmail recovery witness provisioned. Gmail settings were not changed.\n",
+    );
+    return;
+  }
   const updateSettings = (
     change: (
       settings: ReturnType<typeof parseRuntimeSettings>,
@@ -893,7 +912,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

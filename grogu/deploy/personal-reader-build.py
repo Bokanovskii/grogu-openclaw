@@ -1,6 +1,7 @@
 """Build the signed personal-reader companion for a prepared backend release."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,11 @@ LABEL = "ai.grogu.personal-reader"
 CALENDAR_ID = "ai.grogu.calendar-reader"
 APP = "Grogu Calendar Reader.app"
 ARTIFACT = "personal-reader"
+CALENDAR_FILES = ("Contents/Info.plist", f"Contents/MacOS/{CALENDAR_ID}", "Contents/_CodeSignature/CodeResources")
+COMPILER = [
+    "/usr/bin/xcrun", "swiftc", "-warnings-as-errors",
+    "-target", "arm64-apple-macosx14.0",
+]
 
 
 def canonical(value):
@@ -75,7 +81,15 @@ def calendar_requirement(team):
     )
 
 
-def compile_payload(output, generated, pins, requirement):
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(128 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def compile_launcher(output, generated, pins, requirement, calendar_digests):
     generated.write_text(
         "enum ReaderPins {\n"
         + "".join(
@@ -88,39 +102,69 @@ def compile_payload(output, generated, pins, requirement):
         )
         + "  static let tls = ["
         + ", ".join(f"{json.dumps(key)}: {json.dumps(value)}" for key, value in pins["tls"].items())
-        + "]\n}\n",
+        + "]\n  static let calendarDigests: [String: String]? = "
+        + (
+            "[" + ", ".join(f"{json.dumps(key)}: {json.dumps(value)}"
+                            for key, value in calendar_digests.items()) + "]"
+            if calendar_digests else "nil"
+        )
+        + "\n}\n",
         encoding="utf-8",
     )
-    contents = output / APP / "Contents"
-    (contents / "MacOS").mkdir(parents=True)
-    shutil.copyfile(CALENDAR / "Info.plist", contents / "Info.plist")
-    compiler = [
-        "/usr/bin/xcrun", "swiftc", "-warnings-as-errors",
-        "-target", "arm64-apple-macosx14.0",
-    ]
     subprocess.run(
-        [*compiler, "-swift-version", "6", HERE / "personal-reader-launch.swift",
+        [*COMPILER, "-swift-version", "6", HERE / "personal-reader-launch.swift",
          HERE / "personal-reader-entry.swift", generated, "-o", output / LABEL],
         check=True,
     )
+
+
+def compile_calendar(app):
+    contents = app / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    shutil.copyfile(CALENDAR / "Info.plist", contents / "Info.plist")
     subprocess.run(
-        [*compiler, "-swift-version", "5", *(CALENDAR / file for file in (
+        [*COMPILER, "-swift-version", "5", *(CALENDAR / file for file in (
             "CalendarReader.swift", "CalendarMCP.swift", "EventKitStore.swift",
             "CalendarPermission.swift", "main.swift",
         )), "-o", contents / "MacOS" / CALENDAR_ID],
         check=True,
     )
-    (output / "launch.plist").write_bytes(plistlib.dumps({
-        "Label": LABEL, "ProgramArguments": [f"/Library/PrivilegedHelperTools/{LABEL}"],
-    }))
 
 
-def package(stage, pins, identity, team):
+def sign(path, identifier, identity, timestamp, requirement):
+    entitlements = (
+        ["--entitlements", CALENDAR / "CalendarReader.entitlements"]
+        if identifier == CALENDAR_ID else []
+    )
+    subprocess.run(
+        ["/usr/bin/codesign", "--force", "--sign", identity, "--identifier", identifier,
+         "--options", "runtime", timestamp, *entitlements, path], check=True,
+    )
+    path.chmod(0o755)
+    if path.is_dir():
+        for item in path.rglob("*"):
+            item.chmod(0o755 if item.is_dir() or item.name == CALENDAR_ID else 0o644)
+    subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
+         f"-R={requirement}", path], check=True,
+    )
+
+
+def package(stage, pins, identity=None, team=None, *, signing="developer-id"):
     if sys.platform != "darwin" or os.uname().machine != "arm64" or os.getuid() == 0:
         raise ValueError("Build on arm64 macOS without sudo.")
-    if not re.fullmatch("[a-fA-F0-9]{40}", identity):
-        raise ValueError("A Developer ID Application certificate fingerprint is required.")
-    requirement = calendar_requirement(team)
+    if signing == "local":
+        if identity is not None or team is not None:
+            raise ValueError("Local signing does not accept a Developer ID identity or team.")
+        identity, timestamp = "-", "--timestamp=none"
+        requirement = f'identifier "{CALENDAR_ID}"'
+    elif signing == "developer-id":
+        if not re.fullmatch("[a-fA-F0-9]{40}", identity or ""):
+            raise ValueError("A Developer ID Application certificate fingerprint is required.")
+        requirement = calendar_requirement(team or "")
+        timestamp = "--timestamp"
+    else:
+        raise ValueError("Unsupported reader signing mode.")
     info = stage.lstat()
     if not stage.is_absolute() or stage.resolve() != stage or not stat.S_ISDIR(info.st_mode) or (
         info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700
@@ -132,28 +176,24 @@ def package(stage, pins, identity, team):
     with tempfile.TemporaryDirectory(prefix=".reader-", dir=stage) as temporary:
         work = Path(temporary)
         output = work / ARTIFACT
-        compile_payload(output, work / "ReaderPins.swift", pins, requirement)
-        for path, identifier, expected in (
-            (output / APP, CALENDAR_ID, requirement),
-            (output / LABEL, LABEL, requirement.replace(CALENDAR_ID, LABEL)),
-        ):
-            entitlements = (
-                ["--entitlements", CALENDAR / "CalendarReader.entitlements"]
-                if identifier == CALENDAR_ID else []
-            )
-            subprocess.run(
-                ["/usr/bin/codesign", "--force", "--sign", identity, "--identifier", identifier,
-                 "--options", "runtime", "--timestamp", *entitlements, path], check=True,
-            )
-            path.chmod(0o755)
-            if path.is_dir():
-                for item in path.rglob("*"):
-                    item.chmod(0o755 if item.is_dir() or item.name == CALENDAR_ID else 0o644)
-            subprocess.run(
-                ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
-                 f"-R={expected}", path], check=True,
-            )
+        app = output / APP
+        compile_calendar(app)
+        sign(app, CALENDAR_ID, identity, timestamp, requirement)
+        calendar_digests = (
+            {name: sha256(app / name) for name in CALENDAR_FILES} if signing == "local" else {}
+        )
+        compile_launcher(output, work / "ReaderPins.swift", pins, requirement, calendar_digests)
+        sign(output / LABEL, LABEL, identity, timestamp, requirement.replace(CALENDAR_ID, LABEL))
+        (output / "launch.plist").write_bytes(plistlib.dumps({
+            "Label": LABEL, "ProgramArguments": [f"/Library/PrivilegedHelperTools/{LABEL}"],
+        }))
         (output / "launch.plist").chmod(0o644)
+        if calendar_digests:
+            (output / "SHA256SUMS").write_text(
+                "".join(f"{digest}  {APP}/{name}\n" for name, digest in calendar_digests.items())
+                + "".join(f"{sha256(output / name)}  {name}\n" for name in (LABEL, "launch.plist")),
+                encoding="utf-8",
+            )
         output.rename(destination)
     return destination
 
@@ -162,12 +202,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--pins", type=Path, required=True)
-    parser.add_argument("--identity", required=True, help="Developer ID Application SHA-1 fingerprint")
-    parser.add_argument("--team", required=True)
+    parser.add_argument("--signing", choices=("developer-id", "local"), default="developer-id")
+    parser.add_argument("--identity", help="Developer ID Application SHA-1 fingerprint")
+    parser.add_argument("--team", help="Developer ID team ID")
     options = parser.parse_args()
     try:
         os.umask(0o077)
-        print(package(options.stage, read_pins(options.pins), options.identity, options.team))
+        print(package(options.stage, read_pins(options.pins), options.identity, options.team,
+                      signing=options.signing))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Personal reader packaging failed: {error}\n")
 

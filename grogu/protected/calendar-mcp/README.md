@@ -2,7 +2,7 @@
 
 This standalone MCP server reads Apple Calendar through EventKit, the macOS calendar framework. It uses standard input and output and does not use a network connection.
 
-The stdio server does not request Calendar permission. It does not open Calendar.app or invoke AppleScript. It does not expose writes, prompts, or resources. macOS grants full Calendar access to the process identity, but the server queries only the selected calendars. The [signed Calendar Reader app](../README.md#personal-reader-release-companion) uses the same executable for the user-initiated permission request and for reads.
+The stdio server does not request Calendar permission. It does not open Calendar.app or invoke AppleScript. It does not expose writes, prompts, or resources. macOS grants full Calendar access to the process identity, but the server queries only the selected calendars. The [Calendar Reader app](../README.md#personal-reader-release-companion) uses the same executable for the user-initiated permission request and for reads. Re-grant Calendar access after replacing an ad-hoc local build; the fixed identifier and path do not carry the old grant to new bytes.
 
 The pinned [Apple-Calendar-MCP source](https://github.com/JonathanRReed/Apple-MCPs/tree/e356e70b71c03642d83a57dc24ab0b2fdcaff7ab/Apple-Calendar-MCP) is a reference, not a dependency. Its standalone server can fall back to Calendar.app, and its native helper can request access and write. This first-party source does not copy or run that code.
 

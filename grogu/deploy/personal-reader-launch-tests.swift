@@ -30,11 +30,48 @@ struct PersonalReaderLaunchTests {
       ["provider": provider.merging(["env": ["DYLD_INSERT_LIBRARIES": "/fixtures/extra"]]) { _, new in new }],
     ]
     for fields in wrongFields {
-      do {
+      try expectRefused {
         _ = try plan(manifest.merging(fields) { _, new in new })
-        fatalError("Personal reader accepted an unqualified manifest.")
-      } catch ReaderLaunchError.refused {}
+      }
     }
     print("personal reader launch contract passed (synthetic)")
+
+    guard CommandLine.arguments.count > 1 else { return }
+    guard let digests = ReaderPins.calendarDigests else {
+      fatalError("Local launcher did not embed Calendar digests.")
+    }
+    let app = CommandLine.arguments[1]
+    try checkCalendarSignature(app, requirement: ReaderPins.calendarRequirement, strict: true)
+    if CommandLine.arguments.contains("--reject-calendar") {
+      try expectRefused { try checkCalendarContents(app, digests: digests) }
+      print("re-signed Calendar app rejected against original pins")
+      return
+    }
+
+    try checkCalendarContents(app, digests: digests)
+    for (relative, digest) in digests {
+      let file = URL(fileURLWithPath: app + "/" + relative)
+      let original = try Data(contentsOf: file)
+      try (original + Data([0])).write(to: file)
+      try expectRefused { try checkCalendarContents(app, digests: digests) }
+      try original.write(to: file)
+      let wrong = String(digest.map { $0 == "0" ? "1" : "0" })
+      try expectRefused {
+        try checkCalendarContents(app, digests: digests.merging([relative: wrong]) { _, new in new })
+      }
+    }
+    let extra = URL(fileURLWithPath: app + "/Contents/extra")
+    try Data().write(to: extra)
+    try expectRefused { try checkCalendarContents(app, digests: digests) }
+    try FileManager.default.removeItem(at: extra)
+    try checkCalendarContents(app, digests: digests)
+    print("local Calendar signature, exact bundle, and digest refusals passed")
+  }
+
+  static func expectRefused(_ check: () throws -> Void) throws {
+    do {
+      try check()
+      fatalError("Personal reader accepted an unqualified input.")
+    } catch ReaderLaunchError.refused {}
   }
 }

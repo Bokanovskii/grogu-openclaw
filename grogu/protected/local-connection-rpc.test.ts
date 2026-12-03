@@ -517,9 +517,9 @@ const fixedCalendarCases = [
 
 test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", (t) =>
   proveForegroundReads(t, foregroundReadCases));
-test("foreground owner host gates Calendar and recent Messages status and reads", (t) =>
+void test("foreground owner host gates Calendar and recent Messages status and reads", (t) =>
   proveForegroundReads(t, hostReadCases));
-test("fixed Calendar control requires exact authenticated readiness and retires before release", (t) =>
+void test("fixed Calendar control requires exact authenticated readiness and retires before release", (t) =>
   proveForegroundReads(t, fixedCalendarCases));
 
 async function proveForegroundReads(
@@ -834,7 +834,7 @@ async function proveForegroundReads(
                   };
                 })().then(
                   (result) => callback(null, JSON.stringify(result)),
-                  (error) => callback(error),
+                  (error: unknown) => callback(error),
                 );
               },
             });

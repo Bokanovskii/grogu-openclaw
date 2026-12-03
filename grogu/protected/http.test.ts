@@ -20,6 +20,7 @@ import {
   ProtectedAutomationListResponseSchema,
   ProtectedAutomationResponseSchema,
   ProtectedChatSchema,
+  ProtectedCreateSideChatResponseSchema,
   ProtectedChatResponseSchema,
   ProtectedMeSchema,
   ProtectedMemberArtifactsSchema,
@@ -213,10 +214,15 @@ void test(
     let proposedNextCheck = false;
     let notifyAutomation: boolean | undefined = true;
     const pushDeliveries: Array<{ subscription: unknown; payload: string }> = [];
-    setup.mock.method(webPushRuntime, "sendNotification", async (subscription, payload) => {
-      pushDeliveries.push({ subscription, payload: String(payload) });
-      return { statusCode: 201 };
-    });
+    setup.mock.method(
+      webPushRuntime,
+      "sendNotification",
+      async (...[subscription, payload]: Parameters<typeof webPushRuntime.sendNotification>) => {
+        assert.ok(typeof payload === "string");
+        pushDeliveries.push({ subscription, payload });
+        return { statusCode: 201 };
+      },
+    );
     const previousAmbientKey = process.env.SPARKY_API_KEY;
     process.env.SPARKY_API_KEY = "synthetic-ambient-key";
     setup.after(() => {
@@ -3742,7 +3748,10 @@ async function exerciseMemberMemoryBoundary(
   const call = (user: string, route: string, init?: RequestInit) =>
     fetch(`${url}/api/protected/v1${route}`, {
       ...init,
-      headers: { origin, cookie: user, "content-type": "application/json", ...init?.headers },
+      headers: mergeRequestHeaders(
+        { origin, cookie: user, "content-type": "application/json" },
+        init?.headers,
+      ),
     });
   await setup.test("exercises the member memory boundary", { timeout: 90_000 }, async (t) => {
     const alice = (await (await call("alice", "/me")).json()).user;
@@ -3925,7 +3934,7 @@ async function exerciseMemberMemoryBoundary(
           "automations-context-v1, automation-runs-v1, automation-results-v1, automations-pacing-v1",
       };
       const automationCall = (route: string, init?: RequestInit) =>
-        call("alice", route, { ...init, headers: { ...headers, ...init?.headers } });
+        call("alice", route, { ...init, headers: mergeRequestHeaders(headers, init?.headers) });
       const createAutomation = async (
         instructions: string,
         contextAccess: "isolated" | "member" = "isolated",
@@ -4114,7 +4123,7 @@ async function exerciseMemberMemoryBoundary(
       const publicCall = (subject: string, profileId: string, route: string, init?: RequestInit) =>
         call(subject, route, {
           ...init,
-          headers: { ...publicHeaders(profileId), ...init?.headers },
+          headers: mergeRequestHeaders(publicHeaders(profileId), init?.headers),
         });
       const publish = (id: string, method: "PUT" | "DELETE") =>
         publicCall("alice", alice.id, `/automations/${id}/publication`, { method });
@@ -4760,7 +4769,10 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
 
   const created = await startSide("alice", aliceId, parent.id, { requestId, title: "Detour" });
   assert.equal(created.status, 201);
-  const sideChat = (await created.json()).chat;
+  const createdSide: unknown = await created.json();
+  assert.ok(Value.Check(ProtectedCreateSideChatResponseSchema, createdSide));
+  const { chat: sideChat } = createdSide;
+  assert.ok(sideChat.side);
   assert.equal(sideChat.title, "Detour");
   assert.equal(sideChat.side.parentId, parent.id);
   assert.equal(sideChat.side.forkedAt.messageCount, 2);
@@ -4779,14 +4791,19 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
     "automation-conversations-v1",
   );
   assert.equal(mainResponse.status, 200, await mainResponse.clone().text());
-  const { chatId: mainId } = await mainResponse.json();
-  assert.equal(typeof mainId, "string");
+  const main: unknown = await mainResponse.json();
+  assert.ok(isRecord(main) && typeof main.chatId === "string");
+  const mainId = main.chatId;
+  const compareIds = (left: string, right: string) => left.localeCompare(right);
   assert.deepEqual(
-    (await listed("alice")).map(({ id }) => id).toSorted(),
-    [mainId, parent.id, sideChat.id].toSorted(),
+    (await listed("alice")).map(({ id }) => id).toSorted(compareIds),
+    [mainId, parent.id, sideChat.id].toSorted(compareIds),
   );
   const legacyList = await listed("alice", "");
-  assert.deepEqual(legacyList.map(({ id }) => id).toSorted(), [mainId, parent.id].toSorted());
+  assert.deepEqual(
+    legacyList.map(({ id }) => id).toSorted(compareIds),
+    [mainId, parent.id].toSorted(compareIds),
+  );
   assert.equal(legacyList[0]?.side, undefined);
   const artifactsOf = (chatId: string, capabilities = negotiated) =>
     call(

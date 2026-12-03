@@ -86,29 +86,9 @@ const groguAgent: ProtectedAgentExtension = {
   instructions:
     "You are Grogu, the everyday Alcove agent. Help with any question or task the member brings, using the shared tools when they help. You have no specialty of your own. When another agent's intent fits the request much better, route to it.",
   selectable: true,
-  examplePrompts: [
-    "What can you help me with?",
-    "Search the web for this week's biggest science news and summarize it.",
-    "Find my chat about the dentist and remind me what we decided.",
-    "Make a widget that compares three phone plans side by side.",
-  ],
-  presentation: { icon: "grogu", reasoningIndicator: "grogu-eater" },
-};
-const travelAgent: ProtectedAgentExtension = {
-  id: "travel",
-  name: "Travel",
-  description: "Plan trips and keep the plan in a live travel dashboard.",
-  instructions:
-    "You are Travel, the Alcove trip planner. Help the member choose destinations, build itineraries, sort out logistics, and estimate budgets. Load the relevant travel skill when its description matches the request.",
-  selectable: true,
-  examplePrompts: [
-    "Plan a relaxed 4-day trip to Lisbon in May for two adults.",
-    "Build a dashboard for our family road trip to Yellowstone.",
-    "What should we know before visiting Japan in cherry blossom season?",
-    "Find kid-friendly things to do in San Diego on a rainy day.",
-  ],
+  examplePrompts: ["What can you help me with?"],
   skills: ["travel-dashboard"],
-  presentation: { icon: "plane", widgetWidth: "wide" },
+  presentation: { icon: "grogu", reasoningIndicator: "grogu-eater" },
 };
 const generalAgent: ProtectedAgentExtension = {
   id: "general",
@@ -130,11 +110,9 @@ export const protectedResearchAgent: ProtectedAgentExtension = {
 };
 
 export const defaultProtectedAgentId = groguAgent.id;
-/** Chats saved before agent selection was recorded used Travel. */
-export const legacyDefaultProtectedAgentId = travelAgent.id;
 
 export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentExtension[] = []) {
-  const candidates = [groguAgent, travelAgent, generalAgent, ...extensions];
+  const candidates = [groguAgent, generalAgent, ...extensions];
   const ids = new Set<string>();
   const loaded = candidates.map((candidate) => {
     validateExtension(candidate);
@@ -180,40 +158,53 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
     ]),
   );
   const agents = [...entries.values()];
-  const routeTool: ClientToolDefinition = Object.freeze({
-    type: "function",
-    function: Object.freeze({
-      name: protectedRouteToolName,
-      description:
-        "Hand the member's request to another Alcove agent. Its answer appears below your reply in this chat.",
-      parameters: Object.freeze({
-        type: "object",
-        additionalProperties: false,
-        required: ["agentId", "brief"],
-        properties: {
-          agentId: {
-            type: "string",
-            enum: selectable.map((agent) => agent.id),
-            description: "Id of the agent that should answer.",
+  const defaultAgent = entries.get(defaultProtectedAgentId);
+  if (!defaultAgent) {
+    throw new Error("Protected agent catalog is missing Grogu.");
+  }
+  const routeToolFor = (currentAgentId: string): ClientToolDefinition | undefined => {
+    const destinations = selectable.filter((agent) => agent.id !== currentAgentId);
+    if (!destinations.length) {
+      return undefined;
+    }
+    return Object.freeze({
+      type: "function",
+      function: Object.freeze({
+        name: protectedRouteToolName,
+        description:
+          "Hand the member's request to another Alcove agent. Its answer appears below your reply in this chat.",
+        parameters: Object.freeze({
+          type: "object",
+          additionalProperties: false,
+          required: ["agentId", "brief"],
+          properties: {
+            agentId: {
+              type: "string",
+              enum: destinations.map((agent) => agent.id),
+              description: "Id of the agent that should answer.",
+            },
+            brief: {
+              type: "string",
+              minLength: 1,
+              maxLength: routeBriefMaxChars,
+              description: "What the member wants and any context that agent needs from this chat.",
+            },
           },
-          brief: {
-            type: "string",
-            minLength: 1,
-            maxLength: routeBriefMaxChars,
-            description: "What the member wants and any context that agent needs from this chat.",
-          },
-        },
+        }),
       }),
-    }),
-  });
+    });
+  };
   return {
     defaultAgentId: defaultProtectedAgentId,
-    legacyDefaultAgentId: legacyDefaultProtectedAgentId,
-    routeTool,
+    routeToolFor,
     routeBriefMaxChars,
     /** Resolves any registered agent, including retired ones that saved chats still use. */
     get(agentId: string): ProtectedAgentDefinition | undefined {
       return entries.get(agentId);
+    },
+    /** A saved chat whose agent no longer exists continues with the default. */
+    resolveStoredAgent(agentId?: string): ProtectedAgentDefinition {
+      return (agentId === undefined ? undefined : entries.get(agentId)) ?? defaultAgent;
     },
     /** Resolves an agent that may be chosen for new work. */
     getSelectable(agentId: string): ProtectedAgentDefinition | undefined {
@@ -296,9 +287,6 @@ function sharedHeader(
           `### ${agent.name} (${agent.id})`,
           agent.description,
           `Intent: ${agent.instructions.trim()}`,
-          ...(agent.skills.length
-            ? [`Skills: ${agent.skills.map((skill) => skill.name).join(", ")}`]
-            : []),
         ].join("\n"),
       )
       .join("\n\n"),

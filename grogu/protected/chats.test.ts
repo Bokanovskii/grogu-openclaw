@@ -96,6 +96,14 @@ void test("default chat titles fit the first 48 characters without splitting wor
   assert.equal(chatTitleFromFirstInput(`${"a".repeat(47)}🙂`), "a".repeat(47));
 });
 
+void test("a chat saved with the removed Travel agent opens as Grogu", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "travel-owner", assertCurrent() {} };
+  const chat = await chats.create(authority, "My travel plan", "travel");
+  assert.equal((await chats.read(authority, chat.id)).selectedAgentId, "grogu");
+  assert.equal((await chats.reopen().read(authority, chat.id)).title, "My travel plan");
+});
+
 void test("an unnamed automation draft is named from its first request until it names itself", async (t) => {
   const chats = await createChats(t);
   const authority = { profileId: "draft-owner", assertCurrent() {} };

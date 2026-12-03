@@ -27,6 +27,7 @@ import { addProtectedSubject } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { processLoadNotes } from "./process-load.js";
+import { travelFixtureAgent } from "./specialist-agent.test-support.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import type { ProtectedTurn } from "./turns.js";
 
@@ -74,6 +75,7 @@ void test("protected chunks publish without remote access work and stop at local
     maxChatsPerUser: 10,
     maxFileBytes: 64_000,
     agentExtensions: [
+      travelFixtureAgent,
       {
         id: "helper",
         name: "Helper",

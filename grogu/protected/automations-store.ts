@@ -24,6 +24,7 @@ import {
 } from "./automation-storage-leases.js";
 import {
   applyProtectedAutomationPatch,
+  protectedAutomationAgentId,
   validateProtectedAutomationDraft,
   type AutomationValidationCatalog,
 } from "./automations.js";
@@ -511,12 +512,15 @@ export async function saveProtectedAutomationPatch(
       : input.catalog;
   // Older clients can pause a stored intraday schedule, but cannot resubmit it.
   const pauseOnly = input.patch.enabled === false && Object.keys(input.patch).length === 1;
-  const validation = validateProtectedAutomationDraft(
-    applyProtectedAutomationPatch(current, input.patch),
-    catalog,
-    input.retainedAgent(current.agentId),
-    { intraday: pauseOnly },
+  const retainedAgent = input.retainedAgent(current.agentId);
+  // An old automation whose agent was removed already runs as Grogu. Keep its controls usable.
+  const definition = applyProtectedAutomationPatch(
+    retainedAgent ? current : { ...current, agentId: protectedAutomationAgentId },
+    input.patch,
   );
+  const validation = validateProtectedAutomationDraft(definition, catalog, retainedAgent, {
+    intraday: pauseOnly,
+  });
   if (!validation.valid) {
     return { status: "invalid", validation };
   }

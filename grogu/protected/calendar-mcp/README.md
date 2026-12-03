@@ -2,7 +2,7 @@
 
 This standalone MCP server reads Apple Calendar through EventKit, the macOS calendar framework. It uses standard input and output and does not use a network connection.
 
-The server does not request Calendar permission. It does not open Calendar.app or invoke AppleScript. It does not expose writes, prompts, or resources. macOS grants full Calendar access to the process identity, but the server queries only the selected calendars.
+The stdio server does not request Calendar permission. It does not open Calendar.app or invoke AppleScript. It does not expose writes, prompts, or resources. macOS grants full Calendar access to the process identity, but the server queries only the selected calendars. The [signed Calendar Reader app](../README.md#personal-reader-release-companion) uses the same executable for the user-initiated permission request and for reads.
 
 The pinned [Apple-Calendar-MCP source](https://github.com/JonathanRReed/Apple-MCPs/tree/e356e70b71c03642d83a57dc24ab0b2fdcaff7ab/Apple-Calendar-MCP) is a reference, not a dependency. Its standalone server can fall back to Calendar.app, and its native helper can request access and write. This first-party source does not copy or run that code.
 
@@ -34,7 +34,8 @@ From the repository root on macOS, compile the production source without running
   cd grogu/protected/calendar-mcp
   out=$(mktemp -d)
   trap 'rm -f "$out/calendar-mcp" "$out/calendar-tests"; rmdir "$out"' EXIT
-  swiftc -warnings-as-errors CalendarReader.swift CalendarMCP.swift EventKitStore.swift main.swift \
+  swiftc -warnings-as-errors CalendarReader.swift CalendarMCP.swift EventKitStore.swift \
+    CalendarPermission.swift main.swift \
     -o "$out/calendar-mcp"
   swiftc -warnings-as-errors CalendarReader.swift CalendarMCP.swift CalendarMCPTests.swift \
     -o "$out/calendar-tests"

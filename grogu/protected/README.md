@@ -536,6 +536,11 @@ or code-only recovery that cannot read current data. Without certification, fail
 startup keeps maintenance active until the operator resolves compatibility.
 Never add private configuration, credentials, state, or member files to an archive.
 
+Release G's optional [personal reader companion](#personal-reader-release-companion)
+is built from the same reviewed revision on arm64 macOS and delivered separately
+from the backend transport archive. The backend installer does not install or
+enable it.
+
 An approved, qualified deployment includes its tested data migrations and
 automatic rollback within the documented recovery limits. These tested steps do
 not need separate approval. Ask the user only for sudo authentication or other
@@ -3060,28 +3065,104 @@ stop leaves the slot fenced; retrying, restarting the runtime, or a free port by
 itself does not clear it. At the replay ledger's size limit, new runs fail
 closed rather than evicting old approvals.
 
-This source does not install a launcher, control wrapper, sudo rule, or TCC
-permission. The next wiring must use a separate fixed no-argv control wrapper
-with sudo's authenticated UID preserved, protect the host directory and ledger
-from both non-root roles, and give only the reader account traversal to the
-manifest and its private admission directory. Pin the launcher, artifacts, and
-separate TLS keys. Wire durable owner Settings and live revocation to the
-existing retirement-before-release contract, and require an authenticated
-exact-grant readiness observation before returning a runtime admission. Do not
-enable this target until those paths and native settlement are qualified. The
-[synthetic pilot](#source-only-personal-mcp-service) does not configure it.
+This source does not install a launcher, control wrapper, sudo rule, or privacy
+grant. Remaining wiring needs a separate fixed no-argument control wrapper
+preserving sudo's authenticated caller UID, durable owner Settings and live
+revocation, and an authenticated exact-grant readiness check before returning an
+admission to the runtime. Leave both registrations disabled until qualified.
 
-The launch label is not a macOS privacy identity. The Calendar reader never
-requests permission. Before enabling either connection, the release owner must
-identify the exact signed or otherwise approved TCC-responsible executable or
-app and account for each provider, then establish and verify a supported grant
-path for full Calendar access and approved Messages data access under those
-identities. This source supplies neither that identity nor a grant flow. Calendar needs
-an approved executable or app with a Calendar usage description and an
-explicit GUI action that requests full EventKit access under the identity
-that performs the reads. The user must grant Full Disk Access separately for
-the approved Messages reader identity. Leave both connections off until the
-release owner supplies and qualifies these artifacts and permission paths.
+#### Personal reader release companion
+
+The fixed native launcher runs only in the UID 501 console login, accepts no
+arguments, reads the controller's fixed `manifest.json`, and executes the
+existing service with an empty environment. It checks the fixed admission
+directory, port `18792`, reader-side TLS path pins, and the Calendar provider
+path and signature before launch. The provider environment must be `{}`.
+The existing service owns manifest validation, mutual TLS, and retirement.
+The launcher rejects Messages until the release owner supplies and qualifies a
+separate reviewed Messages executable and its macOS Full Disk Access identity.
+
+Build from the reviewed backend revision as an unprivileged arm64 macOS build
+user. Use an existing canonical absolute, private `0700` staging directory:
+
+```sh
+/usr/bin/python3 grogu/deploy/personal-reader-build.py \
+  --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
+  --identity "$G_DEVELOPER_ID_APPLICATION_SHA1" --team "$G_APPLE_TEAM_ID"
+```
+
+The pins file has exactly `node`, `source`, `nodeSha256`, `loaderSha256`,
+`entrySha256`, and `tls` (`ca`, `cert`, `key`). `node` is the canonical installed
+Node executable. `source` is the canonical release-specific, immutable source
+root, with its matching dependencies and build outputs. Do not pin a movable
+`current` alias, symlink, or the protected service account's writable checkout.
+Use lowercase SHA-256 digests of the Node executable, `scripts/tsx.mjs`, and
+`grogu/protected/personal-mcp-service-main.ts` respectively. The release owner
+must verify the rest of the source tree, loader dependencies, and all ancestors
+are root-owned and not writable by either service account, including via ACLs.
+The three TLS paths must be distinct and match `host.json`: runtime-peer trust
+bundle, reader certificate, and reader private key. Use separate runtime-side
+trust and credentials. Do not include private keys, manifests, config, or data
+in the companion.
+
+The build produces `personal-reader/ai.grogu.personal-reader`,
+`personal-reader/Grogu Calendar Reader.app`, and `personal-reader/launch.plist`
+only after verifying both Developer ID Application signatures against the pinned
+Team ID and their distinct identifiers. Package the companion for G separately:
+
+```sh
+/usr/bin/ditto -c -k --keepParent \
+  "$G_PRIVATE_STAGE/personal-reader" "$G_PRIVATE_STAGE/personal-reader.zip"
+/usr/bin/shasum -a 256 "$G_PRIVATE_STAGE/personal-reader.zip"
+```
+
+Record the source revision, reviewed pins, signing requirement, and delivered
+archive digest in G's handoff. Qualify notarization and Gatekeeper on the
+delivered bytes before installation. The normal backend archive and installer
+remain unchanged.
+
+For a separately authorized install, use a root-owned, verified, extracted
+companion under a canonical absolute path `$G_REVIEWED_READER_DIR`; these
+templates assume absent destinations and a precreated controller root:
+
+```sh
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 \
+  "$G_REVIEWED_READER_DIR/ai.grogu.personal-reader" \
+  /Library/PrivilegedHelperTools/ai.grogu.personal-reader
+/usr/bin/sudo /usr/bin/ditto --noacl \
+  "$G_REVIEWED_READER_DIR/Grogu Calendar Reader.app" \
+  '/Library/PrivilegedHelperTools/Grogu Calendar Reader.app'
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0644 "$G_REVIEWED_READER_DIR/launch.plist" \
+  /private/var/db/ai.grogu.personal-reader/launch.plist
+```
+
+Keep the fixed controller root root-owned and mode `0700`. On the intended
+host, qualify a non-inherited named-user `search` ACL for `charlieward` only.
+As UID 501, verify that a synthetic `0644` manifest can be read by exact path
+and that the existing `0700` reader-owned admission directory works; verify no
+root directory listing or write and no access to `host.json` or the ledger.
+As `groguProtected`, verify it cannot traverse or read the manifest. Do not
+widen POSIX mode to make startup work. The release owner must still qualify
+the role-specific TLS files and mTLS connection, exact-grant launch and
+retirement, and native privacy attribution on the installed host.
+
+Set the Calendar provider `command` to
+`/Library/PrivilegedHelperTools/Grogu Calendar Reader.app/Contents/MacOS/ai.grogu.calendar-reader`.
+The app stays outside `/Applications`, which can be group-writable on macOS
+and would fail the reader's immutable-path check.
+
+In the `charlieward` GUI session, launch the installed app using
+`/usr/bin/open '/Library/PrivilegedHelperTools/Grogu Calendar Reader.app'`.
+Click **Request Full Access** in the app, then allow macOS's Calendar prompt.
+If the prompt was previously denied, use **System Settings → Privacy &
+Security → Calendars → Grogu Calendar Reader** and choose **Full Access** if
+macOS shows that identity. The same signed app executable handles stdio
+Calendar requests without prompting. Before enabling, verify that macOS
+attributes an actual controller-launched synthetic read to that app, not to
+the launch label, Node, Terminal, or another process. A signature and a
+successful GUI grant alone do not prove this. Do not grant Full Disk Access to
+the Calendar app or the launcher. There is no supported Messages permission
+step until the intended Messages reader's responsible identity is qualified.
 
 ### Exact-operation approval (synthetic only)
 

@@ -16,6 +16,7 @@ import {
 import { Value } from "typebox/value";
 import { root } from "../../src/infra/fs-safe.js";
 import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
+import { createDeferredCore, type Deferred } from "../../src/shared/deferred.js";
 import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
 import { createProtectedHttp } from "./http.js";
 import type { VerifiedProtectedIdentity } from "./identity.js";
@@ -53,7 +54,7 @@ void test("installed owner Gmail composition signs in, privately searches, expir
     .subarray(0, 16)
     .toString("base64url");
   let authorization: URL;
-  let held: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let held: Deferred | undefined;
   let entered = Promise.withResolvers<void>();
   let aborted = Promise.withResolvers<void>();
   const calls: string[] = [];
@@ -100,7 +101,9 @@ void test("installed owner Gmail composition signs in, privately searches, expir
       return Response.json({ keys: [jwk] });
     }
     assert.equal(resource, "https://oauth2.googleapis.com/revoke");
-    assert.equal(String(init?.body), `token=${bearer}`);
+    const form = init?.body;
+    assert.ok(form instanceof URLSearchParams);
+    assert.equal(form.toString(), `token=${bearer}`);
     return new Response(null);
   });
   let oversized = false;
@@ -111,7 +114,9 @@ void test("installed owner Gmail composition signs in, privately searches, expir
         calls.push(options.url);
         assert.equal(options.url, "https://gmailmcp.googleapis.com/mcp/v1");
         assert.equal(new Headers(options.init?.headers).get("authorization"), `Bearer ${bearer}`);
-        const { id, params } = JSON.parse(String(options.init?.body));
+        const requestBody = options.init?.body;
+        assert.ok(typeof requestBody === "string");
+        const { id, params } = JSON.parse(requestBody);
         assert.equal(params.name, "search_threads");
         assert.deepEqual(params.arguments, {
           query: "is:unread",
@@ -192,7 +197,7 @@ void test("installed owner Gmail composition signs in, privately searches, expir
   };
   const runtimeUrl = await listen(runtime);
   const entry = createProtectedReleaseEntry({ origin, runtimeUrl, fetch: realFetch });
-  const server = createProtectedServer(origin, entry.fetch);
+  const server = createProtectedServer(origin, (request) => entry.fetch(request));
   t.after(async () => {
     held?.resolve();
     await app.shutdown();
@@ -417,7 +422,7 @@ void test("installed owner Gmail composition signs in, privately searches, expir
   assert.equal(disconnect.providerRevocation, "confirmed");
   await status("disconnected");
   await start();
-  held = Promise.withResolvers<void>();
+  held = createDeferredCore();
   const pending = finish("callback-disconnect-race", callback(), "failed");
   await entered.promise;
   const stop = send(route, "DELETE");
@@ -428,7 +433,7 @@ void test("installed owner Gmail composition signs in, privately searches, expir
   held = undefined;
   await status("disconnected");
   await start();
-  held = Promise.withResolvers<void>();
+  held = createDeferredCore();
   entered = Promise.withResolvers<void>();
   aborted = Promise.withResolvers<void>();
   const drainingCallback = finish("callback-disable-race", callback(), "failed");

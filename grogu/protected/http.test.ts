@@ -7004,9 +7004,13 @@ void test(
   },
 );
 
-void test("Family specialist streams before completion and saves its result after disconnect", async (t) => {
-  await exerciseCanonicalTurns(t, "detached-specialist");
-});
+void test(
+  "Family specialist streams before completion and saves its result after disconnect",
+  { timeout: canonicalTurnsTimeoutMs },
+  async (t) => {
+    await exerciseCanonicalTurns(t, "detached-specialist");
+  },
+);
 
 void test(
   "Protected independent chats dispatch while Sparky stalls or backs off",
@@ -8046,6 +8050,14 @@ async function exerciseCanonicalTurns(
   }
   const open = async () => {
     await publishConfiguredModelRuntimeSnapshots({ cfg: protectedConfig, workspaceDir });
+    if (scenario === "detached-specialist") {
+      const { warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
+      const warmed = await warmProtectedTurnRuntimes(
+        { config: protectedConfig, agentId: "protected", agentDir, workspaceDir },
+        [{ provider: "sparky", id: "synthetic" }],
+      );
+      assert.equal(warmed.warmed, 1, "The child runtime must be warm before the scenario starts");
+    }
     const app = createProtectedHttp(options);
     const server = createProtectedServer(origin, app.fetch);
     server.on("request", (incoming, outgoing) => {
@@ -9133,43 +9145,55 @@ async function exerciseCanonicalTurns(
     return { reader, decoder, body };
   };
   if (scenario === "detached-specialist") {
-    const { chat } = await (await call("/chats", { method: "POST", body: "{}" })).json();
-    const route = `/chats/${chat.id}`;
-    const headers = { "x-grogu-profile": user.id, "x-alcove-capabilities": "specialist-stream-v1" };
-    const response = await call(`${route}/turns`, {
-      method: "POST",
-      headers: { ...headers, "x-proof-disconnect": "yes" },
-      body: JSON.stringify({ provider: "sparky", text: routePrompt }),
-    });
-    const { reader, body } = await readTravelPreview(response);
-    const frames = body
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const parent = frames.find((event) => event.type === "start");
-    const child = frames.find((event) => event.type === "child-start");
-    assert.equal(child?.agentId, "travel");
-    try {
-      await reader.cancel();
-      await offlineDisconnected.promise;
-      const pending = await (await call(route, { headers })).json();
-      assert.deepEqual(pending.activeRun, { id: parent.runId });
-    } finally {
-      routedChildRelease.resolve();
-    }
-    await offlineSettled.promise;
-    const saved = await (await call(route, { headers })).json();
-    const result = saved.chat.messages.at(-1);
-    assert.equal(result.agentId, "travel");
-    assert.equal(result.runId, child.runId);
-    assert.equal(result.text, `${routePreview.content} Take the tram.`);
-    assert.equal(result.status, "complete");
-    assert.equal(result.widgets[0].id, frames.find((event) => event.type === "child-widget").id);
-    assert.deepEqual(
-      [...new Set(seen.map((request) => request.body.reasoning_effort))],
-      ["medium"],
+    await t.test(
+      "streams a child preview and saves after disconnect",
+      { timeout: 90_000 },
+      async () => {
+        const { chat } = await (await call("/chats", { method: "POST", body: "{}" })).json();
+        const route = `/chats/${chat.id}`;
+        const headers = {
+          "x-grogu-profile": user.id,
+          "x-alcove-capabilities": "specialist-stream-v1",
+        };
+        const response = await call(`${route}/turns`, {
+          method: "POST",
+          headers: { ...headers, "x-proof-disconnect": "yes" },
+          body: JSON.stringify({ provider: "sparky", text: routePrompt }),
+        });
+        const { reader, body } = await readTravelPreview(response);
+        const frames = body
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        const parent = frames.find((event) => event.type === "start");
+        const child = frames.find((event) => event.type === "child-start");
+        assert.equal(child?.agentId, "travel");
+        try {
+          await reader.cancel();
+          await offlineDisconnected.promise;
+          const pending = await (await call(route, { headers })).json();
+          assert.deepEqual(pending.activeRun, { id: parent.runId });
+        } finally {
+          routedChildRelease.resolve();
+        }
+        await offlineSettled.promise;
+        const saved = await (await call(route, { headers })).json();
+        const result = saved.chat.messages.at(-1);
+        assert.equal(result.agentId, "travel");
+        assert.equal(result.runId, child.runId);
+        assert.equal(result.text, `${routePreview.content} Take the tram.`);
+        assert.equal(result.status, "complete");
+        assert.equal(
+          result.widgets[0].id,
+          frames.find((event) => event.type === "child-widget").id,
+        );
+        assert.deepEqual(
+          [...new Set(seen.map((request) => request.body.reasoning_effort))],
+          ["medium"],
+        );
+        fixtureCompleted = true;
+      },
     );
-    fixtureCompleted = true;
     return;
   }
   if (scenario === "copilot-specialist") {

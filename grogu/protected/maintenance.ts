@@ -1,7 +1,15 @@
+import { PROTECTED_OWNER_GMAIL_CALLBACK_PATH } from "@openclaw/gateway-protocol/protected";
 import type { ProtectedServiceStatus } from "../../packages/gateway-protocol/src/protected.js";
 
 export const protectedMaintenanceRetrySeconds = 3;
 export const protectedUserDrainMs = 120_000;
+
+export function isProtectedUserMutation(request: Request, pathname: string) {
+  return (
+    !["GET", "HEAD"].includes(request.method) ||
+    (request.method === "GET" && pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH)
+  );
+}
 
 export function protectedMaintenanceResponse() {
   return Response.json(

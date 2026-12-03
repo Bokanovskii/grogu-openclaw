@@ -72,6 +72,7 @@ export function parseRuntimeSettings(value: unknown) {
     browser,
     memberScripts,
     localPersonalConnections,
+    ownerGmail,
   } = value;
   const testClientId =
     value.testClientId === undefined ||
@@ -94,6 +95,8 @@ export function parseRuntimeSettings(value: unknown) {
     (browser !== undefined && browser !== "fresh") ||
     (memberScripts !== undefined && typeof memberScripts !== "boolean") ||
     (localPersonalConnections !== undefined && typeof localPersonalConnections !== "boolean") ||
+    (ownerGmail !== undefined && typeof ownerGmail !== "boolean") ||
+    (ownerGmail === true && ownerSubject === undefined) ||
     !isRecord(sparkySecret) ||
     sparkySecret.source !== sparkyRef.source ||
     sparkySecret.provider !== sparkyRef.provider ||
@@ -115,6 +118,7 @@ export function parseRuntimeSettings(value: unknown) {
     ...(browser === "fresh" ? { browser } : {}),
     ...(memberScripts === undefined ? {} : { memberScripts }),
     ...(localPersonalConnections === undefined ? {} : { localPersonalConnections }),
+    ...(ownerGmail === true ? { ownerGmail } : {}),
     sparkySecret: sparkyRef,
     storageLimits: {
       userBytes: limits.userBytes,

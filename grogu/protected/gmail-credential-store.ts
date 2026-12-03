@@ -60,7 +60,7 @@ export function beginProtectedGmailMemberRetirement(databasePath: string, profil
   };
 }
 
-/** Source-only binding for the exclusive protected listener; close after draining its work. */
+/** Binding for the exclusive protected listener; close after draining its work. */
 export function createProtectedGmailCredentialStore(
   stateDir: string,
   assertOwnerCurrent: () => void,

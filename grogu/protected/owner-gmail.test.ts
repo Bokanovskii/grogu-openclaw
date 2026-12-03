@@ -1,0 +1,454 @@
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { test } from "node:test";
+import {
+  isProtectedPersonalConnectionsStatusV2,
+  PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
+  PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
+  PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+  PROTECTED_OWNER_GMAIL_CONNECTION_PATH,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
+  ProtectedOwnerGmailDisconnectSchema,
+  ProtectedOwnerGmailSignInSchema,
+} from "@openclaw/gateway-protocol/protected";
+import { Value } from "typebox/value";
+import { root } from "../../src/infra/fs-safe.js";
+import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
+import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
+import { createProtectedHttp } from "./http.js";
+import type { VerifiedProtectedIdentity } from "./identity.js";
+import { createProtectedReleaseEntry } from "./release-entry.js";
+import { createProtectedServer } from "./server.js";
+
+void test("installed owner Gmail composition signs in, privately searches, expires and disconnects", async (t) => {
+  const fixture = await openTestGmailCredentialStore(t);
+  const ownerSubject = randomUUID();
+  const otherSubject = randomUUID();
+  const { profileId } = await fixture.add(ownerSubject);
+  const other = await fixture.add(otherSubject);
+  const { stateDir, issuer } = fixture;
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir, { mode: 0o700 });
+  const origin = "https://chat.bokanovski.com";
+  const callbackUrl = `${origin}${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}`;
+  const operator = {
+    profileId,
+    googleAccountId: "synthetic-pinned-sub",
+    clientId: "synthetic.apps.googleusercontent.com",
+    clientSecret: "synthetic-private-client-secret",
+  };
+  await writeFile(path.join(fixture.home, "owner-gmail-oauth.json"), JSON.stringify(operator), {
+    mode: 0o600,
+  });
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "synthetic-key" };
+  const bearer = "synthetic-private-bearer";
+  const scopes = "openid email https://www.googleapis.com/auth/gmail.messages.readonly";
+  let googleSub = operator.googleAccountId;
+  let tokenHash = createHash("sha256")
+    .update(bearer)
+    .digest()
+    .subarray(0, 16)
+    .toString("base64url");
+  let authorization: URL;
+  let held: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let entered = Promise.withResolvers<void>();
+  let aborted = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (resource: string, init?: RequestInit) => {
+    if (resource.startsWith("http://127.0.0.1:")) {
+      return realFetch(resource, init);
+    }
+    calls.push(resource);
+    if (resource === "https://oauth2.googleapis.com/token") {
+      const form = init?.body;
+      assert.ok(form instanceof URLSearchParams);
+      assert.equal(form.get("client_secret"), operator.clientSecret);
+      assert.equal(form.get("redirect_uri"), callbackUrl);
+      const verifier = form.get("code_verifier");
+      assert.ok(verifier);
+      assert.equal(
+        createHash("sha256").update(verifier).digest("base64url"),
+        authorization.searchParams.get("code_challenge"),
+      );
+      if (held) {
+        init?.signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+        entered.resolve();
+        await held.promise;
+      }
+      const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+      const input = `${encode({ alg: "RS256", kid: jwk.kid })}.${encode({
+        iss: "https://accounts.google.com",
+        aud: operator.clientId,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        sub: googleSub,
+        nonce: authorization.searchParams.get("nonce"),
+        at_hash: tokenHash,
+      })}`;
+      return Response.json({
+        access_token: bearer,
+        expires_in: 60,
+        scope: scopes,
+        token_type: "Bearer",
+        id_token: `${input}.${sign("RSA-SHA256", Buffer.from(input), privateKey).toString("base64url")}`,
+      });
+    }
+    if (resource === "https://www.googleapis.com/oauth2/v3/certs") {
+      return Response.json({ keys: [jwk] });
+    }
+    assert.equal(resource, "https://oauth2.googleapis.com/revoke");
+    assert.equal(String(init?.body), `token=${bearer}`);
+    return new Response(null);
+  });
+  let oversized = false;
+  t.mock.module("../../src/infra/net/fetch-guard.js", {
+    exports: {
+      fetchWithSsrFGuard: async (options: GuardedFetchOptions) => {
+        options.beforeRequest?.();
+        calls.push(options.url);
+        assert.equal(options.url, "https://gmailmcp.googleapis.com/mcp/v1");
+        assert.equal(new Headers(options.init?.headers).get("authorization"), `Bearer ${bearer}`);
+        const { id, params } = JSON.parse(String(options.init?.body));
+        assert.equal(params.name, "search_threads");
+        assert.deepEqual(params.arguments, {
+          query: "is:unread",
+          pageSize: 1,
+          view: "THREAD_VIEW_MINIMAL",
+        });
+        const thread = {
+          id: "synthetic-private-thread-id",
+          messageCount: 1,
+          messages: [
+            {
+              id: "synthetic-private-message-id",
+              subject: "Example subject",
+              snippet: "not released",
+            },
+          ],
+        };
+        return {
+          response: Response.json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              resultType: "complete",
+              structuredContent: { threads: oversized ? [thread, thread] : [thread] },
+            },
+          }),
+          release: async () => {},
+        };
+      },
+    },
+  });
+  const { createOwnerGmail, readOwnerGmailOperator } = await import("./owner-gmail.js");
+  const provisioned = await readOwnerGmailOperator(fixture.keyPath);
+  const sessionExpiresAt = Date.now() + 900_000;
+  const options = {
+    origin,
+    accessIssuer: issuer,
+    ownerSubject,
+    directory: { issuer, allowedSubjects: [ownerSubject, otherSubject] },
+    stateDir,
+    usersRoot: await root(usersDir),
+    verifyIdentity: async (request: Request): Promise<VerifiedProtectedIdentity> => {
+      const subject = request.headers.get("x-test-subject") ?? ownerSubject;
+      const login = request.headers.get("x-test-login") ?? "first";
+      return {
+        issuer,
+        subject,
+        kind: login === "development" ? "development" : "human",
+        sessionId: createHash("sha256").update(`${subject}:${login}`).digest("hex"),
+        expiresAt: sessionExpiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      };
+    },
+    maxChatsPerUser: 3,
+    maxFileBytes: 1024,
+    turns: {
+      models: [],
+      async run() {
+        assert.fail("Gmail must not run a model turn.");
+      },
+      async steer() {
+        assert.fail("Gmail must not steer a model turn.");
+      },
+    },
+  } satisfies Parameters<typeof createProtectedHttp>[0];
+  const disabled = createProtectedHttp(options);
+  let app = disabled;
+  const runtime = createProtectedServer(origin, (request) => app.fetch(request));
+  const listen = async (server: typeof runtime) => {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return `http://127.0.0.1:${address.port}`;
+  };
+  const runtimeUrl = await listen(runtime);
+  const entry = createProtectedReleaseEntry({ origin, runtimeUrl, fetch: realFetch });
+  const server = createProtectedServer(origin, entry.fetch);
+  t.after(async () => {
+    held?.resolve();
+    await app.shutdown();
+    if (app !== disabled) {
+      await disabled.shutdown();
+    }
+    await Promise.all(
+      [server, runtime].map(
+        (listener) =>
+          new Promise<void>((resolve) => {
+            listener.close(() => resolve());
+            listener.closeAllConnections();
+          }),
+      ),
+    );
+  });
+  const url = await listen(server);
+  const capabilities = [
+    "profile-v1",
+    PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+    PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
+    PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
+  ].join(", ");
+  const send = (
+    endpoint: string,
+    method = "GET",
+    headers: Record<string, string> = {},
+    body?: object,
+  ) =>
+    realFetch(`${url}${endpoint}`, {
+      method,
+      redirect: "manual",
+      headers: {
+        "x-grogu-profile": profileId,
+        "x-alcove-capabilities": capabilities,
+        ...(method === "GET" ? {} : { origin }),
+        ...(body ? { "content-type": "application/json" } : {}),
+        ...headers,
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  const capture: Record<string, unknown> = {};
+  const record = async (name: string, response: Response, expected: number) => {
+    assert.equal(response.status, expected, name);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const raw = await response.text();
+    assert.doesNotMatch(raw, /synthetic-(?:private|pinned)|not released/);
+    const body: unknown =
+      raw && response.headers.get("content-type")?.startsWith("application/json")
+        ? JSON.parse(raw)
+        : raw;
+    capture[name] = {
+      status: response.status,
+      cacheControl: response.headers.get("cache-control"),
+      contentType: response.headers.get("content-type"),
+      location: response.headers.get("location"),
+      referrerPolicy: response.headers.get("referrer-policy"),
+      body,
+    };
+    return body;
+  };
+  const replaceApp = () => {
+    const ownerGmail = createOwnerGmail({ origin, operator: provisioned, store: fixture.store });
+    app = createProtectedHttp({ ...options, ownerGmail });
+  };
+  const route = PROTECTED_OWNER_GMAIL_CONNECTION_PATH;
+  const callback = () =>
+    `${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}?state=${authorization.searchParams.get("state")}&code=synthetic-code`;
+  const browser = {
+    "sec-fetch-site": "cross-site",
+    "x-alcove-capabilities": "",
+    "x-grogu-profile": "",
+  };
+  const start = async () => {
+    const result = await record("start", await send(route, "POST"), 200);
+    assert.ok(Value.Check(ProtectedOwnerGmailSignInSchema, result));
+    authorization = new URL(result.authorizationUrl);
+    assert.equal(authorization.origin, "https://accounts.google.com");
+    assert.equal(authorization.searchParams.get("redirect_uri"), callbackUrl);
+    assert.equal(authorization.searchParams.get("scope"), scopes);
+    assert.equal(authorization.searchParams.get("access_type"), "online");
+    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+    for (const key of ["state", "nonce", "code_challenge"]) {
+      assert.equal(authorization.searchParams.get(key)?.length, 43);
+    }
+    // Keep the live synthetic attempt out of the frontend evidence.
+    const sanitized = new URL(authorization);
+    for (const key of ["state", "nonce", "code_challenge"]) {
+      sanitized.searchParams.set(key, "REDACTED");
+    }
+    capture.start = {
+      ...(capture.start as object),
+      body: { ...result, authorizationUrl: sanitized.href },
+    };
+  };
+  const finish = async (name: string, endpoint: string, outcome: string, extra = {}) => {
+    const response = await send(endpoint, "GET", { ...browser, ...extra });
+    assert.equal(
+      response.headers.get("location"),
+      `/?gmailSignIn=${outcome}`,
+      `${name}; provider calls: ${calls.join(", ")}`,
+    );
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+    await record(name, response, 303);
+  };
+  const status = async (state: string) => {
+    const response = await send("/api/protected/v1/personal-connections/status");
+    const result = await record(`status-${state}`, response, 200);
+    assert.ok(isProtectedPersonalConnectionsStatusV2(result));
+    assert.deepEqual(result.connections, [
+      {
+        id: "owner-gmail",
+        kind: "gmail",
+        state,
+        ...(state === "connected" ? {} : { nextStep: { kind: "sign_in" } }),
+      },
+    ]);
+  };
+  const me = async (name: string, advertised: boolean, headers = {}) => {
+    const response = await send("/api/protected/v1/me", "GET", headers);
+    assert.equal(response.status, 200);
+    const { capabilities: received } = await response.json();
+    assert.equal(received.ownerGmailConnection, advertised ? true : undefined);
+    capture[name] = {
+      status: response.status,
+      vary: response.headers.get("vary"),
+      capabilities: {
+        ownerGmailConnection: received.ownerGmailConnection,
+        foregroundGmailSearch: received.foregroundGmailSearch,
+        personalConnectionsStatusV2: received.personalConnectionsStatusV2,
+      },
+    };
+  };
+  await me("me-default-off", false);
+  await record("start-default-off", await send(route, "POST"), 404);
+  replaceApp();
+  await me("me-owner", true);
+  const otherHeaders = { "x-test-subject": otherSubject, "x-grogu-profile": other.profileId };
+  await me("me-other-member", false, otherHeaders);
+  await record("start-other-member", await send(route, "POST", otherHeaders), 404);
+  await record(
+    "start-development",
+    await send(route, "POST", { "x-test-login": "development" }),
+    404,
+  );
+  await record(
+    "disconnect-wrong-profile",
+    await send(route, "DELETE", { "x-grogu-profile": other.profileId }),
+    403,
+  );
+  await record("start-cross-origin", await send(route, "POST", { origin: issuer }), 403);
+  await record(
+    "start-client-selected-account",
+    await send(route, "POST", {}, { account: "other" }),
+    400,
+  );
+  await status("disconnected");
+  await start();
+  await record(
+    "callback-ambiguous",
+    await send(`${callback()}&code=duplicate`, "GET", browser),
+    400,
+  );
+  await finish(
+    "callback-wrong-state",
+    callback().replace(/state=[^&]+/u, `state=${"A".repeat(43)}`),
+    "failed",
+  );
+  await finish("callback-other-login", callback(), "failed", { "x-test-login": "second" });
+  assert.deepEqual(calls, []);
+  await finish("callback-success", callback(), "connected");
+  await finish("callback-replay", callback(), "failed");
+  assert.equal(calls.length, 2);
+  await status("connected");
+  await record("start-already-connected", await send(route, "POST"), 503);
+  const search = () =>
+    send(
+      "/api/protected/v1/personal-connections/gmail-search",
+      "POST",
+      {},
+      { query: "is:unread", limit: 1 },
+    );
+  const result = await record("bounded-private-search", await search(), 200);
+  assert.deepEqual(JSON.parse(String(result)), {
+    kind: "result",
+    providerApproval: "not-requested",
+    threads: [{ subject: "Example subject", messageCount: 1 }],
+  });
+  oversized = true;
+  assert.deepEqual(
+    JSON.parse(String(await record("oversized-provider-page", await search(), 200))),
+    {
+      kind: "unavailable",
+    },
+  );
+  await app.shutdown();
+  await fixture.stop();
+  await fixture.start();
+  replaceApp();
+  await status("connected");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(61_000);
+  await status("reauthorization_required");
+  await start();
+  const expiredCallback = callback();
+  const beforeExpired = calls.length;
+  t.mock.timers.tick(301_000);
+  await finish("callback-expired", expiredCallback, "failed");
+  assert.equal(calls.length, beforeExpired);
+  await start();
+  googleSub = "different-google-account";
+  await finish("callback-wrong-google-account", callback(), "failed");
+  await status("reauthorization_required");
+  await start();
+  googleSub = operator.googleAccountId;
+  const originalHash = tokenHash;
+  tokenHash = "mismatched-hash";
+  await finish("callback-wrong-token-binding", callback(), "failed");
+  tokenHash = originalHash;
+  const disconnect = await record("disconnect", await send(route, "DELETE"), 200);
+  assert.ok(Value.Check(ProtectedOwnerGmailDisconnectSchema, disconnect));
+  assert.equal(disconnect.providerRevocation, "confirmed");
+  await status("disconnected");
+  await start();
+  held = Promise.withResolvers<void>();
+  const pending = finish("callback-disconnect-race", callback(), "failed");
+  await entered.promise;
+  const stop = send(route, "DELETE");
+  await aborted.promise;
+  held.resolve();
+  await pending;
+  assert.equal((await stop).status, 200);
+  held = undefined;
+  await status("disconnected");
+  await start();
+  held = Promise.withResolvers<void>();
+  entered = Promise.withResolvers<void>();
+  aborted = Promise.withResolvers<void>();
+  const drainingCallback = finish("callback-disable-race", callback(), "failed");
+  await entered.promise;
+  await entry.control("begin");
+  await record("callback-entry-maintenance", await send(callback(), "GET", browser), 503);
+  const drain = app.drainUserRequests();
+  await aborted.promise;
+  held.resolve();
+  await drainingCallback;
+  assert.deepEqual(await drain, { drained: true, remainingUserRequests: 0 });
+  const runtimeMaintenance = await realFetch(`${runtimeUrl}${callback()}`, {
+    headers: browser,
+    redirect: "manual",
+  });
+  await record("callback-runtime-maintenance", runtimeMaintenance, 503);
+  const captureFile = process.env.OPENCLAW_OWNER_GMAIL_CAPTURE_FILE;
+  if (captureFile) {
+    await writeFile(captureFile, `${JSON.stringify({ callbackUrl, capture }, null, 2)}\n`, {
+      mode: 0o600,
+    });
+  }
+});

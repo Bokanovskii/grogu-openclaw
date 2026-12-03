@@ -10,7 +10,7 @@ test_files=(
   grogu/protected/revocation-http.test.ts
   grogu/protected/sharing-http.test.ts
 )
-selectable_test_files=("${test_files[@]}" grogu/protected/local-connection-rpc.test.ts)
+selectable_test_files=("${test_files[@]}" grogu/protected/local-connection-rpc.test.ts grogu/protected/owner-gmail.test.ts)
 
 selects() {
   [[ "$1" == "$2" || "$1" == "${2##*/}" ]]
@@ -100,6 +100,7 @@ node --input-type=module -e '
     isProtectedForegroundCalendarListInput: "function",
     ProtectedForegroundCalendarListApprovalSchema: "object",
     PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY: "string",
+    PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY: "string",
     isProtectedForegroundGmailSearchInput: "function",
     isProtectedForegroundGmailSearchAnswer: "function",
     isProtectedForegroundGmailSearchFrame: "function",
@@ -157,6 +158,7 @@ exec_command=(
   OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE="${OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE:-}"
   OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE="${OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE:-}"
   OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE="${OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE:-}"
+  OPENCLAW_OWNER_GMAIL_CAPTURE_FILE="${OPENCLAW_OWNER_GMAIL_CAPTURE_FILE:-}"
   OPENCLAW_FOREGROUND_RECENT_MESSAGES_CAPTURE_FILE="${OPENCLAW_FOREGROUND_RECENT_MESSAGES_CAPTURE_FILE:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
   ${node_args[@]+"${node_args[@]}"}

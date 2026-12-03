@@ -61,7 +61,7 @@ function accessGrant({ accessToken, expiresAt }: Credential): Credential {
   return Object.freeze({ accessToken, expiresAt });
 }
 
-/** Source only. Authority and Google subject verification come from protected server owners. */
+/** Authority and Google subject verification come from protected server owners. */
 export function createGmailCredentialCustody(deps: {
   store: EncryptedStore;
   verifyGoogleAccount: (
@@ -164,10 +164,29 @@ export function createGmailCredentialCustody(deps: {
   }
 
   return {
-    // Capture before the OAuth attempt starts. Route its single callback to this exact acceptor.
-    async prepareSignIn(authority: Authority): Promise<AcceptCredential> {
+    async status(authority: Authority, revalidate: () => Promise<void>) {
       const admission = admit(authority);
-      const version = (await load(admission))?.version ?? null;
+      const snapshot = await load(admission);
+      await revalidate();
+      fence(admission, snapshot?.version ?? null);
+      return !snapshot?.credential
+        ? ("disconnected" as const)
+        : isUsable(snapshot.credential)
+          ? ("connected" as const)
+          : ("reauthorization_required" as const);
+    },
+
+    // Capture before the OAuth attempt starts. Route its single callback to this exact acceptor.
+    async prepareSignIn(
+      authority: Authority,
+      { replaceConnected = true } = {},
+    ): Promise<AcceptCredential> {
+      const admission = admit(authority);
+      const snapshot = await load(admission);
+      if (!replaceConnected && snapshot?.credential && isUsable(snapshot.credential)) {
+        throw new Error("Gmail is already connected.");
+      }
+      const version = snapshot?.version ?? null;
       return async ({
         owner,
         signal: callbackSignal,
@@ -183,17 +202,23 @@ export function createGmailCredentialCustody(deps: {
         }
         const credential = accessGrant(received);
         const signal = AbortSignal.any([admission.signal, callbackSignal]);
-        const assertCurrent = () => {
+        const assertCurrent = (checkVersion = true) => {
           try {
             signal.throwIfAborted();
             if (assertCallback() === undefined) {
-              return fence(admission, version);
+              return checkVersion ? fence(admission, version) : admission.assertCurrent();
             }
           } catch {
             // Neither callback authority nor its errors cross the custody boundary.
           }
           throw new Error("Gmail sign-in is no longer authorized.");
         };
+        assertCurrent(false);
+        // The browser round trip can span a shared-state checkpoint. Re-admit the
+        // original version through the worker; never substitute a newer grant.
+        if (((await load(admission))?.version ?? null) !== version) {
+          throw new Error("Gmail sign-in is no longer authorized.");
+        }
         await verify(admission, { signal, assertCurrent }, credential, signInProof);
         await commit(admission, version, { credential }, assertCurrent);
       };

@@ -17,13 +17,13 @@ type Approval = {
   choices: Extract<ProtectedForegroundGmailSearchFrame, { kind: "approval" }>["choices"];
   respond: Prompt["respond"];
 };
-export type SyntheticForegroundGmailSearch = Readonly<{
+export type ForegroundGmailSearchSource = Readonly<{
   connection: Omit<Read["action"]["binding"], "sessionHash" | "runId">;
   custody: Read["custody"];
   signal: AbortSignal;
 }>;
 
-export function createSyntheticForegroundGmailSearch(source: SyntheticForegroundGmailSearch) {
+export function createForegroundGmailSearch(source: ForegroundGmailSearchSource) {
   const connection = Object.freeze({ ...source.connection });
   const { custody, signal: connectionSignal } = source;
   let active:

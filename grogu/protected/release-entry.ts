@@ -1,4 +1,8 @@
-import { isProtectedMaintenanceControl, protectedMaintenanceResponse } from "./maintenance.js";
+import {
+  isProtectedMaintenanceControl,
+  isProtectedUserMutation,
+  protectedMaintenanceResponse,
+} from "./maintenance.js";
 
 /** Keeps the origin and maintenance response alive without opening member state. */
 export function createProtectedReleaseEntry(options: {
@@ -85,7 +89,7 @@ export function createProtectedReleaseEntry(options: {
       if (
         stopped ||
         (maintenance &&
-          !["GET", "HEAD"].includes(request.method) &&
+          isProtectedUserMutation(request, path) &&
           !isProtectedMaintenanceControl(request))
       ) {
         return protectedMaintenanceResponse();

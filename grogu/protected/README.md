@@ -2843,11 +2843,12 @@ empty, and it refuses a symlinked or hard-linked log. Apart from that redaction,
 shows the raw log text. This also includes crashes that happen before the runtime can
 write its own line, such as module load failures.
 
-Before the listener opens, the runtime builds the prepared model runtime for Sparky, Copilot,
-and ChatGPT, in that order, so the first request after a start does not freeze the server
-while core compiles it. Each build takes about three seconds on a quiet development machine
-and longer on the host. The runtime checks a 60 second budget between builds. If a build fails,
-the first request for that provider retries it. The log line
+Before the listener opens, the runtime builds the exact model runtimes selected in approved
+members' chat defaults, then their automation defaults. The owner's default comes first in each
+group. Configured Sparky, Copilot, and ChatGPT models follow as fallbacks. Each provider and model
+pair is built at most once. These builds use the static catalog and do not wait for provider
+endpoints. The runtime checks a 60 second budget between builds. If a build fails or is skipped,
+the first request for that model builds it. The log line
 `[protected-runtime-warmup] {"warmed":3,"failed":0,"skipped":0,"ms":…}` reports the result.
 `GET /healthz` answers only after the warm-up ends, so a restart takes that much longer to
 become ready. Copilot account models share the provider's prepared plugins. Each turn still uses

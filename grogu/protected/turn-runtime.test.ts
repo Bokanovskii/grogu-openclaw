@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { after, beforeEach, mock, test } from "node:test";
 import type { PreparedModelRuntimeInput } from "../../src/agents/prepared-model-runtime.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import {
+  automationModelDefaultPreference,
+  chatModelDefaultPreference,
+} from "./model-default-preferences.js";
 
 type Lease = { input: PreparedModelRuntimeInput; options: unknown; released: boolean };
 
@@ -29,7 +33,7 @@ const mocked = mock.module("../../src/agents/prepared-model-runtime.js", {
   },
 });
 after(() => mocked.restore());
-const { warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
+const { readProtectedWarmupModels, warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
 
 const config: OpenClawConfig = {};
 const scope = {
@@ -125,5 +129,46 @@ test("no new build starts once the warm-up budget is spent", async (t) => {
   assert.deepEqual(
     leases.map(({ input }) => input.runtimePluginSelections?.[0]?.provider),
     ["sparky"],
+  );
+});
+
+test("saved member defaults warm before configured fallbacks without duplicate builds", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const saved = new Map([
+    [
+      chatModelDefaultPreference,
+      new Map<string, unknown>([
+        ["owner", { provider: "github-copilot", id: "gpt-6-luna", accountGrantId: "grant" }],
+        ["member", { provider: "github-copilot", id: "gpt-6-luna" }],
+      ]),
+    ],
+    [
+      automationModelDefaultPreference,
+      new Map<string, unknown>([["member", { provider: "sparky", id: "automation-default" }]]),
+    ],
+  ]);
+  t.mock.module("../../src/state/user-preferences.js", {
+    exports: {
+      getUserPreferenceValues: async (_profileIds: readonly string[], key: string) => ({
+        values: saved.get(key),
+        isCurrent: () => true,
+      }),
+    },
+  });
+  const models = await readProtectedWarmupModels(
+    ["owner", "member"],
+    [
+      { provider: "sparky", id: "qwen" },
+      { provider: "github-copilot", id: "gpt-6-luna" },
+    ],
+  );
+  assert.deepEqual(await warmProtectedTurnRuntimes(scope, models), {
+    warmed: 3,
+    failed: 0,
+    skipped: 0,
+  });
+  assert.deepEqual(
+    leases.map(({ input }) => input.runtimePluginSelections?.[0]?.modelId),
+    ["gpt-6-luna", "automation-default", "qwen"],
   );
 });

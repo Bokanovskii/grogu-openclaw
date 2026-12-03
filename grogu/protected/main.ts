@@ -32,7 +32,7 @@ import {
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
-import { warmProtectedTurnRuntimes } from "./turn-runtime.js";
+import { readProtectedWarmupModels, warmProtectedTurnRuntimes } from "./turn-runtime.js";
 import type { ProtectedModel } from "./turns.js";
 
 const anthropic: ProtectedModel = {
@@ -205,13 +205,21 @@ export async function startProtectedRuntime(
       );
     }),
   );
-  // Members reach Sparky by default and can connect only Copilot or ChatGPT, so warm those in that
-  // order. The agent id must match the one chats.ts gives every turn, or the warm-up misses.
-  await warmProtectedTurnRuntimes({ config, agentId: "protected", agentDir, workspaceDir }, [
-    sparky,
-    copilot,
-    openai,
-  ]);
+  const memberProfileIds = admissions
+    .filter(
+      ({ status, issuer, subject }) => status === "approved" && issuer === accessIssuer && subject,
+    )
+    .sort(
+      (a, b) =>
+        Number(b.subject === settings.ownerSubject) - Number(a.subject === settings.ownerSubject),
+    )
+    .flatMap(({ profileId }) => (profileId ? [profileId] : []));
+  const warmupModels = await readProtectedWarmupModels(memberProfileIds, [sparky, copilot, openai]);
+  stateOwner.assertCurrent();
+  await warmProtectedTurnRuntimes(
+    { config, agentId: "protected", agentDir, workspaceDir },
+    warmupModels,
+  );
   const memberMemory = createProtectedMemberMemory();
   const browser = settings.browser === "fresh" ? createProtectedBrowserBroker() : undefined;
   const scripts = createProtectedScriptBroker({

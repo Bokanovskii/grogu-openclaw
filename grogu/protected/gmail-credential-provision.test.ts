@@ -26,7 +26,7 @@ import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
-test("the stopped-listener operator command creates one settled witness and never replaces an entry", async (t) => {
+void test("the stopped-listener operator command creates one settled witness and never replaces an entry", async (t) => {
   const dirs = createTempDirTracker();
   const home = dirs.make("protected-gmail-provision-");
   const stateDir = path.join(home, "state");

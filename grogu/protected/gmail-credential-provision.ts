@@ -89,15 +89,20 @@ export async function provisionInitialProtectedGmailAuthority(
       }
     };
     const { accessIssuer: issuer, ownerSubject: subject } = settings;
-    const result = await runOpenClawStateWorkerOperation(
-      context,
-      (scope) =>
-        scope.execute({
-          type: "protectedGmailCredentials.inspectInitial",
-          input: { identity, owner: { issuer, subject } },
-        }),
-      { existingOnly: true, assertCurrent },
-    ).finally(() => closeOpenClawStateDatabaseByPathAsync(databasePath));
+    let result;
+    try {
+      result = await runOpenClawStateWorkerOperation(
+        context,
+        (scope) =>
+          scope.execute({
+            type: "protectedGmailCredentials.inspectInitial",
+            input: { identity, owner: { issuer, subject } },
+          }),
+        { existingOnly: true, assertCurrent },
+      );
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    }
     if (!result?.ok) {
       throw new ProtectedGmailProvisionRefused(
         result?.reason ?? "Protected shared-state database is unavailable.",

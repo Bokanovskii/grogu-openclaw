@@ -331,6 +331,10 @@ import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import {
+  automationModelDefaultPreference,
+  chatModelDefaultPreference,
+} from "./model-default-preferences.js";
+import {
   createProtectedCopilotModelLookup,
   withThinking,
   type ProtectedCopilotModel,
@@ -407,8 +411,6 @@ const base = "/api/protected/v1";
 const commonHeaders = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const maxBodyBytes = 48_000;
 const directoryPreference = "grogu.protected.directory";
-const chatModelDefaultPreference = "grogu.protected.model-default.chat";
-const automationModelDefaultPreference = "grogu.protected.model-default.automation";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
 const automationsChatCapability = "automations-chat-v1";
 const automationsAuthoringCapability = "automations-authoring-v1";

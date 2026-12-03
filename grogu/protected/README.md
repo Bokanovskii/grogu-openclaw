@@ -548,6 +548,14 @@ own settled candidate files. Existing or interrupted custody requires inspection
 Do not remove a deployment lock or staging files owned by active work.
 Resolve the reported failure before another release.
 
+During postflight checks, the tunnel's `/ready` `readyConnections` count is a
+live metric, not a byte-stable service identity. Normal reconnection can change
+it, for example from `4` to `3`. Readiness must still pass with HTTP `200`.
+When inspecting the JSON body, require `status: 200` and a positive integer
+`readyConnections`, not a boolean. Keep the connector identity, unrelated
+service/process expectations, and every other explicitly stable field unchanged.
+Never edit saved observations or recapture just to recover the earlier count.
+
 ### Earlier installations
 
 Place the reviewed client build output in `protected-client/` at the installed

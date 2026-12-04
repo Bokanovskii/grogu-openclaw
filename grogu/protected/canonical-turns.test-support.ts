@@ -17,7 +17,7 @@ export const priorResearchMarker = "SYNTHETIC_PRIOR_RESEARCH_REPORT";
 /** A local provider exercises the real runner, scoped tools, and saved result. */
 export type SyntheticModelResponder = (
   body: Record<string, unknown>,
-  respond: (delta: object, finished: boolean) => void,
+  respond: (delta: object, finished: boolean, promptTokens?: number) => void,
 ) => void | Promise<void>;
 
 export async function canonicalProtectedTurns(
@@ -84,7 +84,7 @@ export async function canonicalProtectedTurns(
         "Synthetic provider request budget exhausted.",
       );
       requests.push(text);
-      const respond = (delta: object, finished: boolean) => {
+      const respond = (delta: object, finished: boolean, promptTokens?: number) => {
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.end(
           `data: ${JSON.stringify({
@@ -93,6 +93,15 @@ export async function canonicalProtectedTurns(
             created: Math.floor(Date.now() / 1000),
             model: "synthetic",
             choices: [{ index: 0, delta, finish_reason: finished ? "stop" : "tool_calls" }],
+            ...(promptTokens === undefined
+              ? {}
+              : {
+                  usage: {
+                    prompt_tokens: promptTokens,
+                    completion_tokens: 1,
+                    total_tokens: promptTokens + 1,
+                  },
+                }),
           })}\n\ndata: [DONE]\n\n`,
         );
         completedRequests += 1;
@@ -361,6 +370,10 @@ export async function canonicalProtectedTurns(
   assert.ok(address && typeof address !== "string");
   const config = protectedOpenClawConfig(stateDir, process.cwd());
   if (includeMainConnectors) {
+    config.diagnostics = {
+      enabled: true,
+      otel: { enabled: true, captureContent: true },
+    };
     const plugins = config.plugins!;
     plugins.allow!.push(MAIN_CONNECTOR_PLUGIN_ID);
     plugins.load!.paths!.push(fileURLToPath(new URL("./main-connector-tools", import.meta.url)));
@@ -371,11 +384,13 @@ export async function canonicalProtectedTurns(
     defaults: {
       ...config.agents?.defaults,
       model: { primary: "sparky/synthetic" },
-      ...(memoryFlushTranscriptBytes === undefined
-        ? {}
-        : {
-            compaction: { memoryFlush: { forceFlushTranscriptBytes: memoryFlushTranscriptBytes } },
-          }),
+      compaction: {
+        ...config.agents?.defaults?.compaction,
+        ...(includeMainConnectors ? { keepRecentTokens: 32 } : {}),
+        ...(memoryFlushTranscriptBytes === undefined
+          ? {}
+          : { memoryFlush: { forceFlushTranscriptBytes: memoryFlushTranscriptBytes } }),
+      },
     },
   };
   config.models = {

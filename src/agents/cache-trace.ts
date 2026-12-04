@@ -4,6 +4,7 @@ import { sanitizeSurrogates } from "@openclaw/ai/internal/shared";
 import { stableStringify } from "@openclaw/normalization-core";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDiagnosticCaptureSuppressed } from "../infra/diagnostic-trace-context.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveUserPath } from "../utils.js";
 import { parseBooleanValue } from "../utils/boolean.js";
@@ -86,6 +87,9 @@ function summarizeMessages(messages: AgentMessage[]): {
 }
 
 export function createCacheTrace(params: CacheTraceInit): CacheTrace | null {
+  if (isDiagnosticCaptureSuppressed()) {
+    return null;
+  }
   const env = params.env ?? process.env;
   const enabled =
     parseBooleanValue(env.OPENCLAW_CACHE_TRACE) ??

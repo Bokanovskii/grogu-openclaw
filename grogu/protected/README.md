@@ -2268,11 +2268,17 @@ the configured owner's admission revision, exact Main lifecycle, active run,
 privacy marker, and connection authority before the read and before releasing
 the result to the model. Ungranted turns keep their existing tools and prompt.
 
+Exact owner-private Main turns are excluded from runtime log and diagnostic
+capture, even with payload debugging enabled. The committed chat marker applies to
+later turns without a connector grant, including transcript compaction. Replies
+and summaries still save in the private transcript. Ordinary turns keep their
+normal diagnostics.
+
 The installed service does not call the marker operation, supply this host, or
 load the connector tool plugin. This proof uses no account, credentials, or
 live connector data. Live use still needs an approved operation-selection and
-provider/credential owner, and proof that later turns cannot redistribute
-connector-derived content from the transcript. Other chats, stored run chats,
+provider/credential owner, and a separate guard for script and browser actions
+that could redistribute connector-derived content on later turns. Other chats, stored run chats,
 scheduled grants, specialist turns, automation runs (including isolated runs),
 and browser/profile access are separate and are not enabled by this proof.
 

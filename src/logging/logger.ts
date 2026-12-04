@@ -13,6 +13,7 @@ import {
 } from "../infra/diagnostic-events.js";
 import {
   getActiveDiagnosticTraceContext,
+  isDiagnosticCaptureSuppressed,
   isValidDiagnosticSpanId,
   isValidDiagnosticTraceFlags,
   isValidDiagnosticTraceId,
@@ -406,7 +407,11 @@ function attachDiagnosticEventTransport(logger: TsLogger<LogObj>): void {
   logger.attachTransport({
     format: () => "",
     write: (logObj: LogObj) => {
-      if (!areDiagnosticsEnabledForProcess() || !hasInternalDiagnosticEventInterest("log.record")) {
+      if (
+        isDiagnosticCaptureSuppressed() ||
+        !areDiagnosticsEnabledForProcess() ||
+        !hasInternalDiagnosticEventInterest("log.record")
+      ) {
         return;
       }
       try {
@@ -540,6 +545,9 @@ function buildLogger(): TsLogger<LogObj> {
     // OpenClaw owns redacted serialization; tslog's formatted line is unused.
     format: () => "",
     write: (logObj: LogObj) => {
+      if (isDiagnosticCaptureSuppressed()) {
+        return;
+      }
       try {
         const settings = getRuntimeSettings();
         if (settings.level === "silent") {

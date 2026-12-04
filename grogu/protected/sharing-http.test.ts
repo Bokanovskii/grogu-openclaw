@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -45,9 +45,16 @@ import {
 } from "../../src/config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../src/config/sessions/session-accessor.sqlite-transcript-write.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
-import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  onInternalDiagnosticEvent,
+  onTrustedInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+} from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
+import { flushLogger, setLoggerOverride } from "../../src/logging/logger.js";
 import { getBoundLegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
 import type { PluginInstanceHandle } from "../../src/plugins/plugin-instance-scope.js";
 import { collectRegistryInvocationInstances } from "../../src/plugins/plugin-invocation-scope.js";
@@ -61,6 +68,7 @@ import { createDeferredCore } from "../../src/shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
+import { captureEnv } from "../../src/test-utils/env.js";
 import researchPlugin from "../plugins/research-topics/index.js";
 import { parseRequest, type ResearchPublication } from "../plugins/research-topics/schema.js";
 import {
@@ -5842,19 +5850,67 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   );
   const entryRow = await chats.readEntry(owner, chatId);
   assert.ok(entryRow.lifecycleRevision);
+  const cacheTrace = path.join(directory, "cache-trace.jsonl");
+  const runtimeLog = path.join(directory, "runtime.jsonl");
+  const debugEnv = {
+    OPENCLAW_CACHE_TRACE: "1",
+    OPENCLAW_CACHE_TRACE_FILE: cacheTrace,
+    OPENCLAW_DEBUG_MODEL_PAYLOAD: "full-redacted",
+    OPENCLAW_DEBUG_SSE: "peek",
+    OPENAI_LOG: "debug",
+  };
+  const savedEnv = captureEnv(Object.keys(debugEnv));
+  t.after(() => savedEnv.restore());
+  Object.assign(process.env, debugEnv);
+  const sdkLog: string[] = [];
+  const writeStdout = process.stdout.write.bind(process.stdout);
+  t.mock.method(process.stdout, "write", (...args: Parameters<typeof writeStdout>) => {
+    const [chunk] = args;
+    if (typeof chunk === "string" && /^\[log_[a-f0-9]+\]/u.test(chunk)) {
+      sdkLog.push(chunk);
+      return true;
+    }
+    return writeStdout(...args);
+  });
+  setLoggerOverride({ level: "debug", file: runtimeLog });
+  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  const diagnostics: string[] = [];
+  t.after(
+    onTrustedInternalDiagnosticEvent(
+      (event, _metadata, privateData) => diagnostics.push(JSON.stringify({ event, privateData })),
+      undefined,
+      { includePrivateData: true },
+    ),
+  );
+  t.after(() => {
+    setDiagnosticsEnabledForProcess(diagnosticsEnabled);
+    setLoggerOverride(null);
+  });
+  const ordinaryPrompt = "SYNTHETIC_ORDINARY_PROMPT";
+  const ordinaryReply = "SYNTHETIC_ORDINARY_REPLY";
+  const privatePrompt = "SYNTHETIC_PRIVATE_PROMPT";
+  const privateReply = "SYNTHETIC_PRIVATE_REPLY";
+  const privateSummary = "SYNTHETIC_PRIVATE_COMPACTION_SUMMARY";
   const connectorNames = ["calendar_list_events", "gmail_search_threads", "recent_messages"];
   const connectorCalls: string[] = [];
   const toolResults: string[] = [];
   const offered: string[][] = [];
   const revoked = new AbortController();
-  let probe: "ordinary" | "all" | "isolated" | "revoke" = "ordinary";
+  let probe: "ordinary" | "all" | "isolated" | "revoke" | "replay" = "ordinary";
+  let summarizedPrivateHistory = false;
   const canonical = await canonicalProtectedTurns(
     t,
     stateDir,
     "active",
     (body, respond) => {
       if (!Array.isArray(body.tools)) {
-        respond({ content: "Synthetic title" }, true);
+        if (probe === "replay" && JSON.stringify(body.messages).includes(privateReply)) {
+          summarizedPrivateHistory = true;
+          respond({ content: privateSummary }, true);
+        } else {
+          respond({ content: "Synthetic title" }, true);
+        }
         return;
       }
       assert.ok(Array.isArray(body.messages));
@@ -5866,7 +5922,7 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
         .filter((message) => isRecord(message) && message.role === "tool");
       if (currentResults.length) {
         toolResults.push(JSON.stringify(currentResults));
-        respond({ content: "Synthetic private connector reply" }, true);
+        respond({ content: privateReply }, true);
         return;
       }
       const names = body.tools.flatMap((tool) =>
@@ -5878,7 +5934,11 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
       const calls =
         probe === "all" ? connectorNames : probe === "revoke" ? [connectorNames[0]!] : [];
       if (!calls.length) {
-        respond({ content: "Synthetic ordinary reply" }, true);
+        respond(
+          { content: probe === "replay" ? "Synthetic follow-up reply" : ordinaryReply },
+          true,
+          probe === "replay" ? 127_000 : undefined,
+        );
         return;
       }
       respond(
@@ -6019,7 +6079,7 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
       `/chats/${destination}/turns`,
       undefined,
       {
-        text: "Synthetic connector proof",
+        text: probe === "ordinary" ? ordinaryPrompt : privatePrompt,
         provider: "sparky",
         model: "synthetic",
         requestId,
@@ -6241,6 +6301,8 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   );
   await expectTurn(await sendConnectorTurn("owner", otherMain));
   assertNoConnectorTools();
+  const ordinarySdkLogCount = sdkLog.length;
+  assert.ok(ordinarySdkLogCount > 0, "Ordinary provider SDK debug output must remain enabled.");
   probe = "isolated";
   await expectTurn(await sendConnectorTurn());
   assertNoConnectorTools();
@@ -6259,6 +6321,8 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   assert.match(projected, /SYNTHETIC_GMAIL_CANARY/u);
   assert.match(projected, /isFromMe/u);
   assert.doesNotMatch(projected, /RAW_GMAIL_CANARY|RAW_SENDER_CANARY|synthetic-calendar/u);
+  const afterGrant = await chats.read(owner, chatId);
+  assert.ok(afterGrant.messages.some((message) => message.text === privateReply));
 
   fixture.useSyntheticMainConnectors({
     ...host,
@@ -6277,12 +6341,63 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   assert.match(toolResults.at(-1)!, /read was not released/u);
   assert.doesNotMatch(toolResults.at(-1)!, /REVOKED_CALENDAR_CANARY/u);
 
+  probe = "replay";
+  const beforeReplay = canonical.requests.length;
+  await expectTurn(await sendConnectorTurn("admin", chatId, false));
+  assertNoConnectorTools();
+  assert.ok(
+    canonical.requests.slice(beforeReplay).some((body) => body.includes(privateReply)),
+    "The later ungranted turn must read the persisted private reply.",
+  );
+  assert.ok(summarizedPrivateHistory, "Native compaction must read the private history.");
+  assert.equal(sdkLog.length, ordinarySdkLogCount, "Private turns must not write SDK debug logs.");
+  const events = await loadTranscriptEvents({ ...chats.scope(owner, chatId), sessionId: chatId });
+  assert.ok(
+    events.some(
+      (event) => isRecord(event) && event.type === "compaction" && event.summary === privateSummary,
+    ),
+    "The summary must be saved in the canonical private transcript.",
+  );
+
   await fixture.stop();
+  await Promise.all([flushLogger(), waitForDiagnosticEventsDrained()]);
+  const trace = await readFile(cacheTrace, "utf8");
+  const log = await readFile(runtimeLog, "utf8");
+  const captured = diagnostics.join("\n");
+  assert.ok(trace.includes(ordinaryPrompt), "Ordinary prompts must still reach the cache trace.");
+  assert.ok(log.includes("[completions] tools count="), "Ordinary transport debug must still log.");
+  assert.ok(
+    captured.includes(ordinaryPrompt) && captured.includes(ordinaryReply),
+    "Ordinary model requests and responses must still reach trusted diagnostic subscribers.",
+  );
+  for (const [sink, content] of [
+    ["cache trace", trace],
+    ["runtime log", log],
+    ["trusted diagnostic stream", captured],
+  ] as const) {
+    assert.ok(
+      !/SYNTHETIC_PRIVATE_|SYNTHETIC_(?:GMAIL|CALENDAR)_CANARY|REVOKED_CALENDAR_CANARY|read was not released/u.test(
+        content,
+      ),
+      `Owner-private content reached the ${sink}.`,
+    );
+  }
+  assert.ok(
+    !log
+      .split("\n")
+      .some(
+        (line) =>
+          line.includes("[completions] tools count=") &&
+          /gmail_search_threads|calendar_list_events|recent_messages/u.test(line),
+      ),
+    "Granted connector tools must not appear in transport debug output.",
+  );
   await closeOpenClawStateDatabaseByPathAsync(databasePath);
   await fixture.restart();
   bound = transport.bind(fixture.app, t.signal);
   assert.equal(await marker(), true);
-  assert.equal((await ok(await remote(`/chats/${chatId}`))).chat.id, chatId);
+  const reloaded = (await ok(await remote(`/chats/${chatId}`))).chat;
+  assert.equal(reloaded.id, chatId);
   assert.ok(
     !(await ok(await remote("/export"))).chats.some((chat: { id: string }) => chat.id === chatId),
   );

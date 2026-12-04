@@ -9,6 +9,7 @@ import { clearActiveProgressLine } from "../../packages/terminal-core/src/progre
 import { isVerbose } from "../global-state.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
+import { isDiagnosticCaptureSuppressed } from "../infra/diagnostic-trace-context.js";
 import { defaultRuntime, type OutputRuntimeEnv, type RuntimeEnv } from "../runtime.js";
 import {
   formatConsoleTimestamp,
@@ -372,6 +373,9 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
   };
 
   const emitLog = (level: LogLevel, message: string, meta?: Record<string, unknown>) => {
+    if (isDiagnosticCaptureSuppressed()) {
+      return;
+    }
     const consoleSettings = getConsoleSettings();
     const consoleEnabled =
       isLogLevelEnabled(level, consoleSettings.level) &&
@@ -435,6 +439,9 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
   return {
     subsystem: resolvedSubsystem,
     isEnabled(level, target = "any") {
+      if (isDiagnosticCaptureSuppressed()) {
+        return false;
+      }
       const isConsoleEnabled =
         isLogLevelEnabled(level, getConsoleSettings().level) &&
         shouldLogSubsystemToConsole(resolvedSubsystem);
@@ -466,6 +473,9 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
       emitLog("fatal", message, meta);
     },
     raw(message) {
+      if (isDiagnosticCaptureSuppressed()) {
+        return;
+      }
       if (isFileLogLevelEnabled("info")) {
         logToFile(getFileLogger("info"), "info", message, { raw: true });
       }

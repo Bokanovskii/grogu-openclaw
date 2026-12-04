@@ -249,7 +249,7 @@ export function createForegroundRecentMessages(
       };
       return { disclosure, signal, complete };
     },
-    prepareMainRead(authority: RunAuthority, sessionId: string) {
+    async prepareMainRead(authority: RunAuthority, sessionId: string) {
       if (
         !local ||
         !source.main ||
@@ -258,6 +258,12 @@ export function createForegroundRecentMessages(
         !available(authority.profileId, sessionId)
       ) {
         return undefined;
+      }
+      if ("mainOnly" in source && source.mainOnly) {
+        if (!(await status.observe(authority.signal))) {
+          return undefined;
+        }
+        await authority.revalidate();
       }
       return bindMainForegroundRead(authority, revoked, status, (current) => {
         const beforeTs = Math.floor(Date.now() / 1000);
@@ -338,7 +344,10 @@ export type SyntheticForegroundMessagesConversation = SyntheticForegroundRecentM
   Readonly<{ sessionId: string }>;
 export type LocalForegroundMessagesReader = LocalForegroundRecentMessages &
   Partial<ReviewedMessagesConversation> &
-  Readonly<{ operator: Required<Pick<ForegroundPersonalReadOperator, "observeStatus">> }>;
+  Readonly<{
+    operator: Required<Pick<ForegroundPersonalReadOperator, "observeStatus">>;
+    mainOnly?: true;
+  }>;
 export type LocalForegroundMessagesConversation = LocalForegroundMessagesReader &
   ReviewedMessagesConversation;
 

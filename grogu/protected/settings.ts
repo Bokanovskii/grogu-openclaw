@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SecretRef } from "../../src/config/types.secrets.js";
 import type { StorageLimits } from "./capacity.js";
+import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
 import { reportReaderDigestPattern } from "./report-reader.js";
 import type { ProtectedModel } from "./turns.js";
 
@@ -134,7 +135,11 @@ export function parseRuntimeSettings(value: unknown) {
   };
 }
 
-export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): OpenClawConfig {
+export function protectedOpenClawConfig(
+  stateDir: string,
+  serviceRoot: string,
+  enableMainConnectors = false,
+): OpenClawConfig {
   const automationsChatPluginPath = fileURLToPath(new URL("./automations-chat", import.meta.url));
   const browserPluginPath = fileURLToPath(new URL("./alcove-browser", import.meta.url));
   const filesPluginPath = fileURLToPath(new URL("./files", import.meta.url));
@@ -169,6 +174,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         "memory-core",
         "openai",
         "research-topics",
+        ...(enableMainConnectors ? [MAIN_CONNECTOR_PLUGIN_ID] : []),
       ],
       load: {
         paths: [
@@ -180,6 +186,9 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
           fileURLToPath(new URL("./script-tools", import.meta.url)),
           researchPluginPath,
           path.join(serviceRoot, "extensions", "memory-core"),
+          ...(enableMainConnectors
+            ? [fileURLToPath(new URL("./main-connector-tools", import.meta.url))]
+            : []),
         ],
       },
       entries: {
@@ -194,6 +203,7 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         "memory-core": { enabled: true, config: { dreaming: { enabled: false } } },
         openai: { enabled: true },
         "research-topics": { enabled: true, config: { ledgerMode: "member" } },
+        ...(enableMainConnectors && { [MAIN_CONNECTOR_PLUGIN_ID]: { enabled: true } }),
       },
       slots: { memory: "memory-core" },
     },

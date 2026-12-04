@@ -3786,7 +3786,7 @@ export function createProtectedHttp(options: {
                           )
                         : undefined,
                       mainMessages && foregroundAuthority
-                        ? foregroundMessages?.prepareMainRead(
+                        ? await foregroundMessages?.prepareMainRead(
                             foregroundAuthority,
                             mainMessages.sessionHash,
                           )
@@ -7528,13 +7528,17 @@ export function createProtectedHttp(options: {
       const negotiatedRecentMessages = () =>
         isOwner &&
         identity.kind === "human" &&
+        !localForegroundMessagesReader?.mainOnly &&
         hasClientCapability(request.headers, PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY) &&
         foregroundMessages?.available(profile.id, identity.sessionId)
           ? foregroundMessages
           : undefined;
       const observedForegroundConnections =
         isOwner && identity.kind === "human"
-          ? [foregroundCalendar, foregroundMessages].flatMap((source) =>
+          ? [
+              foregroundCalendar,
+              localForegroundMessagesReader?.mainOnly ? undefined : foregroundMessages,
+            ].flatMap((source) =>
               source?.status && source.available(profile.id, identity.sessionId)
                 ? [source.status]
                 : [],
@@ -7543,6 +7547,7 @@ export function createProtectedHttp(options: {
       const negotiatedMessagesConversation = () =>
         isOwner &&
         identity.kind === "human" &&
+        !localForegroundMessagesReader?.mainOnly &&
         hasClientCapability(
           request.headers,
           PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,

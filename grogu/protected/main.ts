@@ -16,10 +16,6 @@ import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
 import {
-  composeProtectedPersonalConnectionHost,
-  type ProtectedPersonalConnectionHost,
-} from "./personal-mcp-host.js";
-import {
   prepareProtectedRuntimeDistribution,
   ProtectedWorkerBuildError,
 } from "./runtime-workers.js";
@@ -54,10 +50,7 @@ let releaseStateOwner = () => {};
 
 class ProtectedStartupError extends Error {}
 
-export async function startProtectedRuntime(
-  configPath: string | undefined,
-  personalConnectionHost?: ProtectedPersonalConnectionHost,
-) {
+export async function startProtectedRuntime(configPath: string | undefined) {
   if (!configPath || !path.isAbsolute(configPath)) {
     throw new Error("Missing absolute runtime configuration path");
   }
@@ -88,10 +81,6 @@ export async function startProtectedRuntime(
       "Protected runtime settings do not match the admitted state directory.",
     );
   }
-  const personalConnection = composeProtectedPersonalConnectionHost(
-    settings,
-    personalConnectionHost,
-  );
   const { origin, accessIssuer, accessAudience, allowedSubjects, port, sparkySecret } = settings;
   const { root } = await import("../../src/infra/fs-safe.js");
   const { createProtectedStaticClient } = await import("./static-client.js");
@@ -132,17 +121,6 @@ export async function startProtectedRuntime(
   }
   const workspaceDir = path.join(stateRoot.rootReal, "workspace");
   const agentDir = path.join(stateRoot.rootReal, "agents", "protected", "agent");
-  const config = protectedOpenClawConfig(stateRoot.rootReal, serviceRoot);
-  const { publishConfiguredModelRuntimeSnapshots } =
-    await import("../../src/gateway/server-startup-model-runtime.js");
-  await publishConfiguredModelRuntimeSnapshots({
-    cfg: config,
-    isCurrent: () => {
-      stateOwner.assertCurrent();
-      return true;
-    },
-    workspaceDir,
-  });
   const { createProviderRelay } = await import("./provider-relay.js");
   const { resolveSecretRefString } = await import("../../src/secrets/resolve.js");
   const { createCanonicalProtectedTurns } = await import("./turns.js");
@@ -178,6 +156,37 @@ export async function startProtectedRuntime(
     );
   }
   const admissions = await admissionStore.listProtectedAdmissions(stateDir);
+  const runtimeLifetime = new AbortController();
+  const baseConfig = protectedOpenClawConfig(stateRoot.rootReal, serviceRoot);
+  const personalConnection = settings.localPersonalConnections
+    ? await (
+        await import("./installed-seaglass.js")
+      ).loadInstalledSeaglass(
+        settings,
+        admissions,
+        stateOwner.assertCurrent,
+        runtimeLifetime.signal,
+        baseConfig.models?.providers?.[sparky.provider]?.baseUrl,
+      )
+    : undefined;
+  if (settings.localPersonalConnections && !personalConnection) {
+    process.stderr.write(
+      "Seaglass pins are staged. Main reads require the loopback model guard.\n",
+    );
+  }
+  const config = personalConnection
+    ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true)
+    : baseConfig;
+  const { publishConfiguredModelRuntimeSnapshots } =
+    await import("../../src/gateway/server-startup-model-runtime.js");
+  await publishConfiguredModelRuntimeSnapshots({
+    cfg: config,
+    isCurrent: () => {
+      stateOwner.assertCurrent();
+      return true;
+    },
+    workspaceDir,
+  });
   const allowed = new Set(
     admissions
       .filter((admission) => admission.status === "approved" && admission.subject)
@@ -381,7 +390,6 @@ export async function startProtectedRuntime(
   });
   const retention = await startProtectedUsageRetention(stateDir);
   policySync.trigger();
-  const runtimeLifetime = new AbortController();
   const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
   const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);
   const deploymentControl = await createProtectedDeploymentControl(

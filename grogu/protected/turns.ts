@@ -127,7 +127,10 @@ import {
 import { ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
 import type { MainConnectorGrant } from "./main-connector-grant.js";
-import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
+import {
+  isMainConnectorLoopback,
+  MAIN_CONNECTOR_PLUGIN_ID,
+} from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import type { ProtectedCopilotModel } from "./models.js";
@@ -1362,12 +1365,7 @@ export function createCanonicalProtectedTurns(options: {
             : undefined;
         if (mainConnectors) {
           const baseUrl = config.models?.providers?.[provider]?.baseUrl;
-          if (
-            provider !== "sparky" ||
-            turn.input.fallback ||
-            !baseUrl ||
-            !/^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(baseUrl)
-          ) {
+          if (provider !== "sparky" || turn.input.fallback || !isMainConnectorLoopback(baseUrl)) {
             throw new Error("Synthetic Main connectors require a loopback model.");
           }
         }

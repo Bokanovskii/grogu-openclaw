@@ -61,16 +61,11 @@ export async function startProtectedRuntime(
   if (!configPath || !path.isAbsolute(configPath)) {
     throw new Error("Missing absolute runtime configuration path");
   }
-  const settings = parseRuntimeSettings(await readSettingsJson(configPath));
-  const personalConnection = composeProtectedPersonalConnectionHost(
-    settings,
-    personalConnectionHost,
-  );
-  const { stateDir, origin, accessIssuer, accessAudience, allowedSubjects, port, sparkySecret } =
-    settings;
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
   const configFile = path.join(path.dirname(configPath), "openclaw.json");
   if (
-    process.env.OPENCLAW_STATE_DIR !== stateDir ||
+    !stateDir ||
+    !path.isAbsolute(stateDir) ||
     process.env.OPENCLAW_CONFIG_PATH !== configFile ||
     process.getuid?.() === 0
   ) {
@@ -87,6 +82,17 @@ export async function startProtectedRuntime(
     );
   }
   releaseStateOwner = () => stateOwner.release();
+  const settings = parseRuntimeSettings(await readSettingsJson(configPath));
+  if (settings.stateDir !== stateDir) {
+    throw new ProtectedStartupError(
+      "Protected runtime settings do not match the admitted state directory.",
+    );
+  }
+  const personalConnection = composeProtectedPersonalConnectionHost(
+    settings,
+    personalConnectionHost,
+  );
+  const { origin, accessIssuer, accessAudience, allowedSubjects, port, sparkySecret } = settings;
   const { root } = await import("../../src/infra/fs-safe.js");
   const { createProtectedStaticClient } = await import("./static-client.js");
   const bundleDir = fileURLToPath(new URL("../../protected-client/", import.meta.url));
@@ -284,6 +290,14 @@ export async function startProtectedRuntime(
     stateDir,
     accessIssuer,
     ownerSubject: settings.ownerSubject,
+    reportReader:
+      settings.reportReaderDigest && settings.ownerSubject && settings.testClientId
+        ? (await import("./report-reader.js")).createProtectedReportReader({
+            digest: settings.reportReaderDigest,
+            ownerSubject: settings.ownerSubject,
+            testClientId: settings.testClientId,
+          })
+        : undefined,
     onRemoveSubject: (subject) => {
       allowed.delete(subject);
       verifyIdentity.invalidateSubject(subject);

@@ -6,6 +6,10 @@ import type { DB } from "./openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import {
+  selectCurrentProtectedAdmission,
+  type ProtectedAdmissionIdentity,
+} from "./protected-admission-current.js";
+import {
   bindProtectedProfileInTransaction,
   ensureProtectedAdmissionSchema,
 } from "./protected-admission.js";
@@ -29,6 +33,7 @@ export function updateUserProfileAccess(
   input:
     | ({ action: "admit"; protectedIdentity?: { issuer: string; subject: string } } & Session)
     | ({ action: "validate" | "logout" } & Session)
+    | ({ action: "protected-profile-current" } & ProtectedAdmissionIdentity)
     | { action: "revoke"; profileId: string },
   { open, stateOptions }: WorkerOperationContext,
 ): boolean {
@@ -50,6 +55,16 @@ export function updateUserProfileAccess(
         .select("profile_id")
         .where("profile_id", "=", input.profileId),
     ).rows.length !== 0;
+  if (input.action === "protected-profile-current") {
+    return runSqliteDeferredTransactionSync(
+      database.db,
+      () =>
+        currentProfile() &&
+        !isDenied() &&
+        executeSqliteQuerySync(database.db, selectCurrentProtectedAdmission(database, input)).rows
+          .length > 0,
+    );
+  }
   const readSession = (sessionHash: string) =>
     executeSqliteQuerySync(
       database.db,

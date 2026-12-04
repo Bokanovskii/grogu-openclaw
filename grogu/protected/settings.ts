@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SecretRef } from "../../src/config/types.secrets.js";
 import type { StorageLimits } from "./capacity.js";
+import { reportReaderDigestPattern } from "./report-reader.js";
 import type { ProtectedModel } from "./turns.js";
 
 // Sparky's server rejects prompts above this many tokens ("maximum context length is 262144").
@@ -73,6 +74,7 @@ export function parseRuntimeSettings(value: unknown) {
     memberScripts,
     localPersonalConnections,
     ownerGmail,
+    reportReaderDigest,
   } = value;
   const testClientId =
     value.testClientId === undefined ||
@@ -97,6 +99,9 @@ export function parseRuntimeSettings(value: unknown) {
     (localPersonalConnections !== undefined && typeof localPersonalConnections !== "boolean") ||
     (ownerGmail !== undefined && typeof ownerGmail !== "boolean") ||
     (ownerGmail === true && ownerSubject === undefined) ||
+    (reportReaderDigest !== undefined &&
+      (typeof reportReaderDigest !== "string" ||
+        !reportReaderDigestPattern.test(reportReaderDigest))) ||
     !isRecord(sparkySecret) ||
     sparkySecret.source !== sparkyRef.source ||
     sparkySecret.provider !== sparkyRef.provider ||
@@ -119,6 +124,7 @@ export function parseRuntimeSettings(value: unknown) {
     ...(memberScripts === undefined ? {} : { memberScripts }),
     ...(localPersonalConnections === undefined ? {} : { localPersonalConnections }),
     ...(ownerGmail === true ? { ownerGmail } : {}),
+    ...(reportReaderDigest === undefined ? {} : { reportReaderDigest }),
     sparkySecret: sparkyRef,
     storageLimits: {
       userBytes: limits.userBytes,

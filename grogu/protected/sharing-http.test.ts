@@ -77,12 +77,14 @@ import { proxyDisclosureHeader } from "./chat-disclosures.js";
 import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
 import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
+import { submitProtectedFeedbackReport } from "./feedback-store.js";
 import {
   createManagedResearchOwner,
   type ManagedResearchCadence,
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
+import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import {
   createProtectedResearchStorage,
   protectedResearchDatabasePath,
@@ -4815,4 +4817,69 @@ void test("shared recipients see which tools ran but not the owner's step detail
   assert.deepEqual(activity(await ok(await call("recipient", sharedRoute))), [
     { id: "call_search", kind: "search", label: "Searching the web", status: "done" },
   ]);
+});
+void test("the revocable reports grant reads only redacted reports through the admitted service identity", async (t) => {
+  const testClientId = "d".repeat(32) + ".access";
+  const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
+  const reportReader = () =>
+    createProtectedReportReader({ digest, ownerSubject: subjects.admin, testClientId });
+  const { call, ok, stateDir, id, restart } = await createSharingFixture(t, undefined, undefined, {
+    reportReader: reportReader(),
+  });
+  const description = "The research result was not specific.";
+  const seeded = await submitProtectedFeedbackReport(stateDir, {
+    profileId: id("owner"),
+    memberLabel: "Synthetic member",
+    chatId: randomUUID(),
+    responseId: randomUUID(),
+    submissionId: randomUUID(),
+    category: "other",
+    description,
+    now: Date.now(),
+    storageOverheadBytes: 1024,
+  });
+  assert.ok(seeded.kind === "created");
+  const path = "/report-reader/reports";
+  const headers = { Authorization: `Bearer ${token}` };
+  assert.equal((await call("owner", path, { headers })).status, 404);
+  assert.equal((await call("development", path)).status, 404);
+  assert.equal(
+    (await call("development", `${path}/${seeded.report.id}/chat`, { headers })).status,
+    404,
+  );
+  assert.equal(
+    (await call("development", `${path}/${seeded.report.id}`, { method: "PATCH", headers })).status,
+    404,
+  );
+  assert.equal(
+    (await call("development", "/admin/reports", { headers }, "feedback-v1")).status,
+    403,
+  );
+  const list = await ok(await call("development", path, { headers }));
+  assert.equal(list.reports[0]?.id, seeded.report.id);
+  const detail = await ok(await call("development", `${path}/${seeded.report.id}`, { headers }));
+  assert.equal(detail.report.description, description);
+  assert.equal(detail.report.chatId, undefined);
+  assert.equal(detail.report.metrics, undefined);
+  assert.equal(detail.report.status, "open");
+  for (let index = 0; index < 28; index++) {
+    assert.equal((await call("development", path, { headers })).status, 200);
+  }
+  assert.equal((await call("development", path, { headers })).status, 429);
+  const { updateCanonicalUserProfileAccess } =
+    await import("../../src/state/user-profile-access.js");
+  assert.equal(
+    await updateCanonicalUserProfileAccess(
+      { action: "revoke", profileId: id("admin") },
+      {
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_PROTECTED_STORAGE_KEY_FILE: process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE,
+        },
+      },
+    ),
+    true,
+  );
+  await restart({ reportReader: reportReader() });
+  assert.equal((await call("development", path, { headers })).status, 404);
 });

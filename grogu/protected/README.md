@@ -1281,6 +1281,27 @@ same stopped-listener window. The definitions stay outside this public repositor
 The script refuses any file whose SHA-256 differs from its reviewed digest. It
 creates each automation paused through this helper; a repeat reports `exists`.
 
+### Read feedback reports with an owner grant
+
+The owner can issue one report-reader grant through the protected maintenance
+command. Stop the listener, then run `report-reader issue`. Transfer its one
+stdout line privately to the MacBook login Keychain. Use a generic-password
+item with service `ai.grogu.alcove-report-reader` and account equal to the exact
+HTTPS Alcove origin, with no trailing slash. Do not copy the token to logs,
+chat, shell history, or source. Restart the listener to apply the grant.
+
+The server stores only a digest bound to the configured owner and development
+service identity. The Cloudflare Access service credentials remain required.
+From the MacBook, use `node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN`.
+Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the operator's
+credential helper. Add `--all` for recent reviewed reports, or a report ID for
+its redacted description. The grant cannot read chat transcripts, export
+evidence, or change a report. The API allows 30 requests per minute and logs
+outcomes without token or report text.
+
+To revoke access, stop the listener, run `report-reader revoke`, then restart
+the listener. Issuing another grant replaces the old token.
+
 ### Import the owner's personal Research topics
 
 `run research-import --json` copies the owner's own personal-Gateway Research

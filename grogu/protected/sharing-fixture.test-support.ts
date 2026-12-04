@@ -46,6 +46,7 @@ export async function createSharingFixture(
     maxFileBytes?: number | null;
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
+    reportReader?: Parameters<typeof createProtectedHttp>[0]["reportReader"];
     managedResearchOwnerFactory?: Parameters<
       typeof createProtectedHttp
     >[0]["managedResearchOwnerFactory"];
@@ -80,6 +81,7 @@ export async function createSharingFixture(
       },
     },
     ownerSubject: subjects.admin,
+    reportReader: options.reportReader,
     onRemoveSubject: (subject) => allowed.delete(subject),
     stateDir,
     usersRoot,
@@ -264,13 +266,13 @@ export async function createSharingFixture(
     },
     stop: () => app.shutdown(),
     restart: async (
-      scheduledRead?: Pick<
+      overrides?: Pick<
         typeof httpOptions,
-        "syntheticScheduledPersonalRead" | "localScheduledCalendarRead"
+        "syntheticScheduledPersonalRead" | "localScheduledCalendarRead" | "reportReader"
       >,
     ) => {
       await app.shutdown();
-      app = createProtectedHttp({ ...httpOptions, ...scheduledRead });
+      app = createProtectedHttp({ ...httpOptions, ...overrides });
       await app.startAutomations(() => {});
     },
   };

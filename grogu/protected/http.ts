@@ -339,6 +339,7 @@ import {
   createForegroundGmailSearch,
   type ForegroundGmailSearchSource,
 } from "./gmail-foreground-http.js";
+import { createGmailSearchDiagnostics } from "./gmail-search-diagnostics.js";
 import {
   iconImageMime,
   iconPreference,
@@ -6280,6 +6281,7 @@ export function createProtectedHttp(options: {
     });
     return { runId, completion };
   }
+  const receiveGmailSearch = createGmailSearchDiagnostics();
   const handle = async (
     request: Request,
     onSettled?: OnProtectedResponseSettled,
@@ -6291,6 +6293,11 @@ export function createProtectedHttp(options: {
     let automationCatalog = catalogFor(request);
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
+    const gmailSearchDiagnostic =
+      request.method === "POST" && path === `${base}/personal-connections/gmail-search`
+        ? receiveGmailSearch()
+        : undefined;
+    let gmailSearchStarted = false;
     let finishMutation: ((profileId?: string) => void) | undefined;
     let mutationProfile: string | undefined;
     try {
@@ -7859,6 +7866,7 @@ export function createProtectedHttp(options: {
           if (method === "POST" && !id) {
             const input = await body(request, false, 2048);
             await checkGrant(assertGmailGrant);
+            gmailSearchDiagnostic?.progress.stage("authorized");
             const { stream, done } = gmail.start(
               login,
               {
@@ -7868,7 +7876,9 @@ export function createProtectedHttp(options: {
                 revalidate: checkGrant,
               },
               input,
+              gmailSearchDiagnostic,
             );
+            gmailSearchStarted = true;
             void track(done);
             return new Response(stream, {
               headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" },
@@ -12603,6 +12613,9 @@ export function createProtectedHttp(options: {
       }
       return json({ error: { code: issue.code, message: issue.message } }, issue.status);
     } finally {
+      if (!gmailSearchStarted) {
+        gmailSearchDiagnostic?.finish("refused");
+      }
       finishMutation?.(mutationProfile);
     }
   };

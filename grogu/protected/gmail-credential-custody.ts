@@ -1,5 +1,6 @@
 import type { executeGmailMcpOperation } from "./gmail-mcp.js";
 import type { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
+import type { GmailSearchProgress } from "./gmail-search-diagnostics.js";
 
 type AcceptCredential = Parameters<typeof createGmailOAuthAdmission>[0]["acceptCredential"];
 type Credential = Parameters<AcceptCredential>[0]["credential"];
@@ -21,8 +22,14 @@ type State = Readonly<{ googleAccountId: string }> & GrantState;
 type Snapshot = State & Readonly<{ version: string }>;
 type AdapterOperation = Parameters<typeof executeGmailMcpOperation>[0];
 type AdapterRequest =
-  | Omit<Extract<AdapterOperation, { mode: "foreground" }>, keyof LiveOperation | "accessToken">
-  | Omit<Extract<AdapterOperation, { mode: "unattended" }>, keyof LiveOperation | "accessToken">;
+  | Omit<
+      Extract<AdapterOperation, { mode: "foreground" }>,
+      keyof LiveOperation | "accessToken" | "diagnostics"
+    >
+  | Omit<
+      Extract<AdapterOperation, { mode: "unattended" }>,
+      keyof LiveOperation | "accessToken" | "diagnostics"
+    >;
 type AdapterResult = Awaited<ReturnType<typeof executeGmailMcpOperation>>;
 
 type EncryptedStore = {
@@ -289,6 +296,7 @@ export function createGmailCredentialCustody(deps: {
       request: AdapterRequest,
       privateDelivery?: {
         pinnedVersion?: string;
+        diagnostics?: GmailSearchProgress;
         revalidate: () => Promise<void>;
         release: (result: AdapterResult) => undefined;
       },
@@ -298,6 +306,8 @@ export function createGmailCredentialCustody(deps: {
     > {
       const admission = admit(authority);
       const snapshot = await load(admission);
+      const diagnostics = privateDelivery?.diagnostics;
+      diagnostics?.stage("custody-credential-read");
       const pinnedVersion = privateDelivery?.pinnedVersion;
       if (
         pinnedVersion !== undefined &&
@@ -357,6 +367,7 @@ export function createGmailCredentialCustody(deps: {
             }
           : undefined;
       assertCurrent();
+      diagnostics?.stage("access-token-available");
       const result = await boundary("Gmail read could not finish.", () =>
         deps.execute({
           ...request,
@@ -364,6 +375,7 @@ export function createGmailCredentialCustody(deps: {
           signal: admission.signal,
           assertCurrent,
           ...(revalidatePinned ? { revalidateCurrent: revalidatePinned } : {}),
+          ...(diagnostics ? { diagnostics } : {}),
         }),
       );
       assertCurrent();

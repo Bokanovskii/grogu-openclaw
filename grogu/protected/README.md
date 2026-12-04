@@ -1800,6 +1800,13 @@ not a paid embedding service. The service builds that index when a memory tool
 runs, so chats that never use memory do not wait for it. Existing chats are not
 backfilled.
 
+Permanently owner-private chats and their specialists do not read or write
+these shared profile notes. They skip automatic and pre-compaction memory
+saves and post-compaction indexing. Their private transcripts and ordinary
+transcript compaction remain available. Model session tools cannot move
+content from a private chat into an ordinary chat. This does not scrub existing
+notes or detect private text that a person manually pastes into an ordinary chat.
+
 Ordinary chats, itineraries, automation instructions, and run details do not
 need memory notes. Grogu saves short personal context only when it can help
 future chats. The memory tool rejects entries over 500 characters and skips

@@ -29,6 +29,7 @@ import {
 } from "../../agents/session-runtime-compat.js";
 import type { CompactionRequestBudget } from "../../agents/sessions/compaction/request-budget.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { isHostSessionMemoryDisabled } from "../../agents/tools/scoped-session-access.js";
 import {
   resolveAgentIdFromSessionKey,
   resolveFreshSessionTotalTokens,
@@ -902,6 +903,12 @@ export async function runMemoryFlushIfNeeded(params: {
   /** Flush the current member transcript immediately before an owned compaction. */
   forceMemberFlush?: boolean;
 }): Promise<MemoryFlushResult> {
+  let entry =
+    params.sessionEntry ??
+    (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined);
+  if (isHostSessionMemoryDisabled()) {
+    return { sessionEntry: entry, outcome: "skipped" };
+  }
   const abortSignal = resolveFollowupAbortSignal({
     abortSignal: params.replyOperation?.abortSignal ?? params.abortSignal,
     operatorAuthority: params.followupRun.operatorAuthority,
@@ -930,9 +937,6 @@ export async function runMemoryFlushIfNeeded(params: {
         (access ?? resolveSandboxConfigForAgent(params.cfg, agentId).workspaceAccess) === "rw",
     ));
 
-  let entry =
-    params.sessionEntry ??
-    (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined);
   if (entry?.incognito === true || isIncognitoSessionKey(params.sessionKey)) {
     return { sessionEntry: entry, outcome: "skipped" };
   }

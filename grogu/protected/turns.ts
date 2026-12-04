@@ -320,18 +320,21 @@ type ProtectedMemberMemoryLease = Awaited<
 >;
 
 function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
+  const tools = turn.sessionAccess.memoryDisabled
+    ? agent.tools.filter((name) => name !== "sessions_send")
+    : agent.tools;
   if (turn.researchPass) {
-    return agent.tools.filter((name) => !name.startsWith("sessions_") || name === "sessions_send");
+    return tools.filter((name) => !name.startsWith("sessions_") || name === "sessions_send");
   }
   return turn.automationContextAccess === "isolated"
-    ? agent.tools.filter(
+    ? tools.filter(
         (name) =>
           !name.startsWith("sessions_") ||
           name === "sessions_list" ||
           name === "sessions_history" ||
           name === "sessions_send",
       )
-    : agent.tools;
+    : tools;
 }
 
 function turnAgentPrompt(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
@@ -1353,17 +1356,11 @@ export function createCanonicalProtectedTurns(options: {
             ? options.browser.openSession({ signal: turn.signal })
             : undefined;
         scriptSession = openScriptSession(options.scripts, turn);
-        const allowedTools = [
-          ...turnAgentTools(turn, turn.agent),
-          ...(automationTools?.names ?? []),
-          ...(turn.researchTopics ? researchToolNames : []),
-          ...(options.memberMemory && turn.automationContextAccess !== "isolated"
-            ? memberMemoryToolNames
-            : []),
-          ...(browserSession ? ALCOVE_BROWSER_TOOL_NAMES : []),
-          ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
-        ];
-        if (options.memberMemory && turn.automationContextAccess !== "isolated") {
+        if (
+          options.memberMemory &&
+          turn.automationContextAccess !== "isolated" &&
+          !turn.sessionAccess.memoryDisabled
+        ) {
           if (!turn.memoryFiles || !turn.sessionEntry) {
             throw new Error("Member memory requires admitted storage and a current session.");
           }
@@ -1379,6 +1376,14 @@ export function createCanonicalProtectedTurns(options: {
             assertCurrent: turn.assertCurrent,
           });
         }
+        const allowedTools = [
+          ...turnAgentTools(turn, turn.agent),
+          ...(automationTools?.names ?? []),
+          ...(turn.researchTopics ? researchToolNames : []),
+          ...(memberMemory ? memberMemoryToolNames : []),
+          ...(browserSession ? ALCOVE_BROWSER_TOOL_NAMES : []),
+          ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
+        ];
         turn.markStep("memoryOpened");
         const runChildren = (
           children: readonly { agent: Readonly<ProtectedAgentDefinition>; task?: string }[],

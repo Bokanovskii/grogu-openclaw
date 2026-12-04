@@ -5,6 +5,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { onAgentEvent } from "../../src/infra/agent-events.js";
+import { createProtectedMemberMemory } from "./member-memory.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import type { FixtureCleanup } from "./sharing-fixture.test-support.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
@@ -23,6 +24,7 @@ export async function canonicalProtectedTurns(
   completion: "active" | "main" | "linked" = "active",
   responder?: SyntheticModelResponder,
   notify = false,
+  memoryFlushTranscriptBytes?: number,
 ) {
   const previousStateDir = process.env.OPENCLAW_STATE_DIR;
   if (previousStateDir !== stateDir) {
@@ -360,6 +362,11 @@ export async function canonicalProtectedTurns(
     defaults: {
       ...config.agents?.defaults,
       model: { primary: "sparky/synthetic" },
+      ...(memoryFlushTranscriptBytes === undefined
+        ? {}
+        : {
+            compaction: { memoryFlush: { forceFlushTranscriptBytes: memoryFlushTranscriptBytes } },
+          }),
     },
   };
   config.models = {
@@ -404,6 +411,11 @@ export async function canonicalProtectedTurns(
     allowGatewaySubagentBinding: false,
     defaultWorkspaceDir: workspaceDir,
   });
+  const memberMemory =
+    memoryFlushTranscriptBytes === undefined ? undefined : createProtectedMemberMemory();
+  if (memberMemory) {
+    t.after(() => memberMemory.close());
+  }
   const turns = createCanonicalProtectedTurns({
     config,
     workspaceDir,
@@ -417,6 +429,7 @@ export async function canonicalProtectedTurns(
       },
     ],
     resolveSparkyKey: async () => "synthetic-proof-key",
+    memberMemory,
   });
   return {
     requests,

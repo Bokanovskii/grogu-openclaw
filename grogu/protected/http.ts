@@ -2635,7 +2635,8 @@ export function createProtectedHttp(options: {
             chatId: id,
           });
         }
-        const ownerPrivate = !context.first && (await chats.isOwnerPrivate(authority, id));
+        // A privacy reservation can exist before the first transcript write.
+        const ownerPrivate = await chats.isOwnerPrivate(authority, id);
         let firstRecorder: ProtectedTurn["userTurnTranscriptRecorder"];
         if (context.first) {
           const assertAdmission = () => {
@@ -2863,7 +2864,7 @@ export function createProtectedHttp(options: {
           },
         })
       : undefined;
-    // Any chat model may manage automations; each automation keeps its own model.
+    // Automation changes can feed a later ordinary turn. A private turn may only inspect or propose.
     const automationChat =
       supportsAutomationsChat(request) && automationCatalog?.capabilities.automations.list
         ? createProtectedAutomationsChatBindings({
@@ -2873,6 +2874,7 @@ export function createProtectedHttp(options: {
             revalidate: checkRun,
             present: (automation) => presentAutomation(automation, request),
             ...(automationCatalog.capabilities.automations.create &&
+            !ownerPrivate &&
             !authoring &&
             !context.automationId
               ? {
@@ -2901,6 +2903,7 @@ export function createProtectedHttp(options: {
                 }
               : {}),
             ...(hasClientCapability(request.headers, protectedConversationsCapability) &&
+            !ownerPrivate &&
             !authoring &&
             !context.automationId
               ? {
@@ -2947,7 +2950,7 @@ export function createProtectedHttp(options: {
       };
     };
     const researchTopics: ProtectedTurn["researchTopics"] =
-      researchOwner && replyResearchAllowed
+      researchOwner && replyResearchAllowed && !ownerPrivate
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
             observationSource:
@@ -3072,6 +3075,7 @@ export function createProtectedHttp(options: {
     let chatPublicationRequested = false;
     const sessionAccess = {
       creatorProfileId: profile.id,
+      ...(ownerPrivate ? { memoryDisabled: true as const } : {}),
       ...(chatWrite
         ? { transcriptWriteSettlement: { sessionId: id, observe: chatWrite.observe } }
         : {}),
@@ -3081,7 +3085,7 @@ export function createProtectedHttp(options: {
       assertCurrent: assertRun,
       revalidate: checkRun,
       signal,
-      ...(researchOwner
+      ...(researchOwner && !ownerPrivate
         ? {
             postResult: async (
               post: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0],
@@ -3241,7 +3245,7 @@ export function createProtectedHttp(options: {
         reference: string;
       }) => {
         await checkRun();
-        if (researchPass) {
+        if (researchPass || (ownerPrivate && action === "send")) {
           return undefined;
         }
         const targetId = reference.startsWith(profileSessionPrefix)
@@ -3265,6 +3269,13 @@ export function createProtectedHttp(options: {
         }
         try {
           const entry = await chats.readEntry(runAuthority, targetId);
+          if (
+            !ownerPrivate &&
+            targetId !== id &&
+            (await chats.isOwnerPrivate(runAuthority, targetId))
+          ) {
+            return undefined;
+          }
           await checkRun();
           return {
             sessionKey: chats.scope(runAuthority, targetId).sessionKey,

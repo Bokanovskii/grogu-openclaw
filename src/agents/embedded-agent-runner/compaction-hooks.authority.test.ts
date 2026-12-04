@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { bindMemoryProvider } from "../../plugins/memory-provider-adapter.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { withHostSessionAccess } from "../tools/scoped-session-access.js";
 import { runPostCompactionSideEffects } from "./compaction-hooks.js";
 
 const {
@@ -38,6 +39,36 @@ vi.mock("../memory-search.js", () => ({
     sync: { sessions: { postCompactionForce: true } },
   }),
 }));
+
+it("publishes the compacted transcript without indexing when the host withholds memory", async () => {
+  memoryKind.native = true;
+  getMemoryProvider.mockClear();
+  getMemorySearchManager.mockClear();
+  emitSessionTranscriptUpdate.mockClear();
+  await withHostSessionAccess(
+    {
+      creatorProfileId: "synthetic",
+      memoryDisabled: true,
+      assertCurrent() {},
+      async revalidate() {},
+      async resolve() {
+        return undefined;
+      },
+    },
+    () =>
+      runPostCompactionSideEffects({
+        config: {},
+        sessionFile: "synthetic-private-compaction",
+        sessionKey: "agent:main:private-compaction",
+      }),
+  );
+  expect(emitSessionTranscriptUpdate).toHaveBeenCalledExactlyOnceWith({
+    sessionFile: "synthetic-private-compaction",
+    sessionKey: "agent:main:private-compaction",
+  });
+  expect(getMemoryProvider).not.toHaveBeenCalled();
+  expect(getMemorySearchManager).not.toHaveBeenCalled();
+});
 
 it.each(["allow", "refuse"] as const)(
   "awaits post-compaction authority before publishing (%s)",

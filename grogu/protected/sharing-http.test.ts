@@ -4837,6 +4837,277 @@ void test("private artifact provenance fences shared files and widgets after res
   );
 });
 
+void test(
+  "exact owner-private turns and specialists cannot write the owner's ordinary memory",
+  { timeout: 150_000 },
+  async (t) => {
+    const { app, call, ok, id, chats, stateDir, useCanonicalTurns } = await createSharingFixture(
+      t,
+      undefined,
+      undefined,
+      {
+        agentExtensions: [
+          {
+            id: "boating",
+            name: "Boating",
+            description: "Synthetic specialist.",
+            instructions: "Answer boating questions.",
+            selectable: true,
+            examplePrompts: [],
+          },
+        ],
+      },
+    );
+    const ordinaryNote = "My preferred boating lake is Lake Juniper.";
+    const privateNote = "SYNTHETIC CONNECTOR OUTPUT: private boating plans at Lake Garnet.";
+    const savePrompt = "Save this ordinary boating preference.";
+    const privatePrompt = "Handle my private boating plans.";
+    const specialistPrompt = "Ask Boating to handle my private boating plans.";
+    const searchPrompt = "Search memory for boating.";
+    const isolatedPrompt = "Handle isolated boating plans.";
+    const authority = { profileId: id("owner"), assertCurrent() {} };
+    const privateChat = await chats.create(
+      authority,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "owner-private",
+    );
+    const privateSessionKey = chats.scope(authority, privateChat.id).sessionKey;
+    const attempts = new Map<string, Set<string>>();
+    const results = new Map<string, string>();
+    const flushes: string[] = [];
+    const canonical = await canonicalProtectedTurns(
+      t,
+      stateDir,
+      "active",
+      (body, respond) => {
+        assert.ok(Array.isArray(body.messages));
+        const user = JSON.stringify(
+          body.messages.findLast((m) => isRecord(m) && m.role === "user") ?? "",
+        );
+        if (user.includes("Pre-compaction memory flush.")) {
+          flushes.push(JSON.stringify(body.messages));
+          respond({ content: "NO_REPLY" }, true);
+          return;
+        }
+        const prompt = [
+          savePrompt,
+          privatePrompt,
+          specialistPrompt,
+          searchPrompt,
+          isolatedPrompt,
+        ].find((candidate) => user.includes(candidate));
+        assert.ok(prompt, user);
+        const result = body.messages.at(-1);
+        if (isRecord(result) && result.role === "tool") {
+          if (prompt === searchPrompt) {
+            assert.doesNotMatch(JSON.stringify(body.messages), /Lake Garnet/u);
+          }
+          results.set(
+            prompt,
+            typeof result.content === "string" ? result.content : JSON.stringify(result.content),
+          );
+          respond({ content: "Synthetic memory test reply." }, true);
+          return;
+        }
+        assert.ok(Array.isArray(body.tools));
+        attempts.set(
+          prompt,
+          new Set(
+            body.tools.flatMap((tool) =>
+              isRecord(tool) && isRecord(tool.function) && typeof tool.function.name === "string"
+                ? [tool.function.name]
+                : [],
+            ),
+          ),
+        );
+        const search = prompt === searchPrompt;
+        respond(
+          {
+            tool_calls: [
+              ...(search
+                ? [
+                    {
+                      index: 0,
+                      id: "synthetic-private-history",
+                      type: "function",
+                      function: {
+                        name: "sessions_history",
+                        arguments: JSON.stringify({ sessionKey: privateSessionKey, limit: 10 }),
+                      },
+                    },
+                  ]
+                : []),
+              {
+                index: search ? 1 : 0,
+                id: "synthetic-memory-attempt",
+                type: "function",
+                function: {
+                  name: search ? "memory_search" : "memory_store",
+                  arguments: JSON.stringify(
+                    search
+                      ? { query: "boating" }
+                      : { content: prompt === savePrompt ? ordinaryNote : privateNote },
+                  ),
+                },
+              },
+            ],
+          },
+          false,
+        );
+      },
+      false,
+      1024,
+    );
+    useCanonicalTurns(canonical.turns);
+    const ordinary = await chats.create(authority);
+    const turn = async (chatId: string, text: string, mentions?: { agentId: string }[]) => {
+      const response = await call(
+        "owner",
+        `/chats/${chatId}/turns`,
+        {
+          method: "POST",
+          body: { text, provider: "sparky", model: "synthetic", mentions },
+        },
+        "sharing-v1,automations-chat-v1,automation-runs-v1,automation-conversations-v1",
+      );
+      const events = await response.text();
+      assert.equal(response.status, 200, events);
+      assert.doesNotMatch(events, /"type":"error"/u, JSON.stringify(canonical.errors));
+      assert.match(events, /"type":"done"/u);
+      return events;
+    };
+    await turn(ordinary.id, savePrompt);
+    assert.match(results.get(savePrompt) ?? "", /"stored":\s*true/u);
+    // Both transcripts cross the same automatic flush threshold before their next turns.
+    for (const [chat, note] of [
+      [ordinary, ordinaryNote],
+      [privateChat, privateNote],
+    ] as const) {
+      await appendTranscriptMessages(
+        { ...chats.scope(authority, chat.id), sessionId: chat.id },
+        {
+          messages: [
+            { message: { role: "user", content: "Review these boating plans." } },
+            {
+              message: {
+                role: "assistant",
+                content: `${note} ${"Synthetic history. ".repeat(120)}`,
+                stopReason: "stop",
+              },
+            },
+          ],
+        },
+      );
+    }
+    const assertMemoryDenied = (prompt: string) => {
+      const offered = attempts.get(prompt);
+      assert.ok(offered, `No provider request for ${prompt}`);
+      for (const tool of ["memory_store", "memory_search", "memory_get"]) {
+        assert.equal(offered.has(tool), false, `${tool} was offered for: ${prompt}`);
+      }
+      assert.match(
+        results.get(prompt) ?? "",
+        prompt === isolatedPrompt ? /Memory .* unavailable/u : /memory_store/u,
+      );
+      assert.doesNotMatch(results.get(prompt) ?? "", /"stored":\s*true/u);
+    };
+    await turn(privateChat.id, privatePrompt);
+    assertMemoryDenied(privatePrompt);
+    await turn(privateChat.id, `${specialistPrompt}\n${privateNote}`, [{ agentId: "boating" }]);
+    assertMemoryDenied(specialistPrompt);
+    for (const prompt of [privatePrompt, specialistPrompt]) {
+      for (const tool of [
+        "sessions_send",
+        "research_topics",
+        "automations_start",
+        "automations_update",
+        "automations_run",
+      ]) {
+        assert.equal(attempts.get(prompt)?.has(tool), false, `${tool} was offered for: ${prompt}`);
+      }
+    }
+    const searchEvents = await turn(ordinary.id, searchPrompt);
+    assert.match(
+      searchEvents,
+      /"id":"synthetic-private-history","kind":"tool","label":"Reading another chat","status":"failed"/u,
+    );
+    assert.match(results.get(searchPrompt) ?? "", /Lake Juniper/u);
+    assert.doesNotMatch(results.get(searchPrompt) ?? "", /Lake Garnet/u);
+    assert.ok(flushes.some((request) => request.includes(ordinaryNote)));
+    assert.ok(flushes.every((request) => !request.includes(privateNote)));
+    const saved = await chats.read(authority, privateChat.id);
+    assert.ok(saved.messages.some((message) => message.text.includes(privateNote)));
+    assert.ok(saved.messages.some((message) => message.text === "Synthetic memory test reply."));
+
+    await app.startAutomations(() => {});
+    const capabilities =
+      "sharing-v1,automation-runs-v1,automations-context-v1,automations-models-v1";
+    const { automation } = await ok(
+      await call(
+        "owner",
+        "/automations",
+        {
+          method: "POST",
+          body: {
+            name: "Synthetic isolated boating",
+            instructions: isolatedPrompt,
+            whenToNotify: "Never",
+            agentId: "grogu",
+            model: { provider: "sparky", id: "synthetic" },
+            thinking: "medium",
+            contextAccess: "isolated",
+            schedule: { kind: "every", everyMs: 60_000 },
+          },
+        },
+        capabilities,
+      ),
+      201,
+    );
+    assert.equal(automation.thinking, "medium");
+    let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+    const schedule = GatewayScheduler.prototype.schedule;
+    t.mock.method(
+      GatewayScheduler.prototype,
+      "schedule",
+      function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+        if (input.id !== `protected-automation:${automation.id}`) {
+          return schedule.call(this, input);
+        }
+        scheduled = input;
+        return { cancel() {}, async stop() {} };
+      },
+    );
+    const automationPath = `/automations/${automation.id}`;
+    await ok(
+      await call(
+        "owner",
+        automationPath,
+        {
+          method: "PATCH",
+          headers: { "if-match": automation.version },
+          body: { enabled: true },
+        },
+        capabilities,
+      ),
+    );
+    assert.ok(scheduled);
+    await scheduled.run();
+    const history = await ok(
+      await call("owner", `${automationPath}/run-history`, {}, capabilities),
+    );
+    assert.equal(
+      history.runs[0]?.status,
+      "succeeded",
+      JSON.stringify({ history, errors: canonical.errors }),
+    );
+    assertMemoryDenied(isolatedPrompt);
+  },
+);
+
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);
   const authority = { profileId: id("owner"), assertCurrent() {} };

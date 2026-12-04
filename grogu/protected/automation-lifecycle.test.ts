@@ -3423,7 +3423,9 @@ async function receiptFixture(
   const unpublish = () =>
     runProtectedSharing(f.stateDir, "protectedSharing.unpublishAutomation", sharing, () => {});
   // A finished run with a saved result, ready to deliver.
-  const run = async (result: { notify?: boolean; text?: string } = { notify: true }) => {
+  const run = async (
+    result: { notify?: boolean; text?: string; mainPostStaged?: true } = { notify: true },
+  ) => {
     const runId = randomUUID();
     const now = (clock += 10);
     assert.deepEqual(
@@ -3454,6 +3456,7 @@ async function receiptFixture(
         automationName: f.definition.name,
         privateFinalText: result.text ?? "Synthetic private result.",
         ...(result.notify === undefined ? {} : { notify: result.notify }),
+        ...(result.mainPostStaged ? { mainPostStaged: true } : {}),
         transcript: { sessionKey: `synthetic-${runId}`, sessionId: chatId },
       },
       owner.resultAdmission,
@@ -3510,6 +3513,21 @@ async function receiptFixture(
     receipts,
   };
 }
+
+void test("confirmed Main staging admits an inbox entry without changing empty run history", async (t) => {
+  const fixture = await receiptFixture(t, "isolated");
+  const unstaged = await fixture.run({ notify: true, text: "" });
+  const staged = await fixture.run({ notify: true, text: "", mainPostStaged: true });
+  await fixture.deliver(unstaged);
+  await fixture.deliver(staged);
+  assert.deepEqual(await fixture.inbox(fixture.f.ownerId), [staged.runId]);
+  const { run } = await readProtectedAutomationRunRecord(
+    fixture.f.stateDir,
+    { automationId: fixture.f.automationId, id: staged.resultId },
+    { profileId: fixture.f.ownerId, revalidate: async () => {}, assertCurrent() {} },
+  );
+  assert.equal(run.text, "");
+});
 
 void test("quiet decisions retain results without owner or follower notifications", async (t) => {
   const sends: Array<{ subscription: unknown; payload: string }> = [];

@@ -288,6 +288,7 @@ export default definePluginEntry({
                     )
                   : undefined);
               const mutation = !researchReadActions.has(request.action);
+              let recordMainPost: (() => void) | undefined;
               const executeWithAdmission = (
                 assertAdmission: () => void,
                 admitLedgerMutation?: MemberMutationAdmission,
@@ -306,6 +307,10 @@ export default definePluginEntry({
                         );
                       }
                       if (resultScope.source.kind === "automation") {
+                        recordMainPost =
+                          request.action === "notify_main"
+                            ? resultScope.authorizeMainPost?.(request.message)
+                            : undefined;
                         return scope.execute({
                           type: "hostStagePublication",
                           input: {
@@ -392,6 +397,14 @@ export default definePluginEntry({
                 mutation && member
                   ? await member.withMutationAdmission(executeWithAdmission)
                   : await executeWithAdmission(() => {});
+              if (
+                typeof details === "object" &&
+                details !== null &&
+                "status" in details &&
+                details.status === "staged"
+              ) {
+                recordMainPost?.();
+              }
               return { content: [{ type: "text", text: JSON.stringify(details) }], details };
             },
           };

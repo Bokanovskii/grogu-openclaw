@@ -15,6 +15,7 @@ export type PreparedProtectedAutomationFinishedResult = {
   privateFinalText: string;
   /** Missing only on results produced before explicit per-run decisions. */
   notify?: boolean;
+  mainPostStaged?: true;
   transcript: {
     sessionKey: string;
     sessionId: string;

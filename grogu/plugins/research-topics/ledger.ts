@@ -95,6 +95,7 @@ export type ResearchMemberBinding = {
   observationSource?: LedgerOperations["request"]["input"]["observationSource"];
   resultScope?: {
     source: HostResultPost["source"];
+    authorizeMainPost?: (text: string) => () => void;
     mainSession(assertCurrent: () => void): Promise<
       NonNullable<LedgerOperations["request"]["input"]["mainSession"]> & {
         lifecycleRevision: string | null;

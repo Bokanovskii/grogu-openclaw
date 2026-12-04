@@ -168,7 +168,7 @@ function transcriptText(content: unknown): string {
       : "";
 }
 
-function mainAlertText(text: string, alert: ProtectedAutomationAlert): string {
+function memberFacingAlertText(text: string): string {
   const internalCopy =
     /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|(?:recheck|next check) was proposed|I logged the uncertainty)\b/iu;
   const body = text
@@ -183,6 +183,24 @@ function mainAlertText(text: string, alert: ProtectedAutomationAlert): string {
     })
     .join("\n")
     .trim();
+  const routine =
+    /^(?:no (?:new |material |significant )?(?:updates?|changes?|findings?)(?: (?:yet|today))?|(?:routine )?check complete(?:d)?|(?:a new )?(?:result|alert) (?:is )?ready)[.!]?$/iu;
+  return stripMarkdown(body, { linkStyle: "label", stripHtml: true })
+    .split(/\n|(?<=[.!?;])\s+/u)
+    .some((line) => {
+      const subject = line.replace(/^[^\p{L}\p{N}]+/u, "").trim();
+      return subject && !routine.test(subject);
+    })
+    ? body
+    : "";
+}
+
+export function hasMemberFacingMainAlert(text: string): boolean {
+  return Boolean(memberFacingAlertText(text));
+}
+
+function mainAlertText(text: string, alert: ProtectedAutomationAlert): string {
+  const body = memberFacingAlertText(text);
   const literal = (text: string) => escapeMarkdownText(text.trim().replace(/\s+/gu, " "));
   const name = alert.automationName && literal(alert.automationName);
   const topic = alert.topicTitle && literal(alert.topicTitle);

@@ -9,6 +9,7 @@ export function captureProtectedAutomationFinishedResult(
   if (
     typeof captured.privateFinalText !== "string" ||
     (captured.notify !== undefined && typeof captured.notify !== "boolean") ||
+    (captured.mainPostStaged !== undefined && captured.mainPostStaged !== true) ||
     typeof captured.automationName !== "string" ||
     typeof captured.transcript?.sessionKey !== "string" ||
     typeof captured.transcript.sessionId !== "string"

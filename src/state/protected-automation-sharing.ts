@@ -7,10 +7,8 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
-import {
-  parseProtectedAutomationDefinition,
-  type ProtectedAutomationDatabase,
-} from "./protected-automations.js";
+import { parseProtectedAutomationDefinition } from "./protected-automation-storage-codec.js";
+import type { ProtectedAutomationDatabase } from "./protected-automations.js";
 import type { ProtectedStoredDataEntry } from "./protected-feedback.js";
 import { isActiveMember, readDisplayName } from "./protected-sharing.js";
 

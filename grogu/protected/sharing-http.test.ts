@@ -186,7 +186,7 @@ void test("a settled scheduled personal read failure is visible only in its owne
           whenToNotify: "Never",
           agentId: "grogu",
           model: { provider: "sparky", id: "synthetic" },
-          contextAccess: "isolated",
+          contextAccess: "member",
           schedule: { kind: "every", everyMs: 3_600_000 },
         },
       },
@@ -333,8 +333,6 @@ void test("a settled scheduled personal read failure is visible only in its owne
   assert.equal((await runScheduled()).errorCode, "personal_read_needs_review");
   assert.equal(modelTurns, 0);
   assert.equal(inspected, 5);
-  await ok(await call("admin", `${item}/publication`, { method: "PUT" }, capabilities));
-  await ok(await call("owner", `${item}/follow`, { method: "PUT", body: {} }, capabilities));
   assert.equal((await call("owner", `${item}/run-history`, {}, capabilities)).status, 404);
   assert.equal(
     (await call("owner", `/chats/${reconnect.runChatId}`, {}, capabilities)).status,
@@ -345,9 +343,8 @@ void test("a settled scheduled personal read failure is visible only in its owne
   assert.deepEqual(chat.messages, [], "failure codes must not become model or chat messages");
   assert.deepEqual((await ok(await call("admin", `${item}/runs`, {}, capabilities))).runs, []);
   assert.deepEqual(
-    (await ok(await call("owner", `/automations/public/${automation.id}/runs`, {}, capabilities)))
-      .runs,
-    [],
+    (await call("owner", `/automations/public/${automation.id}/runs`, {}, capabilities)).status,
+    404,
   );
   assert.deepEqual(
     (await ok(await call("owner", "/automations/inbox", {}, capabilities))).entries,
@@ -466,9 +463,8 @@ void test("a settled scheduled personal read failure is visible only in its owne
   assert.equal((await call("owner", `/chats/${consumed.runChatId}`, {}, capabilities)).status, 404);
   assert.deepEqual((await ok(await call("admin", `${item}/runs`, {}, capabilities))).runs, []);
   assert.deepEqual(
-    (await ok(await call("owner", `/automations/public/${automation.id}/runs`, {}, capabilities)))
-      .runs,
-    [],
+    (await call("owner", `/automations/public/${automation.id}/runs`, {}, capabilities)).status,
+    404,
   );
   assert.deepEqual(
     (await ok(await call("admin", "/automations/inbox", {}, capabilities))).entries,

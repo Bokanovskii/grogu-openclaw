@@ -17,6 +17,7 @@ import {
   isProtectedAdmissionCurrent,
   type ProtectedAdmissionIdentity,
 } from "./protected-admission-current.js";
+import { parseProtectedAutomationDefinition } from "./protected-automation-storage-codec.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
 
 type ConnectorKind = "gmail" | "calendar" | "messages";
@@ -118,7 +119,15 @@ function applyGrantCommand(
         "binding.automation_id",
         "automation.id",
       )
-      .select(["automation.enabled", "automation.definition_revision", "binding.job_id"])
+      .select([
+        "automation.id",
+        "automation.enabled",
+        "automation.definition_revision",
+        "automation.definition_json",
+        "automation.pacing_min_ms",
+        "automation.pacing_max_ms",
+        "binding.job_id",
+      ])
       .where("automation.id", "=", command.automationId)
       .where("owner.profile_id", "=", member.profileId),
   ).rows[0];
@@ -129,7 +138,10 @@ function applyGrantCommand(
     return { status: "version_mismatch" as const };
   }
   if (command.action !== "revoke") {
-    if (automation.job_id !== null) {
+    if (
+      automation.job_id !== null ||
+      parseProtectedAutomationDefinition(db, automation).contextAccess === "isolated"
+    ) {
       return { status: "unsupported_automation" as const };
     }
     if (!automation.enabled) {

@@ -3704,6 +3704,12 @@ and dispatch, and again after exact retirement before handing the result to the
 synchronous consumer. Readiness is observation only. An attempted launch always
 requires an exact retirement receipt; uncertain retirement fences the process slot.
 
+The grant worker uses the current saved definition to deny preparation, approval,
+and matching for isolated automations across Gmail, Calendar, and Messages
+(Seaglass). Owners can still revoke old grants. A matching grant is not read
+authority on its own. Any future shared model-tool binding must independently
+exclude isolated automations using the canonical saved context.
+
 The broker accepts one text item up to 32 KiB. The scheduled projection validates
 the selected calendar, event range and count, and passes only title, start, end,
 all-day flag, and list truncation metadata by default. A reviewed policy ID can

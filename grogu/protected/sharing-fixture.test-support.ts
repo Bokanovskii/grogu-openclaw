@@ -148,7 +148,8 @@ export async function createSharingFixture(
       },
     },
   };
-  let app = createProtectedHttp(httpOptions);
+  let activeHttpOptions = httpOptions;
+  let app = createProtectedHttp(activeHttpOptions);
   const chats = createProtectedChats({
     stateDir,
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
@@ -256,9 +257,11 @@ export async function createSharingFixture(
     },
     useCanonicalTurns: (turns: typeof httpOptions.turns) => {
       httpOptions.turns = turns;
+      activeHttpOptions.turns = turns;
     },
     useSyntheticMainConnectors: (host: typeof httpOptions.syntheticMainConnectors) => {
       httpOptions.syntheticMainConnectors = host;
+      activeHttpOptions.syntheticMainConnectors = host;
     },
     admitMember: async (member: Member, route: "/me" | "/account" = "/me") => {
       await addProtectedSubject(stateDir, {
@@ -273,11 +276,15 @@ export async function createSharingFixture(
     restart: async (
       overrides?: Pick<
         typeof httpOptions,
-        "syntheticScheduledPersonalRead" | "localScheduledCalendarRead" | "reportReader"
+        | "syntheticScheduledPersonalRead"
+        | "localScheduledCalendarRead"
+        | "reportReader"
+        | "ownerGmail"
       >,
     ) => {
       await app.shutdown();
-      app = createProtectedHttp({ ...httpOptions, ...overrides });
+      activeHttpOptions = { ...httpOptions, ...overrides };
+      app = createProtectedHttp(activeHttpOptions);
       await app.startAutomations(() => {});
     },
   };

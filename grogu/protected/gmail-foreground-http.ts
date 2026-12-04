@@ -7,7 +7,7 @@ import {
   type ProtectedForegroundGmailSearchFrame,
 } from "@openclaw/gateway-protocol/protected";
 import { ProtectedError } from "./errors.js";
-import { prepareGmailForegroundRead } from "./gmail-foreground-read.js";
+import { prepareGmailForegroundRead, projectGmailSearchPreviews } from "./gmail-foreground-read.js";
 
 type Read = Parameters<typeof prepareGmailForegroundRead>[0];
 type Prompt = Parameters<Read["presentApproval"]>[0];
@@ -165,16 +165,10 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
         },
         releasePrivateResult(result, providerApproval) {
           assertCurrent();
-          if (result.kind !== "search_page" || result.threads.length > limit) {
-            throw unavailable();
-          }
           finish({
             kind: "result",
             providerApproval,
-            threads: result.threads.map((thread) => ({
-              subject: thread.messagePreview[0]?.subject?.slice(0, 256) ?? null,
-              messageCount: thread.messageCount ?? null,
-            })),
+            threads: projectGmailSearchPreviews(result, limit),
           });
           return undefined;
         },

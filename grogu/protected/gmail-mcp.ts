@@ -115,6 +115,7 @@ export type AdmittedGmailMcpOperation = Readonly<{
   accessToken: string;
   signal: AbortSignal;
   assertCurrent: () => undefined;
+  revalidateCurrent?: () => Promise<void>;
 }> &
   (
     | { readonly mode: "foreground"; readonly approveForm: GmailApprovalHandler }
@@ -293,6 +294,10 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     if (url !== ENDPOINT || init?.method !== "POST") {
       throw new Error("Unexpected Gmail MCP HTTP request.");
     }
+    if (operation.revalidateCurrent) {
+      await operation.revalidateCurrent();
+      assertCurrent();
+    }
     const headers = new Headers(init?.headers);
     headers.set("authorization", `Bearer ${accessToken}`);
     const { response, release } = await fetchWithSsrFGuard({
@@ -330,6 +335,9 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     } catch {
       assertCurrent();
       throw new Error("Gmail MCP request failed. Check the connection and provider access.");
+    }
+    if (operation.revalidateCurrent) {
+      await operation.revalidateCurrent();
     }
     assertCurrent();
     return result;

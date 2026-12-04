@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -7,9 +7,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import type {
-  ProtectedAutomationStartRequest,
-  ProtectedMessage,
+import {
+  PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
+  PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+  PROTECTED_OWNER_GMAIL_CONNECTION_PATH,
+  type ProtectedAutomationStartRequest,
+  type ProtectedMessage,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
@@ -53,6 +56,7 @@ import {
   waitForDiagnosticEventsDrained,
 } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
+import * as fetchGuard from "../../src/infra/net/fetch-guard.js";
 import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import { flushLogger, setLoggerOverride } from "../../src/logging/logger.js";
 import { getBoundLegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
@@ -108,6 +112,8 @@ import {
   readProtectedTelemetryPage,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
+import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
+import type { ApprovedMainGmailSearch } from "./main-connector-grant.js";
 import {
   createManagedResearchOwner,
   type ManagedResearchCadence,
@@ -5654,21 +5660,38 @@ void test("cross-chat history keeps exact Main held through tool delivery and re
   assert.ok(JSON.stringify(ownerView.chat.messages).includes(text));
 });
 
-async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
-  const origin = "https://alcove.example";
+async function proveExistingMainPrivacy(
+  t: TestContext,
+  mode: "full" | "unshared" | "gmail" = "full",
+) {
+  const origin = mode === "gmail" ? "https://chat.bokanovski.com" : "https://alcove.example";
   // openclaw-temp-dir: allow the real Unix control socket needs a short, private directory.
   const directory = await mkdtemp(
-    path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "gmp-"),
+    path.join(
+      process.env.OPENCLAW_PROTECTED_ISOLATED_SOCKET_DIR ??
+        (process.platform === "darwin" ? "/tmp" : tmpdir()),
+      "gmp-",
+    ),
   );
   const socketPath = path.join(directory, "entry.sock");
   const transport = createProtectedRuntimeDisclosureTransport(socketPath);
-  const syntheticStateDir = path.resolve(".artifacts", `main-privacy-${randomUUID()}`);
-  const stateOwner = await acquireProtectedStateOwner(syntheticStateDir);
+  const gmailCleanup: Parameters<TestContext["after"]>[0][] = [];
+  const gmailStore =
+    mode === "gmail"
+      ? await openTestGmailCredentialStore({ after: (cleanup) => gmailCleanup.push(cleanup) })
+      : undefined;
+  const syntheticStateDir =
+    gmailStore?.stateDir ?? path.resolve(".artifacts", `main-privacy-${randomUUID()}`);
+  const stateOwner = gmailStore ?? (await acquireProtectedStateOwner(syntheticStateDir));
   assert.ok(stateOwner);
-  t.after(() => stateOwner.release());
+  if ("release" in stateOwner) {
+    t.after(() => stateOwner.release());
+  }
   const fixture = await createSharingFixture(t, undefined, "admin", {
+    origin,
     stateDir: syntheticStateDir,
-    assertStorageHostCurrent: stateOwner.assertCurrent,
+    assertStorageHostCurrent:
+      "assertOwnerCurrent" in stateOwner ? stateOwner.assertOwnerCurrent : stateOwner.assertCurrent,
     proxyDisclosures: transport.register,
     agentExtensions: [
       {
@@ -5679,6 +5702,10 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
         selectable: true,
       },
     ],
+  }).finally(() => {
+    for (const cleanup of gmailCleanup) {
+      t.after(cleanup);
+    }
   });
   await fixture.app.startAutomations(() => {});
   await fixture.admitMember("admin", "/account");
@@ -5702,7 +5729,142 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   };
   const owner = authorityFor("admin");
   const marker = () => chats.isOwnerPrivate(owner, chatId);
+  const gmailCalls: unknown[] = [];
+  let gmailTransportAttempts = 0;
+  const gmailTool = "gmail_search_threads";
+  const search = { query: "is:unread subject:synthetic", limit: 1 };
+  const gmailSubject = "SYNTHETIC_GMAIL_CANARY";
+  const rawGmail = "RAW_GMAIL_CANARY";
+  const gmailConnectionRoute = PROTECTED_OWNER_GMAIL_CONNECTION_PATH.slice(
+    "/api/protected/v1".length,
+  );
+  let googleReply: () => Promise<object> = async () => ({
+    resultType: "complete",
+    structuredContent: {
+      threads: [
+        {
+          id: "synthetic-thread",
+          messageCount: 2,
+          messages: [{ id: "synthetic-message", subject: gmailSubject, snippet: rawGmail }],
+        },
+      ],
+    },
+  });
+  let connectGmail: (() => Promise<void>) | undefined;
   let bound = transport.bind(fixture.app, t.signal);
+  if (gmailStore) {
+    const operator = {
+      profileId: owner.profileId,
+      googleAccountId: "synthetic-pinned-sub",
+      clientId: "synthetic-main.apps.googleusercontent.com",
+      clientSecret: "synthetic-client-secret",
+    };
+    const scopes = "openid email https://www.googleapis.com/auth/gmail.messages.readonly";
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const jwk = { ...publicKey.export({ format: "jwk" }), kid: "synthetic-main" };
+    let authorization: URL;
+    let bearer: string;
+    const realFetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (resource: RequestInfo | URL, init?: RequestInit) => {
+      const input = resource instanceof Request ? resource.url : String(resource);
+      if (input.startsWith("http://127.0.0.1:")) {
+        return realFetch(resource, init);
+      }
+      if (input === "https://www.googleapis.com/oauth2/v3/certs") {
+        return Response.json({ keys: [jwk] });
+      }
+      assert.ok(init?.body instanceof URLSearchParams);
+      if (input === "https://oauth2.googleapis.com/revoke") {
+        assert.equal(init.body.toString(), `token=${bearer}`);
+        return new Response(null);
+      }
+      assert.equal(input, "https://oauth2.googleapis.com/token");
+      assert.equal(init.body.get("client_id"), operator.clientId);
+      assert.equal(init.body.get("client_secret"), operator.clientSecret);
+      assert.equal(
+        init.body.get("redirect_uri"),
+        `${origin}${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}`,
+      );
+      const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+      const jwt = `${encode({ alg: "RS256", kid: jwk.kid })}.${encode({
+        iss: "https://accounts.google.com",
+        aud: operator.clientId,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        sub: operator.googleAccountId,
+        nonce: authorization.searchParams.get("nonce"),
+        at_hash: createHash("sha256").update(bearer).digest().subarray(0, 16).toString("base64url"),
+      })}`;
+      return Response.json({
+        access_token: bearer,
+        expires_in: 600,
+        scope: scopes,
+        token_type: "Bearer",
+        id_token: `${jwt}.${sign("RSA-SHA256", Buffer.from(jwt), privateKey).toString("base64url")}`,
+      });
+    });
+    t.mock.module("../../src/infra/net/fetch-guard.js", {
+      exports: {
+        ...fetchGuard,
+        async fetchWithSsrFGuard(options: fetchGuard.GuardedFetchOptions) {
+          if (options.url !== "https://gmailmcp.googleapis.com/mcp/v1") {
+            return fetchGuard.fetchWithSsrFGuard(options);
+          }
+          gmailTransportAttempts++;
+          assert.ok(await marker(), "Gmail dispatch must observe committed privacy.");
+          options.beforeRequest?.();
+          assert.equal(new Headers(options.init?.headers).get("authorization"), `Bearer ${bearer}`);
+          const serialized = options.init?.body;
+          assert.ok(typeof serialized === "string");
+          const { id: rpcId, method, params } = JSON.parse(serialized);
+          assert.equal(method, "tools/call");
+          assert.equal(params.name, "search_threads");
+          assert.deepEqual(params.arguments, {
+            query: search.query,
+            pageSize: search.limit,
+            view: "THREAD_VIEW_MINIMAL",
+          });
+          gmailCalls.push(params.arguments);
+          return {
+            response: Response.json({ jsonrpc: "2.0", id: rpcId, result: await googleReply() }),
+            release: async () => {},
+          };
+        },
+      },
+    });
+    const { createOwnerGmail } = await import("./owner-gmail.js");
+    let installed = false;
+    connectGmail = async () => {
+      if (!installed) {
+        await fixture.restart({
+          ownerGmail: createOwnerGmail({ origin, operator, store: gmailStore.store }),
+        });
+        bound = transport.bind(fixture.app, t.signal);
+        installed = true;
+      }
+      bearer = `synthetic-main-${randomUUID()}`;
+      const start = await ok(
+        await call(
+          "admin",
+          gmailConnectionRoute,
+          {
+            method: "POST",
+          },
+          PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+        ),
+      );
+      authorization = new URL(start.authorizationUrl);
+      assert.equal(authorization.searchParams.get("client_id"), operator.clientId);
+      assert.equal(authorization.searchParams.get("scope"), scopes);
+      assert.equal(authorization.searchParams.get("access_type"), "online");
+      const callback = await fixture.app.fetch(
+        new Request(
+          `${origin}${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}?state=${authorization.searchParams.get("state")}&code=synthetic-code`,
+          { headers: { "x-test-subject": owner.subject } },
+        ),
+      );
+      assert.equal(callback.headers.get("location"), "/?gmailSignIn=connected");
+    };
+  }
   const listen = async (server: Server) => {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -5818,7 +5980,7 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
       db.close();
     }
   };
-  if (unusedSharing) {
+  if (mode === "unshared") {
     assert.equal(
       (await ok(await call("admin", "/conversations/main", {}, capabilities))).chatId,
       chatId,
@@ -5839,29 +6001,33 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
     assertSharingUnused();
     return;
   }
-  await assert.rejects(mark(authorityFor("owner")), { status: 403, code: "owner_required" });
-  await assert.rejects(
-    transport.bind(fixture.app, t.signal).markExistingMainPrivate(owner, t.signal),
-    (error: unknown) =>
-      error instanceof Error &&
-      error.cause instanceof Error &&
-      error.cause.message === "The live public disclosure fence was lost or refused.",
-  );
-  await assert.rejects(
-    createProtectedRuntimeDisclosureTransport(socketPath)
-      .bind(fixture.app, t.signal)
-      .markExistingMainPrivate(owner, t.signal),
-    { status: 503 },
-  );
-  await assert.rejects(mark(), { status: 404 });
-  assert.ok(!(await chats.list(owner)).some((chat) => chat.id === chatId));
+  if (!gmailStore) {
+    await assert.rejects(mark(authorityFor("owner")), { status: 403, code: "owner_required" });
+    await assert.rejects(
+      transport.bind(fixture.app, t.signal).markExistingMainPrivate(owner, t.signal),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.cause instanceof Error &&
+        error.cause.message === "The live public disclosure fence was lost or refused.",
+    );
+    await assert.rejects(
+      createProtectedRuntimeDisclosureTransport(socketPath)
+        .bind(fixture.app, t.signal)
+        .markExistingMainPrivate(owner, t.signal),
+      { status: 503 },
+    );
+    await assert.rejects(mark(), { status: 404 });
+    assert.ok(!(await chats.list(owner)).some((chat) => chat.id === chatId));
+  }
   assert.equal(await marker(), false);
   assert.equal(
     (await ok(await call("admin", "/conversations/main", {}, capabilities))).chatId,
     chatId,
   );
   const entryRow = await chats.readEntry(owner, chatId);
-  assert.ok(entryRow.lifecycleRevision);
+  const mainLifecycleRevision = entryRow.lifecycleRevision;
+  assert.ok(mainLifecycleRevision);
+  await connectGmail?.();
   const cacheTrace = path.join(directory, "cache-trace.jsonl");
   const runtimeLog = path.join(directory, "runtime.jsonl");
   const debugEnv = {
@@ -5904,12 +6070,15 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   const privatePrompt = "SYNTHETIC_PRIVATE_PROMPT";
   const privateReply = "SYNTHETIC_PRIVATE_REPLY";
   const privateSummary = "SYNTHETIC_PRIVATE_COMPACTION_SUMMARY";
-  const connectorNames = ["calendar_list_events", "gmail_search_threads", "recent_messages"];
+  const syntheticConnectorNames = ["calendar_list_events", "recent_messages"];
+  const connectorNames = new Set([...syntheticConnectorNames, gmailTool]);
   const connectorCalls: string[] = [];
   const toolResults: string[] = [];
   const offered: string[][] = [];
   const revoked = new AbortController();
-  let probe: "ordinary" | "all" | "isolated" | "revoke" | "replay" = "ordinary";
+  let probe: "ordinary" | "all" | "isolated" | "revoke" | "replay" | "gmail" | "gmail-args" =
+    "ordinary";
+  let afterMainGrant: (() => Promise<void>) | undefined;
   let summarizedPrivateHistory = false;
   const egressProbe = "SYNTHETIC_TOOL_EGRESS_PROBE";
   const specialistProbe = "SYNTHETIC_SPECIALIST_EGRESS_PROBE";
@@ -6037,7 +6206,13 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
       }
       offered.push(probeTools(body));
       const calls =
-        probe === "all" ? connectorNames : probe === "revoke" ? [connectorNames[0]!] : [];
+        probe === "all"
+          ? syntheticConnectorNames
+          : probe === "revoke"
+            ? [syntheticConnectorNames[0]!]
+            : probe === "gmail" || probe === "gmail-args"
+              ? [gmailTool]
+              : [];
       if (!calls.length) {
         respond(
           { content: probe === "replay" ? "Synthetic follow-up reply" : ordinaryReply },
@@ -6050,9 +6225,12 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
         {
           tool_calls: calls.map((name, index) => ({
             index,
-            id: `synthetic-connector-${index}`,
+            id: `synthetic-connector-${randomUUID()}`,
             type: "function",
-            function: { name, arguments: "{}" },
+            function: {
+              name,
+              arguments: probe === "gmail-args" ? JSON.stringify({ query: privatePrompt }) : "{}",
+            },
           })),
         },
         false,
@@ -6130,31 +6308,6 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
           selectedIds: [calendar.calendarId],
           operation: calendar,
         },
-        gmail: {
-          ...connectorClient(
-            "search_threads",
-            { query: "synthetic query", pageSize: 1 },
-            {
-              resultType: "complete",
-              structuredContent: {
-                threads: [
-                  {
-                    id: "synthetic-thread",
-                    messages: [
-                      {
-                        id: "synthetic-message",
-                        subject: "SYNTHETIC_GMAIL_CANARY",
-                        plaintextBody: "RAW_GMAIL_CANARY",
-                      },
-                    ],
-                  },
-                ],
-              },
-            },
-          ),
-          query: "synthetic query",
-          pageSize: 1,
-        },
         messages: {
           ...connectorClient(
             "recent_messages",
@@ -6190,6 +6343,10 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   fixture.useCanonicalTurns({
     ...canonical.turns,
     async run(turn) {
+      if (afterMainGrant) {
+        assert.ok(turn.mainConnectorGrant, "The stale-credential control needs an admitted grant.");
+        await afterMainGrant();
+      }
       if (turn.input.text === egressProbe && turn.input.attachments?.length) {
         documentId = turn.input.attachments[0]!.metadata.id;
       }
@@ -6218,16 +6375,51 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
       member,
     );
   };
+  const sendGmailTurn = (overrides: Partial<ApprovedMainGmailSearch> = {}) => {
+    const requestId = randomUUID();
+    return fixture.app.fetchApprovedMainGmailTurn(
+      new Request(`${origin}/api/protected/v1/chats/${chatId}/turns`, {
+        method: "POST",
+        headers: {
+          origin,
+          "x-test-subject": owner.subject,
+          "x-grogu-profile": owner.profileId,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          text: `${privatePrompt} ${requestId}`,
+          provider: "sparky",
+          model: "synthetic",
+          requestId,
+        }),
+      }),
+      {
+        owner,
+        sessionHash: `session-${owner.subject}`,
+        chatId,
+        lifecycleRevision: mainLifecycleRevision,
+        requestId,
+        model: "synthetic",
+        search,
+        signal: t.signal,
+        ...overrides,
+      },
+    );
+  };
   const expectTurn = async (response: Response) => {
     assert.equal(response.status, 200);
     assert.match(await response.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
   };
   const assertNoConnectorTools = () => {
-    assert.ok(!offered.at(-1)!.some((name) => connectorNames.includes(name)));
+    assert.ok(!offered.at(-1)!.some((name) => connectorNames.has(name)));
   };
   await expectTurn(await sendConnectorTurn());
   assertNoConnectorTools();
   assert.deepEqual(connectorCalls, []);
+  if (connectGmail) {
+    await proveGmail(connectGmail);
+    return;
+  }
   await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), {
     status: 403,
     code: "owner_required",
@@ -6353,7 +6545,7 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
       subject: owner.subject,
       revision: owner.revision,
     },
-    lifecycleRevision: entryRow.lifecycleRevision,
+    lifecycleRevision: mainLifecycleRevision,
   };
   let refusedCommit = false;
   await assert.rejects(
@@ -6483,15 +6675,10 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
 
   probe = "all";
   await expectTurn(await sendConnectorTurn());
-  assert.deepEqual([...offered.at(-1)!].toSorted(), connectorNames);
-  assert.deepEqual(connectorCalls.toSorted(), [
-    "calendar_list_events",
-    "recent_messages",
-    "search_threads",
-  ]);
+  assert.deepEqual([...offered.at(-1)!].toSorted(), syntheticConnectorNames);
+  assert.deepEqual(connectorCalls.toSorted(), syntheticConnectorNames);
   const projected = toolResults.at(-1)!;
   assert.match(projected, /SYNTHETIC_CALENDAR_CANARY/u);
-  assert.match(projected, /SYNTHETIC_GMAIL_CANARY/u);
   assert.match(projected, /isFromMe/u);
   assert.doesNotMatch(projected, /RAW_GMAIL_CANARY|RAW_SENDER_CANARY|synthetic-calendar/u);
   const afterGrant = await chats.read(owner, chatId);
@@ -6505,15 +6692,14 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   const stale = await sendConnectorTurn();
   assert.match(await stale.text(), /"type":"error"/u);
   assert.equal(canonical.requests.length, beforeStale);
-  assert.equal(connectorCalls.length, 3);
+  assert.equal(connectorCalls.length, 2);
   fixture.useSyntheticMainConnectors(host);
 
   probe = "revoke";
   await expectTurn(await sendConnectorTurn());
-  assert.equal(connectorCalls.length, 4);
+  assert.equal(connectorCalls.length, 3);
   assert.match(toolResults.at(-1)!, /read was not released/u);
   assert.doesNotMatch(toolResults.at(-1)!, /REVOKED_CALENDAR_CANARY/u);
-
   probe = "replay";
   const beforeReplay = canonical.requests.length;
   await expectTurn(await sendConnectorTurn("admin", chatId, false));
@@ -6545,40 +6731,7 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
       assert.match(result, new RegExp(`Tool ${name} not found`, "u"));
     }
   }
-
-  await fixture.stop();
-  await Promise.all([flushLogger(), waitForDiagnosticEventsDrained()]);
-  const trace = await readFile(cacheTrace, "utf8");
-  const log = await readFile(runtimeLog, "utf8");
-  const captured = diagnostics.join("\n");
-  assert.ok(trace.includes(ordinaryPrompt), "Ordinary prompts must still reach the cache trace.");
-  assert.ok(log.includes("[completions] tools count="), "Ordinary transport debug must still log.");
-  assert.ok(
-    captured.includes(ordinaryPrompt) && captured.includes(ordinaryReply),
-    "Ordinary model requests and responses must still reach trusted diagnostic subscribers.",
-  );
-  for (const [sink, content] of [
-    ["cache trace", trace],
-    ["runtime log", log],
-    ["trusted diagnostic stream", captured],
-  ] as const) {
-    assert.ok(
-      !/SYNTHETIC_PRIVATE_|SYNTHETIC_(?:GMAIL|CALENDAR)_CANARY|REVOKED_CALENDAR_CANARY|read was not released/u.test(
-        content,
-      ),
-      `Owner-private content reached the ${sink}.`,
-    );
-  }
-  assert.ok(
-    !log
-      .split("\n")
-      .some(
-        (line) =>
-          line.includes("[completions] tools count=") &&
-          /gmail_search_threads|calendar_list_events|recent_messages/u.test(line),
-      ),
-    "Granted connector tools must not appear in transport debug output.",
-  );
+  await assertPrivateDiagnostics();
   await closeOpenClawStateDatabaseByPathAsync(databasePath);
   await fixture.restart();
   bound = transport.bind(fixture.app, t.signal);
@@ -6595,13 +6748,166 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
     ),
     false,
   );
+
+  async function proveGmail(reconnect: () => Promise<void>) {
+    const beforeUnmarked = canonical.requests.length;
+    assert.match(await (await sendGmailTurn()).text(), /"type":"error"/u);
+    assert.equal(canonical.requests.length, beforeUnmarked);
+    assert.deepEqual(gmailCalls, []);
+    await mark();
+    assert.equal(await marker(), true);
+    const beforeDeniedGmail = canonical.requests.length;
+    assert.equal(
+      (await sendGmailTurn({ owner: { ...owner, subject: subjects.owner } })).status,
+      401,
+    );
+    assert.match(
+      await (await sendGmailTurn({ owner: { ...owner, revision: owner.revision + 1 } })).text(),
+      /"type":"error","code":"unauthorized"/u,
+    );
+    assert.equal(canonical.requests.length, beforeDeniedGmail);
+    assert.deepEqual(gmailCalls, []);
+
+    probe = "ordinary";
+    await expectTurn(await sendConnectorTurn("admin", chatId, false));
+    assertNoConnectorTools();
+    assert.deepEqual(gmailCalls, [], "A connected owner still needs an approved operation.");
+
+    probe = "gmail-args";
+    await expectTurn(await sendGmailTurn());
+    assert.deepEqual(offered.at(-1), [gmailTool]);
+    assert.deepEqual(gmailCalls, [], "Model-supplied query arguments must not reach Gmail.");
+
+    probe = "gmail";
+    await expectTurn(await sendGmailTurn());
+    assert.deepEqual(offered.at(-1), [gmailTool]);
+    assert.equal(
+      gmailCalls.length,
+      1,
+      JSON.stringify({
+        gmailTransportAttempts,
+        result: toolResults.at(-1),
+        errors: canonical.errors,
+      }),
+    );
+    assert.match(toolResults.at(-1)!, /SYNTHETIC_GMAIL_CANARY/u);
+    assert.doesNotMatch(
+      toolResults.at(-1)!,
+      /RAW_GMAIL_CANARY|synthetic-thread|synthetic-message/u,
+    );
+
+    const disconnectGmail = async () => {
+      await ok(
+        await call(
+          "admin",
+          gmailConnectionRoute,
+          {
+            method: "DELETE",
+          },
+          PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+        ),
+      );
+    };
+    let replaced = false;
+    afterMainGrant = async () => {
+      await disconnectGmail();
+      await reconnect();
+      replaced = true;
+    };
+    const beforeStaleCredential = canonical.requests.length;
+    try {
+      assert.match(await (await sendGmailTurn()).text(), /"type":"error"/u);
+    } finally {
+      afterMainGrant = undefined;
+    }
+    assert.ok(replaced, "The Gmail credential changed after grant admission.");
+    assert.equal(canonical.requests.length, beforeStaleCredential);
+    assert.equal(gmailCalls.length, 1, "A new credential must not stand in for the approved one.");
+
+    const googleEntered = createDeferredCore();
+    const googleResume = createDeferredCore();
+    t.signal.addEventListener("abort", () => googleResume.resolve(), { once: true });
+    const directReply = googleReply;
+    googleReply = async () => {
+      googleEntered.resolve();
+      await googleResume.promise;
+      return directReply();
+    };
+    const revokedGmail = await sendGmailTurn();
+    try {
+      await Promise.race([
+        googleEntered.promise,
+        revokedGmail
+          .clone()
+          .text()
+          .then((text) => assert.fail(`Gmail call did not start: ${text}`)),
+      ]);
+      await disconnectGmail();
+    } finally {
+      googleResume.resolve();
+    }
+    await expectTurn(revokedGmail);
+    assert.equal(gmailCalls.length, 2);
+    assert.match(toolResults.at(-1)!, /read was not released/u);
+    assert.doesNotMatch(toolResults.at(-1)!, /SYNTHETIC_GMAIL_CANARY/u);
+
+    probe = "ordinary";
+    await expectTurn(await sendConnectorTurn("admin", chatId, false));
+    assertNoConnectorTools();
+    assert.equal(gmailCalls.length, 2);
+    await assertPrivateDiagnostics();
+  }
+
+  async function assertPrivateDiagnostics() {
+    await fixture.stop();
+    await Promise.all([flushLogger(), waitForDiagnosticEventsDrained()]);
+    const trace = await readFile(cacheTrace, "utf8");
+    const log = await readFile(runtimeLog, "utf8");
+    const captured = diagnostics.join("\n");
+    assert.ok(trace.includes(ordinaryPrompt), "Ordinary prompts must still reach the cache trace.");
+    assert.ok(
+      log.includes("[completions] tools count="),
+      "Ordinary transport debug must still log.",
+    );
+    if (!gmailStore) {
+      assert.ok(
+        captured.includes(ordinaryPrompt) && captured.includes(ordinaryReply),
+        "Ordinary model requests and responses must still reach trusted diagnostic subscribers.",
+      );
+    }
+    for (const [sink, content] of [
+      ["cache trace", trace],
+      ["runtime log", log],
+      ["trusted diagnostic stream", captured],
+    ] as const) {
+      assert.ok(
+        !/SYNTHETIC_PRIVATE_|SYNTHETIC_(?:GMAIL|CALENDAR)_CANARY|REVOKED_CALENDAR_CANARY|read was not released/u.test(
+          content,
+        ),
+        `Owner-private content reached the ${sink}.`,
+      );
+    }
+    assert.ok(
+      !log
+        .split("\n")
+        .some(
+          (line) =>
+            line.includes("[completions] tools count=") &&
+            /gmail_search_threads|calendar_list_events|recent_messages/u.test(line),
+        ),
+      "Granted connector tools must not appear in transport debug output.",
+    );
+  }
 }
 
 void test("existing Main privacy does not require sharing to have been used", (t) =>
-  proveExistingMainPrivacy(t, true));
+  proveExistingMainPrivacy(t, "unshared"));
 
 void test("existing Main privacy waits for the real entry and worker, then survives restart", (t) =>
   proveExistingMainPrivacy(t));
+
+void test("owner-private Main Gmail binds one verified search to the live turn", (t) =>
+  proveExistingMainPrivacy(t, "gmail"));
 
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);

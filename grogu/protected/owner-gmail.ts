@@ -3,6 +3,8 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import {
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
+  isProtectedForegroundGmailSearchInput,
+  type ProtectedForegroundGmailSearchInput,
   type ProtectedOwnerGmailDisconnect,
   type ProtectedOwnerGmailSignIn,
 } from "@openclaw/gateway-protocol/protected";
@@ -10,6 +12,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
 import { createForegroundGmailSearch } from "./gmail-foreground-http.js";
+import { prepareGmailForegroundRead, projectGmailSearchPreviews } from "./gmail-foreground-read.js";
 import { createGmailGoogleOAuth } from "./gmail-google-oauth.js";
 import { executeGmailMcpOperation } from "./gmail-mcp.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
@@ -118,6 +121,9 @@ export function createOwnerGmail({
   };
   let attempt: Attempt | undefined;
   let disconnecting = false;
+  // The stored online grant does not record its OAuth client. Only credit a grant
+  // verified by this instance's configured client and Google account.
+  let mainCredentialVersion: string | undefined;
   const matches = (login: Login, authority: Login) =>
     login.profileId === authority.profileId && login.sessionHash === authority.sessionHash;
   const retire = (flow: Attempt) => {
@@ -147,6 +153,71 @@ export function createOwnerGmail({
     canSearch: (profileId: string) => !disconnecting && available(profileId),
     search,
     connectionId: connection.connectionId,
+    async prepareMainSearch(
+      authority: Authority & { runId: string },
+      selection: ProtectedForegroundGmailSearchInput,
+    ) {
+      if (!isProtectedForegroundGmailSearchInput(selection)) {
+        throw unavailable();
+      }
+      const { query, limit } = selection;
+      const { runId } = authority;
+      const version = mainCredentialVersion;
+      if (!version) {
+        throw unavailable();
+      }
+      const login = admit({
+        ...authority,
+        assertCurrent() {
+          authority.assertCurrent();
+          if (disconnecting) {
+            throw unavailable();
+          }
+        },
+      });
+      const revalidate = async () => {
+        await login.revalidate();
+        return custody.pinAccessGrant(login, version);
+      };
+      const assertCurrent = await revalidate();
+      return {
+        assertCurrent,
+        revalidate,
+        async read(toolSignal?: AbortSignal) {
+          const signal = AbortSignal.any([
+            login.signal,
+            ...(toolSignal ? [toolSignal] : []),
+            AbortSignal.timeout(60_000),
+          ]);
+          let released: string | undefined;
+          const read = prepareGmailForegroundRead({
+            custody,
+            pinnedVersion: version,
+            action: {
+              binding: { ...connection, sessionHash: login.sessionHash, runId },
+              request: { tool: "search_threads", query, pageSize: limit },
+              signal,
+            },
+            assertCurrent: login.assertCurrent,
+            revalidate: login.revalidate,
+            presentApproval() {
+              // Main has no owner-bound presenter for Google's one-time challenge.
+              throw unavailable();
+            },
+            releasePrivateResult(result) {
+              released = JSON.stringify({ threads: projectGmailSearchPreviews(result, limit) });
+              return undefined;
+            },
+          });
+          if ((await read()) !== "completed" || released === undefined) {
+            throw unavailable();
+          }
+          signal.throwIfAborted();
+          assertCurrent();
+          return released;
+        },
+      };
+    },
     async status(authority: Authority) {
       return custody.status(admit(authority), authority.revalidate);
     },
@@ -165,7 +236,12 @@ export function createOwnerGmail({
       };
       try {
         const bound = { ...login, signal, assertCurrent };
-        const acceptCredential = await custody.prepareSignIn(bound, { replaceConnected: false });
+        const acceptCredential = await custody.prepareSignIn(bound, {
+          replaceConnected: false,
+          onCommitted: (version) => {
+            mainCredentialVersion = version;
+          },
+        });
         assertCurrent();
         const admission = createGmailOAuthAdmission({
           operator: { clientId: operator.clientId, redirectUri },

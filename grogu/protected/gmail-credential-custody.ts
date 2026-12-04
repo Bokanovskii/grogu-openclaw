@@ -164,6 +164,31 @@ export function createGmailCredentialCustody(deps: {
   }
 
   return {
+    async pinAccessGrant(authority: Authority, expectedVersion: string) {
+      const admission = admit(authority);
+      const snapshot = await load(admission);
+      if (
+        snapshot?.version !== expectedVersion ||
+        !snapshot.credential ||
+        !isUsable(snapshot.credential)
+      ) {
+        throw new Error("The verified Gmail access grant is no longer current.");
+      }
+      const {
+        version,
+        credential: { expiresAt },
+      } = snapshot;
+      const assertCurrent = () => {
+        fence(admission, version);
+        if (Date.now() >= expiresAt) {
+          throw new Error("Gmail access expired. Try again.");
+        }
+        return undefined;
+      };
+      assertCurrent();
+      return assertCurrent;
+    },
+
     async status(authority: Authority, revalidate: () => Promise<void>) {
       const admission = admit(authority);
       const snapshot = await load(admission);
@@ -179,7 +204,10 @@ export function createGmailCredentialCustody(deps: {
     // Capture before the OAuth attempt starts. Route its single callback to this exact acceptor.
     async prepareSignIn(
       authority: Authority,
-      { replaceConnected = true } = {},
+      {
+        replaceConnected = true,
+        onCommitted,
+      }: { replaceConnected?: boolean; onCommitted?: (version: string) => void } = {},
     ): Promise<AcceptCredential> {
       const admission = admit(authority);
       const snapshot = await load(admission);
@@ -220,7 +248,8 @@ export function createGmailCredentialCustody(deps: {
           throw new Error("Gmail sign-in is no longer authorized.");
         }
         await verify(admission, { signal, assertCurrent }, credential, signInProof);
-        await commit(admission, version, { credential }, assertCurrent);
+        const committed = await commit(admission, version, { credential }, assertCurrent);
+        onCommitted?.(committed);
       };
     },
 
@@ -228,6 +257,7 @@ export function createGmailCredentialCustody(deps: {
       authority: Authority,
       request: AdapterRequest,
       privateDelivery?: {
+        pinnedVersion?: string;
         revalidate: () => Promise<void>;
         release: (result: AdapterResult) => undefined;
       },
@@ -237,11 +267,21 @@ export function createGmailCredentialCustody(deps: {
     > {
       const admission = admit(authority);
       const snapshot = await load(admission);
+      const pinnedVersion = privateDelivery?.pinnedVersion;
+      if (
+        pinnedVersion !== undefined &&
+        (snapshot?.version !== pinnedVersion || !snapshot.credential)
+      ) {
+        throw new Error("The approved Gmail access grant is no longer current.");
+      }
       if (!snapshot?.credential) {
         return { kind: "disconnected" };
       }
       let { version, credential } = snapshot;
       if (!isUsable(credential)) {
+        if (pinnedVersion !== undefined) {
+          throw new Error("The approved Gmail access grant has expired.");
+        }
         const previousVersion = version;
         const assertCurrent = () => fence(admission, previousVersion);
         assertCurrent();
@@ -267,6 +307,18 @@ export function createGmailCredentialCustody(deps: {
         }
         return undefined;
       };
+      const revalidatePinned =
+        pinnedVersion !== undefined && privateDelivery
+          ? async () => {
+              await privateDelivery.revalidate();
+              // Unrelated SQLite checkpoints can stale the cached observation.
+              // Read it again, but never substitute a newer credential.
+              if ((await load(admission))?.version !== pinnedVersion) {
+                throw new Error("The approved Gmail access grant is no longer current.");
+              }
+              assertCurrent();
+            }
+          : undefined;
       assertCurrent();
       const result = await boundary("Gmail read could not finish.", () =>
         deps.execute({
@@ -274,11 +326,15 @@ export function createGmailCredentialCustody(deps: {
           accessToken: credential.accessToken,
           signal: admission.signal,
           assertCurrent,
+          ...(revalidatePinned ? { revalidateCurrent: revalidatePinned } : {}),
         }),
       );
       assertCurrent();
       if (privateDelivery) {
-        await boundary("Gmail read result could not be released.", privateDelivery.revalidate);
+        await boundary(
+          "Gmail read result could not be released.",
+          revalidatePinned ?? privateDelivery.revalidate,
+        );
         // Revalidation may yield to grant changes. Release under the same grant fence as both sends.
         assertCurrent();
         try {

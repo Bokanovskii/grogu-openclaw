@@ -3256,6 +3256,10 @@ The private runtime stdout logs `protected-startup` timings for each stage and a
 `ready` mark. The totals start at process launch and include source loading. Model
 runtime publication also logs build counts and timings. These records contain fixed
 stage names and measurements, not member identities, credentials, or request content.
+The `protected.runtime-import-breakdown` line shows which sequential import first
+loads each dependency graph. The `protected.scheduler-breakdown` line separates
+automation recovery, member and Research setup, and usage retention. Both report
+elapsed milliseconds; the aggregate phase durations remain unchanged.
 `GET /healthz` answers only after the warm-up ends, so a restart takes that much longer to
 become ready. Copilot account models share the provider's prepared plugins. Each turn still uses
 the member's selected model, account credential, context window, and thinking level.

@@ -197,6 +197,11 @@ export function createConversationsFixtureModel() {
     if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === "sessions_send")) {
       throw new Error("Managed Research requires admitted host-owned result posting.");
     }
+    for (const name of ["web_search", "web_fetch"]) {
+      if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === name)) {
+        throw new Error(`Managed Research did not receive ${name}.`);
+      }
+    }
     const researchCalls = previous.filter(
       (call) => isRecord(call.function) && call.function.name === "research_topics",
     );
@@ -206,6 +211,7 @@ export function createConversationsFixtureModel() {
     const last = researchCalls.at(-1);
     if (!last) {
       invoke(respond, `fixture-research-due-${randomUUID()}`, [
+        { name: "research_topics", arguments: { action: "source_list" } },
         {
           name: "research_topics",
           arguments: {
@@ -227,6 +233,15 @@ export function createConversationsFixtureModel() {
     }
     const actual = result(body, last.id);
     if (argumentsValue.action === "due") {
+      const { sources } = result(body, researchCalls[0]?.id);
+      if (
+        !Array.isArray(sources) ||
+        !["web-search", "web-fetch"].every((id) =>
+          sources.some((source) => isRecord(source) && source.id === id),
+        )
+      ) {
+        throw new Error("Managed Research has no admitted public-web source budgets.");
+      }
       const topic = Array.isArray(actual.topics) ? actual.topics[0] : undefined;
       if (!isRecord(topic) || typeof topic.id !== "string" || typeof topic.revision !== "number") {
         throw new Error("An admitted Research pass must have an actual eligible topic.");

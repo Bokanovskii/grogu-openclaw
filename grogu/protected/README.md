@@ -2937,6 +2937,11 @@ runtime archive must include that directory; startup stops without it. The
 Sparky key is not a search credential, and Alcove does not inherit provider keys
 or configuration from personal Grogu.
 
+Managed Research registers separate `web-search` and `web-fetch` source budgets
+the first time an eligible lane runs. The budgets use the same public web tools
+as chats and retain their cooldown history across restarts. Other Research
+sources and existing budget settings are unchanged.
+
 `GET /api/protected/v1/me` lists the fixed models and their supported reasoning
 levels. A signed-in profile can send its Copilot access token to
 `POST /api/protected/v1/providers/github-copilot/models` to list the chat models

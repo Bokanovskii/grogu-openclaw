@@ -102,6 +102,7 @@ import {
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { removeChatFilesDirectory } from "./chat-files.js";
 import { ProtectedError, publicError } from "./errors.js";
+import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
   collectSpecialistTasks,
@@ -321,6 +322,13 @@ export function createProtectedChats(options: {
     "openclaw-agent.sqlite",
   );
   const prefix = (profileId: string) => `agent:${agentId}:family:${profileId}:`;
+  const isOwnerPrivate = (authority: ProtectedChatAuthority, chatId: string) =>
+    runProtectedSharing(
+      options.stateDir,
+      "protectedSharing.isOwnerPrivateChat",
+      { ownerProfileId: authority.profileId, chatId },
+      authority.assertCurrent,
+    );
   const ownsTransient: Parameters<typeof recoverTransientSessionEntries>[0]["owns"] = ({
     sessionKey,
     entry,
@@ -1538,6 +1546,9 @@ export function createProtectedChats(options: {
       return { responseId: response.id };
     },
     async readReportChatSource(authority: ProtectedChatAuthority, id: string, eventCount?: number) {
+      if (await isOwnerPrivate(authority, id)) {
+        return missing();
+      }
       const { entry, events } = await readTranscriptSource(authority, id);
       // Report evidence for a side chat is its own events; the parent's prefix is not part of it.
       const inherited = entry.protectedSideForkedAt?.eventCount ?? 0;
@@ -1778,6 +1789,7 @@ export function createProtectedChats(options: {
       });
       return stats.sizeBytes;
     },
+    isOwnerPrivate,
     async create(
       authority: ProtectedChatAuthority,
       title: string | undefined = undefined,
@@ -1791,12 +1803,28 @@ export function createProtectedChats(options: {
         requestId?: string;
         request?: ProtectedAutomationReplyRequest;
       },
+      privacy?: "owner-private",
     ): Promise<ProtectedChat> {
       authority.assertCurrent();
       if (automationRun && (authoring || !validId(automationRun.automationId))) {
         throw new ProtectedError(400, "invalid_request", "The automation identity is invalid.");
       }
-      const id = automationRun?.chatId ?? conversation?.chatId ?? randomUUID();
+      if (privacy === "owner-private" && (automationRun || authoring || conversation)) {
+        throw new ProtectedError(
+          400,
+          "invalid_request",
+          "Only a new ordinary chat can be reserved as owner-private.",
+        );
+      }
+      const id =
+        privacy === "owner-private"
+          ? await runProtectedSharing(
+              options.stateDir,
+              "protectedSharing.reserveOwnerPrivateChat",
+              { ownerProfileId: authority.profileId },
+              authority.assertCurrent,
+            )
+          : (automationRun?.chatId ?? conversation?.chatId ?? randomUUID());
       if (!validId(id)) {
         throw new ProtectedError(400, "invalid_request", "The chat identity is invalid.");
       }
@@ -1867,7 +1895,11 @@ export function createProtectedChats(options: {
       const parent = requested.protectedSideParentId
         ? await readEntry(authority, requested.protectedSideParentId)
         : requested;
-      if (parent.protectedAutomationRunId || parent.protectedAuthoringKind) {
+      if (
+        parent.protectedAutomationRunId ||
+        parent.protectedAuthoringKind ||
+        (await isOwnerPrivate(authority, parent.sessionId))
+      ) {
         throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
       }
       const owned = await ownedEntries(authority);

@@ -9967,6 +9967,9 @@ export function createProtectedHttp(options: {
         const result = [];
         for (const chat of await visibleChats()) {
           await revalidate();
+          if (await chats.isOwnerPrivate(authority, chat.id)) {
+            continue;
+          }
           result.push((await readChat(chat.id)).chat);
         }
         await revalidate();
@@ -10563,6 +10566,9 @@ export function createProtectedHttp(options: {
         if (!feedbackCapability) {
           return notFound();
         }
+        if (await chats.isOwnerPrivate(authority, id)) {
+          return notFound();
+        }
         const responseId = feedbackReport[1]!;
         if (responseId.length > 200) {
           return notFound();
@@ -10649,6 +10655,11 @@ export function createProtectedHttp(options: {
             storageOverheadBytes: storageEntryOverheadBytes,
             ...(chatReference ? { chatReference } : {}),
           });
+          if (result.kind === "owner_private_chat") {
+            reservation?.settle({ created: false, entries: [] });
+            reservationSettled = reservation !== undefined;
+            return notFound();
+          }
           if (result.kind === "already_reported") {
             reservation?.settle({ created: false, entries: [] });
             reservationSettled = reservation !== undefined;

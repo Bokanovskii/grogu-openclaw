@@ -4403,6 +4403,148 @@ void test("deleting a published automation unpublishes it and removes its follow
   }
 });
 
+void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
+  const { call, ok, id, chats, restart } = await createSharingFixture(t);
+  const authority = { profileId: id("owner"), assertCurrent() {} };
+  const privateChat = await chats.create(
+    authority,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "owner-private",
+  );
+  assert.equal(await chats.isOwnerPrivate(authority, privateChat.id), true);
+  const marker = "SYNTHETIC CONNECTOR OUTPUT jade windmill";
+  await appendTranscriptMessages(
+    { ...chats.scope(authority, privateChat.id), sessionId: privateChat.id },
+    {
+      messages: [
+        { message: { role: "user", content: "Check my calendar." } },
+        { message: { role: "assistant", content: marker, stopReason: "stop" } },
+      ],
+    },
+  );
+  const { chat: ordinary } = await ok(
+    await call("owner", "/chats", { method: "POST", body: { title: "Ordinary chat" } }),
+  );
+  const normalTurn = await call("owner", `/chats/${ordinary.id}/turns`, {
+    method: "POST",
+    body: { text: "Ordinary question", provider: "sparky", model: "synthetic" },
+  });
+  assert.match(await normalTurn.text(), /"type":"done"/u);
+  const publicResponse = (await ok(await call("owner", `/chats/${ordinary.id}`))).chat.messages.at(
+    -1,
+  );
+  const reportCaps = "feedback-v1, report-chat-v1";
+  await ok(
+    await call(
+      "owner",
+      `/chats/${ordinary.id}/responses/${publicResponse.id}/reports`,
+      {
+        method: "POST",
+        body: {
+          submissionId: randomUUID(),
+          category: "wrong",
+          description: "Synthetic ordinary report",
+          includeEvidence: true,
+        },
+      },
+      reportCaps,
+    ),
+    201,
+  );
+  const { share } = await ok(
+    await call("owner", `/chats/${ordinary.id}/share`, { method: "POST" }),
+  );
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  await ok(await call("recipient", `/shared/chats/${id("owner")}/${ordinary.id}`));
+  await ok(await call("owner", `/chats/${ordinary.id}/share`, { method: "DELETE" }), 204);
+  assert.equal(await chats.isOwnerPrivate(authority, ordinary.id), false);
+
+  const denied = async () => {
+    const owner = await ok(await call("owner", `/chats/${privateChat.id}`));
+    const response = owner.chat.messages.at(-1);
+    assert.equal(response.text, marker);
+    const results = await Promise.all([
+      call("owner", `/chats/${privateChat.id}/share`, { method: "POST" }),
+      call("recipient", `/chats/${privateChat.id}`),
+      call("recipient", `/shared/chats/${id("owner")}/${privateChat.id}`),
+      call("owner", "/export"),
+      call(
+        "owner",
+        `/chats/${privateChat.id}/responses/${response.id}/reports`,
+        {
+          method: "POST",
+          body: {
+            submissionId: randomUUID(),
+            category: "wrong",
+            description: marker,
+            includeEvidence: true,
+            includeChat: true,
+          },
+        },
+        reportCaps,
+      ),
+    ]);
+    assert.deepEqual(
+      results.map((result) => result.status),
+      [403, 404, 404, 200, 404],
+    );
+    const exported = await results[3]!.text();
+    assert.match(exported, /Ordinary chat/u);
+    assert.equal(exported.includes(marker), false);
+    assert.equal(exported.includes(privateChat.id), false);
+  };
+  await denied();
+  await assert.rejects(
+    chats.createSide(authority, privateChat.id, { requestId: randomUUID() }),
+    (error) => error instanceof ProtectedError && error.code === "side_unavailable",
+  );
+  await restart();
+  await denied();
+});
+
+void test("an unsettled private chat reservation never publishes a native chat", async (t) => {
+  const { call, ok, id, chats, databasePath } = await createSharingFixture(t);
+  const readReserved = () => {
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      return db.prepare("SELECT chat_id FROM protected_owner_private_chats").get()?.chat_id;
+    } finally {
+      db.close();
+    }
+  };
+  await assert.rejects(
+    chats.create(
+      {
+        profileId: id("owner"),
+        assertCurrent() {
+          if (readReserved()) {
+            throw new Error("Synthetic reservation receipt lost");
+          }
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "owner-private",
+    ),
+    /Synthetic reservation receipt lost/u,
+  );
+  const reserved = readReserved();
+  assert.equal(typeof reserved, "string");
+  assert.equal((await call("owner", `/chats/${reserved}`)).status, 404);
+  const exported = await ok(await call("owner", "/export"));
+  assert.equal(
+    exported.chats.some((chat: { id: string }) => chat.id === reserved),
+    false,
+  );
+});
+
 void test("shared recipients see which tools ran but not the owner's step details", async (t) => {
   const { call, ok, id, chats } = await createSharingFixture(t);
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));

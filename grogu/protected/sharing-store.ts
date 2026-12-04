@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ProtectedChatShare } from "@openclaw/gateway-protocol/protected-sharing";
+import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type { ProtectedAutomationReadAccess } from "../../src/state/protected-automation-sharing.js";
 import type { ProtectedChatShareRecord } from "../../src/state/protected-sharing.js";
@@ -32,6 +34,26 @@ export async function runProtectedSharing<Key extends keyof Operations>(
         context.admission.assertCurrent();
         assertCurrent();
       },
+      ...(type === "protectedSharing.reserveOwnerPrivateChat"
+        ? {
+            createAdmission: () => ({
+              nativeLocations: [context.admission.databasePath],
+              admission: createSqliteWorkerOperationAdmission((request, grant) => {
+                if (
+                  (request.stage !== "transaction" && request.stage !== "commit") ||
+                  !isDeepStrictEqual(request.facts, input)
+                ) {
+                  throw new Error("Owner-private chat reservation admission is invalid.");
+                }
+                context.admission.assertCurrent();
+                assertCurrent();
+                if (!grant()) {
+                  throw new Error("Owner-private chat reservation admission expired.");
+                }
+              }),
+            }),
+          }
+        : {}),
     },
   );
   assertCurrent();

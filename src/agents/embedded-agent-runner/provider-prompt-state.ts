@@ -49,6 +49,9 @@ const promptHashPool = resolveGlobalSingleton(
       workerUrl: resolveRuntimeProcessEntrypointUrl("providerPromptState"),
       workerClass: "compute",
       sharedCompute: true,
+      ...(process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1"
+        ? { idleTimeoutMs: 30 * 60_000, burstIdleTimeoutMs: 60_000 }
+        : {}),
     }),
 );
 

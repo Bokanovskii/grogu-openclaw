@@ -2946,8 +2946,8 @@ Startup also opens the profile alias reader for the approved owner if that owner
 already has a profile. No model request or session write occurs. Turns still
 read the current aliases and verify the profile before admitting a message.
 
-The installed runtime keeps one model-context reader worker for up to 30 minutes
-between requests. Extra readers still retire after one minute. Each turn reads
+The installed runtime keeps one model-context reader and one prompt-state worker
+for up to 30 minutes between requests. Extra workers still retire after one minute. Each turn reads
 its current transcript under the existing authority checks. There are no
 background requests to keep the reader warm.
 

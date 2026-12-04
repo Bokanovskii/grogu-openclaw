@@ -36,10 +36,17 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
-import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
+import {
+  isNotProtectedOwnerPrivateChat,
+  isProtectedChatOwnerPrivate,
+} from "./protected-sharing.js";
 
 type StoredReport = FeedbackDatabase["protected_feedback_reports"];
 type Db = ReturnType<typeof getNodeSqliteKysely<FeedbackDatabase>>;
+const isPrivate = (
+  db: DatabaseSync,
+  { profileId, chatId }: { profileId: string; chatId: string },
+) => isProtectedChatOwnerPrivate(db, { ownerProfileId: profileId, chatId });
 
 export function protectedFeedbackRows(
   database: OpenClawStateDatabase,
@@ -58,10 +65,11 @@ export function protectedFeedbackRows(
       .where("chat_id", "=", input.chatId)
       .orderBy("updated_at", "asc"),
   ).rows;
+  const ownerPrivate = isPrivate(database.db, input);
   return rows.map((row) => ({
     responseId: row.response_id,
     rating: row.rating,
-    reportId: row.report_id,
+    reportId: ownerPrivate ? null : row.report_id,
   }));
 }
 
@@ -125,7 +133,7 @@ export function setProtectedResponseRating(
         feedback: {
           responseId: input.responseId,
           rating: input.rating,
-          reportId: prior?.report_id ?? null,
+          reportId: isPrivate(db, input) ? null : (prior?.report_id ?? null),
         },
         created: !prior,
         ...(!prior
@@ -258,9 +266,7 @@ export function submitProtectedFeedbackReport(
   ensureProtectedFeedbackSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      if (
-        isProtectedChatOwnerPrivate(db, { ownerProfileId: input.profileId, chatId: input.chatId })
-      ) {
+      if (isPrivate(db, input)) {
         return { kind: "owner_private_chat" as const };
       }
       const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
@@ -446,9 +452,10 @@ function reportRecord(
     ? executeSqliteQuerySync(
         db,
         getNodeSqliteKysely<FeedbackDatabase>(db)
-          .selectFrom("protected_feedback_runs")
+          .selectFrom("protected_feedback_runs as run")
           .selectAll()
-          .where("id", "=", row.run_id),
+          .where("run.id", "=", row.run_id)
+          .where(isNotProtectedOwnerPrivateChat(db, "run.profile_id", "run.chat_id")),
       ).rows[0]
     : undefined;
   const evidence =
@@ -485,30 +492,16 @@ function reportRecord(
   };
 }
 
-const reportSelect = (queries: Db) =>
+const visibleReports = (db: DatabaseSync, queries: Db) =>
   queries
     .selectFrom("protected_feedback_reports as r")
+    .where(isNotProtectedOwnerPrivateChat(db, "r.profile_id", "r.chat_id"));
+
+const reportSelect = (db: DatabaseSync, queries: Db) =>
+  visibleReports(db, queries)
     .leftJoin("user_profiles as p", "p.id", "r.profile_id")
-    .select([
-      "r.id",
-      "r.submission_id",
-      "r.profile_id",
-      "r.chat_id",
-      "r.response_id",
-      "r.run_id",
-      "r.automation_id",
-      "r.automation_run_id",
-      "r.provider",
-      "r.model",
-      "r.agent_id",
-      "r.category",
-      "r.description",
-      "r.status",
-      "r.evidence_state",
-      "r.created_at",
-      "r.reviewed_at",
-      "p.display_name",
-    ]);
+    .selectAll("r")
+    .select("p.display_name");
 
 export function listProtectedFeedbackReports(
   database: OpenClawStateDatabase,
@@ -521,15 +514,17 @@ export function listProtectedFeedbackReports(
   ensureProtectedFeedbackSchema(database);
   const queries = getNodeSqliteKysely<FeedbackDatabase>(database.db);
   const cutoff = input.now - protectedFeedbackRetentionMs;
-  const open = queries
-    .selectFrom("protected_feedback_reports")
-    .select(sql<number>`count(*)`.as("count"))
-    .where("status", "=", "open");
-  const openCount = executeSqliteQuerySync(
+  const open = visibleReports(database.db, queries)
+    .select(["r.profile_id", "r.chat_id", sql<number>`count(*)`.as("count")])
+    .where("r.status", "=", "open")
+    .groupBy(["r.profile_id", "r.chat_id"]);
+  const openGroups = executeSqliteQuerySync(
     database.db,
-    input.allTime ? open : open.where("created_at", ">", cutoff),
-  ).rows[0]!.count;
-  let list = reportSelect(queries).orderBy("r.created_at", "desc").orderBy("r.id", "desc");
+    input.allTime ? open : open.where("r.created_at", ">", cutoff),
+  ).rows;
+  let list = reportSelect(database.db, queries)
+    .orderBy("r.created_at", "desc")
+    .orderBy("r.id", "desc");
   if (input.status === "open") {
     list = list.where("r.status", "=", "open");
   }
@@ -546,7 +541,11 @@ export function listProtectedFeedbackReports(
   const last = page.at(-1);
   return {
     reports: page.map((row) => reportRecord(database.db, row, input.now)),
-    openCount,
+    openCount: openGroups.reduce((count, row) => count + row.count, 0),
+    targets: [...openGroups, ...rows].map(({ profile_id, chat_id }) => ({
+      ownerProfileId: profile_id,
+      chatId: chat_id,
+    })),
     nextCursor:
       last && rows.length > page.length
         ? Buffer.from(`${last.created_at}:${last.id}`, "utf8").toString("base64url")
@@ -561,7 +560,11 @@ export function readProtectedFeedbackReport(
   ensureProtectedFeedbackSchema(database);
   const row = executeSqliteQuerySync(
     database.db,
-    reportSelect(getNodeSqliteKysely<FeedbackDatabase>(database.db)).where("r.id", "=", id),
+    reportSelect(database.db, getNodeSqliteKysely<FeedbackDatabase>(database.db)).where(
+      "r.id",
+      "=",
+      id,
+    ),
   ).rows[0];
   if (!row) {
     return undefined;
@@ -590,30 +593,24 @@ export function setProtectedFeedbackReportStatus(
 ): ProtectedReportRecord | undefined {
   ensureProtectedFeedbackSchema(database);
   const updated = runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
-      const row = executeSqliteQuerySync(
-        db,
-        queries
-          .selectFrom("protected_feedback_reports")
-          .select(["id", "status"])
-          .where("id", "=", input.id),
-      ).rows[0];
-      if (!row) {
-        return false;
-      }
+    ({ db }) =>
       executeSqliteQuerySync(
         db,
-        queries
+        getNodeSqliteKysely<FeedbackDatabase>(db)
           .updateTable("protected_feedback_reports")
           .set({
             status: input.status,
             reviewed_at: input.status === "reviewed" ? input.now : null,
           })
-          .where("id", "=", input.id),
-      );
-      return true;
-    },
+          .where("id", "=", input.id)
+          .where(
+            isNotProtectedOwnerPrivateChat(
+              db,
+              "protected_feedback_reports.profile_id",
+              "protected_feedback_reports.chat_id",
+            ),
+          ),
+      ).numAffectedRows === 1n,
     { path: database.path },
     { operationLabel: "protected.feedback.report.status" },
   );

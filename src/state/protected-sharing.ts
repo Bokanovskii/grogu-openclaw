@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
@@ -71,6 +72,21 @@ export function isProtectedChatOwnerPrivate(db: DatabaseSync, ref: ChatRef): boo
       ).rows[0],
     )
   );
+}
+
+// Non-protected databases do not have the marker table. NULL chat IDs do not match a marker.
+export function isNotProtectedOwnerPrivateChat(
+  db: DatabaseSync,
+  ownerRef: string,
+  chatRef: string,
+) {
+  return isSqliteStorageValueEncryptionStrict(db)
+    ? sql<boolean>`not exists (
+        select 1 from protected_owner_private_chats as privacy
+        where privacy.owner_profile_id = ${sql.ref(ownerRef)}
+          and privacy.chat_id = ${sql.ref(chatRef)}
+      )`
+    : sql<boolean>`true`;
 }
 
 /** Issue a fresh ID rather than trying to prove that an existing chat was never exposed. */

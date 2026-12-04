@@ -18,7 +18,11 @@ const workState = Type.Union([
   Type.Literal("monitoring"),
   Type.Literal("waiting"),
 ]);
-const status = Type.Union([Type.Literal("active"), Type.Literal("completion_pending")]);
+const status = Type.Union([
+  Type.Literal("active"),
+  Type.Literal("completion_pending"),
+  Type.Literal("expired"),
+]);
 const origin = Type.Union([
   Type.Literal("owner"),
   Type.Literal("noticed"),
@@ -46,6 +50,7 @@ const topicFields = {
   priority: Type.Optional(priority),
   purpose: Type.Optional(purpose),
   completionRule: Type.Optional(Type.Union([nonblank(2_000), Type.Null()])),
+  expiresAtMs: Type.Optional(nullableTimestamp),
   origin: Type.Optional(origin),
   notifyBar: Type.Optional(text(1_000)),
   aliases: Type.Optional(aliases),
@@ -269,6 +274,7 @@ export type Topic = {
   workState: Static<typeof workState>;
   status: Static<typeof status>;
   completionRule: string | null;
+  expiresAtMs: number | null;
   monitoringReason: string;
   origin: Static<typeof origin>;
   notifyBar: string;
@@ -654,6 +660,8 @@ const sharedSchedulingDescription =
   "due orders least-served first, then priority and oldest waiting. record_check uses expectedRevision " +
   "and a unique operationId per completed unit; it preserves content and keeps unfinished work ready. " +
   "Monitoring is workState monitoring with an actual monitoringReason and nextDueAtMs in the same call; other states take neither, and there is no default timer. " +
+  "When creating or reviewing a time-bound goal, set expiresAtMs to the actual natural deadline (for a one-day follow-up, about 24 hours); leave durable goals without an expiry. " +
+  "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. " +
   "Before each fetch use source_attempt; its id is the provider from source_list, never a topic id. If denied do not fetch. Record its attemptId via source_result " +
   "(ok/throttled/error/skipped, retryAfterMinutes for Retry-After). Saved-info synthesis needs no fetch. ";
 
@@ -696,6 +704,7 @@ export const memberToolDescription =
 export const memberProducerToolDescription =
   "Bounded intake into this member's encrypted Research lane. Use lookup/get for likely matching goals, then add a distinct goal or update its current revision with new evidence, sources, and uncertainty. " +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
+  "Set expiresAtMs for goals with a natural deadline, and leave open-ended goals without a deadline. " +
   "Use source_list, source_attempt and source_result for admitted provider budgets. Record actual outcomes, never invent evidence. " +
   "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, record useful-work counters, change source budgets, complete goals, or retire topics. " +
   "When supplied, sessions_send mode=post requests host-owned Main or linked delivery without granting these Research actions. " +

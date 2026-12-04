@@ -197,7 +197,10 @@ export async function readProtectedResearchTopics(
       continue;
     }
     for (const topic of page.topics) {
-      topics.push({ ...topic, lane, revision: String(topic.revision) });
+      const { status } = topic;
+      if (status !== "expired") {
+        topics.push({ ...topic, status, lane, revision: String(topic.revision) });
+      }
     }
     if (page.nextCursor) {
       return { topics, nextCursor: nextCursor(lane, page.nextCursor) };
@@ -209,7 +212,7 @@ export async function readProtectedResearchTopics(
 /** Member-safe detail of one open topic; session keys and private delivery state stay native. */
 export async function readProtectedResearchTopic(
   stateDir: string,
-  input: { id: string; lane: ProtectedTopicOutcomeLane },
+  input: { id: string; lane: ProtectedTopicOutcomeLane; expiry?: boolean },
   authority: Authority,
 ): Promise<{ topic: ProtectedResearchTopicDetail }> {
   await authority.revalidate();
@@ -229,7 +232,7 @@ export async function readProtectedResearchTopic(
   }
   await authority.revalidate();
   authority.assertCurrent();
-  if (!record) {
+  if (!record || (record.status === "expired" && !input.expiry)) {
     throw new ProtectedError(404, "topic_unavailable", "This topic is unavailable.");
   }
   const topic: ProtectedResearchTopicDetail = {
@@ -254,6 +257,7 @@ export async function readProtectedResearchTopic(
     updatedAtMs: record.updatedAtMs,
     lastCheckedAtMs: record.lastCheckedAtMs,
     nextDueAtMs: record.nextDueAtMs,
+    ...(input.expiry ? { expiresAtMs: record.expiresAtMs } : {}),
     lastNotifiedAtMs: record.lastNotifiedAtMs,
     serviceCount: record.serviceCount,
     linkedConversationCount: new Set(record.sessionRefs.map((ref) => ref.sessionKey)).size,
@@ -582,13 +586,15 @@ export function createProtectedResearchStorage(input: {
     async eligibleLanes(authority: Authority): Promise<ProtectedTopicOutcomeLane[]> {
       const eligible: ProtectedTopicOutcomeLane[] = [];
       for (const lane of ["member", "isolated"] as const) {
+        const now = Date.now();
+        const ledger = owner.ledger(authority, lane);
         await authority.revalidate();
         authority.assertCurrent();
-        const due = await owner.ledger(authority, lane).run(
+        const due = await ledger.run(
           (scope) =>
             scope.execute({
               type: "request",
-              input: { request: { action: "due", limit: 1 }, now: Date.now() },
+              input: { request: { action: "due", limit: 10 }, now },
             }),
           authority.assertCurrent,
           false,
@@ -598,7 +604,42 @@ export function createProtectedResearchStorage(input: {
         if (!isRecord(due) || !Array.isArray(due.topics)) {
           throw new Error("The native Research due queue returned an invalid result.");
         }
-        if (due.topics.length > 0) {
+        let actionable = false;
+        for (const topic of due.topics) {
+          if (
+            !isRecord(topic) ||
+            typeof topic.id !== "string" ||
+            typeof topic.revision !== "number"
+          ) {
+            throw new Error("The native Research due queue returned an invalid topic.");
+          }
+          if (typeof topic.expiresAtMs !== "number" || topic.expiresAtMs > now) {
+            actionable = true;
+            continue;
+          }
+          const { id, revision, expiresAtMs } = topic;
+          await owner.mutate(authority, lane, (assertAdmission, admission) =>
+            ledger.run(
+              (scope) =>
+                scope.execute({
+                  type: "request",
+                  input: {
+                    request: {
+                      action: "record_check",
+                      id,
+                      expectedRevision: revision,
+                      operationId: `natural-expiry:${expiresAtMs}:${revision}`,
+                    },
+                    now,
+                  },
+                }),
+              assertAdmission,
+              true,
+              admission,
+            ),
+          );
+        }
+        if (actionable) {
           eligible.push(lane);
         }
       }
@@ -751,6 +792,10 @@ export function createProtectedResearchStorage(input: {
                         input: { id: current.topicId, expectedRevision: selected.topic.revision },
                       });
                       if (
+                        topic.status === "expired" ||
+                        (topic.status === "active" &&
+                          topic.expiresAtMs !== null &&
+                          topic.expiresAtMs <= Date.now()) ||
                         topic.createdAtMs !== current.topicCreatedAtMs ||
                         (current.completionId !== null &&
                           (topic.status !== "completion_pending" ||

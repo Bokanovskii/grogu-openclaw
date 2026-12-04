@@ -6,6 +6,7 @@ import type {
   CompletionReceipt,
   LedgerOperations,
   Request,
+  Topic,
 } from "./schema.js";
 
 type CompletionRequest = Extract<
@@ -54,11 +55,17 @@ export function handleCompletion(
   r.expectRevision(topic, request.expectedRevision);
   if (request.action === "complete") {
     r.active(topic);
+    if (topic.expiresAtMs !== null && topic.expiresAtMs <= now) {
+      throw new Error(
+        "This Research topic expired. Record the deadline without claiming completion.",
+      );
+    }
     if (!evidence.mainSession) {
       throw new Error(
         "Configure Research Topics delivery and an existing Main session before completion.",
       );
     }
+
     if (!topic.completionRule) {
       throw new Error("Record the topic's completionRule before completing its research.");
     }
@@ -156,4 +163,14 @@ export function handleCompletion(
     );
   }
   return r.delete(topic.id);
+}
+
+export function expireResearchTopic(r: Records, topic: Topic, now: number) {
+  return r.bump(topic, now, {
+    status: "expired",
+    workState: "waiting",
+    monitoringReason: "",
+    nextDueAtMs: null,
+    completedAtMs: now,
+  });
 }

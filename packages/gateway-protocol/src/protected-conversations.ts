@@ -83,7 +83,11 @@ export const ProtectedResearchTopicDetailSchema = node({
   title: Type.String({ minLength: 1, maxLength: 240 }),
   revision,
   lane: Type.Union([Type.Literal("member"), Type.Literal("isolated")]),
-  status: Type.Union([Type.Literal("active"), Type.Literal("completion_pending")]),
+  status: Type.Union([
+    Type.Literal("active"),
+    Type.Literal("completion_pending"),
+    Type.Literal("expired"),
+  ]),
   workState: Type.Union([
     Type.Literal("ready"),
     Type.Literal("monitoring"),
@@ -104,6 +108,7 @@ export const ProtectedResearchTopicDetailSchema = node({
   updatedAtMs: Type.Integer({ minimum: 0 }),
   lastCheckedAtMs: nullableTimestamp,
   nextDueAtMs: nullableTimestamp,
+  expiresAtMs: Type.Optional(nullableTimestamp),
   lastNotifiedAtMs: nullableTimestamp,
   serviceCount: Type.Integer({ minimum: 0 }),
   linkedConversationCount: Type.Integer({ minimum: 0 }),

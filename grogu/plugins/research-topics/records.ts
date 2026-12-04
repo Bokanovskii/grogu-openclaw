@@ -44,6 +44,7 @@ export const summaryColumns = [
   "topics.origin",
   "topics.notifyBar",
   "topics.nextDueAtMs",
+  "topics.expiresAtMs",
   "topics.lastCheckedAtMs",
   "topics.revision",
   "topics.serviceCount",
@@ -315,39 +316,47 @@ export class Records {
       .where("status", "=", "active")
       .where((eb) =>
         eb.or([
+          eb("expiresAtMs", "<=", now),
           eb("workState", "=", "ready"),
           eb.and([eb("workState", "=", "monitoring"), eb("nextDueAtMs", "<=", now)]),
         ]),
       )
       .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom("topic_sources as ts")
-              .innerJoin("sources as s", "s.id", "ts.sourceId")
-              .select("s.id")
-              .whereRef("ts.topicId", "=", "topics.id")
-              .where((inner) =>
-                inner.or([
-                  inner("s.backoffUntilMs", ">", now),
-                  inner(
+        eb.or([
+          eb("expiresAtMs", "<=", now),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("topic_sources as ts")
+                .innerJoin("sources as s", "s.id", "ts.sourceId")
+                .select("s.id")
+                .whereRef("ts.topicId", "=", "topics.id")
+                .where((inner) =>
+                  inner.or([
+                    inner("s.backoffUntilMs", ">", now),
                     inner(
-                      "s.lastAttemptedAtMs",
-                      "+",
-                      inner("s.minimumIntervalMinutes", "*", 60_000),
+                      inner(
+                        "s.lastAttemptedAtMs",
+                        "+",
+                        inner("s.minimumIntervalMinutes", "*", 60_000),
+                      ),
+                      ">",
+                      now,
                     ),
-                    ">",
-                    now,
-                  ),
-                  inner(
-                    inner("s.lastFetchedAtMs", "+", inner("s.minimumIntervalMinutes", "*", 60_000)),
-                    ">",
-                    now,
-                  ),
-                ]),
-              ),
+                    inner(
+                      inner(
+                        "s.lastFetchedAtMs",
+                        "+",
+                        inner("s.minimumIntervalMinutes", "*", 60_000),
+                      ),
+                      ">",
+                      now,
+                    ),
+                  ]),
+                ),
+            ),
           ),
-        ),
+        ]),
       );
   }
 

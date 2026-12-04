@@ -72,31 +72,39 @@ export async function retrySparkyAdmission<T>(
     sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   } = {},
 ): Promise<T> {
-  if (model.provider !== "sparky" || !process.env.GROGU_PROFILE_FILE) {
+  const protectedRuntime = process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1";
+  if (model.provider !== "sparky" || (!protectedRuntime && !process.env.GROGU_PROFILE_FILE)) {
     return open();
   }
   const { signal, timeoutMs = 300_000, now = Date.now, sleep = waitForAdmission } = options;
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
     throw new RangeError("Invalid admission retry budget");
   }
-  const deadline = now() + timeoutMs;
+  const retryDeadline = now() + (protectedRuntime ? Math.min(timeoutMs, 4_000) : timeoutMs);
+  const maxRetries = protectedRuntime ? 2 : 19;
   const admissionWait = getAiTransportHost().withProviderAdmissionWait;
   for (let attempt = 0; ; attempt++) {
     throwIfAdmissionAborted(signal);
     try {
       return await open();
     } catch (error) {
-      if (!admissionRejected(error) || attempt >= 19) {
+      if (!admissionRejected(error) || attempt >= maxRetries) {
         throw error;
       }
       throwIfAdmissionAborted(signal);
-      const delayMs = (parseRetryAfterErrorSeconds(error, now()) ?? 15) * 1_000;
-      if (!Number.isFinite(delayMs) || delayMs >= deadline - now()) {
+      const retryAfterSeconds = parseRetryAfterErrorSeconds(error, now());
+      const delayMs = protectedRuntime
+        ? Math.max(
+            (retryAfterSeconds ?? 0) * 1_000,
+            500 * 2 ** attempt + Math.floor(Math.random() * 250),
+          )
+        : (retryAfterSeconds ?? 15) * 1_000;
+      if (!Number.isFinite(delayMs) || delayMs >= retryDeadline - now()) {
         throw error;
       }
       await (admissionWait ? admissionWait(() => sleep(delayMs, signal)) : sleep(delayMs, signal));
       throwIfAdmissionAborted(signal);
-      if (now() >= deadline) {
+      if (now() >= retryDeadline) {
         throw error;
       }
     }

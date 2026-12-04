@@ -1984,6 +1984,7 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
   }> = [];
   const scriptOutput = '<script>alert("inert")</script>\n';
   const scriptFileBytes = Buffer.from([0, 255, 0x89, 0x50, 0x4e, 0x47, 13, 10]);
+  let busyRefusals = 0;
   const provider = createServer((request, response) => {
     void (async () => {
       const chunks: Buffer[] = [];
@@ -1995,6 +1996,12 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
       const messages = body.messages as Array<{ role: string; content?: unknown }>;
       const userIndex = messages.findLastIndex((message) => message.role === "user");
       const currentMessages = messages.slice(userIndex);
+      if (busyRefusals > 0) {
+        busyRefusals--;
+        response.writeHead(429, { "content-type": "application/json", "retry-after-ms": "1" });
+        response.end(JSON.stringify({ error: { message: "Concurrency limit reached" } }));
+        return;
+      }
       const script = JSON.stringify(currentMessages[0]?.content).includes(
         "Prove temporary script delivery",
       );
@@ -2291,6 +2298,9 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
     call,
     completed,
     requests,
+    refuseSparkyRequests(count: number) {
+      busyRefusals = count;
+    },
     workerCalls,
     user,
     scriptOutput,
@@ -2300,6 +2310,41 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
 }
 
 let ordinaryScriptProof: ReturnType<typeof proveOrdinaryScriptOutput> | undefined;
+
+void test("Main reports a busy Sparky after three rejected provider requests", async (t) => {
+  const releaseEntry = process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY;
+  process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY = "1";
+  t.after(() => {
+    if (releaseEntry === undefined) {
+      delete process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY;
+    } else {
+      process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY = releaseEntry;
+    }
+  });
+  const { call, requests, refuseSparkyRequests, user } = await getScriptHttpFixture();
+  const headers = {
+    "x-grogu-profile": user.id,
+    "x-alcove-capabilities": "automation-conversations-v1",
+  };
+  const main = await call("/conversations/main", { headers });
+  assert.equal(main.status, 200, await main.clone().text());
+  const { chatId } = await main.json();
+  const requestStart = requests.length;
+  refuseSparkyRequests(3);
+  const turn = await call(`/chats/${chatId}/turns`, {
+    method: "POST",
+    headers,
+    body: '{"provider":"sparky","text":"Check the protected Sparky busy limit"}',
+  });
+  assert.equal(turn.status, 200);
+  const stream = await turn.text();
+  assert.equal(requests.length - requestStart, 3, stream);
+  assert.match(
+    stream,
+    /"code":"provider_busy","message":"Sparky is busy\. Wait a moment, then try again\."/,
+  );
+  assert.doesNotMatch(stream, /"type":"(?:done|delta|reasoning|activity)"/);
+});
 
 function getOrdinaryScriptProof() {
   return (ordinaryScriptProof ??= proveOrdinaryScriptOutput());

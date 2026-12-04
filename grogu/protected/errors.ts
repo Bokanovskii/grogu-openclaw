@@ -33,7 +33,7 @@ function providerFailure({ reason, provider }: FailoverError): ProtectedError {
             503,
             "provider_busy",
             sparky
-              ? "Sparky is busy with other work. Wait a minute, then send again."
+              ? "Sparky is busy. Wait a moment, then try again."
               : "The model service is busy. Wait a minute, then send again.",
           )
         : new ProtectedError(

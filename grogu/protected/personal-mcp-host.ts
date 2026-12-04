@@ -2,7 +2,10 @@ import {
   createForegroundPersonalReadSlot,
   type ForegroundPersonalReadOperator,
 } from "./personal-mcp-foreground-admission.js";
-import type { LocalForegroundCalendarList } from "./personal-mcp.js";
+import type {
+  LocalForegroundCalendarList,
+  LocalForegroundMessagesConversation,
+} from "./personal-mcp.js";
 import { createPersonalReaderCalendarOperator } from "./personal-reader-control.js";
 import type { parseRuntimeSettings } from "./settings.js";
 
@@ -13,6 +16,10 @@ type Connector = Readonly<{
   operator: Omit<ForegroundPersonalReadOperator, "sessionId" | "slot" | "observeStatus"> &
     Required<Pick<ForegroundPersonalReadOperator, "observeStatus">>;
 }>;
+
+type CalendarReader = Omit<Connector, "operator"> &
+  Pick<LocalForegroundCalendarList, "selectedCalendars"> &
+  Parameters<typeof createPersonalReaderCalendarOperator>[0];
 
 /** Supplied by trusted host code, never by member requests or runtime JSON. */
 export type ProtectedPersonalConnectionHost = Readonly<{
@@ -26,10 +33,11 @@ export type ProtectedPersonalConnectionHost = Readonly<{
         calendar: Connector & Pick<LocalForegroundCalendarList, "selectedCalendars">;
         recentMessages: Connector;
       }
+    | { calendarReader: CalendarReader }
     | {
-        calendarReader: Omit<Connector, "operator"> &
-          Pick<LocalForegroundCalendarList, "selectedCalendars"> &
-          Parameters<typeof createPersonalReaderCalendarOperator>[0];
+        messagesReader: Connector &
+          Pick<LocalForegroundMessagesConversation, "reviewedConversation">;
+        calendarReader?: CalendarReader;
       }
   );
 
@@ -43,6 +51,13 @@ export function composeProtectedPersonalConnectionHost(
   if (!settings.localPersonalConnections) {
     return undefined;
   }
+  const calendarReader = host && "calendarReader" in host ? host.calendarReader : undefined;
+  const messagesReader = host && "messagesReader" in host ? host.messagesReader : undefined;
+  const nativeIds = [
+    ...(calendarReader ? [calendarReader.id, calendarReader.generation] : []),
+    ...(messagesReader ? [messagesReader.id, messagesReader.operator.generation] : []),
+  ];
+  const validId = (id: string) => /^[\w-]{1,256}$/u.test(id);
   if (
     !host ||
     !settings.ownerSubject ||
@@ -50,13 +65,13 @@ export function composeProtectedPersonalConnectionHost(
     host.ownerSubject !== settings.ownerSubject ||
     !host.profileId ||
     !host.sessionId ||
-    ("calendarReader" in host
-      ? !/^[a-f0-9]{64}$/u.test(host.sessionId) ||
-        ![host.profileId, host.calendarReader.id, host.calendarReader.generation].every((id) =>
-          /^[\w-]{1,256}$/u.test(id),
-        )
-      : ![host.calendar.id, host.recentMessages.id].every((id) => /^[\w-]{1,256}$/u.test(id)) ||
-        host.calendar.id === host.recentMessages.id)
+    ("recentMessages" in host
+      ? ![host.calendar.id, host.recentMessages.id].every(validId) ||
+        host.calendar.id === host.recentMessages.id
+      : !nativeIds.length ||
+        !/^[a-f0-9]{64}$/u.test(host.sessionId) ||
+        ![host.profileId, ...nativeIds].every(validId) ||
+        (calendarReader && calendarReader.id === messagesReader?.id))
   ) {
     throw new Error(
       "Local personal connections require a matching owner and trusted host binding.",
@@ -74,27 +89,30 @@ export function composeProtectedPersonalConnectionHost(
     profileId,
     operator: { sessionId, generation, slot, observeStatus, admit, retire },
   });
-  if ("calendarReader" in host) {
-    const { generation, tls, assertEnabled, selectedCalendars } = host.calendarReader;
+  if ("recentMessages" in host) {
     return {
       localForegroundCalendarList: {
-        ...bind({
-          ...host.calendarReader,
-          operator: createPersonalReaderCalendarOperator({
-            generation,
-            tls,
-            assertEnabled,
-          }),
-        }),
-        selectedCalendars,
+        ...bind(host.calendar),
+        selectedCalendars: host.calendar.selectedCalendars,
       },
+      localForegroundRecentMessages: bind(host.recentMessages),
     };
   }
   return {
-    localForegroundCalendarList: {
-      ...bind(host.calendar),
-      selectedCalendars: host.calendar.selectedCalendars,
-    },
-    localForegroundRecentMessages: bind(host.recentMessages),
+    ...(calendarReader && {
+      localForegroundCalendarList: {
+        ...bind({
+          ...calendarReader,
+          operator: createPersonalReaderCalendarOperator(calendarReader),
+        }),
+        selectedCalendars: calendarReader.selectedCalendars,
+      },
+    }),
+    ...(messagesReader && {
+      localForegroundMessagesReader: {
+        ...bind(messagesReader),
+        reviewedConversation: messagesReader.reviewedConversation,
+      },
+    }),
   };
 }

@@ -356,9 +356,10 @@ import {
 import {
   createForegroundCalendarList,
   createForegroundRecentMessages,
-  createSyntheticForegroundMessagesConversation,
+  createForegroundMessagesConversation,
   type createPersonalMcpBroker,
   type LocalForegroundCalendarList,
+  type LocalForegroundMessagesConversation,
   type LocalForegroundRecentMessages,
   type ObservedPersonalConnection,
   type PrivatePersonalRead,
@@ -712,6 +713,7 @@ export function createProtectedHttp(options: {
   localForegroundCalendarList?: LocalForegroundCalendarList;
   syntheticForegroundRecentMessages?: SyntheticForegroundRecentMessages;
   localForegroundRecentMessages?: LocalForegroundRecentMessages;
+  localForegroundMessagesReader?: LocalForegroundMessagesConversation;
   syntheticForegroundMessagesConversation?: SyntheticForegroundMessagesConversation;
   syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
   ownerGmail?: ReturnType<typeof createOwnerGmail>;
@@ -1099,15 +1101,33 @@ export function createProtectedHttp(options: {
   const fixtureGmail = syntheticForegroundGmailSearch
     ? createForegroundGmailSearch(syntheticForegroundGmailSearch)
     : undefined;
-  const { localForegroundRecentMessages, syntheticForegroundRecentMessages } = options;
+  const {
+    localForegroundRecentMessages,
+    localForegroundMessagesReader,
+    syntheticForegroundRecentMessages,
+    syntheticForegroundMessagesConversation,
+  } = options;
   if (localForegroundRecentMessages && syntheticForegroundRecentMessages) {
     throw new Error("Configure only one foreground recent Messages source.");
   }
-  const messagesSource = localForegroundRecentMessages ?? syntheticForegroundRecentMessages;
+  if (
+    localForegroundMessagesReader &&
+    (localForegroundRecentMessages ||
+      syntheticForegroundRecentMessages ||
+      syntheticForegroundMessagesConversation)
+  ) {
+    throw new Error("Configure the local Messages reader without other Messages sources.");
+  }
+  const messagesSource =
+    localForegroundMessagesReader ??
+    localForegroundRecentMessages ??
+    syntheticForegroundRecentMessages;
   const foregroundMessages = messagesSource && createForegroundRecentMessages(messagesSource);
-  const foregroundConversation = options.syntheticForegroundMessagesConversation
-    ? createSyntheticForegroundMessagesConversation(options.syntheticForegroundMessagesConversation)
-    : undefined;
+  const conversationSource =
+    localForegroundMessagesReader ?? syntheticForegroundMessagesConversation;
+  const foregroundConversation =
+    conversationSource && createForegroundMessagesConversation(conversationSource);
+  const conversationReadStatus = localForegroundMessagesReader && foregroundMessages?.status;
   // One slot per standalone read bounds both pending and in-flight work.
   const foregroundReadActions = new Map<
     "calendar" | "messages" | "messages-conversation",
@@ -6896,7 +6916,7 @@ export function createProtectedHttp(options: {
         };
         const revalidateEligibleRead = async () => {
           await revalidateRead();
-          const status = (calendar ?? messages)?.status;
+          const status = conversation ? conversationReadStatus : (calendar ?? messages)?.status;
           if (status) {
             const observation = await status.observe(request.signal);
             assertReadGrant();
@@ -7500,11 +7520,14 @@ export function createProtectedHttp(options: {
       if (pathname === "/me" && method === "GET") {
         const calendar = negotiatedForegroundCalendar();
         const recentMessages = negotiatedRecentMessages();
-        const [calendarStatus, recentMessagesStatus] = await Promise.all([
+        const messagesConversation = negotiatedMessagesConversation();
+        const messagesReadStatus =
+          recentMessages?.status ?? (messagesConversation ? conversationReadStatus : undefined);
+        const [calendarStatus, messagesStatus] = await Promise.all([
           calendar?.status?.observe(request.signal),
-          recentMessages?.status?.observe(request.signal),
+          messagesReadStatus?.observe(request.signal),
         ]);
-        if (calendar?.status || recentMessages?.status) {
+        if (calendar?.status || messagesReadStatus) {
           await revalidate();
           assertCurrent();
         }
@@ -7614,11 +7637,13 @@ export function createProtectedHttp(options: {
             ...(negotiatedForegroundGmail() ? { foregroundGmailSearch: true } : {}),
             ...(negotiatedOwnerGmail ? { ownerGmailConnection: true } : {}),
             ...(recentMessages &&
-            (!recentMessages.status ||
-              (recentMessagesStatus && !recentMessagesStatus.revoked?.aborted))
+            (!recentMessages.status || (messagesStatus && !messagesStatus.revoked?.aborted))
               ? { foregroundRecentMessages: true }
               : {}),
-            ...(negotiatedMessagesConversation() ? { foregroundMessagesConversation: true } : {}),
+            ...(negotiatedMessagesConversation() &&
+            (!conversationReadStatus || (messagesStatus && !messagesStatus.revoked?.aborted))
+              ? { foregroundMessagesConversation: true }
+              : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),

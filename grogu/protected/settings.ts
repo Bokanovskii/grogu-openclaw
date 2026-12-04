@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SecretRef } from "../../src/config/types.secrets.js";
 import type { StorageLimits } from "./capacity.js";
 import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
+import { isPublicCopilotAccountEndpoint } from "./models.js";
 import { reportReaderDigestPattern } from "./report-reader.js";
 import type { ProtectedModel } from "./turns.js";
 
@@ -74,6 +75,7 @@ export function parseRuntimeSettings(value: unknown) {
     browser,
     memberScripts,
     localPersonalConnections,
+    privateConnectorCopilotOrigin,
     ownerGmail,
     reportReaderDigest,
   } = value;
@@ -98,6 +100,10 @@ export function parseRuntimeSettings(value: unknown) {
     (browser !== undefined && browser !== "fresh") ||
     (memberScripts !== undefined && typeof memberScripts !== "boolean") ||
     (localPersonalConnections !== undefined && typeof localPersonalConnections !== "boolean") ||
+    (privateConnectorCopilotOrigin !== undefined &&
+      (typeof privateConnectorCopilotOrigin !== "string" ||
+        !isPublicCopilotAccountEndpoint(privateConnectorCopilotOrigin) ||
+        ownerSubject === undefined)) ||
     (ownerGmail !== undefined && typeof ownerGmail !== "boolean") ||
     (ownerGmail === true && ownerSubject === undefined) ||
     (reportReaderDigest !== undefined &&
@@ -124,6 +130,7 @@ export function parseRuntimeSettings(value: unknown) {
     ...(browser === "fresh" ? { browser } : {}),
     ...(memberScripts === undefined ? {} : { memberScripts }),
     ...(localPersonalConnections === undefined ? {} : { localPersonalConnections }),
+    ...(privateConnectorCopilotOrigin === undefined ? {} : { privateConnectorCopilotOrigin }),
     ...(ownerGmail === true ? { ownerGmail } : {}),
     ...(reportReaderDigest === undefined ? {} : { reportReaderDigest }),
     sparkySecret: sparkyRef,

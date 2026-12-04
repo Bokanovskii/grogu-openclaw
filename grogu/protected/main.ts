@@ -369,6 +369,9 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     storageLimits: settings.storageLimits,
     assertStorageHostCurrent: () => stateOwner.assertCurrent(),
     ...(disclosureTransport ? { proxyDisclosures: disclosureTransport.register } : {}),
+    privateConnectorCopilotOrigin: behindReleaseEntry
+      ? settings.privateConnectorCopilotOrigin
+      : undefined,
     agentExtensions: [protectedResearchAgent],
     verifyIdentity,
     answerAccessProof: verifyIdentity.answerProof,

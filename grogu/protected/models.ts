@@ -263,7 +263,14 @@ export function createProtectedCopilotModelLookup(
             signal: authority.signal,
             ...(accountFetch
               ? {
-                  onQualified(scope) {
+                  onQualified(scope, explicitEndpoint) {
+                    if (explicitEndpoint !== pinnedEndpoint) {
+                      throw new ProtectedError(
+                        403,
+                        "model_unavailable",
+                        "The private model route is unavailable.",
+                      );
+                    }
                     qualifiedRuntimeAuth = scope;
                   },
                   async fetchImpl(input, init) {

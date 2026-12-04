@@ -81,6 +81,9 @@ export function createProtectedModelAccounts(
   return {
     available,
     status,
+    async selectedAccountId(authority: Authority) {
+      return (await selected(authority))?.id;
+    },
     async listGrants(authority: Authority, cursor?: string) {
       await authority.revalidate();
       const page = await listUserModelAccountGrantsAsync(

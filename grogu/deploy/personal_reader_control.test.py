@@ -1,8 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import plistlib
+import socket
 import sqlite3
+import subprocess
 import tempfile
 from threading import Event
 import unittest
@@ -10,6 +13,80 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import personal_reader_control as control
+
+
+class CalendarAuthorizationStatusTest(unittest.TestCase):
+    def test_only_exact_live_reader_status_is_reported_after_retirement(self):
+        for scenario in ("success", "wrong-peer", "extra-output", "unknown-status", "wrong-job", "bootout-fails"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary) / "probe"
+                peer = socket.socket(socket.AF_UNIX)
+                state = "absent"
+                pid = 1234
+                commands = []
+
+                def launchctl(action, *args):
+                    nonlocal state
+                    commands.append(action)
+                    stdout, status = b"", 0
+                    if action == "print":
+                        if state == "absent":
+                            status = 113
+                        else:
+                            path = os.fsencode(root / "launch.plist")
+                            job_pid = pid + 1 if scenario == "wrong-job" else pid
+                            stdout = b"\tpath = %s\n\tpid = %d\n" % (path, job_pid)
+                    elif action == "bootstrap":
+                        self.assertEqual(args, ("gui/501", str(root / "launch.plist")))
+                        self.assertEqual(plistlib.loads((root / "launch.plist").read_bytes()), {
+                            "Label": "ai.grogu.calendar-status",
+                            "ProgramArguments": [
+                                "/Library/PrivilegedHelperTools/ai.grogu.personal-reader",
+                                "--calendar-authorization-status",
+                            ],
+                        })
+                        state = "loaded"
+                    elif action == "kickstart":
+                        peer.connect(str(root / "result"))
+                        peer.sendall({
+                            "extra-output": b"\x02!", "unknown-status": b"\xff",
+                        }.get(scenario, b"\x02"))
+                        stdout = b"1234\n"
+                    elif action == "bootout":
+                        if scenario == "bootout-fails":
+                            status = 1
+                        else:
+                            state = "absent"
+                    else:
+                        self.fail(f"unexpected launchctl action {action}")
+                    return subprocess.CompletedProcess(args, status, stdout)
+
+                def verify_peer(_connection, actual_pid):
+                    self.assertEqual(actual_pid, pid)
+                    if scenario == "wrong-peer":
+                        raise control.Refused
+
+                def signal_probe(actual_pid, signal):
+                    self.assertEqual((actual_pid, signal, state), (pid, 0, "absent"))
+                    raise ProcessLookupError
+
+                with (
+                    peer,
+                    patch.object(control, "status_launchctl", side_effect=launchctl),
+                    patch.object(control, "verify_status_peer", side_effect=verify_peer),
+                    patch.object(control.os, "kill", side_effect=signal_probe),
+                ):
+                    if scenario == "success":
+                        self.assertEqual(control.calendar_authorization_status(root, lambda: True), "fullAccess")
+                        self.assertFalse(root.exists())
+                    else:
+                        with self.assertRaises(control.Refused):
+                            control.calendar_authorization_status(root, lambda: True)
+                        uncleared = scenario in ("wrong-job", "bootout-fails")
+                        self.assertEqual(root.is_dir(), uncleared)
+                        if uncleared:
+                            self.assertEqual((root / "pid").read_text(), "1234\n")
+                    self.assertEqual("bootout" in commands, scenario != "wrong-job")
 
 
 class Reader:

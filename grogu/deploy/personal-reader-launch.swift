@@ -7,6 +7,7 @@ private let root = "/private/var/db/ai.grogu.personal-reader"
 private let launcher = "/Library/PrivilegedHelperTools/ai.grogu.personal-reader"
 private let calendarApp = "/Library/PrivilegedHelperTools/Grogu Calendar Reader.app"
 private let calendar = calendarApp + "/Contents/MacOS/ai.grogu.calendar-reader"
+private let calendarStatusSocket = "/private/var/db/ai.grogu.calendar-status/result"
 private let seaglassPayload = "/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload"
 private let seaglassMode = "seaglass-native-one-shot-v1"
 private let seaglassDryRoot = "/private/var/db/ai.grogu.seaglass-dry"
@@ -149,6 +150,61 @@ func checkCalendarSignature(_ app: String, requirement expected: String, strict:
   _ = try checkCodeSignature(app, requirement: expected, flags: flags)
 }
 
+private func checkInstalledCalendar(statusOnly: Bool) throws {
+  let local = ReaderPins.calendarDigests != nil
+  if let digests = ReaderPins.calendarDigests {
+    for relative in digests.keys {
+      _ = try trustedFile(calendarApp + "/" + relative, noACL: true)
+    }
+    try checkCalendarContents(calendarApp, digests: digests)
+  } else {
+    _ = try trustedFile(calendar, noACL: statusOnly)
+    _ = try trustedFile(calendarApp + "/Contents/Info.plist", noACL: statusOnly)
+    if statusOnly {
+      _ = try trustedFile(calendarApp + "/Contents/_CodeSignature/CodeResources", noACL: true)
+    }
+  }
+  try checkCalendarSignature(calendarApp, requirement: ReaderPins.calendarRequirement,
+    strict: local || statusOnly)
+  if statusOnly {
+    guard Bundle(path: calendarApp)?.executableURL?.path == calendar else {
+      throw ReaderLaunchError.refused
+    }
+  }
+}
+
+private func launchCalendarStatus() throws -> Never {
+  _ = try trustedFile(launcher, mode: 0o755, noACL: true)
+  try checkInstalledCalendar(statusOnly: true)
+  try checkTrustedParents(calendarStatusSocket, noACL: true)
+  var address = sockaddr_un()
+  let length = socklen_t(MemoryLayout<sockaddr_un>.size)
+  address.sun_len = UInt8(length)
+  address.sun_family = sa_family_t(AF_UNIX)
+  let path = calendarStatusSocket.utf8CString
+  guard path.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+    throw ReaderLaunchError.refused
+  }
+  withUnsafeMutableBytes(of: &address.sun_path) { storage in
+    path.withUnsafeBytes { storage.copyBytes(from: $0) }
+  }
+  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+  guard fd > STDERR_FILENO else { throw ReaderLaunchError.refused }
+  defer { close(fd) }
+  var timeout = timeval(tv_sec: 15, tv_usec: 0)
+  let connected = withUnsafePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      connect(fd, $0, length)
+    }
+  }
+  guard connected == 0,
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
+    dup2(fd, STDIN_FILENO) == STDIN_FILENO,
+    fcntl(fd, F_SETFD, FD_CLOEXEC) == 0
+  else { throw ReaderLaunchError.refused }
+  try execute([calendar, "--authorization-status"])
+}
+
 private func checkCodeSignature(_ path: String, requirement expected: String, flags: UInt32) throws -> SecStaticCode {
   var code: SecStaticCode?
   var requirement: SecRequirement?
@@ -211,10 +267,14 @@ func launchPersonalReader() throws {
   var console = stat()
   let arguments = Array(CommandLine.arguments.dropFirst())
   let dry = arguments == ["--seaglass-dry"]
-  guard (arguments.isEmpty || dry), getuid() == 501, geteuid() == 501,
+  let calendarStatus = arguments == ["--calendar-authorization-status"]
+  guard (arguments.isEmpty || dry || calendarStatus), getuid() == 501, geteuid() == 501,
     stat("/dev/console", &console) == 0, console.st_uid == 501,
     chdir("/") == 0
   else { throw ReaderLaunchError.refused }
+  if calendarStatus {
+    try launchCalendarStatus()
+  }
   if dry {
     let pins = try trustedFile(seaglassDryRoot + "/reader-tls.json", mode: 0o644, noACL: true)
     guard let digest = ReaderPins.seaglassDryDigest,
@@ -250,16 +310,7 @@ func launchPersonalReader() throws {
     _ = try trustedFile(launcher, mode: 0o755, noACL: true)
   }
   if !sealedLaunch {
-    if let digests = ReaderPins.calendarDigests {
-      for relative in digests.keys {
-        _ = try trustedFile(calendarApp + "/" + relative, noACL: true)
-      }
-      try checkCalendarContents(calendarApp, digests: digests)
-    } else {
-      _ = try trustedFile(calendar)
-      _ = try trustedFile(calendarApp + "/Contents/Info.plist")
-    }
-    try checkCalendarSignature(calendarApp, requirement: ReaderPins.calendarRequirement, strict: local)
+    try checkInstalledCalendar(statusOnly: false)
   }
   try execute(command)
 }

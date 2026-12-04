@@ -3817,20 +3817,41 @@ Set the Calendar provider `command` to
 The app stays outside `/Applications`, which can be group-writable on macOS
 and would fail the reader's immutable-path check.
 
-In the `charlieward` GUI session, launch the installed app using
+Keep the Calendar registration disabled. Install the matching reviewed release
+helper, personal reader controller, signed launcher, and signed app before
+qualification. The existing operator release command accepts this fixed action
+with no operands:
+
+```sh
+/usr/bin/sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release calendar-authorization-status
+```
+
+Before granting access, require `notDetermined` or `denied` from this command.
+It uses the release lock to launch the fixed app in the UID 501 GUI session.
+The app checks authorization without opening an EventKit store or displaying a
+prompt. The controller checks the responding process and confirms that the
+child and its dedicated launchd job are gone before reporting a status.
+The app returns status only on the fixed socket from the root controller.
+This action does not publish an ordinary read grant or start the read service.
+
+In the `charlieward` GUI session, launch the exact installed app using
 `/usr/bin/open '/Library/PrivilegedHelperTools/Grogu Calendar Reader.app'`.
 Click **Request Full Access** in the app, then allow macOS's Calendar prompt.
-If the prompt was previously denied, use **System Settings → Privacy &
-Security → Calendars → Grogu Calendar Reader** and choose **Full Access** if
-macOS shows that identity. The same signed app executable handles stdio
-Calendar requests without prompting. Before enabling, verify that macOS
-attributes an actual controller-launched synthetic read to that app, not to
-the launch label, Node, Terminal, or another process. A signature and a
-successful GUI grant alone do not prove this. When replacing a locally built
-app, keep the same path and identifier, but re-grant Calendar access for the
-new build and requalify attribution. Do not grant Full Disk Access to
-the Calendar app or the launcher. There is no supported Messages permission
-step until the intended Messages reader's responsible identity is qualified.
+Run the same release command again and require `fullAccess`. For a mismatch,
+revoke the Calendar grant and stop the pilot. If a probe leaves `/private/var/db/ai.grogu.calendar-status`
+or retains the release lock, do not retry. The release owner must settle the
+exact `gui/501/ai.grogu.calendar-status` job and recorded child before clearing
+the probe state and lock.
+
+The status proves that the controller-launched status-only app sees the grant.
+It does not prove which process macOS treats as responsible for the ordinary
+reader, or that no other app has a grant. Record process identity and retirement
+separately for the first owner-approved read in the pilot. When replacing a
+locally built app, keep the same path and identifier, re-grant Calendar access
+for the new build, and qualify it again. Do not grant Full Disk Access to the
+Calendar app or launcher.
+There is no supported Messages permission step until the intended Messages
+reader's responsible identity is qualified.
 
 ### Exact-operation approval (synthetic only)
 

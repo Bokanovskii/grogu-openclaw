@@ -117,16 +117,35 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 f"assert Path({str(root / 'release-lock')!r}).is_dir()\n"
                 f"Path({str(log)!r}).write_text('dry\\n')\n"
             )
+            reader_control = helpers / "ai.grogu.personal-reader-control"
+            reader_control.write_text(
+                "import sys\nfrom pathlib import Path\n"
+                "assert sys.argv[1:] == ['--release-calendar-authorization-status']\n"
+                "assert not sys.stdin.buffer.read()\n"
+                f"assert Path({str(root / 'release-lock')!r}).is_dir()\n"
+                f"Path({str(log)!r}).write_text('calendar-status\\n')\n"
+                f"if {failure!r} == 'calendar-unsettled':\n"
+                f"    Path({str(root / 'calendar-status')!r}).mkdir()\n"
+                "    sys.exit(74)\n"
+            )
+            reader_control.chmod(0o755)
             script = root / "release"
             stat = "stat -c '%u:%g:%a:%h'" if sys.platform.startswith("linux") else "stat -f '%u:%g:%Lp:%l'"
+            directory_stat = "stat -c '%u:%a'" if sys.platform.startswith("linux") else "stat -f '%u:%Lp'"
             script.write_text(
                 release.replace("HOME=/Users/groguProtected", f'HOME="{home}"')
                 .replace("HELPERS=/Library/PrivilegedHelperTools", f'HELPERS="{helpers}"')
                 .replace('lock="/var/run/$LABEL.release"', f'lock="{root}/release-lock"')
+                .replace('probe=/private/var/db/ai.grogu.calendar-status', f'probe="{root}/calendar-status"')
                 .replace("/usr/bin/sudo", str(sudo))
                 .replace("/usr/bin/python3", sys.executable)
                 .replace("stat -f '%u:%g:%Lp:%l'", stat)
+                .replace("stat -f '%u:%Lp'", directory_stat)
                 .replace("= 0:0:644:1", f"= {os.getuid()}:{os.getgid()}:644:1")
+                .replace("= 0:0:755:1", f"= {os.getuid()}:{os.getgid()}:755:1")
+                .replace('in / /Library "$HELPERS"', 'in "$HELPERS"')
+                .replace("= 0:755", f"= {os.getuid()}:755")
+                .replace("/bin/ls -lde", "/bin/ls -ld" if sys.platform.startswith("linux") else "/bin/ls -lde")
                 .replace('[ "$(id -u)" -eq 0 ] || exit 77', 'id() { echo 0; }')
             )
             dry.chmod(0o644)
@@ -139,7 +158,9 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             if locked:
                 (root / "release-lock").mkdir()
             if arguments is None:
-                arguments = [] if kind in ("ready", "recover", "seaglass-dry") else ["a" * 40, "b" * 64]
+                arguments = [] if kind in (
+                    "ready", "recover", "seaglass-dry", "calendar-authorization-status",
+                ) else ["a" * 40, "b" * 64]
             result = subprocess.run(
                 ["/bin/sh", str(script), kind, *arguments],
                 input="synthetic archive",
@@ -165,6 +186,21 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             status, stderr, events, _ = self.run_release("seaglass-dry", **kwargs)
             self.assertEqual(status, expected, stderr)
             self.assertEqual(events, [])
+
+    def test_calendar_status_uses_only_release_authority_and_retains_uncertain_lock(self):
+        for kwargs, expected, events in (
+            ({}, 0, ["calendar-status"]),
+            ({"arguments": ["extra"]}, 64, []),
+            ({"locked": True}, 75, ["lock:retained"]),
+            ({"failure": "calendar-unsettled"}, 74, ["calendar-status", "lock:retained"]),
+        ):
+            with self.subTest(kwargs=kwargs):
+                status, stderr, actual, running = self.run_release(
+                    "calendar-authorization-status", observe_lock=True, **kwargs,
+                )
+                self.assertEqual(status, expected, stderr)
+                self.assertEqual(actual, events)
+                self.assertTrue(running)
 
     def test_legacy_forward_requires_absent_runtime_and_does_not_drain_or_stop(self):
         status, stderr, events, running = self.run_release("legacy1668-forward", runtime_status=113)
@@ -395,7 +431,8 @@ class EntryUpgradeFixture:
             )
         entry = source.split('cat > "$stage/entry" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
         release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
-        previous = release
+        prefix, calendar_case, rest = release.partition("\n  calendar-authorization-status)\n")
+        previous = prefix + "\n  seaglass-dry)\n" + rest.split("\n  seaglass-dry)\n", 1)[1] if calendar_case else release
         prefix, dry_case, rest = previous.partition("\n  seaglass-dry)\n")
         if dry_case:
             previous = prefix + "\n  legacy1668-forward)\n" + rest.split("\n  legacy1668-forward)\n", 1)[1]

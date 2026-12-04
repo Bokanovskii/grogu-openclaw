@@ -3,25 +3,49 @@ import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
+import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
+import { createDeferredCore } from "../../src/shared/deferred.js";
 import {
+  kindDisclosureHeader,
   proxyDisclosureHeader,
   runtimeDisclosureHeader,
   stripPrivateDisclosureHeaders,
   targetDisclosureHeader,
+  type createProtectedChatDisclosures,
+  type ProtectedChatDisclosureKind,
   type ProtectedChatTarget,
   type ProtectedEntryDisclosureStatus,
 } from "./chat-disclosures.js";
 import { memberWorkerAcceptanceControlMs } from "./member-worker-acceptance.js";
+import type { createProtectedReleaseEntry } from "./release-entry.js";
+import type { OnProtectedResponseSettled } from "./server.js";
 
 const acceptanceAction = "member-worker-acceptance";
 const disclosureHoldAction = "hold-disclosure";
 const disclosureStatusAction = "disclosure-status";
+const disclosureFenceAction = "fence-disclosure";
 const disclosureTimeoutMs = 5_000;
+const disclosureFenceTimeoutMs = 30_000;
 const disclosureIdPattern =
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 type EntryDisclosures = {
-  hold(id: string, runtimeRequest: string, target: ProtectedChatTarget): void;
+  hold(
+    id: string,
+    runtimeRequest: string,
+    target: ProtectedChatTarget,
+    kind?: ProtectedChatDisclosureKind,
+  ): void;
   status(target: ProtectedChatTarget): ProtectedEntryDisclosureStatus;
+};
+type CloseEntryDisclosure = ReturnType<
+  typeof createProtectedReleaseEntry
+>["closeDisclosureAdmission"];
+type CloseLocalDisclosure = ReturnType<
+  typeof createProtectedChatDisclosures
+>["closeTrackedAdmission"];
+type DisclosureRuntime = {
+  fetch: (request: Request, onSettled: OnProtectedResponseSettled) => Promise<Response>;
+  chatDisclosures: { closeTrackedAdmission: CloseLocalDisclosure };
 };
 const actionsByTarget = {
   runtime: ["drain", acceptanceAction],
@@ -40,6 +64,9 @@ function controlActions(target: DeploymentControlTarget) {
 function operationTimeout(action: string) {
   if (action === disclosureHoldAction || action === disclosureStatusAction) {
     return disclosureTimeoutMs;
+  }
+  if (action === disclosureFenceAction) {
+    return disclosureFenceTimeoutMs;
   }
   return action === acceptanceAction ? memberWorkerAcceptanceControlMs : 130_000;
 }
@@ -77,9 +104,10 @@ export async function createProtectedDeploymentControl(
   handle: (action: string, signal: AbortSignal) => Promise<unknown>,
   target: DeploymentControlTarget = "runtime",
   entryDisclosures?: EntryDisclosures,
+  closeEntryDisclosure?: CloseEntryDisclosure,
 ) {
   const actions = controlActions(target);
-  if (entryDisclosures && target !== "entry") {
+  if ((entryDisclosures || closeEntryDisclosure) && target !== "entry") {
     throw new Error("Only the private entry control owns public disclosures.");
   }
   const directory = await lstat(path.dirname(socketPath));
@@ -125,6 +153,7 @@ export async function createProtectedDeploymentControl(
       }
     });
     const action = request.url?.slice(1) ?? "";
+    const fence = action === disclosureFenceAction ? closeEntryDisclosure : undefined;
     const disclosures =
       action === disclosureHoldAction || action === disclosureStatusAction
         ? entryDisclosures
@@ -132,9 +161,13 @@ export async function createProtectedDeploymentControl(
     if (
       closing ||
       request.method !== "POST" ||
-      (!actions.includes(action) && !disclosures) ||
-      request.headers["transfer-encoding"] !== undefined ||
-      (request.headers["content-length"] !== undefined && request.headers["content-length"] !== "0")
+      (!actions.includes(action) && !disclosures && !fence) ||
+      (fence
+        ? request.headers["transfer-encoding"] !== "chunked" ||
+          request.headers["content-length"] !== undefined
+        : request.headers["transfer-encoding"] !== undefined ||
+          (request.headers["content-length"] !== undefined &&
+            request.headers["content-length"] !== "0"))
     ) {
       response.writeHead(404).end();
       return;
@@ -151,6 +184,63 @@ export async function createProtectedDeploymentControl(
       controller.abort();
       response.destroy();
     });
+    if (fence) {
+      const localClosed = createDeferredCore();
+      let phase = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        if (phase !== "closing" || chunk !== "L") {
+          controller.abort(new Error("Invalid private disclosure fence acknowledgement."));
+          return;
+        }
+        phase = "local";
+        localClosed.resolve();
+      });
+      request.once("end", () => controller.abort());
+      const operation = Promise.resolve()
+        .then(() =>
+          fence(
+            readDisclosureTarget(request.headers),
+            disclosureId(request.headers[runtimeDisclosureHeader]),
+            AbortSignal.any([controller.signal, AbortSignal.timeout(disclosureFenceTimeoutMs)]),
+            localClosed.promise,
+            (next) => {
+              phase = next;
+              response.write(next === "closing" ? "C" : "D");
+            },
+          ),
+        )
+        .then((result) => {
+          if (result === "exporting") {
+            controller.signal.throwIfAborted();
+            response
+              .writeHead(409, {
+                connection: "close",
+                "content-length": "0",
+                [kindDisclosureHeader]: "export",
+              })
+              .end();
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            process.stderr.write(
+              "Protected disclosure fence was refused. Inspect the service logs.\n",
+            );
+          }
+          if (!response.headersSent && !response.destroyed) {
+            response.writeHead(503, { connection: "close" }).end();
+          }
+        })
+        .finally(() => {
+          operations.delete(controller);
+          if (!response.writableEnded) {
+            response.destroy();
+          }
+        });
+      operations.set(controller, operation);
+      return;
+    }
     const operation = Promise.resolve()
       .then(() => {
         if (!disclosures) {
@@ -161,10 +251,15 @@ export async function createProtectedDeploymentControl(
         if (action === disclosureStatusAction) {
           return { status: disclosures.status(disclosureTarget) };
         }
+        const kind = request.headers[kindDisclosureHeader];
+        if (kind !== undefined && kind !== "export") {
+          throw new Error("Invalid private disclosure kind.");
+        }
         disclosures.hold(
           disclosureId(request.headers[proxyDisclosureHeader]),
           disclosureId(request.headers[runtimeDisclosureHeader]),
           disclosureTarget,
+          kind,
         );
         return { held: true };
       })
@@ -287,7 +382,7 @@ export function createProtectedProxyDisclosureRegistrar(socketPath: string) {
       return;
     }
     const runtimeRequest = randomUUID();
-    return async (target: ProtectedChatTarget) => {
+    return async (target: ProtectedChatTarget, kind?: ProtectedChatDisclosureKind) => {
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(disclosureTimeoutMs)]);
       const result = await callControl(
         socketPath,
@@ -296,6 +391,7 @@ export function createProtectedProxyDisclosureRegistrar(socketPath: string) {
           [proxyDisclosureHeader]: disclosureId(id),
           [runtimeDisclosureHeader]: runtimeRequest,
           [targetDisclosureHeader]: encodeDisclosureTarget(target),
+          ...(kind === "export" ? { [kindDisclosureHeader]: kind } : {}),
         },
         signal,
       );
@@ -304,6 +400,184 @@ export function createProtectedProxyDisclosureRegistrar(socketPath: string) {
       }
       signal.throwIfAborted();
     };
+  };
+}
+
+export function createProtectedRuntimeDisclosureTransport(socketPath: string) {
+  return {
+    register: createProtectedProxyDisclosureRegistrar(socketPath),
+    bind: (app: DisclosureRuntime, lifetime: AbortSignal) =>
+      bindRuntimeDisclosureFence(socketPath, app, lifetime),
+  };
+}
+
+function bindRuntimeDisclosureFence(
+  socketPath: string,
+  app: DisclosureRuntime,
+  runtimeLifetime: AbortSignal,
+) {
+  const generation = randomUUID();
+  return {
+    async fetch(request: Request, onSettled: OnProtectedResponseSettled) {
+      const proxied = request.headers.has(proxyDisclosureHeader);
+      const expected = proxied ? request.headers.get(runtimeDisclosureHeader) : null;
+      if (expected !== null && expected !== generation) {
+        return new Response(null, { status: 503 });
+      }
+      const response = await app.fetch(request, onSettled);
+      if (!proxied && new URL(request.url).pathname !== "/healthz") {
+        return response;
+      }
+      const headers = new Headers(response.headers);
+      headers.set(runtimeDisclosureHeader, generation);
+      return new Response(response.body, {
+        headers,
+        status: response.status,
+        statusText: response.statusText,
+      });
+    },
+    async withClosedAdmission<T>(
+      target: ProtectedChatTarget,
+      lifetime: AbortSignal,
+      use: (fence: {
+        target: Readonly<ProtectedChatTarget>;
+        signal: AbortSignal;
+        assertCurrent: (target: ProtectedChatTarget) => void;
+      }) => Promise<T>,
+    ) {
+      lifetime.throwIfAborted();
+      runtimeLifetime.throwIfAborted();
+      const exactTarget = Object.freeze({ ...target });
+      const disconnected = new AbortController();
+      const signal = AbortSignal.any([
+        lifetime,
+        runtimeLifetime,
+        disconnected.signal,
+        AbortSignal.timeout(disclosureFenceTimeoutMs),
+      ]);
+      const closing = createDeferredCore<"closing" | "exporting">();
+      const drained = createDeferredCore();
+      const refuse = () =>
+        disconnected.abort(new Error("The live public disclosure fence was lost or refused."));
+      let phase = "";
+      const lost = () => {
+        if (phase !== "exporting") {
+          refuse();
+        }
+      };
+      const request = httpRequest(
+        {
+          socketPath,
+          agent: false,
+          path: `/${disclosureFenceAction}`,
+          method: "POST",
+          headers: {
+            "transfer-encoding": "chunked",
+            [runtimeDisclosureHeader]: generation,
+            [targetDisclosureHeader]: encodeDisclosureTarget(exactTarget),
+          },
+        },
+        (response) => {
+          response.once("close", lost);
+          response.once("error", refuse);
+          if (
+            response.statusCode === 409 &&
+            response.headers[kindDisclosureHeader] === "export" &&
+            response.headers["content-length"] === "0" &&
+            response.headers["transfer-encoding"] === undefined
+          ) {
+            response.once("end", () => {
+              if (!response.complete) {
+                refuse();
+                return;
+              }
+              phase = "exporting";
+              closing.resolve("exporting");
+            });
+            response.resume();
+            return;
+          }
+          if (response.statusCode !== 200) {
+            refuse();
+            response.resume();
+            return;
+          }
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => {
+            for (const byte of chunk) {
+              if (!phase && byte === "C") {
+                phase = "closing";
+                closing.resolve("closing");
+              } else if (phase === "local" && byte === "D") {
+                phase = "drained";
+                drained.resolve();
+              } else {
+                refuse();
+              }
+            }
+          });
+        },
+      );
+      request.once("error", refuse);
+      const disconnectedFromEntry = createDeferredCore();
+      request.once("close", () => {
+        lost();
+        disconnectedFromEntry.resolve();
+      });
+      const assertCurrent = (current: ProtectedChatTarget) => {
+        signal.throwIfAborted();
+        if (
+          current.ownerProfileId !== exactTarget.ownerProfileId ||
+          current.chatId !== exactTarget.chatId
+        ) {
+          throw new Error("The public disclosure fence does not own this target.");
+        }
+        if (
+          phase !== "drained" ||
+          request.destroyed ||
+          !request.socket ||
+          request.socket.destroyed
+        ) {
+          throw new Error("The exact public disclosure fence is no longer live.");
+        }
+      };
+      try {
+        request.flushHeaders();
+        const opening = await racePromiseWithAbortSignal(closing.promise, signal);
+        signal.throwIfAborted();
+        if (opening === "exporting") {
+          return { status: "exporting" } as const;
+        }
+        const local = await app.chatDisclosures.closeTrackedAdmission(exactTarget, signal);
+        if (local.status !== "closed") {
+          return local;
+        }
+        try {
+          signal.throwIfAborted();
+          phase = "local";
+          request.write("L");
+          await racePromiseWithAbortSignal(drained.promise, signal);
+          assertCurrent(exactTarget);
+          const value = await use({ target: exactTarget, signal, assertCurrent });
+          assertCurrent(exactTarget);
+          return { status: "completed", value } as const;
+        } finally {
+          local.reopen();
+        }
+      } finally {
+        refuse();
+        if (!request.destroyed) {
+          // Reopen locally before releasing the entry lease. The entry closes the response
+          // after cleanup; a broken connection cannot provide a cleanup acknowledgement.
+          request.end();
+          await Promise.race([
+            disconnectedFromEntry.promise,
+            waitForAbortSignal(AbortSignal.timeout(disclosureTimeoutMs)),
+          ]);
+          request.destroy();
+        }
+      }
+    },
   };
 }
 

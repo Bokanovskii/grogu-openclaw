@@ -8,7 +8,7 @@ import { protectedResearchAgent } from "./agents.js";
 import { createProtectedBrowserBroker } from "./browser/broker.js";
 import {
   createProtectedDeploymentControl,
-  createProtectedProxyDisclosureRegistrar,
+  createProtectedRuntimeDisclosureTransport,
 } from "./deployment-control.js";
 import { publicError } from "./errors.js";
 import { loadGuestBrowserModule } from "./member-script-browser.js";
@@ -91,6 +91,11 @@ export async function startProtectedRuntime(
   const { createProtectedStaticClient } = await import("./static-client.js");
   const bundleDir = fileURLToPath(new URL("../../protected-client/", import.meta.url));
   const behindReleaseEntry = process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1";
+  const disclosureTransport = behindReleaseEntry
+    ? createProtectedRuntimeDisclosureTransport(
+        path.join(path.dirname(configPath), "entry-control.sock"),
+      )
+    : undefined;
   const staticClient = behindReleaseEntry
     ? undefined
     : await createProtectedStaticClient(await root(bundleDir, { symlinks: "reject" }));
@@ -303,13 +308,7 @@ export async function startProtectedRuntime(
     maxFileBytes: protectedMaxFileBytes,
     storageLimits: settings.storageLimits,
     assertStorageHostCurrent: () => stateOwner.assertCurrent(),
-    ...(behindReleaseEntry
-      ? {
-          proxyDisclosures: createProtectedProxyDisclosureRegistrar(
-            path.join(path.dirname(configPath), "entry-control.sock"),
-          ),
-        }
-      : {}),
+    ...(disclosureTransport ? { proxyDisclosures: disclosureTransport.register } : {}),
     agentExtensions: [protectedResearchAgent],
     verifyIdentity,
     answerAccessProof: verifyIdentity.answerProof,
@@ -344,7 +343,9 @@ export async function startProtectedRuntime(
   });
   const retention = await startProtectedUsageRetention(stateDir);
   policySync.trigger();
-  const server = createProtectedServer(origin, app.fetch, staticClient);
+  const runtimeLifetime = new AbortController();
+  const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
+  const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);
   const deploymentControl = await createProtectedDeploymentControl(
     path.join(path.dirname(configPath), "runtime-control.sock"),
     async (action, signal) => {
@@ -369,6 +370,7 @@ export async function startProtectedRuntime(
     process.exitCode = 1;
   });
   process.once("SIGTERM", () => {
+    runtimeLifetime.abort();
     stopKeyRefresh();
     scriptAcceptance.beginClose();
     const deadline = setTimeout(() => {

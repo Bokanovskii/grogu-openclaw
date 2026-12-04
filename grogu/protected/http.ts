@@ -5903,7 +5903,7 @@ export function createProtectedHttp(options: {
         holdLocalChatDisclosure(target, kind);
         if (holdAtEntry) {
           try {
-            await holdAtEntry(target);
+            await holdAtEntry(target, kind);
           } catch {
             process.stderr.write("Protected entry could not confirm a chat disclosure hold.\n");
             unavailable("The service could not prepare this chat response. Try again shortly.");

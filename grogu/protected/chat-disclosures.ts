@@ -1,4 +1,4 @@
-import { addAbortListener } from "node:events";
+import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 
@@ -9,11 +9,13 @@ export type ProtectedEntryDisclosureStatus = "active" | "unconfirmed" | "idle";
 export const proxyDisclosureHeader = "x-grogu-disclosure-request";
 export const runtimeDisclosureHeader = "x-grogu-disclosure-runtime-request";
 export const targetDisclosureHeader = "x-grogu-disclosure-target";
+export const kindDisclosureHeader = "x-grogu-disclosure-kind";
 
 export function stripPrivateDisclosureHeaders(headers: Headers) {
   headers.delete(proxyDisclosureHeader);
   headers.delete(runtimeDisclosureHeader);
   headers.delete(targetDisclosureHeader);
+  headers.delete(kindDisclosureHeader);
 }
 
 export function createProtectedChatDisclosures() {
@@ -21,7 +23,31 @@ export function createProtectedChatDisclosures() {
   const closed = new Map<string, () => void>();
   const key = ({ ownerProfileId, chatId }: ProtectedChatTarget) =>
     JSON.stringify([ownerProfileId, chatId]);
+  const beginCloseTrackedAdmission = (target: ProtectedChatTarget) => {
+    const id = key(target);
+    if (closed.has(id)) {
+      return { status: "already_closed" } as const;
+    }
+    if (active.get(id)?.exports) {
+      return { status: "exporting" } as const;
+    }
+    const drained = createDeferredCore();
+    closed.set(id, drained.resolve);
+    if (!active.has(id)) {
+      drained.resolve();
+    }
+    return {
+      status: "closing",
+      drain: (signal: AbortSignal) => racePromiseWithAbortSignal(drained.promise, signal),
+      reopen() {
+        if (closed.get(id) === drained.resolve) {
+          closed.delete(id);
+        }
+      },
+    } as const;
+  };
   return {
+    beginCloseTrackedAdmission,
     tryHold(
       target: ProtectedChatTarget,
       onSettled?: OnProtectedResponseSettled,
@@ -54,33 +80,16 @@ export function createProtectedChatDisclosures() {
     // This closes only this registry's tracked admissions. It is not authority to write a marker.
     async closeTrackedAdmission(target: ProtectedChatTarget, signal: AbortSignal) {
       signal.throwIfAborted();
-      const id = key(target);
-      if (closed.has(id)) {
-        return { status: "already_closed" } as const;
+      const admission = beginCloseTrackedAdmission(target);
+      if (admission.status !== "closing") {
+        return admission;
       }
-      if (active.get(id)?.exports) {
-        return { status: "exporting" } as const;
-      }
-      const drained = createDeferredCore();
-      closed.set(id, drained.resolve);
-      const reopen = () => {
-        if (closed.get(id) === drained.resolve) {
-          closed.delete(id);
-        }
-      };
       try {
-        if (active.has(id)) {
-          const listener = addAbortListener(signal, () => drained.reject(signal.reason));
-          try {
-            await drained.promise;
-          } finally {
-            listener[Symbol.dispose]();
-          }
-        }
+        await admission.drain(signal);
         signal.throwIfAborted();
-        return { status: "closed", reopen } as const;
+        return { status: "closed", reopen: admission.reopen } as const;
       } catch (error) {
-        reopen();
+        admission.reopen();
         throw error;
       }
     },

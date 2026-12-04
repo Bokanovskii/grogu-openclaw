@@ -135,18 +135,18 @@ export function createProtectedChatDisclosures() {
     },
     async withTranscriptWrite<T>(
       target: ProtectedChatTarget,
-      write: () => Promise<T>,
+      write: (admission: ProtectedChatWriteAdmission) => Promise<T>,
       admittedTurn?: ProtectedChatWriteAdmission,
     ): Promise<T> {
       if (admittedTurn?.owns(target)) {
-        const work = write();
+        const work = write(admittedTurn);
         admittedTurn.observe(work);
         return await work;
       }
       const admission = admitTranscriptWrite(target);
       try {
-        // The exact append joins retained native settlement, not just its commit grant.
-        return await write();
+        // Hold through the native settlement, not just the commit grant.
+        return await write(admission);
       } catch (error) {
         admission.recordFailure(error);
         throw error;

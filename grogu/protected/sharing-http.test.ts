@@ -78,7 +78,11 @@ import {
   measureProtectedStorage,
   storageEntryOverheadBytes,
 } from "./capacity.js";
-import { proxyDisclosureHeader, runtimeDisclosureHeader } from "./chat-disclosures.js";
+import {
+  createProtectedChatDisclosures,
+  proxyDisclosureHeader,
+  runtimeDisclosureHeader,
+} from "./chat-disclosures.js";
 import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
 import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
@@ -94,6 +98,7 @@ import {
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
+import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import {
@@ -789,9 +794,18 @@ void test("protected Research pages encrypted member lanes with quota and retire
 });
 
 void test("protected conversations negotiate private Main and recover one creation through activation", async (t) => {
-  const { app, call, ok, id, chats } = await createSharingFixture(t);
+  const entered = createDeferredCore<void>();
+  const turnStart = createDeferredCore<ProtectedAutomationStartRequest>();
+  const { app, call, ok, id, chats } = await createSharingFixture(t, async (turn) => {
+    if (turn.input.text === "Create from an admitted Main turn.") {
+      entered.resolve();
+      const request = await turnStart.promise;
+      assert.ok(turn.automationChat?.start);
+      assert.equal((await turn.automationChat.start(request)).status, "draft");
+    }
+  });
   const capabilities =
-    "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automations-context-v1";
+    "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automations-context-v1, automations-chat-v1";
   const invoke = (
     member: Member,
     route: string,
@@ -863,10 +877,58 @@ void test("protected conversations negotiate private Main and recover one creati
     await ok(await invoke("owner", "/automations/start", { method: "POST", body: intentOnly })),
     recoveredIntent,
   );
-  const partial = await ok(
-    await invoke("owner", "/automations/start", { method: "POST", body: request }),
-    201,
+  const nativeReceipt = holdNextNativeReply(
+    t,
+    (command) =>
+      command.type === "protectedAutomations.create" &&
+      isRecord(command.input) &&
+      command.input.profileId === id("owner"),
   );
+  const starting = invoke("owner", "/automations/start", { method: "POST", body: request });
+  const release = await Promise.race([
+    nativeReceipt,
+    starting.then(async (response) =>
+      assert.fail(`Expected the native save: ${await response.clone().text()}`),
+    ),
+  ]);
+  const target = { ownerProfileId: id("owner"), chatId: main.chatId };
+  const signal = AbortSignal.timeout(10_000);
+  const closing = app.chatDisclosures.closeTrackedAdmission(target, signal);
+  try {
+    const otherClosed = await app.chatDisclosures.closeTrackedAdmission(
+      { ownerProfileId: id("recipient"), chatId: followerMain.chatId },
+      signal,
+    );
+    assert.equal(otherClosed.status, "closed");
+    otherClosed.reopen();
+    assert.equal(app.chatDisclosures.hasActive(target), true, "The native save still holds Main.");
+  } finally {
+    release();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    const other = await ok(
+      await invoke("recipient", "/automations/start", {
+        method: "POST",
+        body: { ...request, requestId: "independent-member-draft", start: false },
+      }),
+      201,
+    );
+    assert.equal(other.status, "draft");
+    assert.equal(
+      (
+        await invoke("owner", "/automations/start", {
+          method: "POST",
+          body: { ...request, requestId: "blocked-by-main-close", start: false },
+        })
+      ).status,
+      503,
+    );
+  } finally {
+    closed.reopen();
+  }
+  const partial = await ok(await starting, 201);
   assert.equal(partial.status, "saved-not-started");
   assert.equal(partial.enabled, false);
   assert.equal(partial.error.code, "scheduler_unavailable");
@@ -1085,6 +1147,27 @@ void test("protected conversations negotiate private Main and recover one creati
     assert.equal(response.status, 404);
     assert.equal((await response.json()).error.code, "automation_unavailable");
   }
+  const turnRequest = { ...request, requestId: "admitted-turn-draft", start: false };
+  const turn = await invoke("owner", `/chats/${main.chatId}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Create from an admitted Main turn." },
+  });
+  assert.equal(turn.status, 200);
+  await Promise.race([
+    entered.promise,
+    turn
+      .clone()
+      .text()
+      .then((text) => assert.fail(`Expected the Main turn: ${text}`)),
+  ]);
+  const draining = app.chatDisclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000));
+  turnStart.resolve(turnRequest);
+  const finished = await draining;
+  assert.equal(finished.status, "closed");
+  finished.reopen();
+  assert.match(await turn.text(), /"type":"done"/u);
+  const receipt = await ok(await invoke("owner", `/automations/start/${turnRequest.requestId}`));
+  assert.equal(receipt.status, "draft");
 });
 
 function memberResearchFactory() {
@@ -1157,6 +1240,151 @@ void test("a detached Main turn keeps its exact write admission until native com
   } finally {
     closed.reopen();
   }
+});
+
+void test("a detached automation reply holds its Main source and a marked source cannot escape", async (t) => {
+  const entered = createDeferredCore<string | undefined>();
+  const resume = createDeferredCore<void>();
+  const setupFailures = new Map<string, ProtectedError>();
+  const { app, call, ok, id, chats, stateDir, databasePath } = await createSharingFixture(
+    t,
+    async (turn) => {
+      entered.resolve(turn.replyContextText);
+      await resume.promise;
+    },
+    undefined,
+    {
+      managedResearchOwnerFactory(input) {
+        return createManagedResearchOwner({
+          ...input,
+          async read(profileId, automationId) {
+            const failure = setupFailures.get(profileId);
+            if (failure) {
+              throw failure;
+            }
+            return input.read(profileId, automationId);
+          },
+        });
+      },
+    },
+  );
+  const caps = "automation-conversations-v1,automation-runs-v1";
+  const invoke = (route: string, body?: object) =>
+    call("owner", route, body ? { method: "POST", body } : {}, caps);
+  const { chatId } = await ok(await invoke("/conversations/main"));
+  const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
+  const { automation } = await ok(
+    await invoke("/automations", {
+      name: "Synthetic alert",
+      instructions: "Review synthetic material.",
+      whenToNotify: "Never",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+    }),
+    201,
+  );
+  const runId = randomUUID();
+  const result = await commitProtectedAutomationFinishedResult(
+    stateDir,
+    {
+      automationId: automation.id,
+      definitionRevision: Number(automation.version),
+      centralOwnerProfileId: authority.profileId,
+      jobId: automation.id,
+      runAtMs: 1_000,
+      runId,
+      completedAtMs: 2_000,
+      automationName: automation.name,
+      privateFinalText: "Independent native result.",
+      transcript: { sessionKey: "synthetic-session-key", sessionId: randomUUID() },
+    },
+    {
+      ...authority,
+      enrollPublication: () => ({ finish: () => {} }),
+      reserveStorage: async () => ({ settle: () => {}, release: () => {} }),
+      retainUncertainCommit: () => assert.fail("Expected a committed synthetic result."),
+    },
+  );
+  assert.equal(result.status, "created");
+  const topicId = "synthetic-topic";
+  const card = await chats.appendConversationMessage(authority, chatId, {
+    operationId: "synthetic-main-reply-card",
+    text: "Selected Main-only text.",
+    alert: { automationId: automation.id, resultId: result.id, topicId, runId, audience: "owner" },
+  });
+  const route = `/automations/${automation.id}/replies`;
+  const reply = { resultId: result.id, topicId, mainMessageId: card.messageId, destination: "new" };
+  const destination = await ok(await invoke(route, { ...reply, requestId: "main-linked" }));
+  const send = () =>
+    invoke(`/chats/${destination.chatId}/turns`, {
+      provider: "sparky",
+      model: "synthetic",
+      text: "Answer from the selected card.",
+      replyContext: { bindingId: destination.context.bindingId },
+    });
+  const detached = await send();
+  assert.equal(detached.status, 200);
+  const target = { ownerProfileId: authority.profileId, chatId };
+  let closing: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission>;
+  try {
+    assert.match((await entered.promise) ?? "", /Selected Main-only text\./u);
+    await detached.body!.cancel();
+    closing = app.chatDisclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000));
+    assert.equal(
+      app.chatDisclosures.hasActive(target),
+      true,
+      "The detached turn still holds Main.",
+    );
+  } finally {
+    resume.resolve();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    const saved = await chats.read(authority, destination.chatId);
+    assert.ok(
+      saved.messages.some(
+        ({ text }) => text === "Synthetic reply to Answer from the selected card.",
+      ),
+    );
+    const db = new DatabaseSync(databasePath);
+    try {
+      db.prepare(
+        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+      ).run(target.ownerProfileId, target.chatId);
+    } finally {
+      db.close();
+    }
+  } finally {
+    closed.reopen();
+  }
+  for (const blocked of [
+    await send(),
+    await invoke(route, { ...reply, requestId: "marked-source" }),
+  ]) {
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).error.code, "delivery_pending");
+  }
+  const independent = await ok(
+    await invoke(route, {
+      requestId: "independent-result",
+      resultId: result.id,
+      destination: "new",
+    }),
+  );
+  assert.equal(independent.created, true);
+  await app.startAutomations(() => {});
+  assert.equal((await invoke("/me")).status, 200);
+  const otherResearch = await ok(await call("recipient", "/research", {}, caps));
+  assert.equal(otherResearch.enabled, true);
+  setupFailures.set(
+    id("recipient"),
+    new ProtectedError(409, "delivery_pending", "The chat update was not confirmed."),
+  );
+  const failedSetup = await call("recipient", "/me", {}, caps);
+  assert.equal(failedSetup.status, 409);
+  assert.equal((await failedSetup.json()).error.message, "The chat update was not confirmed.");
 });
 
 void test("chat publications stay held when their exact source or Main destination is marked private", async (t) => {
@@ -1287,6 +1515,7 @@ void test("chat publications stay held when their exact source or Main destinati
   };
   const conversations = createProtectedAutomationConversations({
     chats,
+    chatDisclosures: createProtectedChatDisclosures(),
     readResult: async () => ({ text: "Synthetic ordinary notification.", alert }),
     assertPublicationSource: async () => assert.fail("This is a standalone inbox notification."),
     withStorage: (_authority, _kind, operation) => operation(),

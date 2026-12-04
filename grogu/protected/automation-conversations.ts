@@ -8,8 +8,12 @@ import type {
   ProtectedAutomationStartRequest,
   ProtectedAutomationCreationReceipt,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import type { CompletionReceipt, ResearchPublication } from "../plugins/research-topics/schema.js";
-import type { ProtectedChatWriteAdmission } from "./chat-disclosures.js";
+import type {
+  createProtectedChatDisclosures,
+  ProtectedChatWriteAdmission,
+} from "./chat-disclosures.js";
 import {
   isExactProtectedMainChat,
   protectedConversationId,
@@ -27,8 +31,18 @@ export type ConversationAdmission = ProtectedChatAuthority & {
 };
 type Result = { alert: Omit<ProtectedAutomationAlert, "runId">; text: string };
 
+export class ProtectedMarkedMainSourceError extends ProtectedError {
+  constructor() {
+    super(409, "delivery_pending", "This chat is private.");
+  }
+}
+
 export function createProtectedAutomationConversations(input: {
   chats: Chats;
+  chatDisclosures: Pick<
+    ReturnType<typeof createProtectedChatDisclosures>,
+    "admitTranscriptWrite" | "withTranscriptWrite"
+  >;
   readResult(
     authority: ConversationAdmission,
     automationId: string,
@@ -46,6 +60,12 @@ export function createProtectedAutomationConversations(input: {
     createdChatId?: string,
   ): Promise<T>;
   assertIdle(profileId: string, chatId: string, turnRunId?: string): void;
+  linkReplyTopic?(
+    authority: ConversationAdmission,
+    automationId: string,
+    request: ProtectedAutomationReplyRequest & { topicId: string },
+    chatId: string,
+  ): Promise<void>;
   creation?: {
     assertRequest?(
       authority: ConversationAdmission,
@@ -66,18 +86,29 @@ export function createProtectedAutomationConversations(input: {
   };
 }) {
   const pending = new Map<string, Promise<unknown>>();
-  const current = async <T>(authority: ConversationAdmission, operation: () => Promise<T>) => {
-    authority.assertCurrent();
-    await authority.revalidate();
-    authority.assertCurrent();
-    const result = await operation();
-    await authority.revalidate();
-    authority.assertCurrent();
-    return result;
-  };
-  const serial = <T>(authority: ConversationAdmission, operation: () => Promise<T>) => {
+  const current = <T>(
+    authority: ConversationAdmission,
+    operation: (admitted: ConversationAdmission) => Promise<T>,
+    sourceId?: string,
+  ) =>
+    withMainSource(authority, sourceId, async (admitted) => {
+      authority.assertCurrent();
+      await authority.revalidate();
+      authority.assertCurrent();
+      const result = await operation(admitted);
+      await authority.revalidate();
+      authority.assertCurrent();
+      return result;
+    });
+  const serial = <T>(
+    authority: ConversationAdmission,
+    operation: (admitted: ConversationAdmission) => Promise<T>,
+    sourceId?: string,
+  ) => {
     const previous = pending.get(authority.profileId) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(() => current(authority, operation));
+    const next = previous
+      .catch(() => undefined)
+      .then(() => current(authority, operation, sourceId));
     pending.set(authority.profileId, next);
     void next
       .finally(() => {
@@ -88,8 +119,49 @@ export function createProtectedAutomationConversations(input: {
       .catch(() => {});
     return next;
   };
+  const mainId = (authority: ConversationAdmission) =>
+    protectedConversationId(authority.profileId, "main");
+  const currentFromMain = <T>(
+    authority: ConversationAdmission,
+    operation: (admitted: ConversationAdmission) => Promise<T>,
+  ) => current(authority, operation, mainId(authority));
+  const serialFromMain = <T>(
+    authority: ConversationAdmission,
+    operation: (admitted: ConversationAdmission) => Promise<T>,
+  ) => serial(authority, operation, mainId(authority));
+  const admitMain = (authority: ConversationAdmission) =>
+    input.chatDisclosures.admitTranscriptWrite({
+      ownerProfileId: authority.profileId,
+      chatId: mainId(authority),
+    });
+  const assertUnmarkedMain = async (authority: ConversationAdmission, chatId: string) => {
+    if (await input.chats.isOwnerPrivate(authority, chatId)) {
+      throw new ProtectedMarkedMainSourceError();
+    }
+    authority.assertCurrent();
+  };
+  const withMainSource = async <T>(
+    authority: ConversationAdmission,
+    sourceId: string | undefined,
+    operation: (admitted: ConversationAdmission) => Promise<T>,
+  ) => {
+    if (!sourceId || sourceId !== mainId(authority)) {
+      return operation(authority);
+    }
+    authority.assertCurrent();
+    return input.chatDisclosures.withTranscriptWrite(
+      { ownerProfileId: authority.profileId, chatId: sourceId },
+      async (chatWrite) => {
+        await assertUnmarkedMain(authority, sourceId);
+        return operation({ ...authority, chatWrite });
+      },
+      authority.chatWrite,
+    );
+  };
+  const usesMain = (request: Pick<ProtectedAutomationReplyRequest, "topicId" | "mainMessageId">) =>
+    request.topicId !== undefined || request.mainMessageId !== undefined;
   const main = async (authority: ConversationAdmission) => {
-    const chatId = protectedConversationId(authority.profileId, "main");
+    const chatId = mainId(authority);
     const existing = (await input.chats.list(authority)).find((chat) => chat.id === chatId);
     if (existing) {
       if (!existing.main || existing.automationRun || existing.authoring || existing.side) {
@@ -185,9 +257,7 @@ export function createProtectedAutomationConversations(input: {
     if (topicId === undefined) {
       return { result };
     }
-    const mainId = protectedConversationId(authority.profileId, "main");
-    const chat = await input.chats.read(authority, mainId);
-    await input.chats.assertUnmarkedPublicationChat(authority, mainId);
+    const chat = await input.chats.read(authority, mainId(authority));
     const messages = chat.messages.filter(
       (message) =>
         message.automationAlert?.automationId === automationId &&
@@ -220,8 +290,9 @@ export function createProtectedAutomationConversations(input: {
     return { ...source.result, text: message.text };
   };
   return {
-    start(authority: ConversationAdmission, request: ProtectedAutomationStartRequest) {
-      return serial(authority, async () => {
+    withMainSource,
+    start(caller: ConversationAdmission, request: ProtectedAutomationStartRequest) {
+      return serialFromMain(caller, async (authority) => {
         if (!input.creation) {
           throw new ProtectedError(503, "unavailable", "Automation creation is unavailable.");
         }
@@ -276,7 +347,7 @@ export function createProtectedAutomationConversations(input: {
           try {
             await input.creation.activate(authority, automationId);
           } catch (cause) {
-            if (!(cause instanceof ProtectedError)) {
+            if (!(cause instanceof ProtectedError) || hasSqliteWorkerOutcomeUnknown(cause)) {
               throw cause;
             }
             error = { code: cause.code, message: cause.message };
@@ -314,12 +385,12 @@ export function createProtectedAutomationConversations(input: {
         return { receipt: saved, created: !previous };
       });
     },
-    reconcileCreation(authority: ConversationAdmission, requestId: string) {
-      return current(authority, async () => {
+    reconcileCreation(caller: ConversationAdmission, requestId: string) {
+      const chatId = mainId(caller);
+      return currentFromMain(caller, async (authority) => {
         if (!input.creation) {
           throw new ProtectedError(503, "unavailable", "Automation creation is unavailable.");
         }
-        const chatId = protectedConversationId(authority.profileId, "main");
         const operations = await input.chats.creationOperations(authority, chatId);
         const receipt = operations.find(
           (item) =>
@@ -394,12 +465,13 @@ export function createProtectedAutomationConversations(input: {
       });
     },
     availability(
-      authority: ConversationAdmission,
+      caller: ConversationAdmission,
       automationId: string,
       resultId: string,
       topicId?: string,
     ) {
-      return current(authority, async () => {
+      const read = topicId === undefined ? current : currentFromMain;
+      return read(caller, async (authority) => {
         await replySource(authority, automationId, resultId, topicId);
         return { latestChatId: (await latest(authority, automationId, topicId))?.id ?? null };
       });
@@ -477,11 +549,13 @@ export function createProtectedAutomationConversations(input: {
       });
     },
     reply(
-      authority: ConversationAdmission,
+      caller: ConversationAdmission,
       automationId: string,
       request: ProtectedAutomationReplyRequest,
     ): Promise<ProtectedAutomationReplyResponse> {
-      return serial(authority, async () => {
+      const sourceId =
+        request.destination === "main" || usesMain(request) ? mainId(caller) : undefined;
+      const bind = async (authority: ConversationAdmission) => {
         selectReplyResult(
           await replySource(authority, automationId, request.resultId, request.topicId),
           request.mainMessageId,
@@ -597,15 +671,38 @@ export function createProtectedAutomationConversations(input: {
           binding: { requestId: request.requestId, request, context },
         });
         return { chatId, context, created };
+      };
+      return withMainSource(caller, sourceId, async (admitted) => {
+        const reply = await serial(admitted, bind);
+        // Research delivery takes the conversation queue from inside its writer.
+        // Keep the source hold, but leave that queue before taking the Research writer.
+        if (request.topicId) {
+          await input.linkReplyTopic?.(
+            admitted,
+            automationId,
+            { ...request, topicId: request.topicId },
+            reply.chatId,
+          );
+        }
+        return reply;
       });
     },
-    async resolveReply(authority: ConversationAdmission, chatId: string, bindingId: string) {
+    async resolveReply(
+      authority: ConversationAdmission,
+      chatId: string,
+      bindingId: string,
+      retainMainSource: (admission: ProtectedChatWriteAdmission) => void,
+    ) {
       return current(authority, async () => {
         const binding = (await input.chats.conversationBindings(authority, chatId)).find(
           (item) => item.context.bindingId === bindingId,
         );
         if (!binding) {
           throw new ProtectedError(404, "not_found", "Reply context not found.");
+        }
+        if (usesMain(binding.request)) {
+          retainMainSource(admitMain(authority));
+          await assertUnmarkedMain(authority, mainId(authority));
         }
         const result = selectReplyResult(
           await replySource(

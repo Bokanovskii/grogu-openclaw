@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { deserialize } from "node:v8";
-import { Worker } from "node:worker_threads";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
@@ -40,6 +37,7 @@ import { createProtectedAutomationConversations } from "./automation-conversatio
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatTitleFromFirstInput, createProtectedChats, protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { projectActivity } from "./tool-events.js";
@@ -73,43 +71,14 @@ async function createChats(t: TestContext) {
 }
 
 function holdNextNativeAppendReply(t: TestContext, chatId: string) {
-  const heldReply = Promise.withResolvers<() => void>();
-  const posted = t.mock.method(Worker.prototype, "postMessage");
-  let intercepted = false;
-  t.mock.method(
-    Worker.prototype,
-    "emit",
-    function (this: Worker, event: string | symbol, ...args: unknown[]) {
-      const reply = args[0];
-      if (!intercepted && event === "message" && isRecord(reply) && reply.ok === true) {
-        const request: unknown = posted.mock.calls.findLast(
-          ({ this: worker, arguments: [candidate] }) =>
-            worker === this && isRecord(candidate) && candidate.id === reply.id,
-        )?.arguments[0];
-        if (
-          isRecord(request) &&
-          request.type === "execute" &&
-          request.input instanceof Uint8Array
-        ) {
-          const command: unknown = deserialize(request.input);
-          if (
-            isRecord(command) &&
-            command.type === "session.turn.commit" &&
-            isRecord(command.input) &&
-            isRecord(command.input.options) &&
-            command.input.options.expectedSessionId === chatId
-          ) {
-            intercepted = true;
-            // The grant and write are real. Hold only delivery of the native reply.
-            heldReply.resolve(() => EventEmitter.prototype.emit.call(this, event, ...args));
-            return true;
-          }
-        }
-      }
-      return EventEmitter.prototype.emit.call(this, event, ...args);
-    },
+  return holdNextNativeReply(
+    t,
+    (command) =>
+      command.type === "session.turn.commit" &&
+      isRecord(command.input) &&
+      isRecord(command.input.options) &&
+      command.input.options.expectedSessionId === chatId,
   );
-  return heldReply.promise;
 }
 
 void test("the exact Main fence waits for a specialist reply's native writer settlement", async (t) => {
@@ -189,6 +158,7 @@ void test("canonical Main alert and Research appends share the exact native writ
   const alertText = "The synthetic trail forecast changed.";
   const conversations = createProtectedAutomationConversations({
     chats,
+    chatDisclosures: chats.disclosures,
     async readResult() {
       return { alert, text: alertText };
     },
@@ -284,6 +254,52 @@ void test("an unconfirmed transcript write refuses an already waiting exact chat
   const otherClosed = await disclosures.closeTrackedAdmission(otherTarget, signal);
   assert.equal(otherClosed.status, "closed");
   otherClosed.reopen();
+});
+
+void test("an unknown automation save refuses to close its source Main", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "creation-owner", assertCurrent() {}, async revalidate() {} };
+  const entered = Promise.withResolvers<void>();
+  const save = Promise.withResolvers<void>();
+  const conversations = createProtectedAutomationConversations({
+    chats,
+    chatDisclosures: chats.disclosures,
+    readResult: async () => assert.fail("This is an automation creation."),
+    assertPublicationSource: async () => assert.fail("This is an automation creation."),
+    withStorage: (_authority, _kind, operation) => operation(),
+    assertIdle() {},
+    creation: {
+      async save() {
+        entered.resolve();
+        await save.promise;
+      },
+      activate: async () => assert.fail("An unknown save cannot activate."),
+      read: async () => assert.fail("An unknown save cannot emit a receipt."),
+    },
+  });
+  const { chatId } = await conversations.main(authority);
+  const target = { ownerProfileId: authority.profileId, chatId };
+  const starting = conversations.start(authority, {
+    requestId: "uncertain-save",
+    start: true,
+    draft: {
+      name: "Synthetic draft",
+      instructions: "Review synthetic material.",
+      whenToNotify: "Never",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 60_000 },
+    },
+  });
+  await Promise.race([entered.promise, starting.then(() => assert.fail("Expected save."))]);
+  const signal = AbortSignal.timeout(10_000);
+  const closing = chats.disclosures.closeTrackedAdmission(target, signal);
+  const error = new SqliteWorkerError("Synthetic lost automation save outcome", "outcome-unknown");
+  const result = assert.rejects(starting, (cause) => cause === error);
+  const refused = assert.rejects(closing, { status: 503, code: "unavailable" });
+  save.reject(error);
+  await Promise.all([result, refused]);
+  await assert.rejects(chats.disclosures.closeTrackedAdmission(target, signal), { status: 503 });
 });
 
 void test("a retained callback can refuse close after its turn has finished", async () => {
@@ -402,6 +418,7 @@ test("automation conversations use private native Main anchors and replay-bound 
   const runId = randomUUID();
   const conversations = createProtectedAutomationConversations({
     chats,
+    chatDisclosures: chats.disclosures,
     async readResult(authority) {
       if (authority.profileId !== member.profileId && authority.profileId !== follower.profileId) {
         throw new ProtectedError(404, "not_found", "Result not found.");
@@ -506,14 +523,23 @@ test("automation conversations use private native Main anchors and replay-bound 
     mainMessageId: delivered.messageId,
   });
   assert.equal(selected.chatId, main.chatId);
-  assert.match(
-    (await conversations.resolveReply(member, main.chatId, selected.context.bindingId)).text,
-    /The event moved to Tuesday/u,
-  );
-  await assert.rejects(
-    conversations.resolveReply(member, created.chatId, selected.context.bindingId),
-    /Reply context not found/,
-  );
+  const resolveReply = async (chatId: string) => {
+    let release: (() => void) | undefined;
+    try {
+      return await conversations.resolveReply(
+        member,
+        chatId,
+        selected.context.bindingId,
+        (admission) => {
+          release = admission.release;
+        },
+      );
+    } finally {
+      release?.();
+    }
+  };
+  assert.match((await resolveReply(main.chatId)).text, /The event moved to Tuesday/u);
+  await assert.rejects(resolveReply(created.chatId), /Reply context not found/);
 });
 
 async function seedTransientChild(t: TestContext, inSideChat = false) {

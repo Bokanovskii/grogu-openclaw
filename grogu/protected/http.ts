@@ -132,6 +132,7 @@ import {
   createAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
@@ -199,6 +200,7 @@ import {
 import {
   type ConversationAdmission,
   createProtectedAutomationConversations,
+  ProtectedMarkedMainSourceError,
 } from "./automation-conversations.js";
 import {
   canReadProtectedIsolatedAutomationRunChat,
@@ -1228,6 +1230,30 @@ export function createProtectedHttp(options: {
   };
   const conversations = createProtectedAutomationConversations({
     chats,
+    chatDisclosures,
+    async linkReplyTopic(authority, automationId, request, chatId) {
+      if (!researchStorage) {
+        return;
+      }
+      const owned = await readOwnedProtectedAutomationStorageRecord(
+        options.stateDir,
+        automationId,
+        authority,
+      );
+      if (owned) {
+        const destination = await chats.readEntry(authority, chatId);
+        await researchStorage.linkReplyTopic(authority, {
+          automationId: owned.id,
+          resultId: request.resultId,
+          topicId: request.topicId,
+          mainMessageId: request.mainMessageId,
+          conversation: {
+            sessionId: destination.sessionId,
+            sessionKey: chats.scope(authority, chatId).sessionKey,
+          },
+        });
+      }
+    },
     creation: {
       assertRequest(authority, request) {
         if (request.requestId === managedResearchRequestId && !authority.managedResearch) {
@@ -1565,7 +1591,11 @@ export function createProtectedHttp(options: {
       bindUncommitted,
     );
   };
-  const reconcileChatResults = async (profileId: string, runId?: string) => {
+  const reconcileChatResults = async (
+    profileId: string,
+    runId?: string,
+    chatWrite?: ProtectedChatWriteAdmission,
+  ) => {
     if (!researchStorage) {
       throw new ProtectedError(503, "unavailable", "Result publication storage is unavailable.");
     }
@@ -1576,6 +1606,7 @@ export function createProtectedHttp(options: {
     const authority = {
       ...createAutomationPublicationAuthority(automationAuthority(member)).lifecycle,
       retainUncertainCommit: automationStorageRecovery.retainUncertainRemovalCommit,
+      chatWrite,
     };
     for (const lane of ["member", "isolated"] as const) {
       const reconciled = new Set<string>();
@@ -1589,26 +1620,36 @@ export function createProtectedHttp(options: {
         if (publication.sourceSessionId && runs.has(publication.sourceSessionId)) {
           continue;
         }
-        let responseId: string;
         try {
-          ({ responseId } = await readChatPublicationSource(authority, publication));
+          await conversations.withMainSource(
+            authority,
+            publication.sourceSessionId ?? undefined,
+            async (admitted) => {
+              const { responseId } = await readChatPublicationSource(admitted, publication);
+              reconciled.add(publication.runId);
+              await researchStorage.reconcileResult(
+                authority,
+                lane,
+                { automationId: null, runId: publication.runId, resultId: responseId },
+                researchPublicationBoundary(admitted),
+              );
+            },
+          );
         } catch (error) {
           if (
             !(error instanceof ProtectedError) ||
-            !["not_found", "delivery_pending", "forbidden"].includes(error.code)
+            hasSqliteWorkerOutcomeUnknown(error) ||
+            (!["not_found", "delivery_pending", "forbidden"].includes(error.code) &&
+              !(
+                error.code === "unavailable" &&
+                publication.sourceSessionId === protectedConversationId(profileId, "main")
+              )) ||
+            reconciled.has(publication.runId)
           ) {
             throw error;
           }
           process.stderr.write(`Protected result source remains pending (${error.code}).\n`);
-          continue;
         }
-        reconciled.add(publication.runId);
-        await researchStorage.reconcileResult(
-          authority,
-          lane,
-          { automationId: null, runId: publication.runId, resultId: responseId },
-          researchPublicationBoundary(authority),
-        );
       }
     }
   };
@@ -1881,10 +1922,12 @@ export function createProtectedHttp(options: {
           async readRequest(profileId) {
             const authority = await managedResearchAuthority(profileId);
             const { chatId } = await conversations.main(authority);
-            const operations = await chats.creationOperations(authority, chatId);
-            return operations.find(
-              (operation) => operation.request?.requestId === managedResearchRequestId,
-            )?.request;
+            return conversations.withMainSource(authority, chatId, async (admitted) => {
+              const operations = await chats.creationOperations(admitted, chatId);
+              return operations.find(
+                (operation) => operation.request?.requestId === managedResearchRequestId,
+              )?.request;
+            });
           },
           async start(profileId, request) {
             await conversations.start(await managedResearchAuthority(profileId), request);
@@ -1948,6 +1991,18 @@ export function createProtectedHttp(options: {
           },
         })
       : undefined;
+  const reconcileManagedResearchSetup = async (profileId: string) => {
+    try {
+      await managedResearch?.reconcile(profileId);
+    } catch (error) {
+      // Managed creation also uses Main's intent. A marked Main must not block
+      // sign-in or stop the scheduler for other members.
+      if (!(error instanceof ProtectedMarkedMainSourceError)) {
+        throw error;
+      }
+      process.stderr.write("Protected Research setup remains pending for a private Main.\n");
+    }
+  };
   const automationCreationSafety = (authority: {
     profileId: string;
     assertCurrent: () => void;
@@ -2059,7 +2114,7 @@ export function createProtectedHttp(options: {
       },
     };
   };
-  const startProtectedTurn = async (context: {
+  const prepareProtectedTurn = async (context: {
     request: Request;
     id: string;
     first?: {
@@ -2094,7 +2149,11 @@ export function createProtectedHttp(options: {
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
-  }): Promise<{ response: Response; completion: Promise<ProtectedTurnCompletion> }> => {
+    replySource: { admission?: ProtectedChatWriteAdmission };
+  }): Promise<{
+    response: Response;
+    completion: Promise<ProtectedTurnCompletion>;
+  }> => {
     const {
       request,
       id,
@@ -2210,6 +2269,9 @@ export function createProtectedHttp(options: {
         { ...authority, revalidate },
         id,
         data.replyContext.bindingId,
+        (admission) => {
+          context.replySource.admission = admission;
+        },
       );
       if (reply.context.topicId) {
         const owned = await readOwnedProtectedAutomationStorageRecord(
@@ -2480,7 +2542,14 @@ export function createProtectedHttp(options: {
     }
     // Reserve the chat while its persisted selection and turn storage are admitted.
     mutations.add(id);
+    const { replySource } = context;
     let chatWrite: ProtectedChatWriteAdmission | undefined;
+    const recordWriteFailure = (error: unknown) => {
+      chatWrite?.recordFailure(error);
+      if (replySource.admission !== chatWrite) {
+        replySource.admission?.recordFailure(error);
+      }
+    };
     const admission = await (async () => {
       let storage: Awaited<ReturnType<NonNullable<typeof admitStorage>>> | undefined;
       let firstAbsent = true;
@@ -2640,10 +2709,10 @@ export function createProtectedHttp(options: {
         }
         const runId = context.first ? randomUUID() : (data.requestId ?? randomUUID());
         if (!context.automationId && tracksProtectedChatTurnWrites(currentEntry, profile.id)) {
-          chatWrite = chatDisclosures.admitTranscriptWrite({
-            ownerProfileId: profile.id,
-            chatId: id,
-          });
+          const target = { ownerProfileId: profile.id, chatId: id };
+          chatWrite = replySource.admission?.owns(target)
+            ? replySource.admission
+            : chatDisclosures.admitTranscriptWrite(target);
         }
         // A privacy reservation can exist before the first transcript write.
         const ownerPrivate = await chats.isOwnerPrivate(authority, id);
@@ -3091,8 +3160,18 @@ export function createProtectedHttp(options: {
     const sessionAccess = {
       creatorProfileId: profile.id,
       ...(ownerPrivate ? { memoryDisabled: true as const } : {}),
-      ...(chatWrite
-        ? { transcriptWriteSettlement: { sessionId: id, observe: chatWrite.observe } }
+      ...(chatWrite || replySource.admission
+        ? {
+            transcriptWriteSettlement: {
+              sessionId: id,
+              observe(settlement: Promise<unknown>) {
+                chatWrite?.observe(settlement);
+                if (replySource.admission !== chatWrite) {
+                  replySource.admission?.observe(settlement);
+                }
+              },
+            },
+          }
         : {}),
       ...(context.automationContextAccess === "isolated" && !researchPass
         ? { isolatedAutomationRunReads: true as const }
@@ -3947,7 +4026,7 @@ export function createProtectedHttp(options: {
             });
             outcome = "complete";
           } catch (error) {
-            chatWrite?.recordFailure(error);
+            recordWriteFailure(error);
             outcome = signal.aborted ? "interrupted" : "failed";
             let failure = error;
             try {
@@ -4011,7 +4090,7 @@ export function createProtectedHttp(options: {
                 pendingChildResults.delete(childRunId);
               }
             } catch (saveError) {
-              chatWrite?.recordFailure(saveError);
+              recordWriteFailure(saveError);
               failure = saveError;
               process.stderr.write(
                 `Protected specialist failure could not be saved (${publicError(saveError).code}).\n`,
@@ -4034,7 +4113,7 @@ export function createProtectedHttp(options: {
               try {
                 await persistTask(task, true);
               } catch (error) {
-                chatWrite?.recordFailure(error);
+                recordWriteFailure(error);
                 process.stderr.write(
                   `Protected specialist settlement failed (${publicError(error).code}).\n`,
                 );
@@ -4200,9 +4279,9 @@ export function createProtectedHttp(options: {
               async () => {
                 if (chatPublicationRequested) {
                   try {
-                    await reconcileChatResults(profile.id, run.id);
+                    await reconcileChatResults(profile.id, run.id, chatWrite);
                   } catch (error) {
-                    chatWrite?.recordFailure(error);
+                    recordWriteFailure(error);
                     process.stderr.write(
                       `Protected result publication remains pending (${publicError(error).code}).\n`,
                     );
@@ -4210,11 +4289,14 @@ export function createProtectedHttp(options: {
                 }
               },
               (error: unknown) => {
-                chatWrite?.recordFailure(error);
+                recordWriteFailure(error);
                 throw error;
               },
             )
-            .finally(() => chatWrite?.release()),
+            .finally(() => {
+              chatWrite?.release();
+              replySource.admission?.release();
+            }),
         );
       },
       cancel() {
@@ -4230,6 +4312,18 @@ export function createProtectedHttp(options: {
       }),
       completion,
     };
+  };
+  const startProtectedTurn = async (
+    context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource">,
+  ) => {
+    const replySource: { admission?: ProtectedChatWriteAdmission } = {};
+    try {
+      return await prepareProtectedTurn({ ...context, replySource });
+    } catch (error) {
+      replySource.admission?.recordFailure(error);
+      replySource.admission?.release();
+      throw error;
+    }
   };
   /**
    * Pauses the running automation after its done-when condition is met. This is the
@@ -7946,7 +8040,7 @@ export function createProtectedHttp(options: {
           };
           await deferWhenFull("Main", () => conversations.main({ ...authority, revalidate }));
           if (managedResearch && automationSchedulerStarted) {
-            await deferWhenFull("Research", () => managedResearch.reconcile(profile.id));
+            await deferWhenFull("Research", () => reconcileManagedResearchSetup(profile.id));
             await revalidate();
           }
         }
@@ -8377,28 +8471,11 @@ export function createProtectedHttp(options: {
         if (!isProtectedAutomationReplyRequest(input)) {
           return invalid();
         }
-        const replyAuthority = { ...authority, revalidate };
-        const reply = await conversations.reply(replyAuthority, automationReply[1]!, input);
-        if (input.topicId && researchStorage) {
-          const owned = await readOwnedProtectedAutomationStorageRecord(
-            options.stateDir,
-            automationReply[1]!,
-            authority,
-          );
-          if (owned) {
-            const destination = await chats.readEntry(replyAuthority, reply.chatId);
-            await researchStorage.linkReplyTopic(replyAuthority, {
-              automationId: owned.id,
-              resultId: input.resultId,
-              topicId: input.topicId,
-              mainMessageId: input.mainMessageId,
-              conversation: {
-                sessionId: destination.sessionId,
-                sessionKey: chats.scope(replyAuthority, reply.chatId).sessionKey,
-              },
-            });
-          }
-        }
+        const reply = await conversations.reply(
+          { ...authority, revalidate },
+          automationReply[1]!,
+          input,
+        );
         return json(reply);
       }
       if (pathname === "/personal-connections/status" && method === "GET") {
@@ -11987,7 +12064,7 @@ export function createProtectedHttp(options: {
             }
             assertHostCurrent();
             try {
-              await managedResearch.reconcile(member.profileId);
+              await reconcileManagedResearchSetup(member.profileId);
             } catch (error) {
               if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
                 throw error;

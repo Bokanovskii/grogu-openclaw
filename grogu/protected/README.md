@@ -2225,13 +2225,17 @@ fails. It still rechecks membership, inbox access, and the marker before
 sending. Closing admission rejects new copies without blocking another
 member's Main.
 
-This fence does not mark Main or enable connector use. `conversations.start`
-can still save or activate an automation between its Main records.
-`conversations.reply` can read a Main card and bind it in another chat, and
-Research can read a Main source for publication to another chat. Those paths
-still need settlement, and the marker transaction needs its own exact
-configured-owner authority. An owner-only Main screen does not make a device
-preview private.
+Create-and-start holds exact Main admission from the intent read through the
+native automation save, activation, and Main receipt. Replies linked to Main
+hold the source through destination binding and Research topic linking. A turn
+using that reply context keeps Main held until native work settles, even if the
+reader disconnects. Chat-result reconciliation holds an exact Main source
+through native Research binding and delivery. A marked Main cannot supply
+these cross-chat copies; results that do not use Main keep their existing path.
+
+This fence does not mark Main or enable connector use. The marker transaction
+still needs its own exact configured-owner authority. An owner-only Main screen
+does not make a device preview private.
 The automation result commit and inbox writer still handle ordinary run data.
 They need separate source proof before any private automation result can use
 them, including proof for existing follower access.

@@ -133,6 +133,7 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
+import { withPrivateLogScope } from "../../src/logging/console.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
@@ -4381,7 +4382,11 @@ export function createProtectedHttp(options: {
           }
           return { runId: run.id, outcome, errorCode, responseId };
         };
-        completion = track(complete());
+        completion = track(
+          ownerPrivate && isExactProtectedMainChat(sessionEntry, profile.id)
+            ? withPrivateLogScope(complete)
+            : complete(),
+        );
         void track(
           completion
             .then(

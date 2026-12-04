@@ -6,6 +6,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { isDiagnosticCaptureSuppressed } from "../infra/diagnostic-trace-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveUserPath } from "../utils.js";
@@ -79,6 +80,9 @@ export function createAnthropicPayloadLogger(
     writer?: QueuedFileWriter;
   },
 ): AnthropicPayloadLogger | null {
+  if (isDiagnosticCaptureSuppressed()) {
+    return null;
+  }
   const env = params.env ?? process.env;
   const enabled = parseBooleanValue(env.OPENCLAW_ANTHROPIC_PAYLOAD_LOG) ?? false;
   const fileOverride = env.OPENCLAW_ANTHROPIC_PAYLOAD_LOG_FILE?.trim();

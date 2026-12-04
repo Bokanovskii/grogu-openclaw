@@ -700,15 +700,23 @@ test("not-found is not accepted as cleanup and a guest reboot is not idle-expiry
   assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 5);
 });
 
-for (const [name, probe] of [
-  ["stale clock", (value: ProbeData) => ({ ...value, timeNs: "1" })],
-  ["wrong nonce", (value: ProbeData) => ({ ...value, nonce: "unrelated" })],
+for (const [name, failure, probe] of [
+  ["invalid format", "probe-format", () => []],
+  ["invalid clock fields", "probe-fields", (value: ProbeData) => ({ ...value, timeNs: "0" })],
+  ["stale clock", "probe-clock-before-window", (value: ProbeData) => ({ ...value, timeNs: "1" })],
+  [
+    "future clock",
+    "probe-clock-after-window",
+    (value: ProbeData) => ({ ...value, timeNs: "9223372036854775807" }),
+  ],
+  ["wrong nonce", "probe-nonce", (value: ProbeData) => ({ ...value, nonce: "unrelated" })],
 ] as const) {
   test(`refuses ${name} and retains failure without entering idle`, async (t) => {
     const f = await fixture(t, { probe });
     const result = await f.observed;
     assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
-    assert.equal(result.error.evidence.failure, "invalid-probe");
+    assert.equal(result.error.evidence.failure, failure);
+    assert.equal(result.error.evidence.before, undefined);
     assert.equal(result.error.evidence.idleElapsedNs, undefined);
     assert.equal(result.error.evidence.cleanup, "confirmed");
     assert.equal(f.reports[0]?.outcome, "failed");

@@ -519,6 +519,9 @@ For `program-settlement`, `evidence.settlementFailure` names each failed check
 and records the terminal status flags, exit code, and output byte count.
 It contains no program output. The maintenance client checks this shape and
 still returns a nonzero exit status for a failed acceptance.
+The clock probe reports fixed failure codes for output format, invalid fields,
+nonce mismatch, and wall time outside the host interval. The limits are unchanged.
+The receipt does not include rejected output or timestamps.
 
 ### Prepare exact artifacts
 

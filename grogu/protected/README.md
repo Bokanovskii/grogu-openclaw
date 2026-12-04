@@ -3454,6 +3454,35 @@ install or start the native reader.
 The controller must report readiness before a marked Main turn receives the tool.
 Readiness does not launch a reader. A read still requires exact launch and retirement receipts.
 
+#### Dry acceptance for disabled Seaglass
+
+The fixed release helper's `seaglass-dry` action takes no operands or stdin.
+It requires the existing operator sudo rule, the release lock, and the exact
+disabled Messages registration. It checks the macOS console login and the
+installed registration pins. The stored Access hash does not prove a fresh login.
+
+Dry acceptance uses its own launchd label and Unix socket. It starts the same
+sealed launcher and requires both pinned TLS roles to authenticate. The signed
+reader receives EOF with no arguments or environment. After the reader exits,
+the dry service accepts only `SEAGLASS_NO_READ_V1\n` on stdout, empty stderr,
+and exit 0. The release helper matches the socket peer to the launchd process
+and confirms its retirement before reporting success.
+
+This path uses no read manifest, read RPC, grant, or settlement database.
+An uncertain result leaves root-owned state in
+`/private/var/db/ai.grogu.seaglass-dry`. Do not retry or remove the fence until
+the release owner confirms that the exact dry process and service retired.
+Dry acceptance does not qualify normal admission or macOS Messages permissions.
+
+For a future release, add `--seaglass-dry-manifest-sha256` to the companion
+build only with the separately reviewed post-sign inventory digest for the EOF
+witness. The build requires the same inventory for its signed seal. It adds
+`ai.grogu.seaglass-dry.py`, `ai.grogu.seaglass-dry.mjs`, and
+`ai.grogu.seaglass-dry-client.json` to the companion. A separately authorized
+install puts those artifacts beside the fixed launcher under root ownership.
+Use modes `0644`, `0644`, and `0600`, respectively. Do not copy test fixtures or
+enable either read gate. The standalone entry bundle stays unchanged.
+
 #### macOS host control source (not installed)
 
 [`personal_reader_control.py`](../deploy/personal_reader_control.py) is the
@@ -3541,9 +3570,9 @@ provisioning are available and qualified. Leave Messages absent or disabled.
 
 #### Personal reader release companion
 
-The fixed native launcher runs only in the UID 501 console login, accepts no
-arguments, reads the controller's fixed `manifest.json`, and executes the
-existing service with an empty environment. It checks the fixed admission
+The fixed native launcher runs only in the UID 501 console login. For normal
+launches it accepts no arguments, reads the controller's fixed `manifest.json`,
+and executes the existing service with an empty environment. It checks the fixed admission
 directory, port `18792`, and reader-side TLS path pins. Calendar still
 requires the same fixed provider path, empty environment, and signature.
 Only the distinct native Messages mode can select the one-shot adapter, and

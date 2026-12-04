@@ -110,14 +110,26 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             sudo = root / "sudo"
             sudo.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
             sudo.chmod(0o700)
+            dry = helpers / "ai.grogu.seaglass-dry.py"
+            dry.write_text(
+                "import sys\nfrom pathlib import Path\n"
+                "assert len(sys.argv) == 1 and not sys.stdin.buffer.read()\n"
+                f"assert Path({str(root / 'release-lock')!r}).is_dir()\n"
+                f"Path({str(log)!r}).write_text('dry\\n')\n"
+            )
             script = root / "release"
+            stat = "stat -c '%u:%g:%a:%h'" if sys.platform.startswith("linux") else "stat -f '%u:%g:%Lp:%l'"
             script.write_text(
                 release.replace("HOME=/Users/groguProtected", f'HOME="{home}"')
                 .replace("HELPERS=/Library/PrivilegedHelperTools", f'HELPERS="{helpers}"')
                 .replace('lock="/var/run/$LABEL.release"', f'lock="{root}/release-lock"')
                 .replace("/usr/bin/sudo", str(sudo))
+                .replace("/usr/bin/python3", sys.executable)
+                .replace("stat -f '%u:%g:%Lp:%l'", stat)
+                .replace("= 0:0:644:1", f"= {os.getuid()}:{os.getgid()}:644:1")
                 .replace('[ "$(id -u)" -eq 0 ] || exit 77', 'id() { echo 0; }')
             )
+            dry.chmod(0o644)
             if runtime_status == 0:
                 (root / "running").touch()
             if unsettled:
@@ -127,7 +139,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             if locked:
                 (root / "release-lock").mkdir()
             if arguments is None:
-                arguments = [] if kind in ("ready", "recover") else ["a" * 40, "b" * 64]
+                arguments = [] if kind in ("ready", "recover", "seaglass-dry") else ["a" * 40, "b" * 64]
             result = subprocess.run(
                 ["/bin/sh", str(script), kind, *arguments],
                 input="synthetic archive",
@@ -143,6 +155,16 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 events,
                 (root / "running").exists(),
             )
+
+    def test_seaglass_dry_runs_under_release_lock_with_no_operands_or_stdin(self):
+        status, stderr, events, running = self.run_release("seaglass-dry")
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(events, ["dry"])
+        self.assertTrue(running)
+        for kwargs, expected in (({"arguments": ["extra"]}, 64), ({"locked": True}, 75)):
+            status, stderr, events, _ = self.run_release("seaglass-dry", **kwargs)
+            self.assertEqual(status, expected, stderr)
+            self.assertEqual(events, [])
 
     def test_legacy_forward_requires_absent_runtime_and_does_not_drain_or_stop(self):
         status, stderr, events, running = self.run_release("legacy1668-forward", runtime_status=113)
@@ -374,6 +396,9 @@ class EntryUpgradeFixture:
         entry = source.split('cat > "$stage/entry" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
         release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
         previous = release
+        prefix, dry_case, rest = previous.partition("\n  seaglass-dry)\n")
+        if dry_case:
+            previous = prefix + "\n  legacy1668-forward)\n" + rest.split("\n  legacy1668-forward)\n", 1)[1]
         if "\n  legacy1668-forward)\n" in previous:
             prefix, rest = previous.split("\n  legacy1668-forward)\n", 1)
             _, suffix = rest.split("\n  frontend|backend)\n", 1)

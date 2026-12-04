@@ -9,6 +9,8 @@ private let calendarApp = "/Library/PrivilegedHelperTools/Grogu Calendar Reader.
 private let calendar = calendarApp + "/Contents/MacOS/ai.grogu.calendar-reader"
 private let seaglassPayload = "/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload"
 private let seaglassMode = "seaglass-native-one-shot-v1"
+private let seaglassDryRoot = "/private/var/db/ai.grogu.seaglass-dry"
+private let seaglassDryEntry = "/Library/PrivilegedHelperTools/ai.grogu.seaglass-dry.mjs"
 let seaglassEntry = "bin/ai.grogu.seaglass-reader"
 
 enum ReaderLaunchError: Error {
@@ -41,20 +43,24 @@ func readerCommand(
       let environment = provider["env"] as? [String: String], environment.isEmpty
     else { throw ReaderLaunchError.refused }
   case seaglassMode:
-    guard Set(provider.keys) == ["mode", "stateDir"], provider["stateDir"] is String,
-      let seaglassSeal,
-      let sealData = Data(base64Encoded: seaglassSeal)
+    guard Set(provider.keys) == ["mode", "stateDir"], provider["stateDir"] is String
     else { throw ReaderLaunchError.refused }
-    let seal = try JSONDecoder().decode(SeaglassSeal.self, from: sealData)
-    guard seal.files[seaglassEntry] != nil, seal.requirements[seaglassEntry] != nil
-    else { throw ReaderLaunchError.refused }
-    try checkTrustedParents(seaglassPayload, noACL: true)
-    try checkSeaglassContents(seaglassPayload, seal: seal, owner: 0)
+    try checkInstalledSeaglass(seaglassSeal)
     command.append("--" + seaglassMode)
   default:
     throw ReaderLaunchError.refused
   }
   return command
+}
+
+private func checkInstalledSeaglass(_ encoded: String?) throws {
+  guard let encoded, let data = Data(base64Encoded: encoded)
+  else { throw ReaderLaunchError.refused }
+  let seal = try JSONDecoder().decode(SeaglassSeal.self, from: data)
+  guard seal.files[seaglassEntry] != nil, seal.requirements[seaglassEntry] != nil
+  else { throw ReaderLaunchError.refused }
+  try checkTrustedParents(seaglassPayload, noACL: true)
+  try checkSeaglassContents(seaglassPayload, seal: seal, owner: 0)
 }
 
 private func requireNoACL(_ acl: acl_t?) throws {
@@ -188,10 +194,27 @@ func checkSeaglassContents(_ payload: String, seal: SeaglassSeal, owner: uid_t) 
 
 func launchPersonalReader() throws {
   var console = stat()
-  guard CommandLine.arguments.count == 1, getuid() == 501, geteuid() == 501,
+  let arguments = Array(CommandLine.arguments.dropFirst())
+  let dry = arguments == ["--seaglass-dry"]
+  guard (arguments.isEmpty || dry), getuid() == 501, geteuid() == 501,
     stat("/dev/console", &console) == 0, console.st_uid == 501,
     chdir("/") == 0
   else { throw ReaderLaunchError.refused }
+  if dry {
+    let pins = try trustedFile(seaglassDryRoot + "/reader-tls.json", mode: 0o644, noACL: true)
+    guard let digest = ReaderPins.seaglassDryDigest,
+      let data = try pins.read(upToCount: 4097), data.count <= 4096,
+      try JSONDecoder().decode([String: String].self, from: data) == ReaderPins.tls
+    else { throw ReaderLaunchError.refused }
+    try checkInstalledSeaglass(ReaderPins.seaglassSeal)
+    _ = try trustedFile(launcher, mode: 0o755, noACL: true)
+    try checkDigest(trustedFile(ReaderPins.node, noACL: true), ReaderPins.nodeDigest)
+    try checkDigest(trustedFile(seaglassDryEntry, mode: 0o644, noACL: true), digest)
+    for path in ReaderPins.tls.values {
+      _ = try trustedFile(path, noACL: true)
+    }
+    try execute([ReaderPins.node, seaglassDryEntry, "reader"])
+  }
   let manifest = try trustedFile(root + "/manifest.json", mode: 0o644)
   guard let data = try manifest.read(upToCount: 64 * 1024 + 1), data.count <= 64 * 1024
   else { throw ReaderLaunchError.refused }
@@ -222,6 +245,10 @@ func launchPersonalReader() throws {
     }
     try checkCalendarSignature(calendarApp, requirement: ReaderPins.calendarRequirement, strict: local)
   }
+  try execute(command)
+}
+
+private func execute(_ command: [String]) throws -> Never {
   let argv = command.map { strdup($0) }
   defer { argv.forEach { free($0) } }
   guard argv.allSatisfy({ $0 != nil }) else { throw ReaderLaunchError.refused }

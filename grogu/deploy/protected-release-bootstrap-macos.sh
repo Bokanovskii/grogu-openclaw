@@ -158,6 +158,13 @@ trap 'retain_lock=1; echo "Release interrupted. Inspect active preparation befor
   exit 73
 }
 case "${1-}" in
+  seaglass-dry)
+    [ "$#" -eq 1 ] || exit 64
+    dry="$HELPERS/ai.grogu.seaglass-dry.py"
+    [ -f "$dry" ] && [ ! -L "$dry" ] &&
+      [ "$(stat -f '%u:%g:%Lp:%l' "$dry")" = 0:0:644:1 ] || exit 77
+    /usr/bin/env -i PATH="$PATH" /usr/bin/python3 -I -S -B "$dry" </dev/null
+    ;;
   legacy1668-forward)
     [ "$#" -eq 3 ] || exit 64
     legacy_source=d6b90d448c914861125d3600006fbe70e2fbd7be
@@ -358,6 +365,7 @@ try:
         if actual != expected and not (
             name == "release"
             and actual in {
+                "e8607386dbc7baeeb16bd569d12fce1a88bafaed9092fef71bdf77e3b0410696",
                 "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c",
                 "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902",
             }

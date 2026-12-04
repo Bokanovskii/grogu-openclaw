@@ -134,7 +134,10 @@ class PackageTest(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, int(relative in rejected), b"", b"private diagnostic")
 
             with patch.object(build.subprocess, "run", side_effect=simulated_codesign):
-                seal = build.check_signed_seaglass(payload, manifest, release_file)
+                with self.assertRaisesRegex(ValueError, "separately reviewed signed EOF witness"):
+                    build.check_signed_seaglass(payload, manifest, release_file, dry="0" * 64)
+                self.assertFalse(seen)
+                seal = build.check_signed_seaglass(payload, manifest, release_file, dry=release["manifestSha256"])
                 self.assertEqual(seal["files"], files)
                 self.assertEqual(seen, set(identifiers))
                 for relative in identifiers:

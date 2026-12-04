@@ -188,7 +188,7 @@ def check_seaglass_payload(payload, manifest, expected, *, signed=False):
     return files
 
 
-def check_signed_seaglass(payload, manifest, release_pins):
+def check_signed_seaglass(payload, manifest, release_pins, *, dry=None):
     if payload.name != "payload":
         raise ValueError("Check the signed Seaglass archive's top-level payload directory.")
     with release_pins.open("rb") as stream:
@@ -208,6 +208,8 @@ def check_signed_seaglass(payload, manifest, release_pins):
         for key, pattern in patterns.items()
     ):
         raise ValueError("Seaglass requires reviewed Apple Development release pins.")
+    if dry is not None and pins["manifestSha256"] != dry:
+        raise ValueError("Dry launch requires the separately reviewed signed EOF witness inventory.")
     identifiers = pins["identifiers"]
     if (
         not isinstance(identifiers, dict) or identifiers.keys() != SEAGLASS_NATIVE
@@ -248,7 +250,7 @@ def check_signed_seaglass(payload, manifest, release_pins):
     return {"files": files, "requirements": requirements}
 
 
-def compile_launcher(output, generated, pins, requirement, calendar_digests, *, seaglass=None):
+def compile_launcher(output, generated, pins, requirement, calendar_digests, *, seaglass=None, dry=None):
     generated.write_text(
         "enum ReaderPins {\n"
         + "".join(
@@ -269,6 +271,7 @@ def compile_launcher(output, generated, pins, requirement, calendar_digests, *, 
         )
         + "\n  static let seaglassSeal: String? = "
         + (json.dumps(base64.b64encode(json.dumps(seaglass).encode()).decode()) if seaglass else "nil")
+        + "\n  static let seaglassDryDigest: String? = " + (json.dumps(dry) if dry else "nil")
         + "\n}\n",
         encoding="utf-8",
     )
@@ -313,9 +316,11 @@ def sign(path, identifier, identity, timestamp, requirement):
     )
 
 
-def package(stage, pins, identity=None, team=None, *, signing="developer-id", seaglass=None):
+def package(stage, pins, identity=None, team=None, *, signing="developer-id", seaglass=None, dry=False):
     if sys.platform != "darwin" or os.uname().machine != "arm64" or os.getuid() == 0:
         raise ValueError("Build on arm64 macOS without sudo.")
+    if dry and (signing != "developer-id" or not seaglass):
+        raise ValueError("Dry launch requires the separately reviewed signed EOF witness inventory.")
     if signing == "local":
         if identity is not None or team is not None:
             raise ValueError("Local signing does not accept a Developer ID identity or team.")
@@ -345,8 +350,16 @@ def package(stage, pins, identity=None, team=None, *, signing="developer-id", se
         calendar_digests = (
             {name: sha256(app / name) for name in CALENDAR_FILES} if signing == "local" else {}
         )
+        transport = output / "ai.grogu.seaglass-dry.mjs"
+        if dry:
+            shutil.copyfile(HERE / "personal-reader-dry.mjs", transport)
+            shutil.copyfile(HERE / "personal-reader-dry.py", output / "ai.grogu.seaglass-dry.py")
+            (output / "ai.grogu.seaglass-dry-client.json").write_text(json.dumps({
+                "node": pins["node"], "nodeSha256": pins["nodeSha256"],
+                "transportSha256": sha256(transport),
+            }), encoding="utf-8")
         compile_launcher(output, work / "ReaderPins.swift", pins, requirement, calendar_digests,
-                         seaglass=seaglass)
+                         seaglass=seaglass, dry=sha256(transport) if dry else None)
         sign(output / LABEL, LABEL, identity, timestamp, requirement.replace(CALENDAR_ID, LABEL))
         (output / "launch.plist").write_bytes(plistlib.dumps({
             "Label": LABEL, "ProgramArguments": [f"/Library/PrivilegedHelperTools/{LABEL}"],
@@ -390,15 +403,22 @@ def main():
     parser.add_argument("--seaglass-payload", type=Path)
     parser.add_argument("--seaglass-manifest", type=Path)
     parser.add_argument("--seaglass-release-pins", type=Path)
+    parser.add_argument("--seaglass-dry-manifest-sha256",
+                        help="Separately reviewed signed inventory that implements the EOF witness")
     options = parser.parse_args()
     try:
         os.umask(0o077)
         seaglass_inputs = (options.seaglass_payload, options.seaglass_manifest, options.seaglass_release_pins)
         if any(seaglass_inputs) and not all(seaglass_inputs):
             raise ValueError("Sealing Seaglass requires the payload, manifest, and reviewed release pins.")
-        seaglass = check_signed_seaglass(*seaglass_inputs) if all(seaglass_inputs) else None
+        dry = options.seaglass_dry_manifest_sha256
+        if dry is not None and (
+            not all(seaglass_inputs) or options.signing != "developer-id" or not SHA256.fullmatch(dry)
+        ):
+            raise ValueError("Dry launch requires the separately reviewed signed EOF witness inventory.")
+        seaglass = check_signed_seaglass(*seaglass_inputs, dry=dry) if all(seaglass_inputs) else None
         print(package(options.stage, read_pins(options.pins), options.identity, options.team,
-                      signing=options.signing, seaglass=seaglass))
+                      signing=options.signing, seaglass=seaglass, dry=dry is not None))
     except (OSError, ValueError, RecursionError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Personal reader packaging failed: {error}\n")
 

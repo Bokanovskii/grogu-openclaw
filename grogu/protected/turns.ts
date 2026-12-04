@@ -198,8 +198,8 @@ export type ProtectedTurn = {
   id: string;
   runId: string;
   profileId: string;
-  /** Admitted from the durable marker on the exact native Main, never from a tool grant. */
-  privateMain?: true;
+  /** Admitted from the durable marker on the exact native chat, never from a tool grant. */
+  privateReplay?: true;
   automationContextAccess?: "isolated" | "member";
   mainConnectorGrant?: MainConnectorGrant;
   target: {
@@ -329,9 +329,9 @@ type ProtectedMemberMemoryLease = Awaited<
   ReturnType<ReturnType<typeof createProtectedMemberMemory>["open"]>
 >;
 
-const privateMainToolGuidance =
+const privateReplayToolGuidance =
   "This conversation is private. Web, browser, and sharing tools are unavailable here. When offered, scripts run without network access and cannot publish files. Connector reads require a separate per-turn grant.";
-const privateMainScriptTools = SCRIPT_TOOL_NAMES.filter((name) => name !== "script_publish");
+const privateReplayScriptTools = SCRIPT_TOOL_NAMES.filter((name) => name !== "script_publish");
 
 function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
   const tools = turn.sessionAccess.memoryDisabled
@@ -470,7 +470,7 @@ async function runMentionedAgent(
       }
       // Specialists act for the parent turn, so only Main's own model may apply automation edits.
       const automationChat =
-        !turn.privateMain &&
+        !turn.privateReplay &&
         turn.automationContextAccess !== "isolated" &&
         turn.automationChat &&
         !turn.automationDraft
@@ -483,7 +483,7 @@ async function runMentionedAgent(
           throw new Error("This specialist no longer owns its invocation.");
         }
       };
-      const parentResearch = turn.privateMain ? undefined : turn.researchTopics;
+      const parentResearch = turn.privateReplay ? undefined : turn.researchTopics;
       const researchTopics = parentResearch
         ? {
             ...parentResearch,
@@ -493,12 +493,12 @@ async function runMentionedAgent(
             },
           }
         : undefined;
-      const bindChildFiles = turn.privateMain ? undefined : turn.fileActions?.bindChild;
+      const bindChildFiles = turn.privateReplay ? undefined : turn.fileActions?.bindChild;
       const attachmentTools = turn.availableAttachments?.some((item) => item.kind === "document")
         ? [ATTACHMENT_TOOL_NAME]
         : [];
-      const tools = turn.privateMain
-        ? [...attachmentTools, ...(child.scripts ? privateMainScriptTools : [])]
+      const tools = turn.privateReplay
+        ? [...attachmentTools, ...(child.scripts ? privateReplayScriptTools : [])]
         : [
             ...turnAgentTools(turn, agent),
             ...attachmentTools,
@@ -558,7 +558,7 @@ async function runMentionedAgent(
         toolExecutionAllow: tools,
         extraSystemPrompt: [
           turnAgentPrompt(turn, agent),
-          ...(turn.privateMain ? [privateMainToolGuidance] : []),
+          ...(turn.privateReplay ? [privateReplayToolGuidance] : []),
           ...(child.memoryGrant ? [memberMemoryGuidance] : []),
           ...(bindChildFiles
             ? [
@@ -1357,7 +1357,7 @@ export function createCanonicalProtectedTurns(options: {
         });
         credential = requestCredential;
         const mainConnectors =
-          turn.privateMain && turn.automationContextAccess === undefined
+          turn.privateReplay && turn.automationContextAccess === undefined
             ? await turn.mainConnectorGrant?.forTurn(turn)
             : undefined;
         if (mainConnectors) {
@@ -1371,9 +1371,9 @@ export function createCanonicalProtectedTurns(options: {
             throw new Error("Synthetic Main connectors require a loopback model.");
           }
         }
-        const routing = turn.privateMain ? undefined : turn.routing;
+        const routing = turn.privateReplay ? undefined : turn.routing;
         const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
-        const automationTools = turn.privateMain
+        const automationTools = turn.privateReplay
           ? undefined
           : chatBindings.chat || chatBindings.draft
             ? {
@@ -1381,10 +1381,10 @@ export function createCanonicalProtectedTurns(options: {
                 names: automationToolNames(chatBindings),
               }
             : automationRunTools(turn, turn.assertCurrent);
-        const researchTopics = turn.privateMain ? undefined : turn.researchTopics;
-        const fileActions = turn.privateMain ? undefined : turn.fileActions;
+        const researchTopics = turn.privateReplay ? undefined : turn.researchTopics;
+        const fileActions = turn.privateReplay ? undefined : turn.fileActions;
         browserSession =
-          !turn.privateMain &&
+          !turn.privateReplay &&
           turn.browserAccess === "fresh" &&
           options.browser &&
           (!options.scripts || options.scripts.availability().reason === "disabled")
@@ -1392,7 +1392,7 @@ export function createCanonicalProtectedTurns(options: {
             : undefined;
         scriptSession = openScriptSession(options.scripts, turn);
         if (
-          !turn.privateMain &&
+          !turn.privateReplay &&
           options.memberMemory &&
           turn.automationContextAccess !== "isolated" &&
           !turn.sessionAccess.memoryDisabled
@@ -1507,10 +1507,10 @@ export function createCanonicalProtectedTurns(options: {
             ? createAttachmentBindings(runChatFiles, turn.availableAttachments, turn.revalidate)
             : undefined;
         const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
-        const executionTools = turn.privateMain
+        const executionTools = turn.privateReplay
           ? [
               ...(mainConnectors?.names ?? attachmentTools),
-              ...(scriptSession ? privateMainScriptTools : []),
+              ...(scriptSession ? privateReplayScriptTools : []),
             ]
           : [
               ...turnAgentTools(turn, turn.agent),
@@ -1523,7 +1523,7 @@ export function createCanonicalProtectedTurns(options: {
             ];
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
-          ...(turn.privateMain ? [privateMainToolGuidance] : []),
+          ...(turn.privateReplay ? [privateReplayToolGuidance] : []),
           ...(turn.replyContextText ? [turn.replyContextText] : []),
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
           ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),
@@ -2215,7 +2215,7 @@ function openScriptSession(
   turn: ProtectedTurn,
   child?: { sessionId: string; runId: string; assertCurrent: () => void },
 ) {
-  if (!broker?.availability(turn.privateMain).available) {
+  if (!broker?.availability(turn.privateReplay).available) {
     return undefined;
   }
   return broker.openSession({
@@ -2226,7 +2226,7 @@ function openScriptSession(
     signal: turn.signal,
     assertCurrent: child?.assertCurrent ?? turn.assertCurrent,
     revalidate: turn.revalidate,
-    ...(turn.privateMain
+    ...(turn.privateReplay
       ? { networkless: true }
       : child
         ? turn.fileActions?.bindChild

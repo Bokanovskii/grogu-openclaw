@@ -44,10 +44,17 @@ type CloseEntryDisclosure = ReturnType<
 type CloseLocalDisclosure = ReturnType<
   typeof createProtectedChatDisclosures
 >["closeTrackedAdmission"];
-export type ExistingMainPrivacyAuthority = ProtectedAdmissionIdentity & {
+export type ExistingChatPrivacyAuthority = ProtectedAdmissionIdentity & {
   assertCurrent(): void;
   revalidate(): Promise<void>;
 };
+export type ExistingOrdinaryChatPrivacyTarget = Readonly<{
+  chatId: string;
+  lifecycleRevision: string;
+}>;
+export type ExistingChatPrivacySelection =
+  | { kind: "main" }
+  | ({ kind: "ordinary" } & ExistingOrdinaryChatPrivacyTarget);
 export type WithClosedProtectedChatAdmission = <T>(
   target: ProtectedChatTarget,
   lifetime: AbortSignal,
@@ -62,8 +69,9 @@ export type WithClosedProtectedChatAdmission = <T>(
 type DisclosureRuntime = {
   fetch: (request: Request, onSettled: OnProtectedResponseSettled) => Promise<Response>;
   chatDisclosures: { closeTrackedAdmission: CloseLocalDisclosure };
-  markExistingMainPrivate?: (
-    authority: ExistingMainPrivacyAuthority,
+  markExistingChatPrivate?: (
+    authority: ExistingChatPrivacyAuthority,
+    selection: ExistingChatPrivacySelection,
     lifetime: AbortSignal,
     withClosedAdmission: WithClosedProtectedChatAdmission,
     register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
@@ -598,17 +606,36 @@ function bindRuntimeDisclosureFence(
     fetch: DisclosureRuntime["fetch"];
     withClosedAdmission: WithClosedProtectedChatAdmission;
   };
+  const markExistingChatPrivate = (
+    authority: ExistingChatPrivacyAuthority,
+    selection: ExistingChatPrivacySelection,
+    lifetime: AbortSignal,
+  ) => {
+    if (!app.markExistingChatPrivate) {
+      return Promise.reject(new Error("This runtime cannot mark an existing chat private."));
+    }
+    return app.markExistingChatPrivate(
+      authority,
+      selection,
+      lifetime,
+      bound.withClosedAdmission,
+      register,
+    );
+  };
   return {
     ...bound,
-    async markExistingMainPrivate(authority: ExistingMainPrivacyAuthority, lifetime: AbortSignal) {
-      if (!app.markExistingMainPrivate) {
-        throw new Error("This runtime cannot mark existing Main private.");
-      }
-      return await app.markExistingMainPrivate(
+    markExistingMainPrivate(authority: ExistingChatPrivacyAuthority, lifetime: AbortSignal) {
+      return markExistingChatPrivate(authority, { kind: "main" }, lifetime);
+    },
+    markExistingOrdinaryChatPrivate(
+      authority: ExistingChatPrivacyAuthority,
+      target: ExistingOrdinaryChatPrivacyTarget,
+      lifetime: AbortSignal,
+    ) {
+      return markExistingChatPrivate(
         authority,
+        { kind: "ordinary", chatId: target.chatId, lifecycleRevision: target.lifecycleRevision },
         lifetime,
-        bound.withClosedAdmission,
-        register,
       );
     },
   };

@@ -301,7 +301,8 @@ import {
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
 import type {
   createProtectedProxyDisclosureRegistrar,
-  ExistingMainPrivacyAuthority,
+  ExistingChatPrivacyAuthority,
+  ExistingChatPrivacySelection,
   WithClosedProtectedChatAdmission,
 } from "./deployment-control.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
@@ -324,6 +325,7 @@ import {
 } from "./feedback-store.js";
 import {
   beginFirstTurnFiles,
+  hasPendingFirstTurnFiles,
   recoverFirstTurnFiles,
   settleFirstTurnFiles,
 } from "./first-turn-files.js";
@@ -7695,6 +7697,11 @@ export function createProtectedHttp(options: {
         }
       }
       const authority = { profileId: profile.id, assertCurrent };
+      const holdOrdinaryOwnerRead = async (id: string) => {
+        if (id !== protectedConversationId(profile.id, "main")) {
+          await holdChatDisclosure(profile.id, id);
+        }
+      };
       const files = <T>(
         use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,
         assert = assertCurrent,
@@ -10841,6 +10848,7 @@ export function createProtectedHttp(options: {
           requireProfile();
         }
         const [, chatId, filename] = selectedFile;
+        await holdOrdinaryOwnerRead(chatId);
         await revalidate();
         return await fileResponse(chatId, filename, Boolean(generatedFileId));
       }
@@ -11079,6 +11087,7 @@ export function createProtectedHttp(options: {
         if (request.headers.has("x-grogu-profile")) {
           requireProfile();
         }
+        await holdOrdinaryOwnerRead(privateWidget[1]);
         return await widgetResponse(privateWidget[1], privateWidget[2]);
       }
       const recoveryRequest =
@@ -11203,6 +11212,9 @@ export function createProtectedHttp(options: {
         assertRunChatWritable(chatEntry);
       }
       if (!rest && method === "GET") {
+        if (tracksProtectedChatAdmission(chatEntry, profile.id)) {
+          await holdOrdinaryOwnerRead(id);
+        }
         const pageRequest = hasClientCapability(request.headers, chatPagesCapability)
           ? parseChatPageQuery(new URL(request.url).searchParams)
           : undefined;
@@ -11672,6 +11684,7 @@ export function createProtectedHttp(options: {
         if (!hasClientCapability(request.headers, PROTECTED_ARTIFACT_RETENTION_CAPABILITY)) {
           return notFound();
         }
+        await holdOrdinaryOwnerRead(id);
         const entry = await chats.readEntry(authority, id);
         const sideChats = await chats.sideChatsOf(authority, id);
         return await files(async (owned) =>
@@ -11770,6 +11783,7 @@ export function createProtectedHttp(options: {
       }
       if (rest === "artifacts" && method === "GET") {
         requireProfile();
+        await holdOrdinaryOwnerRead(id);
         // The same visibility as the chat list, so a side chat stays hidden without negotiation.
         const chat = (await visibleChats()).find((item) => item.id === id);
         if (!chat) {
@@ -12130,8 +12144,9 @@ export function createProtectedHttp(options: {
     );
   };
   return {
-    markExistingMainPrivate(
-      authority: ExistingMainPrivacyAuthority,
+    markExistingChatPrivate(
+      authority: ExistingChatPrivacyAuthority,
+      selection: ExistingChatPrivacySelection,
       lifetime: AbortSignal,
       withClosedAdmission: WithClosedProtectedChatAdmission,
       register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
@@ -12140,9 +12155,12 @@ export function createProtectedHttp(options: {
       const owner = { id, profileId, issuer, subject, revision };
       const target = {
         ownerProfileId: profileId,
-        chatId: protectedConversationId(profileId, "main"),
+        chatId:
+          selection.kind === "main" ? protectedConversationId(profileId, "main") : selection.chatId,
       };
       const signal = AbortSignal.any([lifetime, shutdown.signal]);
+      const ownerRequired = () =>
+        new ProtectedError(403, "owner_required", "The current configured owner is required.");
       const assertOwner = () => {
         signal.throwIfAborted();
         if (
@@ -12150,11 +12168,15 @@ export function createProtectedHttp(options: {
           options.proxyDisclosures !== register ||
           releaseMaintenance.active
         ) {
-          unavailable("Main privacy requires the current state owner and live public entry.");
+          unavailable("Chat privacy requires the current state owner and live public entry.");
         }
         authority.assertCurrent();
         assertStorageHostCurrent();
         if (
+          !id ||
+          !profileId ||
+          !Number.isSafeInteger(revision) ||
+          revision < 1 ||
           !subject ||
           subject !== options.ownerSubject ||
           issuer !== options.accessIssuer ||
@@ -12163,11 +12185,7 @@ export function createProtectedHttp(options: {
           deniedProfiles.has(profileId) ||
           retiringProfiles.has(profileId)
         ) {
-          throw new ProtectedError(
-            403,
-            "owner_required",
-            "The current configured owner is required.",
-          );
+          throw ownerRequired();
         }
       };
       return track(
@@ -12175,6 +12193,14 @@ export function createProtectedHttp(options: {
           assertOwner();
           const release = releaseMaintenance.trackUser();
           try {
+            if (selection.kind === "ordinary") {
+              await authority.revalidate();
+              assertOwner();
+              if (!(await isProtectedAdmissionCurrent(options.stateDir, owner))) {
+                throw ownerRequired();
+              }
+              assertOwner();
+            }
             const result = await withClosedAdmission(target, signal, async (fence) => {
               const assertCurrent = () => {
                 assertOwner();
@@ -12187,22 +12213,33 @@ export function createProtectedHttp(options: {
               };
               const scope = { profileId, assertCurrent, revalidate };
               await revalidate();
-              return await chats.withExistingMain(
+              return await chats.withExistingPrivacyTarget(
                 scope,
                 target.chatId,
+                selection,
                 fence.signal,
                 (lifecycleRevision, assertNativeCurrent) =>
-                  memberArtifacts.withMainPrivacyCustody(scope, target.chatId, () =>
-                    runProtectedSharing(
+                  memberArtifacts.withChatPrivacyCustody(scope, target.chatId, async () => {
+                    if (
+                      selection.kind === "ordinary" &&
+                      (await hasPendingFirstTurnFiles(options.usersRoot, profileId, target.chatId))
+                    ) {
+                      throw new ProtectedError(
+                        409,
+                        "artifact_custody_unconfirmed",
+                        "This chat has an unsettled first upload. No privacy change was made.",
+                      );
+                    }
+                    return await runProtectedSharing(
                       options.stateDir,
-                      "protectedSharing.markExistingMainPrivate",
+                      "protectedSharing.markExistingChatPrivate",
                       { ...target, owner, lifecycleRevision },
                       () => {
                         assertCurrent();
                         assertNativeCurrent();
                       },
-                    ),
-                  ),
+                    );
+                  }),
               );
             });
             if (
@@ -12216,14 +12253,10 @@ export function createProtectedHttp(options: {
               );
             }
             if (result.status !== "completed") {
-              unavailable("Main privacy admission is already closed.");
+              unavailable("Chat privacy admission is already closed.");
             }
             if (result.value !== "marked") {
-              throw new ProtectedError(
-                403,
-                "owner_required",
-                "The current configured owner is required.",
-              );
+              throw ownerRequired();
             }
             assertOwner();
           } finally {

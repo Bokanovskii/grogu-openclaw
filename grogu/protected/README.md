@@ -4042,22 +4042,29 @@ settlement. A closed source remains pending; a marked source cannot publish. A
 bound publication can still recover when its run receipt was pruned, provided
 its exact saved reply remains. The destination keeps its own admission checks.
 
-This is not a general fence for independent mutations or derived output.
-Reports-only feedback and Usage, independent file and widget storage, member
-memory, and other-session posts have separate owners. In particular,
-`sessions_send` steering enters through `trySessionsSendActiveRunDelivery`,
-not the protected HTTP steering route. Main has the additional
-[holds described above](#main-alerts-and-reply-destinations). Automation run and
-authoring chats, and independent side chat operations are outside the ordinary
-chat fence. No production writer converts an existing ordinary chat. Such a
-writer would still need the exact configured owner's durable permission,
-profile artifact queue and journal admission, and proof for any paths not
-covered by this fence.
+This fence covers disclosure, exact ordinary chat reads including chat files
+and widgets, and tracked writes. It does not close the member's independent
+library UI. Reports and detailed Usage filter marked evidence; aggregate
+pre-transition Usage has no chat content and is not rewritten. Marked replay
+does not record Usage, use member memory, or expose cross-session tools.
+Protected `sessions_send` resolves cross-chat access through the tracked
+target hold before native steering; an admitted run keeps that hold through
+settlement. Independent artifacts use the profile queue and their own
+source and link policy. Main keeps its additional
+[holds described above](#main-alerts-and-reply-destinations).
 
-The internal Main transition marks only the configured owner's existing Main.
-It closes both admissions and waits for active work before taking the native
-session lock and the profile artifact queue. It rejects unresolved journals
-or mixed file custody. It does not repair or remove artifact records.
+The internal transition can mark the configured owner's existing Main or an
+exact existing native ordinary chat. The ordinary operation requires the
+current owner admission, canonical member key, human profile creator, and exact
+lifecycle revision. It refuses Main, side, authoring, automation-run, and
+specialist entries. It also refuses dependent side or specialist content; it
+does not copy, remove, or convert it.
+
+The transition closes admission at the live public entry and runtime before
+taking the native session lock and then the profile artifact queue. It rejects
+unresolved artifact journals, an unsettled first upload, or mixed file custody.
+It does not repair or remove artifact records. An earlier marker does not
+bypass any of these checks.
 
 The strict shared-state writer verifies the exact owner admission revision and
 checks the live link and grants in the same transaction that writes the marker.
@@ -4069,10 +4076,11 @@ custody closed until the native writer settles.
 An active share or export refuses first use: “This chat is shared. Stop sharing
 to use Gmail, Calendar or Messages here.” The transition does not revoke access.
 The stable entry needs its [separate native upgrade](#upgrade-the-installed-entry).
-No production path calls the transition. Routes, permissions, and ordinary
-sharing rules stay unchanged. Automation follower delivery is separate.
+No production path calls the transition. It introduces no route, permission,
+schema, or connector grant. Legacy entries or a different runtime generation
+cannot confirm the live admission lease. Automation follower delivery is separate.
 
-The owner can read a reserved chat normally. The chat cannot be shared,
+The owner can read a marked chat normally. The chat cannot be shared,
 exported, forked into a side chat, or submitted as feedback evidence. This
 storage boundary does not register connectors or enable delivery to memory,
 artifacts, notifications, or automation runs.

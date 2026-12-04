@@ -52,7 +52,10 @@ import {
   loadTranscriptEvents,
 } from "../../src/config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../src/config/sessions/session-accessor.sqlite-transcript-write.js";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import {
+  authorizedUserFilesDirectory,
+  createAuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import {
   areDiagnosticsEnabledForProcess,
   onInternalDiagnosticEvent,
@@ -104,7 +107,7 @@ import {
   runtimeDisclosureHeader,
 } from "./chat-disclosures.js";
 import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
-import { protectedConversationId } from "./chats.js";
+import { firstTurnChatId, protectedConversationId } from "./chats.js";
 import {
   createProtectedDeploymentControl,
   createProtectedProxyDisclosureRegistrar,
@@ -1710,11 +1713,12 @@ void test("ordinary chat deletion drains through native share and side cascade c
   assert.equal(closed.status, "closed");
   try {
     assert.equal((await removeParent()).status, 503);
-    await ok(await invoke(parentRoute));
+    assert.equal((await invoke(parentRoute)).status, 503);
     await ok(await invoke(`/chats/${side.id}`));
   } finally {
     closed.reopen();
   }
+  await ok(await invoke(parentRoute));
   await ok(await call("recipient", sharedRoute));
 
   const cleanup = pauseNextNativeCommand(
@@ -5906,9 +5910,9 @@ void test("cross-chat history holds every exact target through detached delivery
   assert.ok(output.includes(targets[2]!.text));
 });
 
-async function proveExistingMainPrivacy(
+async function proveExistingChatPrivacy(
   t: TestContext,
-  mode: "full" | "unshared" | "connectors" | "ordinary-replay" = "full",
+  mode: "full" | "unshared" | "connectors" | "ordinary-replay" | "ordinary-transition" = "full",
 ) {
   const withGmail = mode === "connectors";
   const origin = withGmail ? "https://chat.bokanovski.com" : "https://alcove.example";
@@ -5956,7 +5960,10 @@ async function proveExistingMainPrivacy(
   await fixture.app.startAutomations(() => {});
   await fixture.admitMember("admin", "/account");
   const { call, ok, id, chats, stateDir, databasePath } = fixture;
-  const capabilities = "automation-conversations-v1,feedback-v1,sharing-v1,chat-attachments-v1";
+  const capabilities = [
+    "automation-conversations-v1,feedback-v1,sharing-v1,chat-attachments-v1",
+    ...(mode === "ordinary-transition" ? ["side-chats-v1,files-v1,first-turn-v1"] : []),
+  ].join(",");
   const chatId = protectedConversationId(id("admin"), "main");
   const target = { ownerProfileId: id("admin"), chatId };
   const admissions = await listProtectedAdmissions(stateDir);
@@ -6138,8 +6145,11 @@ async function proveExistingMainPrivacy(
     assert.ok(address && typeof address !== "string");
     return `http://127.0.0.1:${address.port}`;
   };
+  let legacyRuntime = false;
   const runtimeUrl = await listen(
-    createProtectedServer(origin, (request, onSettled) => bound.fetch(request, onSettled)),
+    createProtectedServer(origin, (request, onSettled) =>
+      legacyRuntime ? fixture.app.fetch(request, onSettled) : bound.fetch(request, onSettled),
+    ),
   );
   const disclosures = createProtectedEntryDisclosures();
   const finishExport = createDeferredCore();
@@ -6212,9 +6222,11 @@ async function proveExistingMainPrivacy(
     body?: object,
     member: Member = "admin",
     login?: string,
+    init?: { method: string; headers?: Record<string, string> },
   ) =>
     fetch(`${entryUrl}/api/protected/v1${route}`, {
       ...(body && { method: "POST", body: JSON.stringify(body) }),
+      ...(init && { method: init.method }),
       headers: {
         origin,
         "x-test-subject": subjects[member],
@@ -6223,6 +6235,7 @@ async function proveExistingMainPrivacy(
         ...(login && { "x-test-login": login }),
         ...(hold && { "x-test-hold": hold }),
         ...(body && { "content-type": "application/json" }),
+        ...init?.headers,
       },
     });
   const mark = (authority = owner) => bound.markExistingMainPrivate(authority, t.signal);
@@ -6240,6 +6253,231 @@ async function proveExistingMainPrivacy(
       db.close();
     }
   };
+  if (mode === "ordinary-transition") {
+    const create = async (member: Member = "admin") =>
+      (await ok(await remote("/chats", undefined, { title: "Synthetic ordinary" }, member))).chat;
+    const ordinary = await create();
+    const exact = async (targetId: string, authority = owner) => {
+      const { lifecycleRevision } = await chats.readEntry(authority, targetId);
+      assert.ok(lifecycleRevision);
+      return { chatId: targetId, lifecycleRevision };
+    };
+    const selection = await exact(ordinary.id);
+    const markOrdinary = (selected = selection, authority = owner, runtime = bound) =>
+      runtime.markExistingOrdinaryChatPrivate(authority, selected, t.signal);
+    const marked = (targetId = ordinary.id) => chats.isOwnerPrivate(owner, targetId);
+    const route = `/chats/${ordinary.id}`;
+    const deleteChat = (targetId: string, version: string) =>
+      remote(`/chats/${targetId}`, undefined, undefined, "admin", undefined, {
+        method: "DELETE",
+        headers: { "if-match": version },
+      });
+    const revokeShare = () =>
+      remote(`${route}/share`, undefined, undefined, "admin", undefined, { method: "DELETE" });
+
+    await assert.rejects(markOrdinary(selection, { ...owner, revision: owner.revision + 1 }), {
+      status: 403,
+      code: "owner_required",
+    });
+    await assert.rejects(markOrdinary(selection, authorityFor("owner")), { status: 403 });
+    const otherMember = await create("owner");
+    await assert.rejects(markOrdinary(await exact(otherMember.id, authorityFor("owner"))), {
+      status: 404,
+    });
+    const { chatId: main } = await ok(await remote("/conversations/main"));
+    await assert.rejects(markOrdinary(await exact(main)), { status: 404 });
+    await assert.rejects(markOrdinary({ ...selection, lifecycleRevision: randomUUID() }), {
+      status: 404,
+    });
+    const staleRuntime = transport.bind(fixture.app, t.signal);
+    const fenceLost = (error: unknown) =>
+      error instanceof Error &&
+      error.cause instanceof Error &&
+      error.cause.message === "The live public disclosure fence was lost or refused.";
+    await assert.rejects(markOrdinary(selection, owner, staleRuntime), fenceLost);
+    legacyRuntime = true;
+    try {
+      await assert.rejects(markOrdinary(), fenceLost);
+    } finally {
+      legacyRuntime = false;
+    }
+    assert.equal(await marked(), false);
+
+    const modelEntered = createDeferredCore();
+    const finishModel = createDeferredCore();
+    t.after(() => finishModel.resolve());
+    const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, reply) => {
+      if (JSON.stringify(body.messages).includes("SYNTHETIC_ORDINARY_OVERLAP")) {
+        modelEntered.resolve();
+        await finishModel.promise;
+      }
+      reply({ content: "Synthetic preserved answer." }, true, 64);
+    });
+    fixture.useCanonicalTurns(canonical.turns);
+    const turn = (text: string) =>
+      remote(`${route}/turns`, undefined, {
+        text,
+        requestId: randomUUID(),
+        provider: "sparky",
+        model: "synthetic",
+      });
+    const finishTurn = async (response: Response) => {
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.match(await response.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
+    };
+    await finishTurn(await turn("Synthetic preserved question."));
+    const firstRequestId = randomUUID();
+    await finishTurn(
+      await remote("/first-turns", undefined, {
+        requestId: firstRequestId,
+        text: "Synthetic interrupted upload owner.",
+        provider: "sparky",
+        model: "synthetic",
+      }),
+    );
+    const uploadId = firstTurnChatId(authorizedUserFilesDirectory(owner.profileId), firstRequestId);
+    const stagedUpload = `first-turn-files/${firstRequestId}`;
+    const uploadFiles = await createAuthorizedUserFiles({
+      usersRoot: fixture.usersRoot,
+      profileId: owner.profileId,
+      assertCurrent: owner.assertCurrent,
+      maxBytes: null,
+      encryption: fixture.encryption,
+    });
+    try {
+      // Re-create the empty marker an interrupted first upload leaves for startup recovery.
+      await uploadFiles.mkdir(stagedUpload);
+      await assert.rejects(markOrdinary(await exact(uploadId)), {
+        status: 409,
+        code: "artifact_custody_unconfirmed",
+      });
+      assert.equal(await marked(uploadId), false);
+      assert.deepEqual(await uploadFiles.list(stagedUpload), []);
+      await uploadFiles.removeEmptyDirectory(stagedUpload);
+    } finally {
+      uploadFiles.dispose();
+    }
+    const { chat: side } = await ok(
+      await remote(`${route}/side`, undefined, { requestId: randomUUID() }),
+      201,
+    );
+    await assert.rejects(markOrdinary(await exact(side.id)), { status: 404 });
+    await assert.rejects(markOrdinary(), { status: 409, code: "chat_dependencies" });
+    assert.equal(await marked(), false);
+    await ok(await deleteChat(side.id, side.version));
+
+    const { share } = await ok(await remote(`${route}/share`, undefined, {}));
+    await assert.rejects(markOrdinary(), shared);
+    assert.equal((await ok(await remote(`${route}/share`))).share.id, share.id);
+    await ok(await revokeShare(), 204);
+    const exporting = await remote("/export", "export");
+    try {
+      assert.equal(exporting.status, 200);
+      await assert.rejects(markOrdinary(), shared);
+      assert.equal(await marked(), false);
+    } finally {
+      finishExport.resolve();
+    }
+    assert.ok(
+      (await exporting.json()).chats.some((chat: { id: string }) => chat.id === ordinary.id),
+    );
+    await exportSettled.promise;
+
+    const sacrificial = await create();
+    const victim = await exact(sacrificial.id);
+    await ok(await deleteChat(sacrificial.id, sacrificial.version));
+    await assert.rejects(markOrdinary(victim), { status: 404 });
+    assert.equal(await marked(sacrificial.id), false);
+
+    const { artifact } = await ok(
+      await remote(`${route}/files`, undefined, {
+        action: "create",
+        filename: "synthetic.txt",
+        encoding: "utf8",
+        content: "Synthetic artifact bytes.",
+      }),
+    );
+    const other = await create();
+    const { artifact: mixed } = await ok(
+      await remote(`/chats/${other.id}/files`, undefined, {
+        action: "attach",
+        id: artifact.id,
+        expectedVersion: artifact.version,
+      }),
+    );
+    await assert.rejects(markOrdinary(), { status: 409, code: "artifact_custody_unconfirmed" });
+    assert.equal(await marked(), false);
+    await ok(
+      await remote(`/chats/${other.id}/files`, undefined, {
+        action: "detach",
+        id: mixed.id,
+        expectedVersion: mixed.version,
+      }),
+    );
+
+    const pending = turn("SYNTHETIC_ORDINARY_OVERLAP");
+    await Promise.race([
+      modelEntered.promise,
+      pending.then(async (response) =>
+        assert.fail(`The turn ended before reaching the model: ${await response.clone().text()}`),
+      ),
+    ]);
+    const heldRead = await remote(route, "read");
+    assert.equal(heldRead.status, 200);
+    closingRead = true;
+    const marking = markOrdinary();
+    const earlyMark = marking.then(() => assert.fail("Privacy committed before settlement."));
+    void earlyMark.catch(() => {});
+    try {
+      await Promise.race([closing.promise, earlyMark]);
+      assert.equal(await marked(), false);
+      finishModel.resolve();
+      await finishTurn(await pending);
+      assert.equal((await remote(route)).status, 503);
+      assert.equal((await deleteChat(ordinary.id, ordinary.version)).status, 503);
+      assert.equal((await remote(`${route}/share`, undefined, {})).status, 503);
+      assert.equal((await turn("Must not enter while closed.")).status, 503);
+      assert.equal(await marked(), false);
+    } finally {
+      finishRead.resolve();
+      finishModel.resolve();
+    }
+    await heldRead.text();
+    await readSettled.promise;
+    await marking;
+    const markedChat = (await ok(await remote(route))).chat;
+    assert.match(JSON.stringify(markedChat.messages), /Synthetic preserved question/u);
+    assert.match(JSON.stringify(markedChat.messages), /Synthetic preserved answer/u);
+    assert.match(JSON.stringify(markedChat.messages), /SYNTHETIC_ORDINARY_OVERLAP/u);
+    assert.equal(await marked(), true);
+    assert.equal(await marked(main), false);
+
+    await fixture.stop();
+    await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    await fixture.restart();
+    bound = transport.bind(fixture.app, t.signal);
+    assert.equal(await marked(), true);
+    assert.deepEqual((await ok(await remote(route))).chat, markedChat);
+    const download = await remote(`/artifacts/${artifact.id}/download`);
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), "Synthetic artifact bytes.");
+    await markOrdinary();
+    await assert.rejects(markOrdinary({ ...selection, lifecycleRevision: randomUUID() }), {
+      status: 404,
+    });
+    assert.equal((await remote(`${route}/share`, undefined, {})).status, 403);
+    assert.equal(
+      (await remote(`${route}/side`, undefined, { requestId: randomUUID() })).status,
+      422,
+    );
+    assert.equal((await remote(route, undefined, undefined, "owner")).status, 404);
+    assert.ok(
+      !(await ok(await remote("/export"))).chats.some(
+        (chat: { id: string }) => chat.id === ordinary.id,
+      ),
+    );
+    return;
+  }
   if (mode === "unshared") {
     assert.equal(
       (await ok(await call("admin", "/conversations/main", {}, capabilities))).chatId,
@@ -6913,7 +7151,7 @@ async function proveExistingMainPrivacy(
   await assert.rejects(
     runOpenClawStateWorkerOperation(
       context,
-      (worker) => worker.execute({ type: "protectedSharing.markExistingMainPrivate", input }),
+      (worker) => worker.execute({ type: "protectedSharing.markExistingChatPrivate", input }),
       {
         createAdmission: () => ({
           nativeLocations: [databasePath],
@@ -6939,7 +7177,7 @@ async function proveExistingMainPrivacy(
   closingRead = true;
   const nativeReply = holdNextNativeReply(
     t,
-    (command) => command.type === "protectedSharing.markExistingMainPrivate",
+    (command) => command.type === "protectedSharing.markExistingChatPrivate",
   );
   const marking = mark();
   void marking.catch(() => {});
@@ -7737,16 +7975,19 @@ async function proveExistingMainPrivacy(
 }
 
 void test("existing Main privacy does not require sharing to have been used", (t) =>
-  proveExistingMainPrivacy(t, "unshared"));
+  proveExistingChatPrivacy(t, "unshared"));
 
 void test("existing Main privacy waits for the real entry and worker, then survives restart", (t) =>
-  proveExistingMainPrivacy(t));
+  proveExistingChatPrivacy(t));
 
 void test("marked ordinary chat replay confines tools and diagnostics without granting connectors", (t) =>
-  proveExistingMainPrivacy(t, "ordinary-replay"));
+  proveExistingChatPrivacy(t, "ordinary-replay"));
+
+void test("existing ordinary chat privacy drains entry and native writes and survives restart", (t) =>
+  proveExistingChatPrivacy(t, "ordinary-transition"));
 
 void test("owner-private Main Gmail, Calendar, and iMessages read bounded results only on invocation", (t) =>
-  proveExistingMainPrivacy(t, "connectors"));
+  proveExistingChatPrivacy(t, "connectors"));
 
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);

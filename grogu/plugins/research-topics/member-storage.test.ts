@@ -21,6 +21,7 @@ import {
   parseRequest,
   type MemberMutationProjection,
   type MemberCommittedBytes,
+  type TopicObservationSource,
 } from "./schema.js";
 
 const runtimeSource = fileURLToPath(new URL("./index.ts", import.meta.url));
@@ -78,6 +79,7 @@ const run = (
   admission: MemberMutationAdmission = admit,
   owner = ledger,
   selectedCaller = caller,
+  observationSource?: TopicObservationSource,
 ) => {
   const request = parseRequest(value);
   const mutation = !["get", "lookup", "list", "due", "source_list"].includes(request.action);
@@ -85,7 +87,7 @@ const run = (
     (scope) =>
       scope.execute({
         type: "request",
-        input: { request, now, caller: selectedCaller, mainSession },
+        input: { request, now, caller: selectedCaller, mainSession, observationSource },
       }),
     assertCurrent,
     mutation,
@@ -115,6 +117,50 @@ beforeAll(() => {
 });
 
 describe("encrypted MEMBER research owner", () => {
+  it("retains topic-local observations stamped by chat and automation authority", async () => {
+    const filename = path.join(path.dirname(databasePath), "topic-observations.sqlite");
+    const writer = open(filename);
+    const input = {
+      action: "add",
+      id: "shared-watch",
+      title: "Course registration watch",
+      observation: "The club has not posted dates.",
+    };
+    const chat = { kind: "chat", sessionId: caller.sessionId } as const;
+    await run(input, admit, writer, caller, chat);
+    const automation = {
+      kind: "automation",
+      automationId: "course-watch",
+      runId: "watch-run",
+      automationName: "Course watch",
+    } as const;
+    await run(
+      {
+        action: "update",
+        id: "shared-watch",
+        expectedRevision: 1,
+        changes: { observation: "Checked the club again; no dates. Recheck next week." },
+      },
+      admit,
+      writer,
+      caller,
+      automation,
+    );
+    await writer.close();
+    const reader = open(filename);
+    await expect(run({ action: "get", id: "shared-watch" }, admit, reader)).resolves.toMatchObject({
+      observations: [
+        {
+          atMs: now,
+          source: automation,
+          text: "Checked the club again; no dates. Recheck next week.",
+        },
+        { atMs: now, source: chat, text: input.observation },
+      ],
+    });
+    expect(() => parseRequest({ ...input, observationSource: automation })).toThrow();
+  });
+
   it("expires a waiting topic without treating its deadline as evidence or delivery", async () => {
     const owner = open(path.join(path.dirname(databasePath), "topic-expiry.sqlite"));
     const id = "day-limited";

@@ -92,6 +92,7 @@ export type ResearchMemberBinding = {
   ledger: ResearchLedger;
   producer?: true;
   conversation?: NonNullable<LedgerOperations["request"]["input"]["caller"]>;
+  observationSource?: LedgerOperations["request"]["input"]["observationSource"];
   resultScope?: {
     source: HostResultPost["source"];
     mainSession(assertCurrent: () => void): Promise<

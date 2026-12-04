@@ -10,13 +10,12 @@ import { withFileLock } from "../../src/infra/file-lock.js";
 import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { measureStorageLimits } from "./capacity.js";
+import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
 import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
-  parseDeploySettings,
   parseRuntimeSettings,
   protectedMaxFileBytes,
   protectedOpenClawConfig,
-  readSettingsJson,
   sparkyRef,
   subjectPattern,
   testClientIdPattern,

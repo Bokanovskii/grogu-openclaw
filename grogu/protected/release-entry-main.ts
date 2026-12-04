@@ -1,9 +1,9 @@
 import path from "node:path";
 import { root } from "../../src/infra/fs-safe.js";
 import { createProtectedDeploymentControl } from "./deployment-control.js";
+import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
-import { parseDeploySettings, readSettingsJson } from "./settings.js";
 import { createProtectedStaticClient } from "./static-client.js";
 
 async function main() {

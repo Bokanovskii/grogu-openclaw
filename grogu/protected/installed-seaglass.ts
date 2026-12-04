@@ -4,9 +4,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedAdmission } from "../../src/state/protected-admission.js";
 import { isProtectedAdmissionCurrent } from "./admission-store.js";
+import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { PRIVATE_CONNECTOR_COPILOT_MODEL } from "./main-connector-grant.js";
 import { isMainConnectorLoopback } from "./main-connector-tools/contract.js";
-import { isPublicCopilotAccountEndpoint } from "./models.js";
 import { composeProtectedPersonalConnectionHost } from "./personal-mcp-host.js";
 import { sparky, type parseRuntimeSettings } from "./settings.js";
 

@@ -304,6 +304,7 @@ import {
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
+import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import type {
   createProtectedProxyDisclosureRegistrar,
   ExistingChatPrivacyAuthority,
@@ -383,7 +384,6 @@ import {
 } from "./model-default-preferences.js";
 import {
   createProtectedCopilotModelLookup,
-  isPublicCopilotAccountEndpoint,
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";

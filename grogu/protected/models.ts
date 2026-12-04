@@ -22,6 +22,7 @@ import {
 import { LiveModelCatalogHttpError } from "../../src/plugin-sdk/provider-catalog-live-runtime.js";
 import { resolveDebugProxySettings } from "../../src/proxy-capture/env.js";
 import { protectedModelAttachments } from "./attachments.js";
+import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
 
 type CopilotApi = Pick<
@@ -44,15 +45,6 @@ export type ProtectedCopilotModel = {
 // Only GitHub's public account-tier endpoints can receive a parallel probe. Tenant-specific
 // credentials and alternate endpoints always wait for fresh GitHub account discovery.
 const recentAccountMs = 60_000;
-const publicTierEndpoints = new Set([
-  "https://api.individual.githubcopilot.com",
-  "https://api.business.githubcopilot.com",
-  "https://api.enterprise.githubcopilot.com",
-]);
-
-export function isPublicCopilotAccountEndpoint(baseUrl: string): boolean {
-  return publicTierEndpoints.has(baseUrl);
-}
 
 function pinnedCopilotQualificationFetch(
   expectedUrl: string,
@@ -310,7 +302,7 @@ export function createProtectedCopilotModelLookup(
         options?.note?.("copilotCatalogMs", ms);
         await authority.revalidate();
         assertCredential();
-        if (key && publicTierEndpoints.has(auth.baseUrl)) {
+        if (key && isPublicCopilotAccountEndpoint(auth.baseUrl)) {
           routes.set(key, {
             baseUrl: auth.baseUrl,
             until: Math.min(Date.now() + 5 * 60_000, credential.expiresAt ?? Infinity),
@@ -329,7 +321,7 @@ export function createProtectedCopilotModelLookup(
         auth = { baseUrl: reused.baseUrl };
       } else {
         ({ auth, catalog, qualifiedRuntimeAuth } = await confirmAccount());
-        if (key && publicTierEndpoints.has(auth.baseUrl)) {
+        if (key && isPublicCopilotAccountEndpoint(auth.baseUrl)) {
           recent.set(key, {
             baseUrl: auth.baseUrl,
             catalog,

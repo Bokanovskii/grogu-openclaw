@@ -3493,12 +3493,20 @@ An uncertain result leaves root-owned state in
 the release owner confirms that the exact dry process and service retired.
 Dry acceptance does not qualify normal admission or macOS Messages permissions.
 
-For a future release, add `--seaglass-dry-manifest-sha256` to the companion
-build only with the separately reviewed post-sign inventory digest for the EOF
-witness. The build requires the same inventory for its signed seal. It adds
+Build the dry companion only on its intended host with `--signing local`. Pass
+`--seaglass-dry-manifest-sha256` with the independently reviewed post-sign
+inventory digest and the signed payload, manifest, and release pins described
+below. The digest must match both the release pins and the manifest that the
+launcher seals. The signed witness must use Apple Development team `32NXR5CK7C`
+and the [EOF witness host from Seaglass #7](https://github.com/Bokanovskii/seaglass/pull/7).
+Review the native EOF implementation against the same inventory; the host
+digest alone does not identify the signed executable. Stock and unsigned
+payloads and distribution builds are refused. The build adds
 `ai.grogu.seaglass-dry.py`, `ai.grogu.seaglass-dry.mjs`, and
 `ai.grogu.seaglass-dry-client.json` to the companion. A separately authorized
-install puts those artifacts beside the fixed launcher under root ownership.
+install puts those artifacts beside the fixed launcher under root ownership
+without extended ACLs. The launcher still verifies the root-owned witness
+payload, its complete byte inventory, and each native signature before launch.
 Use modes `0644`, `0644`, and `0600`, respectively. Do not copy test fixtures or
 enable either read gate. The standalone entry bundle stays unchanged.
 

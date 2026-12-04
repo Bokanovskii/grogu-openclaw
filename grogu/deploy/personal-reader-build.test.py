@@ -1,5 +1,7 @@
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,28 @@ PINS = {
     "tls": {"ca": "/fixtures/ca.pem", "cert": "/fixtures/reader.pem", "key": "/fixtures/key.pem"},
 }
 LABEL = "ai.grogu.personal-reader"
+NATIVE_FILES = {
+    "bin/ai.grogu.seaglass-reader": "ai.grogu.seaglass-reader",
+    "lib/libpython3.13.dylib": "fixture.libpython",
+    "lib/python3.13/lib-dynload/_sqlite3.so": "fixture.sqlite3",
+}
+
+
+def write_payload(payload):
+    payload.mkdir(mode=0o700)
+    files = {}
+    for name in (
+        *NATIVE_FILES, "lib/python3.13/encodings/__init__.py", "lib/python3.13/sqlite3/__init__.py",
+        "deps/seaglass/mcp_server.py", "deps/seaglass/imessage/source.py",
+        "deps/mcp/server/__init__.py", "deps/pydantic/__init__.py", "deps/typedstream/stream.py",
+    ):
+        file = payload / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        data = f"synthetic bytes for {name}\n".encode()
+        file.write_bytes(data)
+        files[name] = hashlib.sha256(data).hexdigest()
+    (payload / "bin/ai.grogu.seaglass-reader").chmod(0o700)
+    return files
 
 
 class PackageTest(unittest.TestCase):
@@ -30,22 +54,8 @@ class PackageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary).resolve()
             payload = stage / "payload"
-            payload.mkdir(mode=0o700)
             manifest = stage / "manifest.json"
-            files = {}
-            for name in (
-                "bin/ai.grogu.seaglass-reader", "lib/libpython3.13.dylib",
-                "lib/python3.13/encodings/__init__.py", "lib/python3.13/sqlite3/__init__.py",
-                "lib/python3.13/lib-dynload/_sqlite3.so", "deps/seaglass/mcp_server.py",
-                "deps/seaglass/imessage/source.py", "deps/mcp/server/__init__.py",
-                "deps/pydantic/__init__.py", "deps/typedstream/stream.py",
-            ):
-                file = payload / name
-                file.parent.mkdir(parents=True, exist_ok=True)
-                data = f"synthetic bytes for {name}\n".encode()
-                file.write_bytes(data)
-                files[name] = hashlib.sha256(data).hexdigest()
-            (payload / "bin/ai.grogu.seaglass-reader").chmod(0o700)
+            files = write_payload(payload)
             pins = {
                 "sourceRevision": "b56b92dc3036884e294bb6dcb608503a8557d780",
                 "pythonVersion": "3.13", "files": files,
@@ -98,11 +108,7 @@ class PackageTest(unittest.TestCase):
             for name in ("deps/grogu_seaglass_reader.py", "deps/reader_host.py"):
                 (payload / name).write_bytes(b"synthetic host")
                 files[name] = hashlib.sha256(b"synthetic host").hexdigest()
-            identifiers = {
-                "bin/ai.grogu.seaglass-reader": "ai.grogu.seaglass-reader",
-                "lib/libpython3.13.dylib": "fixture.libpython",
-                "lib/python3.13/lib-dynload/_sqlite3.so": "fixture.sqlite3",
-            }
+            identifiers = NATIVE_FILES
             release = {
                 "team": "TESTTEAM01", "leafSha1": "a" * 40, "intermediateSha1": "b" * 40,
                 "leafCommonName": "Apple Development: Synthetic Reader (TESTTEAM01)",
@@ -136,8 +142,19 @@ class PackageTest(unittest.TestCase):
             with patch.object(build.subprocess, "run", side_effect=simulated_codesign):
                 with self.assertRaisesRegex(ValueError, "separately reviewed signed EOF witness"):
                     build.check_signed_seaglass(payload, manifest, release_file, dry="0" * 64)
+                with self.assertRaisesRegex(ValueError, "approved Apple Development team"):
+                    build.check_signed_seaglass(payload, manifest, release_file, dry=release["manifestSha256"])
                 self.assertFalse(seen)
-                seal = build.check_signed_seaglass(payload, manifest, release_file, dry=release["manifestSha256"])
+                dry_release = {
+                    **release, "team": "32NXR5CK7C",
+                    "leafCommonName": "Apple Development: Synthetic Reader (32NXR5CK7C)",
+                }
+                release_file.write_text(json.dumps(dry_release))
+                with self.assertRaisesRegex(ValueError, "approved EOF witness host"):
+                    build.check_signed_seaglass(payload, manifest, release_file, dry=release["manifestSha256"])
+                self.assertFalse(seen)
+                release_file.write_text(json.dumps(release))
+                seal = build.check_signed_seaglass(payload, manifest, release_file)
                 self.assertEqual(seal["files"], files)
                 self.assertEqual(seen, set(identifiers))
                 for relative in identifiers:
@@ -161,6 +178,110 @@ class PackageTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected native component"):
                     build.check_signed_seaglass(payload, manifest, release_file)
                 self.assertFalse(seen)
+
+    def test_dry_build_only_accepts_local_signing_and_the_exact_signed_witness(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary).resolve()
+            pins = stage / "pins.json"
+            pins.write_text(json.dumps(PINS))
+            manifest = stage / "manifest.json"
+            payload = stage / "payload"
+            files = write_payload(payload)
+            for name in ("deps/grogu_seaglass_reader.py", "deps/reader_host.py"):
+                path = payload / name
+                path.write_text(f"synthetic witness fixture: {name}\n")
+                files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            manifest.write_text(json.dumps({
+                "sourceRevision": "b56b92dc3036884e294bb6dcb608503a8557d780",
+                "pythonVersion": "3.13", "files": files,
+            }))
+            digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            release_file = stage / "release-pins.json"
+            release = {
+                "manifestSha256": digest, "team": "32NXR5CK7C", "leafSha1": "a" * 40,
+                "intermediateSha1": "b" * 40,
+                "leafCommonName": "Apple Development: Synthetic Reader (32NXR5CK7C)",
+                "identifiers": NATIVE_FILES,
+            }
+            release_file.write_text(json.dumps(release))
+            argv = [
+                "personal-reader-build.py", "--stage", str(stage), "--pins", str(pins),
+                "--seaglass-payload", str(payload), "--seaglass-manifest", str(manifest),
+                "--seaglass-release-pins", str(release_file),
+            ]
+            dry = ["--seaglass-dry-manifest-sha256", digest]
+            local = ["--signing", "local"]
+
+            def run(*options, failure=None):
+                with patch.object(sys, "argv", [*argv, *options]), redirect_stdout(StringIO()):
+                    if failure:
+                        with redirect_stderr(StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                            build.main()
+                        self.assertEqual(error.exception.code, 1)
+                        self.assertIn(failure, stderr.getvalue())
+                    else:
+                        build.main()
+
+            flags = b"CodeDirectory v=20500 flags=0x10000(runtime)\n"
+            signature = subprocess.CompletedProcess([], 0, b"", flags)
+            self.addCleanup(os.umask, os.umask(0o077))
+            with (
+                patch.object(build, "SEAGLASS_DRY_HOST_SHA256", files["deps/reader_host.py"]),
+                patch.object(build.subprocess, "run", return_value=signature) as codesign,
+                patch.object(build, "package") as package,
+            ):
+                run(*dry, failure="--signing local")
+                run(*local, "--seaglass-dry-manifest-sha256", "", failure="signed EOF witness inventory")
+                codesign.assert_not_called()
+                package.assert_not_called()
+
+                run(*local)
+                self.assertFalse(package.call_args.kwargs["dry"])
+                package.reset_mock()
+                release_file.write_text(json.dumps({
+                    **release, "leafCommonName": "Developer ID Application: Synthetic Reader (32NXR5CK7C)",
+                }))
+                run(*local, *dry, failure="reviewed Apple Development release pins")
+                release_file.write_text(json.dumps(release))
+                codesign.return_value = subprocess.CompletedProcess([], 1, b"", b"requirement mismatch")
+                run(*local, *dry, failure="did not match the reviewed Apple Development")
+                package.assert_not_called()
+
+                codesign.return_value = signature
+                run(*local, *dry)
+                self.assertTrue(package.call_args.kwargs["dry"])
+                self.assertEqual(package.call_args.kwargs["signing"], "local")
+                self.assertEqual(package.call_args.kwargs["seaglass"]["files"], files)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin" and os.uname().machine == "arm64", "arm64 Mac")
+    def test_local_dry_package_compiles_and_stages_the_dry_artifacts_without_developer_id(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary).resolve()
+            seal = {
+                "files": {"bin/ai.grogu.seaglass-reader": "a" * 64},
+                "requirements": {"bin/ai.grogu.seaglass-reader": 'identifier "ai.grogu.seaglass-reader"'},
+            }
+
+            def synthetic_sign(path, identifier, identity, timestamp, requirement):
+                self.assertEqual((identity, timestamp, requirement), (
+                    "-", "--timestamp=none", f'identifier "{identifier}"',
+                ))
+                if path.is_dir():
+                    signature = path / "Contents/_CodeSignature/CodeResources"
+                    signature.parent.mkdir()
+                    signature.write_text("synthetic resource seal")
+
+            with patch.object(build, "sign", side_effect=synthetic_sign):
+                output = build.package(stage, PINS, signing="local", seaglass=seal, dry=True)
+            included = {item.name for item in output.iterdir()}
+            self.assertLessEqual({
+                LABEL, "launch.plist", "Grogu Calendar Reader.app", "SHA256SUMS",
+                "ai.grogu.seaglass-dry.py", "ai.grogu.seaglass-dry.mjs", "ai.grogu.seaglass-dry-client.json",
+            }, included)
+            client = json.loads((output / "ai.grogu.seaglass-dry-client.json").read_text())
+            self.assertEqual(client["transportSha256"], hashlib.sha256(
+                (output / "ai.grogu.seaglass-dry.mjs").read_bytes()
+            ).hexdigest())
 
     def test_pins_cannot_be_missing_relative_or_alias_tls_roles(self):
         with tempfile.TemporaryDirectory() as temporary:

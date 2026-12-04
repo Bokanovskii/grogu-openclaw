@@ -126,6 +126,8 @@ import {
 } from "./chat-files.js";
 import { ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
+import type { MainConnectorGrant } from "./main-connector-grant.js";
+import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import type { ProtectedCopilotModel } from "./models.js";
@@ -197,6 +199,7 @@ export type ProtectedTurn = {
   runId: string;
   profileId: string;
   automationContextAccess?: "isolated" | "member";
+  mainConnectorGrant?: MainConnectorGrant;
   target: {
     agentId: string;
     sessionKey: string;
@@ -965,11 +968,12 @@ async function runMentionedAgent(
 function readRoute(
   turn: ProtectedTurn,
   calls: readonly { name: string; arguments: string }[] | undefined,
+  routing: ProtectedTurn["routing"],
 ) {
   if (!calls?.length) {
     return undefined;
   }
-  if (!turn.routing) {
+  if (!routing) {
     throw new ProtectedError(
       502,
       "agent_failed",
@@ -977,12 +981,11 @@ function readRoute(
     );
   }
   const call = calls.length === 1 ? calls[0] : undefined;
-  const params =
-    call?.name === turn.routing.tool.function.name && safeParseJsonRecord(call.arguments);
+  const params = call?.name === routing.tool.function.name && safeParseJsonRecord(call.arguments);
   const agent =
-    params && typeof params.agentId === "string" ? turn.routing.resolve(params.agentId) : undefined;
+    params && typeof params.agentId === "string" ? routing.resolve(params.agentId) : undefined;
   const brief = params && typeof params.brief === "string" ? params.brief.trim() : "";
-  if (!agent || agent.id === turn.agent.id || !brief || brief.length > turn.routing.briefMaxChars) {
+  if (!agent || agent.id === turn.agent.id || !brief || brief.length > routing.briefMaxChars) {
     throw new ProtectedError(
       502,
       "agent_failed",
@@ -1347,6 +1350,22 @@ export function createCanonicalProtectedTurns(options: {
           assertCurrent: turn.assertCurrent,
         });
         credential = requestCredential;
+        const mainConnectors =
+          turn.automationContextAccess === undefined
+            ? await turn.mainConnectorGrant?.forTurn(turn)
+            : undefined;
+        if (mainConnectors) {
+          const baseUrl = config.models?.providers?.[provider]?.baseUrl;
+          if (
+            provider !== "sparky" ||
+            turn.input.fallback ||
+            !baseUrl ||
+            !/^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(baseUrl)
+          ) {
+            throw new Error("Synthetic Main connectors require a loopback model.");
+          }
+        }
+        const routing = mainConnectors ? undefined : turn.routing;
         const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
         const automationTools =
           chatBindings.chat || chatBindings.draft
@@ -1356,13 +1375,15 @@ export function createCanonicalProtectedTurns(options: {
               }
             : automationRunTools(turn, turn.assertCurrent);
         browserSession =
+          !mainConnectors &&
           turn.browserAccess === "fresh" &&
           options.browser &&
           (!options.scripts || options.scripts.availability().reason === "disabled")
             ? options.browser.openSession({ signal: turn.signal })
             : undefined;
-        scriptSession = openScriptSession(options.scripts, turn);
+        scriptSession = mainConnectors ? undefined : openScriptSession(options.scripts, turn);
         if (
+          !mainConnectors &&
           options.memberMemory &&
           turn.automationContextAccess !== "isolated" &&
           !turn.sessionAccess.memoryDisabled
@@ -1488,6 +1509,7 @@ export function createCanonicalProtectedTurns(options: {
         if (attachmentBindings) {
           allowedTools.push(ATTACHMENT_TOOL_NAME);
         }
+        const executionTools = mainConnectors ? [...mainConnectors.names] : allowedTools;
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
           ...(turn.replyContextText ? [turn.replyContextText] : []),
@@ -1824,11 +1846,11 @@ export function createCanonicalProtectedTurns(options: {
                     disableToolSearch: true,
                     disableTrajectory: true,
                     codeModeOverride: false,
-                    toolsAllow: turn.routing
-                      ? [...allowedTools, turn.routing.tool.function.name]
-                      : allowedTools,
-                    toolExecutionAllow: allowedTools,
-                    clientTools: turn.routing ? [turn.routing.tool] : [],
+                    toolsAllow: routing
+                      ? [...executionTools, routing.tool.function.name]
+                      : executionTools,
+                    toolExecutionAllow: executionTools,
+                    clientTools: routing ? [routing.tool] : [],
                     ...(automationTools
                       ? {
                           runtimePluginToolGrant: {
@@ -1843,9 +1865,13 @@ export function createCanonicalProtectedTurns(options: {
                     browserSession ||
                     turn.researchTopics ||
                     turn.fileActions ||
-                    scriptSession
+                    scriptSession ||
+                    mainConnectors
                       ? {
                           toolRuntimeBindings: {
+                            ...(mainConnectors
+                              ? { [MAIN_CONNECTOR_PLUGIN_ID]: mainConnectors }
+                              : {}),
                             ...(attachmentBindings
                               ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings }
                               : {}),
@@ -2112,7 +2138,7 @@ export function createCanonicalProtectedTurns(options: {
             );
           }
         }
-        const route = readRoute(turn, result.meta.pendingToolCalls);
+        const route = readRoute(turn, result.meta.pendingToolCalls, routing);
         if (route) {
           await runChildren([route]);
           turn.markStep("childrenFinished");

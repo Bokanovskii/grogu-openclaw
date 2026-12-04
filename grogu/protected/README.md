@@ -2258,6 +2258,24 @@ private. The automation result commit and inbox writer still handle ordinary
 run data. They need separate source proof before any private automation result
 can use them, including proof for existing follower access.
 
+The owner-private Main connector proof uses the existing turn route with an
+injected synthetic host and model. The real entry and worker must finish marking
+the existing Main before that route can admit a connector grant. The host
+selects bounded operations for one request; the model cannot change the
+arguments. The canonical runner exposes only the granted `calendar_list_events`,
+`gmail_search_threads`, and `recent_messages` tools on that turn. It rechecks
+the configured owner's admission revision, exact Main lifecycle, active run,
+privacy marker, and connection authority before the read and before releasing
+the result to the model. Ungranted turns keep their existing tools and prompt.
+
+The installed service does not call the marker operation, supply this host, or
+load the connector tool plugin. This proof uses no account, credentials, or
+live connector data. Live use still needs an approved operation-selection and
+provider/credential owner, and proof that later turns cannot redistribute
+connector-derived content from the transcript. Other chats, stored run chats,
+scheduled grants, specialist turns, automation runs (including isolated runs),
+and browser/profile access are separate and are not enabled by this proof.
+
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads
 only that member's linked chats, including topicless discussions; it creates no

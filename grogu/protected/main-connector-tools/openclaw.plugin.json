@@ -1,0 +1,12 @@
+{
+  "id": "alcove-main-connectors",
+  "name": "Alcove Main Connectors",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "contracts": {
+    "tools": ["calendar_list_events", "gmail_search_threads", "recent_messages"]
+  }
+}

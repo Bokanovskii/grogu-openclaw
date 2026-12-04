@@ -1,0 +1,64 @@
+import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { MAIN_CONNECTOR_PLUGIN_ID, MAIN_CONNECTOR_TOOL_NAMES } from "./contract.ts";
+
+const parameters = Type.Object({}, { additionalProperties: false });
+const descriptions = {
+  calendar_list_events: "Read the calendar events selected for this private turn.",
+  gmail_search_threads: "Read the Gmail thread previews selected for this private turn.",
+  recent_messages: "Read the recent Messages metadata selected for this private turn.",
+};
+
+export default definePluginEntry({
+  id: MAIN_CONNECTOR_PLUGIN_ID,
+  name: "Alcove Main Connectors",
+  description: "Exact read-only operations bound to one owner-private Main turn.",
+  register(api) {
+    api.registerTool(
+      {
+        contextVersion: 2,
+        create(context) {
+          const binding = context.toolRuntimeBindings?.[MAIN_CONNECTOR_PLUGIN_ID];
+          if (
+            typeof binding !== "object" ||
+            binding === null ||
+            !("names" in binding) ||
+            !Array.isArray(binding.names) ||
+            !("read" in binding) ||
+            typeof binding.read !== "function"
+          ) {
+            return null;
+          }
+          const { names, read } = binding;
+          return MAIN_CONNECTOR_TOOL_NAMES.filter((name) => names.includes(name)).map((name) => ({
+            name,
+            label: name,
+            description: descriptions[name],
+            parameters,
+            async execute(_id, args, signal) {
+              context.assertInvocationCurrent();
+              if (!Value.Check(parameters, args)) {
+                throw new Error("This read does not accept model-supplied arguments.");
+              }
+              let result: unknown;
+              try {
+                result = await read(name, signal);
+              } catch {
+                throw new Error("The private connection read was not released.");
+              }
+              context.assertInvocationCurrent();
+              if (typeof result !== "string") {
+                throw new Error("The private connection read was not released.");
+              }
+              return textResult(wrapExternalContent(result, { source: "api" }), undefined);
+            },
+          }));
+        },
+      },
+      { names: [...MAIN_CONNECTOR_TOOL_NAMES], optional: true },
+    );
+  },
+});

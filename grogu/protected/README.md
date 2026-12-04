@@ -3702,8 +3702,18 @@ finishes or closes and its body settles, even if the runtime restarts.
 
 The private status reports an exact active target or warns that an unconfirmed
 response is still in flight. It does not grant permission to make a chat private.
-A future transition must close disclosure admission before checking both owners.
-It must refuse on missing or uncertain status and on old or mixed generations.
+The runtime can close admission for an exact tracked target and wait for its
+response holds to settle. It refuses immediately if an export already holds the
+target. The share creation request uses the same fence. The fence does not block
+other targets, and a canceled wait does not count as a drain.
+
+This local fence does not make an existing chat private. A future transition
+must close the matching entry's admission with live authority, fence profile
+workers and derived output, and check the live link and grants in the same
+sharing transaction that writes the marker. It must refuse on missing or
+uncertain authority and on old or mixed generations. An active share or export
+must refuse first use: “This chat is shared. Stop sharing to use Gmail, Calendar
+or Messages here.” Do not revoke access as part of the transition.
 The stable entry needs its [separate native upgrade](#upgrade-the-installed-entry).
 Standalone and legacy reads keep their current behavior. No public routes,
 permissions, or access rules change. Automation follower delivery is separate.

@@ -19,7 +19,8 @@ func readerCommand(_ data: Data, tls: [String: String], node: String, source: St
     manifest["admissionDir"] as? String == root + "/admission",
     manifest["tls"] as? [String: String] == tls,
     let provider = manifest["provider"] as? [String: Any],
-    provider["mode"] as? String == "apple-calendar",
+    let mode = provider["mode"] as? String,
+    ["apple-calendar", "apple-calendar-scheduled-v1"].contains(mode),
     provider["command"] as? String == calendar,
     let environment = provider["env"] as? [String: String], environment.isEmpty
   else { throw ReaderLaunchError.refused }

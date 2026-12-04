@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Type } from "typebox";
 import cases from "./calendar-mcp/CalendarPolicyCases.json" with { type: "json" };
-import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
+import {
+  createAppleCalendarReadPolicy,
+  projectAppleCalendarEvents,
+  projectScheduledCalendarEvents,
+} from "./personal-mcp-calendar-policy.js";
 import { createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
 import { createPersonalMcpBroker } from "./personal-mcp.js";
 
@@ -142,4 +146,56 @@ void test("Calendar policy rejects invalid selections and keeps the original exa
     }),
     "synthetic event",
   );
+});
+
+void test("scheduled Calendar validates only explicitly opted-in metadata without changing foreground bytes", () => {
+  const operation = {
+    calendarId: "selected-a",
+    start: "2026-03-08T00:00:00Z",
+    end: "2026-03-09T00:00:00Z",
+    limit: 3,
+  };
+  const selectedIds = [operation.calendarId, "selected-b"];
+  const event = {
+    title: "Planning",
+    start: "2026-03-08T01:00:00Z",
+    end: "2026-03-08T02:00:00Z",
+    isAllDay: false,
+  };
+  const encode = (...fields: Record<string, unknown>[]) =>
+    JSON.stringify({
+      events: fields.map((row) => Object.assign({ calendarId: operation.calendarId }, event, row)),
+      truncated: false,
+    });
+  const read = (text: string) =>
+    projectScheduledCalendarEvents(text, operation, selectedIds, "apple-calendar-scheduled-v1");
+  const approved = { location: "Room 5", calendarName: "Project calendar", attendeeCount: 0 };
+  const text = encode({}, approved);
+  assert.deepEqual(read(text), { events: [event, { ...event, ...approved }], truncated: false });
+  assert.deepEqual(projectScheduledCalendarEvents(text, operation, selectedIds), {
+    events: [event, event],
+    truncated: false,
+  });
+  assert.equal(
+    projectAppleCalendarEvents(text, operation, selectedIds),
+    '{"events":[{"title":"Planning","start":"2026-03-08T01:00:00Z","end":"2026-03-08T02:00:00Z","isAllDay":false},{"title":"Planning","start":"2026-03-08T01:00:00Z","end":"2026-03-08T02:00:00Z","isAllDay":false}],"truncated":false}',
+  );
+  for (const fields of [
+    { location: null },
+    { calendarName: 1 },
+    { attendeeCount: "0" },
+    { attendeeCount: 1.5 },
+    { attendeeCount: -1 },
+    { attendeeCount: Number.MAX_SAFE_INTEGER + 1 },
+    { location: "example.invalid/path" },
+    { location: "user@example.invalid" },
+    { calendarName: "private\u202e" },
+    { calendarName: "\ud800" },
+    { location: "é".repeat(513) },
+  ]) {
+    assert.throws(() => read(encode(fields)), /invalid/i, JSON.stringify(fields));
+  }
+  for (const key of ["title", "location", "calendarName"]) {
+    assert.throws(() => read(encode({ [key]: "Embedded selected-b value" })), /invalid/i, key);
+  }
 });

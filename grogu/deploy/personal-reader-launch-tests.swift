@@ -22,6 +22,9 @@ struct PersonalReaderLaunchTests {
       "/fixtures/release/grogu/protected/personal-mcp-service-main.ts",
       "--config", root + "/manifest.json",
     ])
+    let scheduled = provider.merging(["mode": "apple-calendar-scheduled-v1"]) { _, new in new }
+    let scheduledArgs = try plan(manifest.merging(["provider": scheduled]) { _, new in new })
+    precondition(scheduledArgs == args)
     let wrongFields: [[String: Any]] = [
       ["port": 18789], ["serviceUid": 502], ["admissionDir": "/fixtures/other"],
       ["tls": ["ca": pins["ca"]!, "cert": "/fixtures/runtime.pem", "key": pins["key"]!]],

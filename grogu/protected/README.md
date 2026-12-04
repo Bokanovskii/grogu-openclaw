@@ -3097,9 +3097,10 @@ The optional `scheduledCalendar` entry in root-only `host.json` pins a separate
 `kind: "scheduled-calendar"` registration: `profileId`, `automationId`,
 `definitionRevision`, `connectionId`, `connectionGeneration`, `policyId`, and
 `epoch`, plus its own `enabled` and reviewed Apple Calendar `provider` with an
-empty environment. The policy ID must change if the reviewed operation or
-calendar scope changes. Its `profileId` must match the pinned `host.json`
-owner profile. Scheduled `status` takes the tagged registration only;
+empty environment. Only this registration accepts `mode: "apple-calendar-scheduled-v1"`;
+legacy `apple-calendar` remains valid. The policy ID must change if the reviewed
+operation, calendar scope, or provider mode changes. Its `profileId` must match the
+pinned `host.json` owner profile. Scheduled `status` takes the tagged registration only;
 `admit` and `retire` also take `scheduledAtMs`, the exact occurrence's `runId`,
 and a fresh launch `generation`. The two request shapes cannot substitute for
 one another. Neither accepts provider paths or tool arguments on stdin.
@@ -3617,12 +3618,19 @@ requires an exact retirement receipt; uncertain retirement fences the process sl
 
 The broker accepts one text item up to 32 KiB. The scheduled projection validates
 the selected calendar, event range and count, and passes only title, start, end,
-all-day flag, and list truncation metadata. Titles are bounded to 1 KiB and rejected
-if they contain control characters, address-like text, or URL syntax. Titles are
-untrusted data, not prompt instructions or executable input. The existing native
-event list does not expose location, calendar display name, or attendee count;
-they require a separate reviewed source and projection change. Foreground results
-keep their existing shape.
+all-day flag, and list truncation metadata by default. A reviewed policy ID can
+pin `providerMode: "apple-calendar-scheduled-v1"` in the runtime binding, with
+the matching mode in the root scheduled registration. That mode uses the
+scheduled-only `calendar_list_scheduled_events_v1` tool and adds optional
+location, calendar display name, and a nonnegative safe-integer attendee count.
+The display name comes from the exact selected EventKit calendar, not its ID.
+Missing fields are omitted, including missing counts; zero is retained. Each
+text field is bounded to 1 KiB. Control characters, address-like or URL-like text,
+and text containing selected calendar IDs are rejected in the opted-in result.
+Text is untrusted data, not prompt instructions or executable input. No notes,
+URLs, attendee identities, or IDs reach the private consumer. Older readers cannot
+satisfy the opt-in catalog. Foreground and legacy scheduled readers keep their
+existing tool and result shapes.
 
 Only synthetic fixtures inject a consumer. The selected run does not enter the
 ordinary model turn, and without private publication it settles as failed even if

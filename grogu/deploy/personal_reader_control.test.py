@@ -306,6 +306,13 @@ class ReaderControlTest(unittest.TestCase):
         with self.assertRaises(control.Refused):
             self.call("admit", {**binding, "profileId": saved["profileId"]})
         saved["profileId"] = binding["profileId"]
+        foreground = self.config["connectors"][0]["provider"]
+        self.config["connectors"][0]["provider"] = {
+            **foreground, "mode": control.SCHEDULED_CALENDAR_MODE,
+        }
+        with self.assertRaises(control.Refused):
+            self.call("admit", self.binding())
+        self.config["connectors"][0]["provider"] = foreground
         saved["provider"] = self.config["connectors"][1]["provider"]
         with self.assertRaises(control.Refused):
             self.call("admit", binding)
@@ -313,6 +320,10 @@ class ReaderControlTest(unittest.TestCase):
 
     def test_scheduled_runs_share_slot_and_retire_only_the_exact_binding(self):
         first = self.scheduled()
+        registration = self.config["scheduledCalendar"]
+        registration["provider"] = {
+            **registration["provider"], "mode": control.SCHEDULED_CALENDAR_MODE,
+        }
         second = {
             **first, "scheduledAtMs": first["scheduledAtMs"] + 60_000,
             "runId": str(uuid4()), "generation": str(uuid4()),

@@ -26,7 +26,8 @@ struct EventKitStore: CalendarStore {
   }
 
   func enumerateEvents(
-    calendarId: String, window: DateInterval, visit: (CalendarEvent) -> Bool
+    calendarId: String, window: DateInterval, includeScheduledFields: Bool,
+    visit: (CalendarEvent) -> Bool
   ) throws {
     guard let calendar = eventCalendar(id: calendarId) else {
       let state = Self.authorization()
@@ -44,9 +45,14 @@ struct EventKitStore: CalendarStore {
           stop.pointee = true
           return
         }
-        let row = CalendarEvent(
+        var row = CalendarEvent(
           calendarId: id, title: event.title ?? "", start: start, end: end, isAllDay: event.isAllDay
         )
+        if includeScheduledFields && id.utf8.elementsEqual(calendarId.utf8) {
+          row.scheduledFields = ScheduledCalendarFields(
+            location: event.location, calendarName: calendar.title, attendeeCount: event.attendees?.count
+          )
+        }
         if !visit(row) { stop.pointee = true }
       }
     }

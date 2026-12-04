@@ -24,6 +24,8 @@ The event window starts at `start` and excludes `end`. Use RFC 3339 timestamps w
 
 Each event includes `calendarId`, `title`, `start`, `end`, and `isAllDay`. The timestamps use UTC. Each all-day event also includes `startDate`, `endDateExclusive`, and `timeZone` in the default time zone that EventKit uses. The server returns each matching occurrence of a recurring event that EventKit supplies. It does not expand rules itself or collapse occurrences.
 
+The reviewed `apple-calendar-scheduled-v1` provider launches the same reader with a fixed internal mode. In that mode the reader advertises and accepts only `calendar_list_scheduled_events_v1`, with the same argument schema and limits. It adds `location`, `calendarName`, and `attendeeCount` to an event when available from EventKit. Missing fields are omitted; zero attendees is distinct from an absent count. The reader does not extract notes, event URLs, or attendee identities. Scheduled text and results are bounded; rejected values produce a content-free error. The foreground catalog and event shape are unchanged.
+
 ## Source qualification
 
 From the repository root on macOS, compile the production source without running it. Run the synthetic tests with a fake store. The tests do not link EventKit, query Calendar, or request permission.

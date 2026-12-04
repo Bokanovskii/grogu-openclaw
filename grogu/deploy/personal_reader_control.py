@@ -38,6 +38,7 @@ SCHEDULED = (
 )
 RUN = ("generation", "runId")
 MODES = ("apple-calendar", "seaglass-messages-only")
+SCHEDULED_CALENDAR_MODE = "apple-calendar-scheduled-v1"
 
 
 class Refused(ValueError):
@@ -397,7 +398,7 @@ def load_config(directory):
         provider = exact(
             scheduled["provider"], "mode", "command", "stateDir", "env", "selectedCalendarIds",
         )
-        if provider["mode"] != MODES[0] or provider["env"] != {}:
+        if provider["mode"] not in (MODES[0], SCHEDULED_CALENDAR_MODE) or provider["env"] != {}:
             raise Refused
     return config
 

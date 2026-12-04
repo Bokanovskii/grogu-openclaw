@@ -16,22 +16,23 @@ private let listEventsSchema: JSONObject = [
   "additionalProperties": false,
 ]
 
-private enum CalendarTool: String, CaseIterable {
+private enum CalendarTool: String {
   case status = "calendar_status"
   case calendars = "calendar_list_calendars"
   case events = "calendar_list_events"
+  case scheduledEvents = "calendar_list_scheduled_events_v1"
 
   var descriptor: JSONObject {
     let description: String
     switch self {
     case .status: description = "Report whether the selected Apple calendars can be read."
     case .calendars: description = "List only the selected Apple calendars."
-    case .events:
+    case .events, .scheduledEvents:
       description = "Read events from one selected Apple calendar over at most 31 days."
     }
     return [
       "name": rawValue, "description": description,
-      "inputSchema": self == .events ? listEventsSchema : [
+      "inputSchema": self == .events || self == .scheduledEvents ? listEventsSchema : [
         "type": "object", "properties": JSONObject(), "additionalProperties": false,
       ],
       "annotations": ["readOnlyHint": true],
@@ -49,7 +50,9 @@ private enum CalendarTool: String, CaseIterable {
         guard args.isEmpty else { throw CalendarState.invalidArguments }
         return try toolResult(["calendars": reader.calendars()])
       case .events:
-        return try toolResult(reader.events(args))
+        return try toolResult(reader.events(args, includeScheduledFields: false))
+      case .scheduledEvents:
+        return try toolResult(reader.events(args, includeScheduledFields: true), bounded: true)
       }
     } catch let state as CalendarState {
       if self == .status && state != .invalidArguments {
@@ -65,16 +68,31 @@ private func jsonLine(_ object: JSONObject) throws -> String {
     as: UTF8.self)
 }
 
-private func toolResult(_ data: JSONObject, isError: Bool = false) throws -> JSONObject {
-  [
+private func toolResult(_ data: JSONObject, isError: Bool = false, bounded: Bool = false) throws -> JSONObject {
+  let text = try jsonLine(data)
+  guard !bounded || text.utf8.count <= 32 * 1024 else { throw CalendarState.unavailable }
+  return [
     "structuredContent": data,
-    "content": [["type": "text", "text": try jsonLine(data)]],
+    "content": [["type": "text", "text": text]],
     "isError": isError,
   ]
 }
 
 struct CalendarMCP {
+  enum Mode: String {
+    case foreground
+    case scheduled = "apple-calendar-scheduled-v1"
+
+    fileprivate var tools: [CalendarTool] {
+      switch self {
+      case .foreground: [.status, .calendars, .events]
+      case .scheduled: [.scheduledEvents]
+      }
+    }
+  }
+
   let reader: CalendarReader
+  let mode: Mode
   private static let protocolVersions = ["2025-11-25", "2025-06-18"]
 
   func serve(read: () -> String?, write: (String) -> Void) throws {
@@ -116,9 +134,10 @@ struct CalendarMCP {
     case "ping":
       result = [:]
     case "tools/list":
-      result = ["tools": CalendarTool.allCases.map(\.descriptor)]
+      result = ["tools": mode.tools.map(\.descriptor)]
     case "tools/call":
       guard let name = params?["name"] as? String, let tool = CalendarTool(rawValue: name),
+        mode.tools.contains(tool),
         params?["arguments"] == nil || params?["arguments"] is JSONObject
       else { return failure(-32602, "Unknown tool or invalid params", id: id) }
       result = try tool.call(params?["arguments"] as? JSONObject ?? [:], reader: reader)

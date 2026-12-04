@@ -3,7 +3,11 @@ import { access, lstat, open } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { isPlainObject } from "../../src/infra/plain-object.js";
-import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
+import {
+  appleCalendarReadModeEnv,
+  createAppleCalendarReadPolicy,
+  scheduledAppleCalendarProviderMode,
+} from "./personal-mcp-calendar-policy.js";
 import { seaglassMessagesOnlyPolicy } from "./personal-mcp-seaglass-policy.js";
 import type { PersonalMcpReadTool } from "./personal-mcp.js";
 
@@ -52,10 +56,22 @@ function providerPolicy(provider: unknown): {
 } {
   const common = ["command", "env", "stateDir"] as const;
   if (isPlainObject(provider) && Object.hasOwn(provider, "mode")) {
-    if (provider.mode === "apple-calendar") {
+    if (
+      provider.mode === "apple-calendar" ||
+      provider.mode === scheduledAppleCalendarProviderMode
+    ) {
       const manifest = record(provider, ...common, "mode", "selectedCalendarIds");
       const args = strings(manifest.selectedCalendarIds);
-      return { manifest, args, readTools: createAppleCalendarReadPolicy(args) };
+      const mode = provider.mode === scheduledAppleCalendarProviderMode ? provider.mode : undefined;
+      if (mode && (!isPlainObject(manifest.env) || Object.keys(manifest.env).length !== 0)) {
+        throw new Error("Scheduled Calendar requires an empty provider environment.");
+      }
+      return {
+        manifest,
+        args,
+        readTools: createAppleCalendarReadPolicy(args, mode),
+        ...(mode && { fixedEnv: { [appleCalendarReadModeEnv]: mode } }),
+      };
     }
     if (provider.mode === "seaglass-messages-only") {
       const manifest = record(provider, ...common, "mode", "chatDbSource");
@@ -206,6 +222,7 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
         !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
         name === "__proto__" ||
         name === "NODE_V8_COVERAGE" ||
+        name === appleCalendarReadModeEnv ||
         (fixedEnv && Object.hasOwn(fixedEnv, name))
       ) {
         throw new Error("Invalid provider environment name.");

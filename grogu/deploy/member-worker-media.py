@@ -34,7 +34,7 @@ BROWSER_PROOF_BYTES = 32910
 BROWSER_PROOF_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
 RELAY_SOURCE_REVISION = "7e5be083fae124fabd0c41922b9fa8a8bd8b1722"
 RELAY_SOURCE_PINS = {
-    "member_worker_resources.py": "c9d42114401c0179bf83d8185d982971f8d6484ae5e0086f448e33a92fbba3bf",
+    "member_worker_resources.py": "85afacf119c9f753c952ce6178f40948ec83b753edfcec06c316c0a5ecd325c2",
     "member_worker_relay.py": "f2c3dc449503f219d1117b0462d92806d0baee71219a589566208af8bf17f530",
     "member_worker_relay_engine.py": "dd12ff307dae7b988bcd3b462457433acbf475d5bd2f429bfabb0a11409c0493",
     "member_worker_relay_files.py": "e9d0e2be6e30fc4bf53706d951d8257006d0818b1e3d13de8385248d5b5910ae",

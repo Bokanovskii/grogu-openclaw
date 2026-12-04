@@ -255,6 +255,9 @@ The fixed `sandbox` operation accepts the same OCI-only inputs as `proof`.
 It repeats only transport/isolation and image-content/Chromium checks after a browser-policy correction.
 Its report records `operation: "sandbox"` and does not claim a new resource campaign.
 Use it to reuse valid resource evidence rather than repeat OOM, fork, I/O, and timeout jobs.
+Both operations run the fixed Chromium content smoke under the existing trusted
+256-task browser budget. Ordinary proof jobs stay at 64 tasks; the separate
+`capacity` diagnostic keeps its fixed 128-task policy.
 
 Trusted control operations have an explicit maximum of 1200 seconds.
 Reports have a 64 KiB limit.

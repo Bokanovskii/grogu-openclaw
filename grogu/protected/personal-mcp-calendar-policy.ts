@@ -14,6 +14,14 @@ const secondsPerDay = 86_400;
 const maxWindowSeconds = 31 * secondsPerDay;
 const nativeReferenceSeconds = Date.UTC(2001, 0, 1) / 1000;
 export const appleCalendarEventListTool = "calendar_list_events";
+export const scheduledAppleCalendarProviderMode = "apple-calendar-scheduled-v1";
+export const scheduledAppleCalendarEventListTool = "calendar_list_scheduled_events_v1";
+export const appleCalendarReadModeEnv = "GROGU_CALENDAR_READ_MODE";
+const privateTextBytes = 1024;
+const unsafePrivateText =
+  /[\p{Cc}\p{Bidi_Control}]|\/\/|(?:www\.|\b(?:https?|ftp|mailto|file|data|tel):)|[^\s@]+@[^\s@]+/iu;
+const urlLikeText =
+  /\b[a-z][a-z0-9+.-]*:[^\s]|(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,63}(?=$|[\s/:?#),;])/iu;
 
 function nativeInstantSeconds(text: string): number {
   const date = text.slice(0, 10);
@@ -53,37 +61,96 @@ export function projectAppleCalendarEvents(
   return JSON.stringify(validateAppleCalendarEvents(text, operation, selectedIds));
 }
 
+type ScheduledCalendarFields = {
+  location?: string;
+  calendarName?: string;
+  attendeeCount?: number;
+};
+
 export type ScheduledCalendarEvents = Readonly<{
-  events: readonly Readonly<Pick<CalendarEvent, "title" | "start" | "end" | "isAllDay">>[];
+  events: readonly Readonly<
+    Pick<CalendarEvent, "title" | "start" | "end" | "isAllDay"> & ScheduledCalendarFields
+  >[];
   truncated: boolean;
 }>;
 
 export function projectScheduledCalendarEvents(
-  ...[text, operation, selectedIds]: Parameters<typeof projectAppleCalendarEvents>
+  text: string,
+  operation: Parameters<typeof projectAppleCalendarEvents>[1],
+  selectedIds: readonly string[],
+  mode?: typeof scheduledAppleCalendarProviderMode,
 ): ScheduledCalendarEvents {
-  const { events, truncated } = validateAppleCalendarEvents(text, operation, selectedIds);
+  const withFields = mode === scheduledAppleCalendarProviderMode;
+  const { events, truncated } = validateAppleCalendarEvents(
+    text,
+    operation,
+    selectedIds,
+    withFields,
+  );
   return Object.freeze({
     events: Object.freeze(
-      events.map(({ title, start, end, isAllDay }) => {
+      events.map(({ title, start, end, isAllDay, location, calendarName, attendeeCount }) => {
         if (
-          Buffer.byteLength(title) > 1024 ||
-          /[\p{Cc}\p{Bidi_Control}]|\/\/|(?:www\.|\b(?:https?|ftp|mailto|file|data|tel):)|[^\s@]+@[^\s@]+/iu.test(
-            title,
-          )
+          Buffer.byteLength(title) > privateTextBytes ||
+          unsafePrivateText.test(title) ||
+          (withFields && urlLikeText.test(title))
         ) {
           throw new Error("The personal connection returned an invalid Calendar title.");
         }
-        return Object.freeze({ title, start, end, isAllDay });
+        return Object.freeze({
+          title,
+          start,
+          end,
+          isAllDay,
+          ...(location !== undefined && { location }),
+          ...(calendarName !== undefined && { calendarName }),
+          ...(attendeeCount !== undefined && { attendeeCount }),
+        });
       }),
     ),
     truncated,
   });
 }
 
+function validateScheduledFields(event: Record<string, unknown>): ScheduledCalendarFields {
+  const fields: ScheduledCalendarFields = {};
+  const invalid = () =>
+    new Error("The personal connection returned invalid scheduled Calendar fields.");
+  for (const key of ["location", "calendarName"] as const) {
+    if (!Object.hasOwn(event, key)) {
+      continue;
+    }
+    const text = event[key];
+    if (
+      typeof text !== "string" ||
+      toUSVString(text) !== text ||
+      Buffer.byteLength(text) > privateTextBytes ||
+      unsafePrivateText.test(text) ||
+      urlLikeText.test(text)
+    ) {
+      throw invalid();
+    }
+    fields[key] = text;
+  }
+  if (Object.hasOwn(event, "attendeeCount")) {
+    const { attendeeCount } = event;
+    if (
+      typeof attendeeCount !== "number" ||
+      !Number.isSafeInteger(attendeeCount) ||
+      attendeeCount < 0
+    ) {
+      throw invalid();
+    }
+    fields.attendeeCount = attendeeCount;
+  }
+  return fields;
+}
+
 function validateAppleCalendarEvents(
   text: string,
   operation: { calendarId: string; start: string; end: string; limit: number },
   selectedIds: readonly string[],
+  withScheduledFields = false,
 ) {
   const { calendarId, limit } = operation;
   const windowStart = nativeInstantSeconds(operation.start);
@@ -102,7 +169,7 @@ function validateAppleCalendarEvents(
   ) {
     throw invalid();
   }
-  const projected = events.map((event: unknown): CalendarEvent => {
+  const projected = events.map((event: unknown): CalendarEvent & ScheduledCalendarFields => {
     if (!isPlainObject(event) || event.calendarId !== calendarId) {
       throw invalid();
     }
@@ -127,8 +194,8 @@ function validateAppleCalendarEvents(
     ) {
       throw invalid();
     }
-    const row = { title, start, end };
-    let projectedEvent: CalendarEvent;
+    const row = { title, start, end, ...(withScheduledFields && validateScheduledFields(event)) };
+    let projectedEvent: CalendarEvent & ScheduledCalendarFields;
     if (isAllDay) {
       const { timeZone } = event;
       if (typeof timeZone !== "string" || timeZone.length > 128) {
@@ -180,6 +247,7 @@ function freezePolicy<T>(value: T): T {
 /** The composition owner must supply the same reviewed IDs used to launch CalendarMCP. */
 export function createAppleCalendarReadPolicy(
   selectedCalendarIds: readonly string[],
+  mode?: typeof scheduledAppleCalendarProviderMode,
 ): readonly PersonalMcpReadTool[] {
   const ids = [...selectedCalendarIds];
   if (
@@ -214,9 +282,13 @@ export function createAppleCalendarReadPolicy(
       return duration > 0 && duration <= maxWindowSeconds;
     },
   );
-  return freezePolicy([
-    { name: "calendar_status", arguments: empty },
-    { name: "calendar_list_calendars", arguments: empty },
-    { name: appleCalendarEventListTool, arguments: events },
-  ]);
+  return freezePolicy(
+    mode === scheduledAppleCalendarProviderMode
+      ? [{ name: scheduledAppleCalendarEventListTool, arguments: events }]
+      : [
+          { name: "calendar_status", arguments: empty },
+          { name: "calendar_list_calendars", arguments: empty },
+          { name: appleCalendarEventListTool, arguments: events },
+        ],
+  );
 }

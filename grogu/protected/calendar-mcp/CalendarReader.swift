@@ -25,12 +25,20 @@ struct CalendarEvent {
   let start: Date
   let end: Date
   let isAllDay: Bool
+  var scheduledFields: ScheduledCalendarFields? = nil
+}
+
+struct ScheduledCalendarFields {
+  let location: String?
+  let calendarName: String?
+  let attendeeCount: Int?
 }
 
 protocol CalendarStore {
   func calendar(id: String) -> CalendarEntry?
   func enumerateEvents(
-    calendarId: String, window: DateInterval, visit: (CalendarEvent) -> Bool
+    calendarId: String, window: DateInterval, includeScheduledFields: Bool,
+    visit: (CalendarEvent) -> Bool
   ) throws
 }
 
@@ -70,7 +78,7 @@ struct CalendarReader {
     return result
   }
 
-  func events(_ args: JSONObject) throws -> JSONObject {
+  func events(_ args: JSONObject, includeScheduledFields: Bool) throws -> JSONObject {
     guard Set(args.keys).isSubset(of: ["calendarId", "start", "end", "limit"]),
       let id = args["calendarId"] as? String, !id.isEmpty,
       let start = parseInstant(args["start"]), let end = parseInstant(args["end"]),
@@ -99,8 +107,10 @@ struct CalendarReader {
     localDay.timeZone = zone
     var events: [JSONObject] = []
     var truncated = false
+    var invalid = false
     try makeStore().enumerateEvents(
-      calendarId: id, window: DateInterval(start: start, end: end)
+      calendarId: id, window: DateInterval(start: start, end: end),
+      includeScheduledFields: includeScheduledFields
     ) { event in
       guard event.calendarId.utf8.elementsEqual(id.utf8),
         event.start < end, event.end >= event.start,
@@ -115,6 +125,19 @@ struct CalendarReader {
         "start": formatter.string(from: event.start),
         "end": formatter.string(from: event.end), "isAllDay": event.isAllDay,
       ]
+      if includeScheduledFields {
+        let fields = event.scheduledFields
+        let texts = [event.title, fields?.location, fields?.calendarName].compactMap { $0 }
+        guard texts.allSatisfy(validPrivateText),
+          fields?.attendeeCount.map({ (0...9_007_199_254_740_991).contains($0) }) ?? true
+        else {
+          invalid = true
+          return false
+        }
+        row["location"] = fields?.location
+        row["calendarName"] = fields?.calendarName
+        row["attendeeCount"] = fields?.attendeeCount
+      }
       if event.isAllDay {
         row["startDate"] = localDay.string(from: event.start)
         row["endDateExclusive"] = localDay.string(from: event.end)
@@ -124,7 +147,17 @@ struct CalendarReader {
       return true
     }
     try requireAccess()
+    if invalid { throw CalendarState.unavailable }
     return ["events": events, "truncated": truncated]
+  }
+
+  private func validPrivateText(_ text: String) -> Bool {
+    text.utf8.count <= 1024
+      && !selectedIds.contains(where: { text.range(of: $0, options: .literal) != nil })
+      && text.range(
+        of: #"[\p{Cc}\p{Bidi_Control}]|//|www\.|(?:\b(?:https?|ftp|mailto|file|data|tel):)|[^\s@]+@[^\s@]+|\b[a-z][a-z0-9+.-]*:[^\s]|(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,63}(?=$|[\s/:?#),;])"#,
+        options: [.regularExpression, .caseInsensitive]
+      ) == nil
   }
 }
 

@@ -5,18 +5,19 @@ private final class Fixture: CalendarStore {
   var storeOpens = 0
   var lookups: [String] = []
   var reads: [(String, DateInterval)] = []
+  var scheduledReads: [Bool] = []
   var visited = 0
   var records: [CalendarEvent] = []
   var readFailure: CalendarState?
   var revokeDuringRead = false
 
-  func server(_ ids: [String] = ["selected-a"]) -> CalendarMCP {
+  func server(_ ids: [String] = ["selected-a"], mode: CalendarMCP.Mode = .foreground) -> CalendarMCP {
     CalendarMCP(reader: CalendarReader(
       selectedIds: ids,
       authorization: { self.auth },
       makeStore: { self.storeOpens += 1; return self },
       timeZone: { TimeZone(identifier: "America/Los_Angeles")! }
-    ))
+    ), mode: mode)
   }
 
   func calendar(id: String) -> CalendarEntry? {
@@ -25,8 +26,12 @@ private final class Fixture: CalendarStore {
     return CalendarEntry(id: id, title: "Same name")
   }
 
-  func enumerateEvents(calendarId: String, window: DateInterval, visit: (CalendarEvent) -> Bool) throws {
+  func enumerateEvents(
+    calendarId: String, window: DateInterval, includeScheduledFields: Bool,
+    visit: (CalendarEvent) -> Bool
+  ) throws {
     reads.append((calendarId, window))
+    scheduledReads.append(includeScheduledFields)
     if let readFailure { throw readFailure }
     for event in records {
       visited += 1
@@ -92,8 +97,73 @@ enum CalendarMCPTests {
     try refusals()
     try eventBoundaries()
     try eventLimits()
+    try scheduledProjection()
     try brokerPolicyAgreement()
     print("Calendar MCP synthetic tests passed.")
+  }
+
+  private static func scheduledProjection() throws {
+    let fixture = Fixture()
+    let tool = "calendar_list_scheduled_events_v1"
+    let bare = event("selected-a", "Planning", "2026-03-08T18:00:00Z", "2026-03-08T19:00:00Z")
+    var present = bare
+    present.scheduledFields = .init(location: "Room 5", calendarName: "Project calendar", attendeeCount: 0)
+    var counted = bare
+    counted.scheduledFields = .init(location: nil, calendarName: nil, attendeeCount: 3)
+    var wrong = event("excluded", "Other calendar", "2026-03-08T18:00:00Z", "2026-03-08T19:00:00Z")
+    wrong.scheduledFields = .init(location: "private@example.invalid", calendarName: nil, attendeeCount: 9)
+    let scheduled = fixture.server(mode: .scheduled)
+    fixture.records = [wrong, bare, present, counted]
+    let foreground = try exchange(fixture.server(), [
+      call(1, tool, window),
+      call(2, "calendar_list_events", window),
+    ])
+    precondition(foreground[0]["error"] is JSONObject)
+    let legacy = try toolData(foreground[1])
+    let rows = legacy["events"] as! [JSONObject]
+    let legacyRow = #"{"calendarId":"selected-a","end":"2026-03-08T19:00:00.000Z","isAllDay":false,"start":"2026-03-08T18:00:00.000Z","title":"Planning"}"#
+    let legacyText = (foreground[1]["result"] as! JSONObject)["content"] as! [[String: String]]
+    precondition(legacyText[0]["text"] == #"{"events":["# + [legacyRow, legacyRow, legacyRow]
+      .joined(separator: ",") + #"],"truncated":false}"#)
+    let replies = try exchange(scheduled, [
+      request(1, "tools/list"),
+      call(2, "calendar_list_events", window),
+      call(3, tool, changed(window, "limit", false)),
+      call(4, tool, changed(window, "calendarId", "excluded")),
+      call(5, tool, window),
+    ])
+    let catalog = (replies[0]["result"] as! JSONObject)["tools"] as! [JSONObject]
+    precondition(catalog.compactMap { $0["name"] as? String } == [tool])
+    precondition(replies[1]["error"] is JSONObject)
+    let malformed = try toolData(replies[2], isError: true)
+    let excluded = try toolData(replies[3], isError: true)
+    precondition(malformed["code"] as? String == "invalid_arguments")
+    precondition(excluded["code"] as? String == "calendar_not_selected")
+    let privateResult = try toolData(replies[4])
+    let scheduledRows = privateResult["events"] as! [JSONObject]
+    precondition(fixture.scheduledReads == [false, true])
+    precondition(scheduledRows.count == 3)
+    precondition(NSDictionary(dictionary: scheduledRows[0]) == NSDictionary(dictionary: rows[0]))
+    precondition(Set(scheduledRows[1].keys).subtracting(rows[1].keys) == [
+      "location", "calendarName", "attendeeCount",
+    ])
+    precondition(scheduledRows[1]["location"] as? String == "Room 5")
+    precondition(scheduledRows[1]["calendarName"] as? String == "Project calendar")
+    precondition(scheduledRows[1]["attendeeCount"] as? Int == 0)
+    precondition(scheduledRows[2]["attendeeCount"] as? Int == 3)
+
+    for location in ["example.invalid/path", "example@invalid", "Room\u{202e}", "selected-a",
+                     String(repeating: "é", count: 513)] {
+      present.scheduledFields = .init(location: location, calendarName: nil, attendeeCount: nil)
+      fixture.records = [present]
+      let data = try toolData(exchange(scheduled, [call(6, tool, window)])[0], isError: true)
+      precondition(data["code"] as? String == "unavailable")
+    }
+    present.scheduledFields = .init(location: String(repeating: "x", count: 1024),
+                                   calendarName: nil, attendeeCount: nil)
+    fixture.records = Array(repeating: present, count: 40)
+    let oversized = try toolData(exchange(scheduled, [call(7, tool, window)])[0], isError: true)
+    precondition(oversized["code"] as? String == "unavailable")
   }
 
   private static func brokerPolicyAgreement() throws {

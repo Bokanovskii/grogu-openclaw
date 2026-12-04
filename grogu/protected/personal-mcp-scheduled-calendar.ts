@@ -12,6 +12,8 @@ import {
   appleCalendarEventListTool,
   createAppleCalendarReadPolicy,
   projectScheduledCalendarEvents,
+  scheduledAppleCalendarEventListTool,
+  scheduledAppleCalendarProviderMode,
   type ScheduledCalendarEvents,
 } from "./personal-mcp-calendar-policy.js";
 import { createBoundLocalPersonalMcpClient } from "./personal-mcp-rpc-client.js";
@@ -35,6 +37,7 @@ export type ScheduledCalendarRead = Readonly<{
   registration: Registration;
   // The trusted owner must allocate a new policy ID for any change to these inputs.
   selectedCalendarIds: readonly string[];
+  providerMode?: typeof scheduledAppleCalendarProviderMode;
   arguments: { calendarId: string; start: string; end: string; limit: number };
   // The registration owner aborts before changing the grant or connector binding.
   revoked: AbortSignal;
@@ -66,6 +69,7 @@ export function createScheduledCalendarRead(
   {
     registration,
     selectedCalendarIds,
+    providerMode,
     arguments: args,
     revoked,
     continuity,
@@ -77,15 +81,18 @@ export function createScheduledCalendarRead(
     return undefined;
   }
   const expected = Object.freeze({ ...registration });
+  if (providerMode !== undefined && providerMode !== scheduledAppleCalendarProviderMode) {
+    throw new Error("Invalid reviewed scheduled Calendar provider mode.");
+  }
   const { connectionId, connectionGeneration, policyId } = expected;
   const grantBinding = { connectionId, connectionGeneration, policyId };
   const operation = Object.freeze({
     connectionId: expected.connectionId,
-    tool: appleCalendarEventListTool,
+    tool: providerMode ? scheduledAppleCalendarEventListTool : appleCalendarEventListTool,
     arguments: Object.freeze({ ...args }),
   });
   const selectedIds = Object.freeze([...selectedCalendarIds]);
-  const tools = createAppleCalendarReadPolicy(selectedIds).filter(
+  const tools = createAppleCalendarReadPolicy(selectedIds, providerMode).filter(
     ({ name }) => name === operation.tool,
   );
   const tool = tools[0];
@@ -216,7 +223,8 @@ export function createScheduledCalendarRead(
           data = await broker.readForRun(
             { profileId, signal, assertCurrent, revalidate: verify },
             operation,
-            (text) => projectScheduledCalendarEvents(text, operation.arguments, selectedIds),
+            (text) =>
+              projectScheduledCalendarEvents(text, operation.arguments, selectedIds, providerMode),
             { singleText: true },
           );
         } catch {

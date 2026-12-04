@@ -1225,8 +1225,8 @@ void test("scheduled Calendar discloses a bounded result only at an exact fresh 
     url: "https://example.invalid/private",
     attendees: [{ name: "Synthetic guest", email: "private@example.invalid" }],
     eventId: "private-event-id",
-    location: "Unreviewed provider location",
-    calendarName: "Unreviewed provider name",
+    location: "Room 5",
+    calendarName: "Project calendar",
     attendeeCount: 1,
   };
   let mode = "ready";
@@ -1251,7 +1251,7 @@ void test("scheduled Calendar discloses a bounded result only at an exact fresh 
             connectionId: binding.connectionId,
             generation: launch.generation,
             runId: launch.runId,
-            tool: "calendar_list_events",
+            tool: "calendar_list_scheduled_events_v1",
             arguments: args,
           });
           if (mode === "revoke-during-read") {
@@ -1306,6 +1306,7 @@ void test("scheduled Calendar discloses a bounded result only at an exact fresh 
   };
   const source = {
     selectedCalendarIds: [args.calendarId],
+    providerMode: "apple-calendar-scheduled-v1",
     arguments: args,
     revoked: revoked.signal,
     continuity: continuity.signal,
@@ -1315,7 +1316,12 @@ void test("scheduled Calendar discloses a bounded result only at an exact fresh 
         runId: launches.at(-1)?.runId,
         scheduledAtMs: launches.at(-1)?.scheduledAtMs,
       });
-      assert.deepEqual(data, { events: [event], truncated: false });
+      assert.deepEqual(data, {
+        events: [
+          { ...event, location: "Room 5", calendarName: "Project calendar", attendeeCount: 1 },
+        ],
+        truncated: false,
+      });
       steps.push("consume");
       return undefined;
     },

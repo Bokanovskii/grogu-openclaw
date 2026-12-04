@@ -1777,6 +1777,11 @@ syncBuiltinESMExports();
         { ...calendar, selectedCalendarIds: [] },
         { ...calendar, args: selectedCalendarIds },
         { ...calendar, tools: ["calendar_list_events"] },
+        {
+          ...calendar,
+          env: { ...calendar.env, GROGU_CALENDAR_READ_MODE: "apple-calendar-scheduled-v1" },
+        },
+        { ...calendar, mode: "apple-calendar-scheduled-v1" },
       ]) {
         await rejects(await operatorFile("bad-calendar", "first", { provider }), rejected);
       }
@@ -1830,6 +1835,13 @@ syncBuiltinESMExports();
       assert.deepEqual(await call(calendarRead, { deadlineMs: deadline() }), {
         content: [{ type: "text", text: "synthetic result" }],
       });
+      await assert.rejects(
+        call(
+          { ...calendarRead, tool: "calendar_list_scheduled_events_v1" },
+          { deadlineMs: deadline() },
+        ),
+        /HTTP 500/,
+      );
       for (const override of [
         { calendarId: "not-selected" },
         { end: "2030-02-01T00:00:00.001Z" },
@@ -1988,6 +2000,47 @@ syncBuiltinESMExports();
         await readFile(join(messagesState, "provider-starts"), "utf8"),
         "start\nstart\n",
       );
+
+      const scheduledProvider = { ...calendar, mode: "apple-calendar-scheduled-v1", env: {} };
+      const writeCatalogFixture = (tools: string) =>
+        writeFile(
+          calendarCommand,
+          `#!${command}\n` +
+            'if (process.env.GROGU_CALENDAR_READ_MODE !== "apple-calendar-scheduled-v1") process.exit(1);\n' +
+            `process.env.FIXTURE_TOOL = ${JSON.stringify(tools)};\n` +
+            serviceFixture,
+        );
+      await writeCatalogFixture(calendar.env.FIXTURE_TOOL);
+      const older = await launch(
+        await operatorFile("older-calendar", "older-calendar", { provider: scheduledProvider }),
+      ).finished;
+      assert.equal(older.status, 69, older.err);
+      assert.match(older.err, /Provider did not pass startup/);
+      await writeCatalogFixture("calendar_list_scheduled_events_v1");
+      const scheduled = launch(
+        await operatorFile("scheduled-calendar", "scheduled-calendar", {
+          provider: scheduledProvider,
+        }),
+      );
+      await Promise.race([
+        scheduled.ready,
+        scheduled.finished.then((result) => assert.fail(JSON.stringify(result))),
+      ]);
+      const scheduledRead = {
+        ...calendarRead,
+        generation: "scheduled-calendar",
+        runId: "scheduled-calendar",
+        tool: "calendar_list_scheduled_events_v1",
+      };
+      assert.deepEqual(await call(scheduledRead, { deadlineMs: deadline() }), {
+        content: [{ type: "text", text: "synthetic result" }],
+      });
+      await assert.rejects(
+        call({ ...scheduledRead, tool: "calendar_list_events" }, { deadlineMs: deadline() }),
+        /HTTP 500/,
+      );
+      scheduled.child.kill();
+      assert.equal((await scheduled.finished).status, 0);
 
       const uncertain = launch(next, { FIXTURE_UNCONFIRMED: "1" });
       await Promise.race([

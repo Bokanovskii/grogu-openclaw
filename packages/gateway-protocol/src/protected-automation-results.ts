@@ -121,6 +121,7 @@ export const ProtectedAutomationLifecycleListResponseSchema = Type.Object(
 );
 
 export const PROTECTED_AUTOMATION_INBOX_READ_CAPABILITY = "automation-inbox-read-v1";
+export const PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY = "automation-inbox-details-v1";
 
 export const ProtectedAutomationInboxEntrySchema = Type.Object(
   {
@@ -130,6 +131,9 @@ export const ProtectedAutomationInboxEntrySchema = Type.Object(
     createdAtMs: timestamp,
     push: Type.Literal("not-started"),
     readAtMs: Type.Optional(Type.Union([timestamp, Type.Null()])),
+    automationName: Type.Optional(Type.String()),
+    topicTitle: Type.Optional(Type.String()),
+    text: Type.Optional(Type.String()),
     // Present only after a confirmed native Main append, for automation-conversations-v1.
     main: Type.Optional(
       Type.Object({ chatId: id, messageId: id }, { additionalProperties: false }),

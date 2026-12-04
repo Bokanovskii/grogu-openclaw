@@ -43,7 +43,7 @@ export function createProtectedAutomationConversations(input: {
   assertPublicationSource(
     authority: ConversationAdmission,
     publication: ResearchPublication,
-  ): Promise<void>;
+  ): Promise<{ automationName: string } | undefined>;
   withStorage<T>(
     authority: ConversationAdmission,
     kind: "create" | "turn",
@@ -381,14 +381,19 @@ export function createProtectedAutomationConversations(input: {
         const receipt = await append(authority, chatId, {
           operationId: `protected-automation-alert:${result.alert.runId}`,
           text: admitted.text,
-          alert: { ...admitted.alert, runId: result.alert.runId },
+          alert: {
+            ...admitted.alert,
+            runId: result.alert.runId,
+            ...(result.alert.automationName ? { automationName: result.alert.automationName } : {}),
+          },
         });
-        return { chatId, messageId: receipt.messageId, text: admitted.text };
+        return { chatId, messageId: receipt.messageId, text: receipt.text };
       });
     },
     deliverResearch(
       authority: ConversationAdmission,
       publication: ResearchPublication,
+      topicTitle?: string,
     ): Promise<CompletionReceipt> {
       return serial(authority, async () => {
         if (!publication.resultId) {
@@ -418,7 +423,7 @@ export function createProtectedAutomationConversations(input: {
         }
         await authority.revalidate();
         authority.assertCurrent();
-        await input.assertPublicationSource(authority, publication);
+        const source = await input.assertPublicationSource(authority, publication);
         const receipt = await append(authority, chatId, {
           operationId: `protected-research-publication:${publication.operationId}`,
           text: publication.message,
@@ -430,7 +435,9 @@ export function createProtectedAutomationConversations(input: {
                   resultId: publication.resultId,
                   audience: "owner" as const,
                   runId: publication.runId,
+                  ...source,
                   ...(publication.topicId !== null ? { topicId: publication.topicId } : {}),
+                  ...(topicTitle ? { topicTitle } : {}),
                 },
               }
             : {}),

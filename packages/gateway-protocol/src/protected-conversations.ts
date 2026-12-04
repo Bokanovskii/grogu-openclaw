@@ -29,6 +29,8 @@ export const ProtectedAutomationAlertSchema = node({
   resultId: id,
   runId: id,
   topicId: Type.Optional(topicId),
+  automationName: Type.Optional(Type.String()),
+  topicTitle: Type.Optional(Type.String()),
   audience: Type.Union([Type.Literal("owner"), Type.Literal("follower")]),
 });
 export const ProtectedAutomationReplyRequestSchema = node({

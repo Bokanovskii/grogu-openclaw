@@ -15,7 +15,7 @@ import type {
   ProtectedAutomationOwnerInboxEntry,
 } from "./protected-automation-lifecycle.types.js";
 import { readProtectedAutomationCheck } from "./protected-automation-pacing.js";
-import { isOwner, protectedAutomationResultNotifies } from "./protected-automation-results.js";
+import { isOwner, protectedAutomationResultNotification } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationFollowerGrant } from "./protected-automation-sharing.js";
 import {
@@ -290,28 +290,27 @@ export function readProtectedAutomationOwnerInbox(
   // A member's own receipts are visible while they own the automation or follow it as a current
   // member of its published audience; leaving or revocation hides them at once.
   const authorized = new Map<string, string | undefined>();
-  return rows
-    .filter((row) => {
-      if (!authorized.has(row.automationId)) {
-        authorized.set(
-          row.automationId,
-          isOwner(database, input.profileId, row.automationId)
-            ? input.profileId
-            : readProtectedAutomationFollowerGrant(database, {
-                profileId: input.profileId,
-                automationId: row.automationId,
-              })?.ownerProfileId,
-        );
-      }
-      return (
-        authorized.get(row.automationId) === row.ownerProfileId &&
-        protectedAutomationResultNotifies(database.db, {
-          id: row.resultId,
-          payload_json: row.payload_json,
-        })
+  return rows.flatMap(({ ownerProfileId, payload_json, ...entry }) => {
+    if (!authorized.has(entry.automationId)) {
+      authorized.set(
+        entry.automationId,
+        isOwner(database, input.profileId, entry.automationId)
+          ? input.profileId
+          : readProtectedAutomationFollowerGrant(database, {
+              profileId: input.profileId,
+              automationId: entry.automationId,
+            })?.ownerProfileId,
       );
-    })
-    .map(({ ownerProfileId: _owner, payload_json: _payload, ...entry }) => entry);
+    }
+    if (authorized.get(entry.automationId) !== ownerProfileId) {
+      return [];
+    }
+    const notice = protectedAutomationResultNotification(database.db, {
+      id: entry.resultId,
+      payload_json,
+    });
+    return notice ? [{ ...entry, ...notice }] : [];
+  });
 }
 
 export function markProtectedAutomationInboxRead(

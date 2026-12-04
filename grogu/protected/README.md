@@ -2260,7 +2260,7 @@ can use them, including proof for existing follower access.
 
 The real entry and worker must finish marking the existing Main before a
 connector grant can open. The canonical runner offers only fixed reads for the
-exact turn. Messages still uses only a synthetic source in this proof.
+exact turn.
 Gmail uses the same foreground read broker, credential custody, and Gmail MCP
 adapter as Settings. On a normal turn, the model decides whether to call the
 argument-free Gmail tool. A call reads at most 10 inbox threads from the past
@@ -2301,6 +2301,18 @@ launch and settlement path, and the same reviewed selection and owner login.
 The synthetic loopback proof is not that qualification. Settings keeps its
 existing calendar choices and explicit per-read approval.
 
+Apple Messages is a source-only opt-in on the existing foreground Seaglass
+registration (`recentMessages.main`). The same owner, admission, exact login,
+model, and already-marked Main checks apply. The model may request one
+argument-free read alongside Gmail and Calendar. The worker requests up to
+10 rows for the 24 hours ending at invocation, with `offset: 0` and
+`include_text: false`. The model sees only timestamps, incoming or outgoing
+direction, and whether more rows exist. There is no paging, sender lookup,
+search, sync, or send. The shared foreground slot stays occupied if retirement
+is uncertain, and revocation or unconfirmed retirement withholds the result.
+Settings approval is unchanged. This source path does not install or qualify
+a signed macOS reader or grant Messages access.
+
 The durable marker also limits tool execution on every later Main turn and on
 request-owned specialists started from Main, including retries. The runner can
 read already admitted documents and use the usual temporary script tools when
@@ -2325,10 +2337,10 @@ and summaries still save in the private transcript. Ordinary turns keep their
 normal diagnostics.
 
 The installed service does not call the marker operation, load the connector
-tool plugin, or supply either Main host binding. No public turn field selects
+tool plugin, or supply these Main host bindings. No public turn field selects
 or approves a provider operation. Text, request IDs, and tool arguments cannot
-grant access. The local fixtures use a loopback model, fake Google, and a fake
-native Calendar reader. They grant no permanent connector permission or access
+grant access. The local fixtures use a loopback model, fake Google, and fake
+Calendar and Seaglass readers. They grant no permanent connector permission or access
 in other chats, stored run chats, specialists, or automations.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
@@ -3679,9 +3691,9 @@ send the data to a chat, a model, storage, or notifications.
 
 The opt-in `localForegroundRecentMessages` source uses the same operator
 admission and retirement as foreground Calendar. It is bound to the exact
-human login, connector generation, and approval ID. Only approval can start
-the helper, and only confirmed retirement can release the metadata. The
-installed entry point does not supply this source. Do not configure it
+human login, connector generation, and approval ID. For the standalone Settings
+read, only explicit approval can start the helper. Only confirmed retirement
+can release the metadata. The installed entry point does not supply this source. Do not configure it
 together with `syntheticForegroundRecentMessages`.
 
 The local source's operator can also supply a read-only `observeStatus`

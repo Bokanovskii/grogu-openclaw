@@ -64,6 +64,7 @@ export function createMainConnectorGrant(
   operations: SyntheticOperations | undefined,
   gmail?: BoundRead & { revalidate: () => Promise<void> },
   calendar?: BoundRead,
+  messages?: BoundRead,
 ): MainConnectorGrant | undefined {
   const reads = new Map<MainConnectorToolName, (signal?: AbortSignal) => Promise<string>>();
   const add = (
@@ -122,6 +123,9 @@ export function createMainConnectorGrant(
       (text) => JSON.stringify(projectSeaglassRecentMessages(text, operation)),
     );
   }
+  if (messages) {
+    reads.set("recent_messages", messages.read);
+  }
   const names = Object.freeze(MAIN_CONNECTOR_TOOL_NAMES.filter((name) => reads.has(name)));
   if (!names.length) {
     return undefined;
@@ -164,6 +168,8 @@ export function createMainConnectorGrant(
             gmail?.assertCurrent();
           } else if (name === "calendar_list_events") {
             calendar?.assertCurrent();
+          } else if (name === "recent_messages") {
+            messages?.assertCurrent();
           }
         },
         async read(name, signal) {

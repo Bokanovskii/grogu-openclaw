@@ -249,7 +249,8 @@ async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = 
           );
         }
         const connector = {
-          ...source,
+          id: source.id,
+          revoked: source.revoked,
           operator: { ...source.operator, observeStatus },
         };
         if (reviewedConversation) {

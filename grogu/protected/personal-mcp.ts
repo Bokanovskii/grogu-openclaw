@@ -4,6 +4,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES,
   PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT,
+  PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS,
   type ProtectedForegroundCalendarChoices,
   type ProtectedForegroundCalendarListApproval,
   type ProtectedForegroundCalendarListInput,
@@ -92,7 +93,7 @@ export type SyntheticForegroundRecentMessages = Readonly<
   Pick<PersonalMcpConnector, "id" | "profileId" | "client" | "revoked">
 >;
 export type LocalForegroundRecentMessages = Omit<SyntheticForegroundRecentMessages, "client"> &
-  Readonly<{ operator: ForegroundPersonalReadOperator }>;
+  Readonly<{ operator: ForegroundPersonalReadOperator; main?: LocalMainConnectorHost }>;
 
 function bindForegroundSeaglass(
   source: SyntheticForegroundRecentMessages | LocalForegroundRecentMessages,
@@ -149,6 +150,50 @@ function createForegroundConnectionStatus(
   };
 }
 
+function bindMainForegroundRead(
+  authority: RunAuthority,
+  revoked: AbortSignal,
+  status: NonNullable<ReturnType<typeof createForegroundConnectionStatus>>,
+  prepare: (authority: RunAuthority) => {
+    approval: { id: string };
+    complete: PrivatePersonalRead["complete"];
+  },
+) {
+  const assertCurrent = () => {
+    revoked.throwIfAborted();
+    assertRun(authority);
+  };
+  return {
+    assertCurrent,
+    async read(invocation?: AbortSignal) {
+      assertCurrent();
+      const signal = invocation
+        ? AbortSignal.any([authority.signal, invocation])
+        : authority.signal;
+      const { approval, complete } = prepare({ ...authority, signal });
+      // The admitted Main turn authorizes the fixed operation, not a Settings approval.
+      return await complete(
+        { id: approval.id, decision: "allow_once" },
+        {
+          signal,
+          assertCurrent,
+          async revalidate() {
+            if (!(await status.observe(signal))) {
+              throw unavailable();
+            }
+          },
+          release(text) {
+            if (text === null) {
+              throw unavailable();
+            }
+            return text;
+          },
+        },
+      );
+    },
+  };
+}
+
 export function createForegroundRecentMessages(
   source: SyntheticForegroundRecentMessages | LocalForegroundRecentMessages,
 ) {
@@ -157,42 +202,71 @@ export function createForegroundRecentMessages(
   const { admission, broker } = bindForegroundSeaglass(source, seaglassRecentMessagesTool);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
+  const status = local ? createForegroundConnectionStatus("seaglass", source) : undefined;
+  const prepare = (
+    authority: RunAuthority,
+    sessionId: string,
+    input: ProtectedForegroundRecentMessagesInput,
+  ) => {
+    if (!available(authority.profileId, sessionId) || (admission && !admission.canPrepare())) {
+      throw unavailable();
+    }
+    const read = broker.bindPrivateRead(authority, sessionId);
+    if (!read) {
+      throw unavailable();
+    }
+    const { sinceTs, beforeTs, limit } = input;
+    const { approval, signal } = read.prepare(
+      {
+        connectionId: id,
+        tool: seaglassRecentMessagesTool.name,
+        arguments: {
+          since_ts: sinceTs,
+          before_ts: beforeTs,
+          limit,
+          offset: 0,
+          include_text: false,
+        },
+      },
+      (text) => JSON.stringify(projectSeaglassRecentMessages(text, { sinceTs, beforeTs, limit })),
+    );
+    return { approval, signal, complete: read.complete };
+  };
   return {
     available,
-    status: local ? createForegroundConnectionStatus("seaglass", source) : undefined,
+    status,
     prepare(
       authority: RunAuthority,
       sessionId: string,
       input: ProtectedForegroundRecentMessagesInput,
     ) {
-      if (!available(authority.profileId, sessionId) || (admission && !admission.canPrepare())) {
-        throw unavailable();
-      }
-      const read = broker.bindPrivateRead(authority, sessionId);
-      if (!read) {
-        throw unavailable();
-      }
+      const { approval, signal, complete } = prepare(authority, sessionId, input);
       const { sinceTs, beforeTs, limit } = input;
-      const { approval, signal } = read.prepare(
-        {
-          connectionId: id,
-          tool: seaglassRecentMessagesTool.name,
-          arguments: {
-            since_ts: sinceTs,
-            before_ts: beforeTs,
-            limit,
-            offset: 0,
-            include_text: false,
-          },
-        },
-        (text) => JSON.stringify(projectSeaglassRecentMessages(text, { sinceTs, beforeTs, limit })),
-      );
       const disclosure: ProtectedForegroundRecentMessagesApproval = {
         id: approval.id,
         expiresAt: approval.expiresAt,
         operation: { kind: "recent_messages", sinceTs, beforeTs, limit },
       };
-      return { disclosure, signal, complete: read.complete };
+      return { disclosure, signal, complete };
+    },
+    prepareMainRead(authority: RunAuthority, sessionId: string) {
+      if (
+        !local ||
+        !source.main ||
+        !status ||
+        !admission?.canPrepare() ||
+        !available(authority.profileId, sessionId)
+      ) {
+        return undefined;
+      }
+      return bindMainForegroundRead(authority, revoked, status, (current) => {
+        const beforeTs = Math.floor(Date.now() / 1000);
+        return prepare(current, sessionId, {
+          sinceTs: beforeTs - 86_400,
+          beforeTs,
+          limit: PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS,
+        });
+      });
     },
   };
 }
@@ -433,44 +507,14 @@ export function createForegroundCalendarList(
       ) {
         return undefined;
       }
-      const assertCurrent = () => {
-        revoked.throwIfAborted();
-        assertRun(authority);
-      };
-      return {
-        assertCurrent,
-        async read(invocation?: AbortSignal) {
-          assertCurrent();
-          const signal = invocation
-            ? AbortSignal.any([authority.signal, invocation])
-            : authority.signal;
-          const start = Date.now();
-          const { approval, complete } = prepare({ ...authority, signal }, sessionHash, selected, {
-            start: new Date(start).toISOString(),
-            end: new Date(start + 7 * 86_400_000).toISOString(),
-            limit: 10,
-          });
-          // Main's admitted turn authorizes only this fixed operation, not a Settings approval.
-          return await complete(
-            { id: approval.id, decision: "allow_once" },
-            {
-              signal,
-              assertCurrent,
-              async revalidate() {
-                if (!(await status.observe(signal))) {
-                  throw unavailable();
-                }
-              },
-              release(text) {
-                if (text === null) {
-                  throw unavailable();
-                }
-                return text;
-              },
-            },
-          );
-        },
-      };
+      return bindMainForegroundRead(authority, revoked, status, (current) => {
+        const start = Date.now();
+        return prepare(current, sessionHash, selected, {
+          start: new Date(start).toISOString(),
+          end: new Date(start + 7 * 86_400_000).toISOString(),
+          limit: 10,
+        });
+      });
     },
     forgetChoices: reviewed.forgetChoices,
     choices(member: string, sessionHash: string): ProtectedForegroundCalendarChoices {

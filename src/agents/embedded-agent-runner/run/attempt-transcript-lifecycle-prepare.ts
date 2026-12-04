@@ -9,6 +9,7 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import { resolveAgentRunSessionTarget } from "../../run-session-target.js";
+import { getHostTranscriptSettlementObserver } from "../../tools/scoped-session-access.js";
 import { resolveCompactionTimeoutMs } from "../compaction-safety-timeout.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
@@ -45,6 +46,7 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle(input: {
   const { attempt, externalAbortController } = input;
   const preparedTarget = attempt.preparedSessionTarget;
   preparedTarget?.assertCurrent();
+  const observeSettlement = getHostTranscriptSettlementObserver(attempt.sessionId);
   const initialWriter = getOwnedSessionTranscriptInitialWriter({
     sessionFile: attempt.sessionFile,
     sessionKey: attempt.sessionKey,
@@ -86,6 +88,11 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle(input: {
   });
   const transcriptLifecycle = {
     ...lifecycle,
+    withTranscriptWrite<T>(operation: () => Promise<T> | T): Promise<T> {
+      const work = lifecycle.withTranscriptWrite(operation);
+      observeSettlement?.(work);
+      return work;
+    },
     dispose: async () => {
       try {
         await lifecycle.dispose();

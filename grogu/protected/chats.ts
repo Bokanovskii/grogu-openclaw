@@ -100,7 +100,10 @@ import {
   type PreparedAttachment,
 } from "./attachments.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
-import type { createProtectedChatDisclosures } from "./chat-disclosures.js";
+import type {
+  createProtectedChatDisclosures,
+  ProtectedChatWriteAdmission,
+} from "./chat-disclosures.js";
 import { removeChatFilesDirectory } from "./chat-files.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { runProtectedSharing } from "./sharing-store.js";
@@ -249,6 +252,15 @@ const conversationPluginId = "alcove-conversations";
 
 function conversationOf(entry: SessionEntry) {
   return entry.pluginExtensions?.[conversationPluginId];
+}
+
+export function isOrdinaryProtectedChat(entry: SessionEntry) {
+  return (
+    !entry.protectedSideParentId &&
+    !entry.protectedAutomationRunId &&
+    !entry.protectedAuthoringKind &&
+    !conversationOf(entry)
+  );
 }
 
 /** A parent-chat message that a member sent back from one of its side chats. */
@@ -1635,6 +1647,7 @@ export function createProtectedChats(options: {
         status?: "complete" | "failed";
         usage?: SessionTranscriptUsageSnapshot;
       },
+      admission?: ProtectedChatWriteAdmission,
     ) {
       const entry = await readEntry(authority, id);
       if (
@@ -1689,16 +1702,10 @@ export function createProtectedChats(options: {
           message,
           assertCurrent: authority.assertCurrent,
         });
+      const target = { ownerProfileId: authority.profileId, chatId: id };
       const saved =
-        options.chatDisclosures &&
-        !entry.protectedSideParentId &&
-        !entry.protectedAutomationRunId &&
-        !entry.protectedAuthoringKind &&
-        !conversationOf(entry)
-          ? await options.chatDisclosures.withTranscriptWrite(
-              { ownerProfileId: authority.profileId, chatId: id },
-              append,
-            )
+        options.chatDisclosures && isOrdinaryProtectedChat(entry)
+          ? await options.chatDisclosures.withTranscriptWrite(target, append, admission)
           : await append();
       authority.assertCurrent();
       if (!saved.ok) {

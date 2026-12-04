@@ -15,6 +15,11 @@ export type HostSessionAccess = {
   revalidate: () => Promise<void>;
   signal?: AbortSignal;
   creatorProfileId: string;
+  /** Retains native transcript work for the exact host-owned source session. */
+  transcriptWriteSettlement?: {
+    sessionId: string;
+    observe: (settlement: Promise<unknown>) => void;
+  };
   /** Set only when the resolver enforces same-owner isolated-run visibility. */
   readonly isolatedAutomationRunReads?: true;
   postResult?: (request: {
@@ -48,6 +53,12 @@ export function getHostSessionAccess(): HostSessionAccess | undefined {
   const scope = hostSessionAccess.getStore();
   scope?.assertCurrent();
   return scope;
+}
+
+/** Settlement is accounting, not authority to write; it can outlive an aborted run. */
+export function getHostTranscriptSettlementObserver(sessionId: string) {
+  const settlement = hostSessionAccess.getStore()?.transcriptWriteSettlement;
+  return settlement?.sessionId === sessionId ? settlement.observe : undefined;
 }
 
 export async function resolveHostSessionAccess(

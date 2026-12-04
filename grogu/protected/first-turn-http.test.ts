@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
+import { deserialize } from "node:v8";
+import { Worker } from "node:worker_threads";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
+import { isRecord } from "../../src/utils.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
 import { attachmentPath } from "./attachments.js";
@@ -108,6 +112,16 @@ void test("first turn admission at the member storage limit", async (t) => {
             timestamp: Date.now(),
           });
           detachedSaved.resolve();
+          return;
+        }
+        if (turn.input.text === "Unrelated during close") {
+          await turn.saveUserMessage();
+          await turn.saveChildResult({
+            runId: randomUUID(),
+            agentId: "grogu",
+            text: "Unrelated answer",
+            timestamp: Date.now(),
+          });
           return;
         }
         assert.ok(turn.userTurnTranscriptRecorder);
@@ -227,7 +241,7 @@ void test("first turn admission at the member storage limit", async (t) => {
     provider: "sparky",
     text: "Hold reservation",
   });
-  assert.equal(held.status, 200);
+  assert.equal(held.status, 200, held.ok ? "" : await held.text());
   const directories = await readdir(path.dirname(dir));
   const invalidAttachment = await call("alice", "/first-turns", alice, {
     ...draft,
@@ -318,12 +332,107 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal((await call("bob", "/first-turns", bob, request)).status, 409);
   assert.equal(dispatches, 2);
   const lost = { ...request, requestId: randomUUID(), text: "Detached" };
-  const lostResponse = await call("alice", "/first-turns", alice, lost);
+  const lostTarget = {
+    ownerProfileId: alice,
+    chatId: firstTurnChatId(memberDirectory, lost.requestId),
+  };
+  const heldReply = Promise.withResolvers<() => void>();
+  const posted = t.mock.method(Worker.prototype, "postMessage");
+  let intercepted = false;
+  t.mock.method(
+    Worker.prototype,
+    "emit",
+    function (this: Worker, workerEvent: string | symbol, ...args: unknown[]) {
+      const reply = args[0];
+      if (!intercepted && workerEvent === "message" && isRecord(reply) && reply.ok === true) {
+        const workerRequest: unknown = posted.mock.calls.findLast(
+          ({ this: worker, arguments: [candidate] }) =>
+            worker === this && isRecord(candidate) && candidate.id === reply.id,
+        )?.arguments[0];
+        if (
+          isRecord(workerRequest) &&
+          workerRequest.type === "execute" &&
+          workerRequest.input instanceof Uint8Array
+        ) {
+          const command: unknown = deserialize(workerRequest.input);
+          if (
+            isRecord(command) &&
+            command.type === "session.turn.commit" &&
+            isRecord(command.input) &&
+            isRecord(command.input.options) &&
+            command.input.options.expectedSessionId === lostTarget.chatId
+          ) {
+            intercepted = true;
+            heldReply.resolve(() => EventEmitter.prototype.emit.call(this, workerEvent, ...args));
+            return true;
+          }
+        }
+      }
+      return EventEmitter.prototype.emit.call(this, workerEvent, ...args);
+    },
+  );
+  const posting = call("alice", "/first-turns", alice, lost);
+  const releaseReply = await Promise.race([
+    heldReply.promise,
+    posting.then(() => assert.fail("Expected the native first-input commit reply")),
+  ]);
+  const closeSignal = new AbortController().signal;
+  let drained = false;
+  const draining = app.chatDisclosures
+    .closeTrackedAdmission(lostTarget, closeSignal)
+    .then((result) => {
+      drained = true;
+      return result;
+    });
+  try {
+    const other = await app.chatDisclosures.closeTrackedAdmission(
+      { ownerProfileId: alice, chatId: chat.id },
+      closeSignal,
+    );
+    assert.equal(other.status, "closed");
+    other.reopen();
+    assert.equal(drained, false, "The first input owns admission before a run is registered");
+  } finally {
+    releaseReply();
+  }
+  const lostResponse = await posting;
   assert.equal(lostResponse.status, 200);
-  await lostResponse.body!.cancel();
+  const lostReader = lostResponse.body!.getReader();
+  const lostStart = JSON.parse(new TextDecoder().decode((await lostReader.read()).value));
+  assert.equal(lostStart.type, "start");
+  await lostReader.cancel();
+  const blockedSteer = await call(
+    "alice",
+    `/chats/${lostTarget.chatId}/runs/${lostStart.runId}/steer`,
+    alice,
+    { id: randomUUID(), text: "Blocked while draining" },
+  );
+  assert.equal(blockedSteer.status, 503);
+  assert.equal((await blockedSteer.json()).error.code, "unavailable");
   assert.equal((await call("alice", "/first-turns", alice, lost)).status, 409);
+  assert.equal(drained, false, "Detaching the reader cannot settle its turn");
   detachedReply.resolve();
+  const closed = await draining;
+  assert.equal(closed.status, "closed");
   await detachedSaved.promise;
+  const blocked = await call("alice", `/chats/${lostTarget.chatId}/turns`, alice, {
+    provider: "sparky",
+    text: "Blocked while closed",
+  });
+  assert.equal(blocked.status, 503);
+  assert.equal((await blocked.json()).error.code, "unavailable");
+  const unrelated = await call("alice", `/chats/${chat.id}/turns`, alice, {
+    provider: "sparky",
+    text: "Unrelated during close",
+  });
+  assert.equal(unrelated.status, 200);
+  assert.match(await unrelated.text(), /"type":"done"/u);
+  const unrelatedChat = (await (await call("alice", `/chats/${chat.id}`, alice)).json()).chat;
+  assert.deepEqual(
+    unrelatedChat.messages.map(({ text }: { text: string }) => text),
+    ["Unrelated during close", "Unrelated answer"],
+  );
+  closed.reopen();
   const afterDisconnect = (
     await (await call("alice", `/first-turns/${lost.requestId}`, alice)).json()
   ).chat;
@@ -331,7 +440,7 @@ void test("first turn admission at the member storage limit", async (t) => {
     afterDisconnect.messages.map((m: { text: string }) => m.text),
     ["Detached", "Still saved"],
   );
-  assert.equal(dispatches, 3);
+  assert.equal(dispatches, 4);
   // Before the next listener opens, an interrupted upload is either accepted or unowned.
   // Recreate both directory states and leave an unrelated file directory with no upload marker.
   const member = path.join(usersDir, memberDirectory);

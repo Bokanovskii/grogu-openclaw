@@ -3753,11 +3753,22 @@ on that runtime can keep serving. The socket stays open during the operation;
 maintenance, cancellation, timeout, or disconnect invalidates the lease. A
 completed or disconnected lease cannot be reused.
 
-The local fence also blocks new writes that save specialist replies to an
-ordinary chat. It waits for the SQLite worker to settle earlier writes. If the
-worker cannot confirm a write outcome, the runtime refuses to close admission
-for that chat. This does not cover ordinary turn writes, file writes, or
-member-visible feedback and Usage.
+The same local fence blocks new ordinary foreground turns, steering admissions,
+and independent specialist reply writes. An admitted turn holds the exact chat
+from before its first-input write through transcript saves, cleanup, and its
+immediate result reconciliation. Losing the response does not release the turn.
+Embedded transcript callbacks retain their own settlement even if runner teardown
+ends first. If a native write outcome is unknown, the runtime refuses to close
+admission for that chat until the runtime restarts.
+
+This is not a fence for independent mutations or derived output. Reports-only
+feedback and Usage, file and widget storage, member memory, other-session posts,
+and later Research publication recovery have separate owners. In particular,
+`sessions_send` steering enters through `trySessionsSendActiveRunDelivery`,
+not the protected HTTP steering route. Research delivery uses
+`conversations.deliverResearch`; holding the source through immediate
+reconciliation does not fence the destination. Main, automation run and
+authoring chats, and side chats are outside this foreground fence.
 
 Neither fence makes an existing chat private. A future transition must keep
 both fences live, fence profile workers and derived output, and check the live

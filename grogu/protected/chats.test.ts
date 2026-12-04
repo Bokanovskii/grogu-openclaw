@@ -186,6 +186,26 @@ void test("an unconfirmed transcript write refuses an already waiting exact chat
   otherClosed.reopen();
 });
 
+void test("a retained callback can refuse close after its turn has finished", async () => {
+  const disclosures = createProtectedChatDisclosures();
+  const target = { ownerProfileId: "reply-owner", chatId: "reply-chat" };
+  const admission = disclosures.admitTranscriptWrite(target);
+  const native = Promise.withResolvers<void>();
+  admission.observe(native.promise);
+  admission.release();
+  const signal = new AbortController().signal;
+  const closing = disclosures.closeTrackedAdmission(target, signal);
+  const otherClosed = await disclosures.closeTrackedAdmission(
+    { ...target, chatId: "other-chat" },
+    signal,
+  );
+  assert.equal(otherClosed.status, "closed");
+  otherClosed.reopen();
+  native.reject(new SqliteWorkerError("Synthetic lost native outcome", "outcome-unknown"));
+  await assert.rejects(closing, { status: 503, code: "unavailable" });
+  await assert.rejects(disclosures.closeTrackedAdmission(target, signal), { status: 503 });
+});
+
 void test("the first input names an unnamed chat without disturbing a manual name", async (t) => {
   const chats = await createChats(t);
   const authority = { profileId: "title-owner", assertCurrent() {} };

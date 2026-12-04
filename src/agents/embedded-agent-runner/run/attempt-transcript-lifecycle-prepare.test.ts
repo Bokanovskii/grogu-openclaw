@@ -33,6 +33,7 @@ import { createAssistantErrorTranscript } from "../../assistant-error-transcript
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { withHostSessionAccess } from "../../tools/scoped-session-access.js";
 import { rewriteTranscriptEntriesInSessionManager } from "../transcript-rewrite.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
@@ -69,7 +70,11 @@ type InitialWriterFixture = {
 
 async function withInitialWriter(
   run: (fixture: InitialWriterFixture) => Promise<void | (() => Promise<void>)>,
-  options: { existing?: boolean; outsideTranscriptWrite?: boolean } = {},
+  options: {
+    existing?: boolean;
+    outsideTranscriptWrite?: boolean;
+    observeWrite?: (work: Promise<unknown>) => void;
+  } = {},
 ) {
   await withOpenClawTestState({ label: "initial-session-writer" }, async (state) => {
     const sessionId = randomUUID();
@@ -135,10 +140,23 @@ async function withInitialWriter(
         assertCurrent,
       };
       const afterAttempt = await promptState.withSessionWriterContext(async () => {
-        const transcript = await prepareEmbeddedAttemptTranscriptLifecycle({
-          attempt: { ...runParams, preparedSessionTarget },
-          externalAbortController,
-        });
+        const prepare = () =>
+          prepareEmbeddedAttemptTranscriptLifecycle({
+            attempt: { ...runParams, preparedSessionTarget },
+            externalAbortController,
+          });
+        const transcript = await (options.observeWrite
+          ? withHostSessionAccess(
+              {
+                creatorProfileId: "owner",
+                assertCurrent,
+                revalidate: async () => assertCurrent(),
+                resolve: async () => undefined,
+                transcriptWriteSettlement: { sessionId, observe: options.observeWrite },
+              },
+              prepare,
+            )
+          : prepare());
         prepared = transcript;
         const openManager = () =>
           SessionManager.open({ ...target, ...promptState.sessionWriterFence }, state.workspaceDir);
@@ -274,6 +292,7 @@ describe("admitted lazy session writer", () => {
   });
 
   it("retains uncommitted custody beyond bounded teardown without aborting accepted writes", async () => {
+    const observed: Promise<unknown>[] = [];
     await withInitialWriter(
       async ({ promptState, transcript, manager, target }) => {
         const entered = createDeferredCore();
@@ -290,16 +309,23 @@ describe("admitted lazy session writer", () => {
           const dispose = transcript.transcriptLifecycle.dispose();
           await vi.advanceTimersByTimeAsync(30_000);
           await dispose;
+          expect(observed.length).toBeGreaterThan(0);
+          let settled = false;
+          const settlement = Promise.all(observed).then(() => {
+            settled = true;
+          });
           let closed = false;
           closing = promptState[Symbol.asyncDispose]().then(() => {
             closed = true;
           });
           await Promise.resolve();
           expect(closed).toBe(false);
+          expect(settled).toBe(false);
           expect(isSessionWorkAdmissionActive(target.storePath, [target.sessionKey])).toBe(true);
           expect(loadSessionEntry(target)).toBeUndefined();
           gate.resolve();
           await write;
+          await settlement;
           await closing;
           expect(isSessionWorkAdmissionActive(target.storePath, [target.sessionKey])).toBe(false);
           expect(loadSessionEntry(target)?.sessionId).toBe(target.sessionId);
@@ -309,7 +335,7 @@ describe("admitted lazy session writer", () => {
           vi.useRealTimers();
         }
       },
-      { outsideTranscriptWrite: true },
+      { outsideTranscriptWrite: true, observeWrite: (work) => observed.push(work) },
     );
   });
 

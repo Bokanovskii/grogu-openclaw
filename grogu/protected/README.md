@@ -834,14 +834,20 @@ build stops startup. If `dist/` is absent, source-only development continues to
 use TypeScript workers. Never combine workers and source from different builds.
 The installed launcher does not need to change.
 
-To prepare compiled startup plugin artifacts from the reviewed build, run
-`node grogu/protected/build-startup-plugins.mjs <full-source-commit>` after
-the main build. This emits five JavaScript plugin entries and a manifest
-under `dist/protected-startup-plugins/`. It records the content hashes of
-the build inputs and outputs. The bundles leave SDK imports with the host.
-The release archive digest must cover the manifest and artifacts. A stamp
-from the service account does not authenticate a build. This preparation
-does not change how the runtime loads plugins.
+After the main build, run
+`node grogu/protected/build-startup-plugins.mjs <full-source-commit>` with the
+target runtime's Node version and platform. Include the resulting
+`dist/protected-startup-plugins/` directory in the same backend archive as
+`grogu-release.json`. The reviewed archive digest covers the five compiled
+entries and their manifest. Activation and rollback move them with the backend;
+there is no separate install, pointer, or cleanup step.
+
+The prepared-release runtime checks the manifest against its own source,
+build inputs, Node version, platform, and compiled bytes. A missing or
+mismatched set falls back to the normal source loader. SDK imports still
+resolve through the host, and other configured plugins still use the normal
+loader. The `protected.compiled-plugins` startup trace reports five admitted
+entries on a match and zero on fallback.
 
 The fixed macOS maintenance helper runs pinned pnpm 12.15.0 through its
 `bin/pnpm.mjs` Node fallback. Its install scripts are disabled, so do not assume

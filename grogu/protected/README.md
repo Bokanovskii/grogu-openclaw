@@ -4029,15 +4029,30 @@ Embedded transcript callbacks retain their own settlement even if runner teardow
 ends first. If a native write outcome is unknown, the runtime refuses to close
 admission for that chat until the runtime restarts.
 
-This is not a fence for independent mutations or derived output. Reports-only
-feedback and Usage, file and widget storage, member memory, other-session posts,
-and later Research publication recovery have separate owners. In particular,
+The ordinary chat deletion route holds the exact parent through its native
+delete, side cascade, and artifact, file, feedback, sharing, and quota cleanup.
+Closing that target refuses new deletion without touching its data. A marker
+alone does not stop the owner from deleting private content. An unknown native
+outcome blocks closing that target.
+
+Chat-source Research recovery checks the canonical member session key, identity,
+and lifecycle before taking the exact source hold. It reuses the admitted turn
+when it owns that source and holds through recipient writes and native Research
+settlement. A closed source remains pending; a marked source cannot publish. A
+bound publication can still recover when its run receipt was pruned, provided
+its exact saved reply remains. The destination keeps its own admission checks.
+
+This is not a general fence for independent mutations or derived output.
+Reports-only feedback and Usage, independent file and widget storage, member
+memory, and other-session posts have separate owners. In particular,
 `sessions_send` steering enters through `trySessionsSendActiveRunDelivery`,
-not the protected HTTP steering route. Research delivery uses
-`conversations.deliverResearch`; holding the source through immediate
-reconciliation does not fence the destination. Main has the additional
+not the protected HTTP steering route. Main has the additional
 [holds described above](#main-alerts-and-reply-destinations). Automation run and
-authoring chats, and side chats are outside the ordinary foreground fence.
+authoring chats, and independent side chat operations are outside the ordinary
+chat fence. No production writer converts an existing ordinary chat. Such a
+writer would still need the exact configured owner's durable permission,
+profile artifact queue and journal admission, and proof for any paths not
+covered by this fence.
 
 The internal Main transition marks only the configured owner's existing Main.
 It closes both admissions and waits for active work before taking the native

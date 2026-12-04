@@ -424,7 +424,7 @@ export function createProtectedChats(options: {
   const withTrackedChatWrite = <T>(
     authority: ProtectedChatAuthority,
     entry: SessionEntry,
-    write: () => Promise<T>,
+    write: (admission?: ProtectedChatWriteAdmission) => Promise<T>,
     admittedTurn?: ProtectedChatWriteAdmission,
   ) =>
     options.chatDisclosures && tracksProtectedChatAdmission(entry, authority.profileId)
@@ -1983,6 +1983,7 @@ export function createProtectedChats(options: {
     },
     isOwnerPrivate,
     assertUnmarkedPublicationChat,
+    withTrackedChatWrite,
     async create(
       authority: ProtectedChatAuthority,
       title: string | undefined = undefined,

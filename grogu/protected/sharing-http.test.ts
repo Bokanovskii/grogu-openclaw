@@ -38,7 +38,11 @@ import {
   ProtectedAutomationResponseSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
-import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessages,
+  loadTranscriptEvents,
+} from "../../src/config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../../src/config/sessions/session-accessor.sqlite-transcript-write.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
@@ -61,6 +65,7 @@ import {
   listProtectedAdmissions,
   removeProtectedAdmission,
 } from "./admission-store.js";
+import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import {
   writeProtectedAutomationLifecycle,
   type ProtectedAutomationLifecycleAuthority,
@@ -1104,6 +1109,154 @@ function memberResearchFactory() {
   }
   return factory;
 }
+
+void test("chat publications stay held when their exact source or Main destination is marked private", async (t) => {
+  const mainEntered = createDeferredCore<void>();
+  const releaseMain = createDeferredCore<void>();
+  const { app, call, ok, id, restart, databasePath, chats, stateDir } = await createSharingFixture(
+    t,
+    async (turn) => {
+      if (turn.input.text === "Hold Main") {
+        mainEntered.resolve();
+        await releaseMain.promise;
+        return;
+      }
+      const post = turn.sessionAccess.postResult;
+      assert.ok(post);
+      await post({
+        reference: "main",
+        message: `Synthetic finding: ${turn.input.text}`,
+        operationId: turn.input.text,
+        assertCurrent: turn.assertCurrent,
+      });
+      if (turn.input.text === "unbound private source") {
+        markPrivate(turn.id);
+      }
+    },
+  );
+  const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
+  function markPrivate(chatId: string) {
+    // Test a pre-existing marker without adding a production transition.
+    const db = new DatabaseSync(databasePath);
+    try {
+      db.prepare(
+        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+      ).run(authority.profileId, chatId);
+    } finally {
+      db.close();
+    }
+  }
+  await app.startAutomations(() => {});
+  const capabilities = "profile-v1,automation-runs-v1,automation-conversations-v1";
+  const invoke = (route: string, init?: { method?: string; body?: object }) =>
+    call("owner", route, init, capabilities);
+  const { chatId: main } = await ok(await invoke("/conversations/main"));
+  const send = async (chatId: string, text: string) => {
+    const response = await invoke(`/chats/${chatId}/turns`, {
+      method: "POST",
+      body: { text, provider: "sparky", model: "synthetic" },
+    });
+    assert.equal(response.status, 200);
+    return response;
+  };
+  const postFromChat = async (text: string) => {
+    const { chat } = await ok(await invoke("/chats", { method: "POST", body: {} }));
+    assert.match(await (await send(chat.id, text)).text(), /"type":"done"/u);
+    return chat.id;
+  };
+  const pruneRunReceipt = async (chatId: string) => {
+    const scope = { ...chats.scope(authority, chatId), sessionId: chatId };
+    const events = await loadTranscriptEvents(scope);
+    const retained = events.filter(
+      (event) =>
+        !(isRecord(event) && isRecord(event.message) && isRecord(event.message.protectedRunUsage)),
+    );
+    assert.equal(retained.length, events.length - 1);
+    await replaceTranscriptEvents(scope, retained);
+  };
+  const hasBoundPendingResult = async (chatId: string) => {
+    const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+    const reader = createProtectedResearchStorage({
+      stateDir,
+      assertCurrent: authority.assertCurrent,
+      admit: async () => assert.fail("This is a read-only publication check."),
+      retireStoredData: () => assert.fail("This check cannot retire data."),
+      enrollPublication: recovery.enrollPublication,
+      retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+    });
+    try {
+      const { operations } = await reader
+        .ledger(authority, "member")
+        .run(
+          (scope) => scope.execute({ type: "memberPublications", input: { limit: 10 } }),
+          authority.assertCurrent,
+          false,
+        );
+      const row = operations.find((operation) => operation.sourceSessionId === chatId);
+      assert.ok(row);
+      assert.equal(row.receiptJson, null);
+      return row.resultId !== null;
+    } finally {
+      await reader.close();
+    }
+  };
+  const busyMain = await send(main, "Hold Main");
+  let bound: string;
+  let unbound: string;
+  try {
+    await mainEntered.promise;
+    bound = await postFromChat("bound private source");
+    // Recovery can bind the source reply but cannot append to the busy destination.
+    await ok(await invoke("/automations/inbox"));
+    assert.equal(await hasBoundPendingResult(bound), true);
+    await pruneRunReceipt(bound);
+    markPrivate(bound);
+    unbound = await postFromChat("unbound private source");
+    const ordinary = await postFromChat("ordinary recovery");
+    await ok(await invoke("/automations/inbox"));
+    assert.equal(await hasBoundPendingResult(ordinary), true);
+    await pruneRunReceipt(ordinary);
+  } finally {
+    releaseMain.resolve();
+    await busyMain.text();
+  }
+  await restart();
+  await ok(await invoke("/automations/inbox"));
+  const findings = async () =>
+    (await chats.read(authority, main)).messages
+      .map((message) => message.text)
+      .filter((text) => text.startsWith("Synthetic finding:"));
+  assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
+  assert.equal(await hasBoundPendingResult(bound), true);
+  assert.equal(await hasBoundPendingResult(unbound), false);
+
+  const alert = {
+    automationId: randomUUID(),
+    resultId: randomUUID(),
+    runId: randomUUID(),
+    audience: "owner" as const,
+  };
+  const conversations = createProtectedAutomationConversations({
+    chats,
+    readResult: async () => ({ text: "Synthetic ordinary notification.", alert }),
+    assertPublicationSource: async () => assert.fail("This is a standalone inbox notification."),
+    withStorage: (_authority, _kind, operation) => operation(),
+    assertIdle() {},
+  });
+  const notice = await conversations.deliver(authority, { alert, text: "" });
+  assert.equal((await conversations.anchors(authority))[0]?.main.messageId, notice.messageId);
+
+  markPrivate(main);
+  assert.deepEqual(await conversations.anchors(authority), []);
+  await assert.rejects(
+    conversations.deliver(authority, { alert: { ...alert, runId: randomUUID() }, text: "" }),
+    { code: "delivery_pending" },
+  );
+  await postFromChat("private Main destination");
+  await ok(await invoke("/automations/inbox"));
+  await restart();
+  assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
+});
 
 void test("protected topics and result posts bind ordinary and side turns to their native conversation", async (t) => {
   const factory = memberResearchFactory();

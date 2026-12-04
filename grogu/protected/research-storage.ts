@@ -697,11 +697,18 @@ export function createProtectedResearchStorage(input: {
       authority: ProtectedTopicOutcomeAuthority,
       lane: ProtectedTopicOutcomeLane,
       result: { automationId: string | null; runId: string; resultId: string },
-      deliver: (
-        publication: ResearchPublication,
-        assertCurrent: () => void,
-        topicTitle?: string,
-      ) => Promise<CompletionReceipt>,
+      publicationBoundary: {
+        assertReady(
+          publication: ResearchPublication,
+          assertCurrent: () => void,
+          expectedUnboundResultId?: string,
+        ): Promise<void>;
+        deliver(
+          publication: ResearchPublication,
+          assertCurrent: () => void,
+          topicTitle?: string,
+        ): Promise<CompletionReceipt>;
+      },
       bindUncommitted = true,
     ) {
       const ledger = owner.ledger(authority, lane);
@@ -742,6 +749,14 @@ export function createProtectedResearchStorage(input: {
                       if (!selected.topic || selected.closure) {
                         return;
                       }
+                    }
+                    if (publication.automationId === null) {
+                      await publicationBoundary.assertReady(
+                        publication,
+                        assertAdmission,
+                        result.resultId,
+                      );
+                      assertAdmission();
                     }
                     await scope.execute({
                       type: "hostBindPublications",
@@ -817,7 +832,11 @@ export function createProtectedResearchStorage(input: {
                     }
                     await authority.revalidate();
                     assertAdmission();
-                    const receipt = await deliver(current, assertAdmission, topicTitle);
+                    const receipt = await publicationBoundary.deliver(
+                      current,
+                      assertAdmission,
+                      topicTitle,
+                    );
                     await authority.revalidate();
                     assertAdmission();
                     await scope.execute({
@@ -937,6 +956,8 @@ export function createProtectedResearchStorage(input: {
                   if (!main || !isDeepStrictEqual(main.receipt, receipt)) {
                     return;
                   }
+                  await publicationBoundary.assertReady(publication, assertAdmission);
+                  assertAdmission();
                   const operationId = protectedConversationId(
                     authority.profileId,
                     JSON.stringify([

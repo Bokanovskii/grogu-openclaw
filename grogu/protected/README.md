@@ -2204,6 +2204,24 @@ run and audience. Push `payload.url` uses
 `/#main/<encoded-chatId>/<encoded-messageId>`, never private result text.
 Older clients receive the existing inbox/chat shape without added fields.
 
+Main's no-share rule is not the owner-private chat marker. If that marker
+exists, automation alerts do not append to Main or supply inbox previews and
+push text from its transcript. Research holds pending publications from marked
+chats or to marked destinations, even when a result ID was already saved. It
+needs the exact native reply for a chat source and does not turn a held
+publication into a completed outcome. It cannot quote a marked Main card into
+an automation discussion. It does not discard or revoke anything.
+
+This fence does not mark Main or enable connector use. Before it commits the
+marker, the transition must close and settle Main turns and specialist replies,
+side-chat forks and returns, and automation creation and reply bindings. It
+must also settle alert and Research appends, inbox previews, and Web Push
+sends. Private Web Push needs its own delivery policy. An owner-only Main
+screen does not make a device preview private.
+The automation result commit and inbox writer still handle ordinary run data.
+They need separate source proof before any private automation result can use
+them, including proof for existing follower access.
+
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads
 only that member's linked chats, including topicless discussions; it creates no

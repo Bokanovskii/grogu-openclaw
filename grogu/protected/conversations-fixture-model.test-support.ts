@@ -194,6 +194,15 @@ export function createConversationsFixtureModel() {
     if (JSON.stringify(history).includes(priorResearchMarker)) {
       throw new Error("A fresh Research pass cannot replay a retained report.");
     }
+    if (
+      !isRecord(research.function) ||
+      typeof research.function.description !== "string" ||
+      !research.function.description.includes("need no Research source budget")
+    ) {
+      throw new Error(
+        "Managed Research lacks guidance to use the shared public web tools directly.",
+      );
+    }
     if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === "sessions_send")) {
       throw new Error("Managed Research requires admitted host-owned result posting.");
     }
@@ -234,13 +243,10 @@ export function createConversationsFixtureModel() {
     const actual = result(body, last.id);
     if (argumentsValue.action === "due") {
       const { sources } = result(body, researchCalls[0]?.id);
-      if (
-        !Array.isArray(sources) ||
-        !["web-search", "web-fetch"].every((id) =>
-          sources.some((source) => isRecord(source) && source.id === id),
-        )
-      ) {
-        throw new Error("Managed Research has no admitted public-web source budgets.");
+      if (!Array.isArray(sources) || sources.length !== 0) {
+        throw new Error(
+          "Managed Research must not provision separate budgets for shared web tools.",
+        );
       }
       const topic = Array.isArray(actual.topics) ? actual.topics[0] : undefined;
       if (!isRecord(topic) || typeof topic.id !== "string" || typeof topic.revision !== "number") {

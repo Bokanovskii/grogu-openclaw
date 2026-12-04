@@ -716,9 +716,11 @@ const sharedSchedulingDescription = (observationActions: string) =>
   "Monitoring is workState monitoring with an actual monitoringReason and nextDueAtMs in the same call; other states take neither, and there is no default timer. " +
   "When creating or reviewing a time-bound goal, set expiresAtMs to the actual natural deadline (for a one-day follow-up, about 24 hours); leave durable goals without an expiry. " +
   `Use observation on ${observationActions} to record what this source checked or found and any next useful step. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
-  "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. " +
-  "Before each fetch use source_attempt; its id is the provider from source_list, never a topic id. If denied do not fetch. Record its attemptId via source_result " +
-  "(ok/throttled/error/skipped, retryAfterMinutes for Retry-After). Saved-info synthesis needs no fetch. ";
+  "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. ";
+
+const sourceBudgetDescription =
+  "For a source with an explicit budget, use source_attempt with the provider id from source_list, never a topic id. If denied do not fetch that source. Record its attemptId via source_result " +
+  "(ok/throttled/error/skipped, retryAfterMinutes for Retry-After). ";
 
 export const toolDescription =
   toolIntroduction +
@@ -727,6 +729,8 @@ export const toolDescription =
   sharedEditingDescription +
   personalSessionsDescription +
   sharedSchedulingDescription("add, update, merge, or record_check") +
+  "Use the provider budget before each fetch. " +
+  sourceBudgetDescription +
   "complete freezes the topic with a reason and resolves configured Main itself. " +
   "For an explicit owner correction, reopen with expectedRevision, then update the returned revision; " +
   "this invalidates the old completion. Ordinary producer updates must not reopen automatically. " +
@@ -749,6 +753,8 @@ export const memberToolDescription =
   "Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
   "No claims: overlapping research is allowed. " +
   sharedSchedulingDescription("add, update, or record_check") +
+  "Use the shared web tools directly for public search and fetch. They need no Research source budget. " +
+  sourceBudgetDescription +
   "When sessions_send provides mode=post, use it to stage results for main or an exact recorded linked-chat reference. " +
   "For topic updates, pass the current topic's deliveryContextId as contextId; never invent native destination identities. " +
   "A staged pending-source-commit result is not a delivery receipt and starts no model turn. " +
@@ -764,7 +770,9 @@ export const memberProducerToolDescription =
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Set expiresAtMs for goals with a natural deadline, and leave open-ended goals without a deadline. " +
   "Use observation to record what this run checked, what it found, and when Research might usefully check again. The host records the automation identity and time. " +
-  "Use source_list, source_attempt and source_result for admitted provider budgets. Record actual outcomes, never invent evidence. " +
+  "Use the shared web tools directly for public search and fetch. " +
+  sourceBudgetDescription +
+  "Record actual outcomes, never invent evidence. " +
   "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, record useful-work counters, change source budgets, complete goals, or retire topics. " +
   "When supplied, sessions_send mode=post requests host-owned Main or linked delivery without granting these Research actions. " +
   "Make one bounded source-intake pass, not another deep research loop. Native automation settlement owns the run result and any alert.";

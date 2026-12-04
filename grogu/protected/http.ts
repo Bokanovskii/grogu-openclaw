@@ -197,9 +197,8 @@ import {
   removeUnattachedFiles,
 } from "./attachments.js";
 import {
-  createProtectedAutomationConversations,
-  protectedConversationId,
   type ConversationAdmission,
+  createProtectedAutomationConversations,
 } from "./automation-conversations.js";
 import {
   canReadProtectedIsolatedAutomationRunChat,
@@ -286,11 +285,12 @@ import {
 import {
   chatTitleFromFirstInput,
   createProtectedChats,
+  draftMismatch,
   firstTurnChatId,
   hasMemberFacingMainAlert,
-  isOrdinaryProtectedChat,
-  draftMismatch,
+  protectedConversationId,
   readAuthoringDraft,
+  tracksProtectedChatTurnWrites,
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
@@ -2639,7 +2639,7 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }
         const runId = context.first ? randomUUID() : (data.requestId ?? randomUUID());
-        if (!context.automationId && isOrdinaryProtectedChat(currentEntry)) {
+        if (!context.automationId && tracksProtectedChatTurnWrites(currentEntry, profile.id)) {
           chatWrite = chatDisclosures.admitTranscriptWrite({
             ownerProfileId: profile.id,
             chatId: id,
@@ -2925,7 +2925,7 @@ export function createProtectedHttp(options: {
                       throw new ProtectedError(409, "busy", "This turn has not started.");
                     }
                     const result = await conversations.start(
-                      { ...runAuthority, revalidate: checkRun, turnRunId: run.id },
+                      { ...runAuthority, revalidate: checkRun, turnRunId: run.id, chatWrite },
                       startRequest,
                     );
                     await checkRun();
@@ -2938,7 +2938,12 @@ export function createProtectedHttp(options: {
         : undefined;
     const parentSessionKey = chats.scope(runAuthority, id).sessionKey;
     const researchOwner = researchStorage;
-    const researchAuthority = { ...runAuthority, revalidate: checkRun, turnRunId: run.id };
+    const researchAuthority = {
+      ...runAuthority,
+      revalidate: checkRun,
+      turnRunId: run.id,
+      chatWrite,
+    };
     const resolveResearchSession = async (
       destination: { sessionKey: string; sessionId: string },
       assertCurrent: () => void,

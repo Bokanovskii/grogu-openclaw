@@ -1110,6 +1110,55 @@ function memberResearchFactory() {
   return factory;
 }
 
+void test("a detached Main turn keeps its exact write admission until native completion", async (t) => {
+  const entered = createDeferredCore<void>();
+  const resume = createDeferredCore<void>();
+  const { app, call, ok, id, chats } = await createSharingFixture(t, async (turn) => {
+    if (turn.input.text === "Hold Main turn") {
+      entered.resolve();
+      await resume.promise;
+    }
+  });
+  const capabilities = "automation-conversations-v1";
+  const { chatId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  const other = await ok(await call("recipient", "/conversations/main", {}, capabilities));
+  const send = (member: Member, targetId: string, text: string) =>
+    call(
+      member,
+      `/chats/${targetId}/turns`,
+      { method: "POST", body: { text, provider: "sparky", model: "synthetic" } },
+      capabilities,
+    );
+  const target = { ownerProfileId: id("owner"), chatId };
+  const response = await send("owner", chatId, "Hold Main turn");
+  assert.equal(response.status, 200);
+  let closing: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission> | undefined;
+  try {
+    await entered.promise;
+    await response.body!.cancel();
+    assert.equal(app.chatDisclosures.hasActive(target), true);
+    closing = app.chatDisclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000));
+    const otherTurn = await send("recipient", other.chatId, "Independent Main turn");
+    assert.equal(otherTurn.status, 200);
+    assert.match(await otherTurn.text(), /"type":"done"/);
+    assert.equal(app.chatDisclosures.hasActive(target), true);
+  } finally {
+    resume.resolve();
+  }
+  const closed = await closing;
+  assert.ok(closed?.status === "closed");
+  try {
+    assert.equal((await send("owner", chatId, "Blocked Main turn")).status, 503);
+    const saved = await chats.read({ profileId: id("owner"), assertCurrent() {} }, chatId);
+    assert.deepEqual(
+      saved.messages.map(({ text }) => text),
+      ["Hold Main turn", "Synthetic reply to Hold Main turn"],
+    );
+  } finally {
+    closed.reopen();
+  }
+});
+
 void test("chat publications stay held when their exact source or Main destination is marked private", async (t) => {
   const mainEntered = createDeferredCore<void>();
   const releaseMain = createDeferredCore<void>();

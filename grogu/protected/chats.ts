@@ -294,7 +294,7 @@ function conversationOf(entry: SessionEntry) {
   return entry.pluginExtensions?.[conversationPluginId];
 }
 
-export function isOrdinaryProtectedChat(entry: SessionEntry) {
+function isOrdinaryProtectedChat(entry: SessionEntry) {
   return (
     !entry.protectedSideParentId &&
     !entry.protectedAutomationRunId &&
@@ -321,6 +321,33 @@ function sideReturnOf(message: Record<string, unknown>) {
 /** Main is a system conversation each member gets once; it never uses a chat-budget slot. */
 export function isProtectedMainChat(entry: SessionEntry) {
   return conversationOf(entry)?.kind === "main";
+}
+
+// UUID v4 form is required by the native chat owner; callers cannot choose the identity.
+export function protectedConversationId(profileId: string, operation: string) {
+  const bytes = createHash("sha256")
+    .update(JSON.stringify([profileId, operation]))
+    .digest();
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function isExactProtectedMainChat(entry: SessionEntry, profileId: string) {
+  return (
+    isProtectedMainChat(entry) &&
+    entry.sessionId === protectedConversationId(profileId, "main") &&
+    entry.createdVia === "plugin" &&
+    sessionCreatorProfileId(entry.createdActor) === profileId &&
+    !entry.protectedSideParentId &&
+    !entry.protectedAutomationRunId &&
+    !entry.protectedAuthoringKind
+  );
+}
+
+export function tracksProtectedChatTurnWrites(entry: SessionEntry, profileId: string) {
+  return isOrdinaryProtectedChat(entry) || isExactProtectedMainChat(entry, profileId);
 }
 
 function chargesChatBudget(entry: SessionEntry) {
@@ -393,6 +420,19 @@ export function createProtectedChats(options: {
     }
     authority.assertCurrent();
   };
+  const withMainWrite = <T>(
+    authority: ProtectedChatAuthority,
+    entry: SessionEntry,
+    write: () => Promise<T>,
+    admittedTurn?: ProtectedChatWriteAdmission,
+  ) =>
+    options.chatDisclosures && isExactProtectedMainChat(entry, authority.profileId)
+      ? options.chatDisclosures.withTranscriptWrite(
+          { ownerProfileId: authority.profileId, chatId: entry.sessionId },
+          write,
+          admittedTurn,
+        )
+      : write();
   const ownsTransient: Parameters<typeof recoverTransientSessionEntries>[0]["owns"] = ({
     sessionKey,
     entry,
@@ -1392,6 +1432,7 @@ export function createProtectedChats(options: {
           context: ProtectedAutomationReplyContext;
         };
       },
+      admittedTurn?: ProtectedChatWriteAdmission,
     ) {
       const entry = await readEntry(authority, id);
       if (
@@ -1429,10 +1470,7 @@ export function createProtectedChats(options: {
       };
       const { alert } = input;
       let committed: { messageId: string; completedAtMs: number; text: string } | undefined;
-      if (input.requireUnmarkedDestination) {
-        await assertUnmarkedPublicationChat(authority, id);
-      }
-      const saved = await appendExactAssistantMessageToSessionTranscript({
+      const appendOptions: Parameters<typeof appendExactAssistantMessageToSessionTranscript>[0] = {
         ...scope(authority, id),
         expectedSessionId: id,
         expectedLifecycleRevision: entry.lifecycleRevision ?? null,
@@ -1476,7 +1514,18 @@ export function createProtectedChats(options: {
             text: transcriptText(receipt.message.content),
           };
         },
-      });
+      };
+      const saved = await withMainWrite(
+        authority,
+        entry,
+        async () => {
+          if (input.requireUnmarkedDestination) {
+            await assertUnmarkedPublicationChat(authority, id);
+          }
+          return await appendExactAssistantMessageToSessionTranscript(appendOptions);
+        },
+        admittedTurn,
+      );
       authority.assertCurrent();
       if (!saved.ok || !committed || committed.messageId !== saved.messageId) {
         throw new ProtectedError(
@@ -1778,7 +1827,7 @@ export function createProtectedChats(options: {
         });
       const target = { ownerProfileId: authority.profileId, chatId: id };
       const saved =
-        options.chatDisclosures && isOrdinaryProtectedChat(entry)
+        options.chatDisclosures && tracksProtectedChatTurnWrites(entry, authority.profileId)
           ? await options.chatDisclosures.withTranscriptWrite(target, append, admission)
           : await append();
       authority.assertCurrent();
@@ -2072,16 +2121,25 @@ export function createProtectedChats(options: {
         messageCount: inherited.length,
         eventCount: forkEvents.length,
       };
-      const result = await createSessionEntryWithTranscript(
-        scope(authority, id),
-        ({ existingEntry }) => {
-          authority.assertCurrent();
-          return existingEntry
-            ? { ok: false, error: "Chat identity collision" }
-            : { ok: true, entry, transcriptEvents: forkEvents };
-        },
-        { requireWriteSuccess: true, commitGuard: authority.assertCurrent },
-      );
+      const result = await withMainWrite(authority, parent, async () => {
+        // A fork can prepare its snapshot before admission, but cannot copy it after privacy wins.
+        if (
+          isExactProtectedMainChat(parent, authority.profileId) &&
+          (await isOwnerPrivate(authority, parent.sessionId))
+        ) {
+          throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
+        }
+        return await createSessionEntryWithTranscript(
+          scope(authority, id),
+          ({ existingEntry }) => {
+            authority.assertCurrent();
+            return existingEntry
+              ? { ok: false, error: "Chat identity collision" }
+              : { ok: true, entry, transcriptEvents: forkEvents };
+          },
+          { requireWriteSuccess: true, commitGuard: authority.assertCurrent },
+        );
+      });
       authority.assertCurrent();
       if (!result.ok) {
         throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
@@ -2176,15 +2234,17 @@ export function createProtectedChats(options: {
         protectedSideNote: { chatId: string; title: string };
         protectedSideWidgets: Widget[];
       };
-      const saved = await withStorage(() =>
-        appendExactAssistantMessageToSessionTranscript({
-          ...scope(authority, parentId),
-          expectedSessionId: parentId,
-          expectedLifecycleRevision: source.entry.lifecycleRevision ?? null,
-          idempotencyKey,
-          message,
-          assertCurrent: authority.assertCurrent,
-        }),
+      const saved = await withMainWrite(authority, source.entry, () =>
+        withStorage(() =>
+          appendExactAssistantMessageToSessionTranscript({
+            ...scope(authority, parentId),
+            expectedSessionId: parentId,
+            expectedLifecycleRevision: source.entry.lifecycleRevision ?? null,
+            idempotencyKey,
+            message,
+            assertCurrent: authority.assertCurrent,
+          }),
+        ),
       );
       authority.assertCurrent();
       if (!saved.ok) {

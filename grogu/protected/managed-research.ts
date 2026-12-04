@@ -6,7 +6,7 @@ import type {
   ProtectedAutomationDraft,
   ProtectedAutomationRecord,
 } from "../../packages/gateway-protocol/src/protected.js";
-import { protectedConversationId } from "./automation-conversations.js";
+import { protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 
 export const managedResearchRequestId = "system-managed-research";

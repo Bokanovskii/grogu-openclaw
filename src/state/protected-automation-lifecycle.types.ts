@@ -46,6 +46,7 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       result_id: string;
       created_at_ms: number;
       charged_bytes: number;
+      read_at_ms: Generated<number | null>;
     };
   };
 
@@ -77,6 +78,7 @@ export type ProtectedAutomationOwnerInboxEntry = {
   automationId: string;
   resultId: string;
   createdAtMs: number;
+  readAtMs: number | null;
 };
 
 export type ProtectedAutomationLifecycleCommand = {

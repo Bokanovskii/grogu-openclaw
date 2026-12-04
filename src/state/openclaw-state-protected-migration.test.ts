@@ -23,6 +23,7 @@ import {
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
@@ -373,6 +374,7 @@ const predecessors = [
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -454,7 +456,15 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         UPDATE schema_meta SET schema_version = ${previousVersion};
         UPDATE config_machine_state SET value_json = '${previousVersion}'
          WHERE state_key = 'state.schema.contentVersion';
-        DROP TABLE protected_owner_private_chats;
+        ${
+          previousVersion < PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION
+            ? "DROP TABLE protected_owner_private_chats;"
+            : ""
+        }
+        ALTER TABLE protected_automation_owner_inbox DROP COLUMN read_at_ms;
+        INSERT INTO protected_automation_owner_inbox
+          (run_id, automation_id, profile_id, result_id, created_at_ms, charged_bytes)
+          VALUES ('kept-run', 'automation', 'member', 'kept-result', 13, 1);
         ${
           previousVersion < PROTECTED_RUN_FAILURE_SCHEMA_VERSION
             ? `DROP TABLE protected_automation_run_lifecycle;
@@ -521,6 +531,9 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         expect.objectContaining({ foundVersion: PROTECTED_SHARED_STATE_SCHEMA_VERSION }),
       ]);
       expect(reader.prepare("SELECT chat_id FROM protected_owner_private_chats").all()).toEqual([]);
+      expect(
+        reader.prepare("SELECT run_id, read_at_ms FROM protected_automation_owner_inbox").all(),
+      ).toEqual([{ run_id: "kept-run", read_at_ms: null }]);
       expect(
         reader
           .prepare(

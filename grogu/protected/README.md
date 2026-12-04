@@ -2560,6 +2560,12 @@ owner's profile. Push is best effort: failures are
 logged, but never discard a saved result or rerun its model. A completed inbox
 delivery is not replayed on restart; its legacy `push:"not-started"` response field
 does not report provider delivery or prove that a phone displayed the notice.
+Clients that send `automation-inbox-read-v1` receive `readAtMs` on their
+inbox entries. `null` means unread. Use `PUT /automations/inbox/:runId/read`
+for one alert or `PUT /automations/inbox/read` with `{ "runIds": [...] }` for
+up to 100. Both return `{ readAtMs }` and keep any existing read times. The
+server accepts only entries visible to the signed-in member. Refresh the inbox
+to see receipts from another device.
 Every signed-in human member manages their own devices. A client that sends
 `member-push-v1` in `X-Alcove-Capabilities` sees `capabilities.push: true` in
 `/me` and may call `GET /push/key` (`{ publicKey }`), `POST /push/subscribe`
@@ -2981,7 +2987,7 @@ valid key and encryption marker. It refuses a missing or plaintext database
 instead of creating or migrating it. Stop the listener and use the maintenance
 command below to provision or migrate plaintext state.
 Protected encrypted agent databases use schema version 26 so older builds
-refuse them. Protected shared-state databases use schema version 24. Ordinary
+refuse them. Protected shared-state databases use schema version 25. Ordinary
 personal Grogu databases keep the upstream schemas and versions. When merging
 this fork with upstream, select unused protected versions above the updated
 upstream versions. Update the protected-version contracts, migration checks,

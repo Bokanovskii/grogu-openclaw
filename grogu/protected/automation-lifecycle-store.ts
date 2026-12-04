@@ -515,6 +515,44 @@ export async function listProtectedAutomationOwnerInbox(
   return result;
 }
 
+export async function markProtectedAutomationInboxRead(
+  stateDir: string,
+  runIds: string[],
+  authority: ReadAuthority,
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const assertCurrent = () => {
+    context.admission.assertCurrent();
+    authority.assertCurrent();
+  };
+  await authority.revalidate();
+  const receipt = await runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomationLifecycle.markInboxRead",
+        input: { profileId: authority.profileId, runIds, now: Date.now() },
+      }),
+    {
+      assertCurrent,
+      createAdmission: () => ({
+        nativeLocations: [context.admission.databasePath],
+        admission: createSqliteWorkerOperationAdmission((request, grant) => {
+          if (request.stage !== "transaction" && request.stage !== "commit") {
+            throw new Error("Automation inbox read write admission is invalid.");
+          }
+          assertCurrent();
+          if (!grant()) {
+            throw new Error("Automation inbox read write admission expired.");
+          }
+        }),
+      }),
+    },
+  );
+  await authority.revalidate();
+  return receipt;
+}
+
 export async function readProtectedAutomationLastScheduledAttempt(
   stateDir: string,
   automationId: string,

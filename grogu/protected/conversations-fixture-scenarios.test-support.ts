@@ -96,13 +96,46 @@ export async function verifyConversationsFixture(
     anchored.chat.messages.some((message: { id: string }) => message.id === anchor.messageId),
   );
   const inbox = await read("/automations/inbox");
-  assert.ok(
-    inbox.entries.some(
-      (entry: { main?: { chatId: string; messageId: string } }) =>
-        entry.main?.chatId === anchor.chatId && entry.main?.messageId === anchor.messageId,
-    ),
-    "Research alerts use the committed Main post, not a result-only link.",
+  const alert = inbox.entries.find(
+    (entry: { main?: { chatId: string; messageId: string } }) =>
+      entry.main?.chatId === anchor.chatId && entry.main?.messageId === anchor.messageId,
   );
+  assert.ok(alert, "Research alerts use the committed Main post, not a result-only link.");
+  assert.ok(typeof alert.runId === "string");
+  assert.equal(alert.readAtMs, undefined, "Older clients receive the unchanged inbox shape.");
+  const readCapability = "automation-inbox-read-v1";
+  const inboxRequest = (
+    member: typeof owner,
+    route: string,
+    method: "GET" | "PUT",
+    ids?: string[],
+  ) =>
+    fetch(`${running.ready.origin}/api/protected/v1/automations/inbox${route}`, {
+      method,
+      headers: {
+        ...member.headers,
+        origin: running.ready.origin,
+        "content-type": "application/json",
+        "x-alcove-capabilities": `automation-runs-v1, ${readCapability}`,
+      },
+      ...(ids ? { body: JSON.stringify({ runIds: ids }) } : {}),
+    });
+  const readState = async () => {
+    const response = await inboxRequest(owner, "", "GET");
+    assert.equal(response.status, 200, await response.clone().text());
+    const { entries } = await response.json();
+    return entries.find((entry: { runId: string }) => entry.runId === alert.runId)?.readAtMs;
+  };
+  assert.equal(await readState(), null);
+  assert.equal((await inboxRequest(recipient, "/read", "PUT", [alert.runId])).status, 404);
+  assert.equal(await readState(), null);
+  const marked = await inboxRequest(owner, "/read", "PUT", [alert.runId]);
+  assert.equal(marked.status, 200, await marked.clone().text());
+  const receipt: unknown = await marked.json();
+  assert.ok(isRecord(receipt) && typeof receipt.readAtMs === "number");
+  const replay = await inboxRequest(owner, `/${alert.runId}/read`, "PUT");
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual(await replay.json(), receipt);
   const control = async (body: object) => {
     const response = await fetch(`${running.ready.origin}${running.ready.controls.path}`, {
       method: "POST",
@@ -140,6 +173,7 @@ export async function verifyConversationsFixture(
     "Paused Research must not start a model request during restart.",
   );
   assert.equal((await read("/research")).enabled, false);
+  assert.equal(await readState(), receipt.readAtMs, "Read state survives an independent refresh.");
   assert.deepEqual(after.errors, []);
   const desktop = await control({ action: "scenario", name: "desktop" });
   assert.equal(desktop.status, "active");

@@ -98,6 +98,7 @@ import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-w
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isProtectedScheduledPersonalReadFailure,
+  PROTECTED_AUTOMATION_INBOX_READ_CAPABILITY,
   PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
   type ProtectedAutomationRunError,
   type ProtectedScheduledPersonalReadFailure,
@@ -202,6 +203,7 @@ import {
   canReadProtectedIsolatedAutomationRunChat,
   listProtectedAutomationLifecycleRuns,
   listProtectedAutomationOwnerInbox,
+  markProtectedAutomationInboxRead,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationInterruptedRunForOwner,
   readProtectedAutomationRunChat,
@@ -8899,6 +8901,34 @@ export function createProtectedHttp(options: {
         const result: ProtectedAutomationListResponse = { automations };
         return json(result);
       }
+      const inboxRead = hasClientCapability(
+        request.headers,
+        PROTECTED_AUTOMATION_INBOX_READ_CAPABILITY,
+      );
+      if (inboxRead && method === "PUT") {
+        const individual = /^\/automations\/inbox\/([^/]+)\/read$/u.exec(pathname);
+        const bulk = pathname === "/automations/inbox/read";
+        if (individual || bulk) {
+          requireProfile();
+          const input = bulk ? await body(request) : { runIds: [individual?.[1]] };
+          if (
+            Object.keys(input).length !== 1 ||
+            !Array.isArray(input.runIds) ||
+            input.runIds.length < 1 ||
+            input.runIds.length > 100 ||
+            !input.runIds.every(
+              (id: unknown): id is string => typeof id === "string" && uuidPattern.test(id),
+            )
+          ) {
+            return invalid();
+          }
+          const receipt = await markProtectedAutomationInboxRead(options.stateDir, input.runIds, {
+            ...authority,
+            revalidate,
+          });
+          return receipt ? profileJson(receipt) : notFound();
+        }
+      }
       if (hasClientCapability(request.headers, automationRunsCapability) && method === "GET") {
         if (pathname === "/automations/inbox") {
           // Before the automation host starts, its startup reconciliation owns chat results.
@@ -8907,10 +8937,11 @@ export function createProtectedHttp(options: {
           }
           const entries = await syncMainInbox({ ...authority, revalidate });
           return json({
-            entries: entries.map(({ main, mainText: _mainText, ...entry }) =>
+            entries: entries.map(({ main, mainText: _mainText, readAtMs, ...entry }) =>
               Object.assign(
                 entry,
                 { push: "not-started" },
+                inboxRead ? { readAtMs } : {},
                 hasClientCapability(request.headers, protectedConversationsCapability) && main
                   ? { main }
                   : {},

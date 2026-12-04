@@ -143,7 +143,7 @@ function providerCall(request: GmailMcpRequest) {
   }
 }
 
-function projectGmailResult(request: GmailMcpRequest, result: unknown) {
+export function projectGmailResult(request: GmailMcpRequest, result: unknown) {
   const envelope = resultEnvelope.parse(result);
   if (envelope.isError) {
     throw new Error("Gmail MCP tool returned an error.");

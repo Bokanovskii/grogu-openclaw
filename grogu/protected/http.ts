@@ -343,6 +343,10 @@ import {
   type ProtectedIdentityVerifier,
 } from "./identity.js";
 import {
+  createMainConnectorGrant,
+  type SyntheticMainConnectorHost,
+} from "./main-connector-grant.js";
+import {
   createProtectedMaintenance,
   isProtectedMaintenanceControl,
   isProtectedUserMutation,
@@ -744,6 +748,7 @@ export function createProtectedHttp(options: {
   localForegroundMessagesReader?: LocalForegroundMessagesConversation;
   syntheticForegroundMessagesConversation?: SyntheticForegroundMessagesConversation;
   syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
+  syntheticMainConnectors?: SyntheticMainConnectorHost;
   ownerGmail?: ReturnType<typeof createOwnerGmail>;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   localScheduledCalendarRead?: ScheduledCalendarRead;
@@ -2128,6 +2133,7 @@ export function createProtectedHttp(options: {
     };
     profile: { id: string; displayName?: string | null };
     personalMcpEligible?: boolean;
+    syntheticMainOwner?: SyntheticMainConnectorHost["owner"];
     closeScheduledPersonalRead?: () => void;
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
@@ -3631,11 +3637,82 @@ export function createProtectedHttp(options: {
                     await createTask(agent.id, taskText);
                   }
                 }
+                const connectorHost = options.syntheticMainConnectors;
+                const connectorOwner = context.syntheticMainOwner;
+                const requestId = input.requestId;
+                let mainConnectorGrant: ProtectedTurn["mainConnectorGrant"];
+                if (
+                  connectorHost &&
+                  connectorOwner &&
+                  assertStorageHostCurrent &&
+                  ownerPrivate &&
+                  parentLifecycleRevision &&
+                  requestId &&
+                  input.provider === "sparky" &&
+                  input.model === connectorHost.model &&
+                  !input.fallback &&
+                  !context.first &&
+                  !context.automationId &&
+                  context.automationContextAccess === undefined &&
+                  !originalTask &&
+                  !mentionedAgents.length &&
+                  isExactProtectedMainChat(sessionEntry, profile.id)
+                ) {
+                  const assertCurrent = () => {
+                    assertRun();
+                    assertStorageHostCurrent();
+                    if (
+                      connectorOwner.subject !== options.ownerSubject ||
+                      connectorOwner.issuer !== options.accessIssuer ||
+                      !options.directory.allowedSubjects.includes(connectorOwner.subject)
+                    ) {
+                      unauthorized();
+                    }
+                  };
+                  const connectorAuthority = { profileId: profile.id, assertCurrent };
+                  const revalidateConnector = async () => {
+                    assertCurrent();
+                    await checkRun();
+                    if (!(await isProtectedAdmissionCurrent(options.stateDir, connectorOwner))) {
+                      unauthorized();
+                    }
+                    const entry = await chats.readEntry(connectorAuthority, id);
+                    if (
+                      !isExactProtectedMainChat(entry, profile.id) ||
+                      entry.archivedAt !== undefined ||
+                      entry.lifecycleRevision !== parentLifecycleRevision ||
+                      !(await chats.isOwnerPrivate(connectorAuthority, id))
+                    ) {
+                      unauthorized();
+                    }
+                    assertCurrent();
+                  };
+                  const operations = connectorHost.operationsForRequest(requestId);
+                  if (operations) {
+                    await revalidateConnector();
+                    const { sessionKey, storePath } = chats.scope(runAuthority, id);
+                    mainConnectorGrant = createMainConnectorGrant(
+                      {
+                        ...connectorAuthority,
+                        chatId: id,
+                        sessionKey,
+                        storePath,
+                        lifecycleRevision: parentLifecycleRevision,
+                        requestId,
+                        runId: run.id,
+                        signal,
+                        revalidate: revalidateConnector,
+                      },
+                      operations,
+                    );
+                  }
+                }
                 const execute = () =>
                   options.turns.run({
                     id,
                     runId: run.id,
                     profileId: profile.id,
+                    ...(mainConnectorGrant ? { mainConnectorGrant } : {}),
                     automationContextAccess: context.automationContextAccess,
                     ...(researchPass ? { researchPass: true as const } : {}),
                     ...(decideNotification
@@ -10404,12 +10481,29 @@ export function createProtectedHttp(options: {
         first?: Parameters<typeof startProtectedTurn>[0]["first"],
       ) => {
         requireProfile();
+        const connectorOwner = options.syntheticMainConnectors?.owner;
         const turn = await startProtectedTurn({
           request,
           id,
           first,
           profile,
           personalMcpEligible: identity.kind === "human",
+          ...(connectorOwner &&
+          isOwner &&
+          identity.kind === "human" &&
+          connectorOwner.profileId === profile.id &&
+          connectorOwner.issuer === identity.issuer &&
+          connectorOwner.subject === identity.subject
+            ? {
+                syntheticMainOwner: {
+                  id: connectorOwner.id,
+                  profileId: connectorOwner.profileId,
+                  issuer: connectorOwner.issuer,
+                  subject: connectorOwner.subject,
+                  revision: connectorOwner.revision,
+                },
+              }
+            : {}),
           sessionHash: session.sessionHash,
           authority,
           assertCurrent,

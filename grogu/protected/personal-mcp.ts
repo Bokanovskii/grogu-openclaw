@@ -37,7 +37,7 @@ import {
   seaglassRecentMessagesTool,
 } from "./personal-mcp-seaglass-policy.js";
 
-type ObjectArguments = Omit<TObject, "required"> & { required: TObject["required"] | undefined };
+type ObjectArguments = Omit<TObject, "required"> & { required: readonly string[] | undefined };
 export type PersonalMcpReadTool = { name: string; arguments: ObjectArguments };
 
 type ConnectionStatus = ProtectedPersonalConnectionsStatus["connections"][number];

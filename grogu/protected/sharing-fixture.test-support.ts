@@ -257,6 +257,9 @@ export async function createSharingFixture(
     useCanonicalTurns: (turns: typeof httpOptions.turns) => {
       httpOptions.turns = turns;
     },
+    useSyntheticMainConnectors: (host: typeof httpOptions.syntheticMainConnectors) => {
+      httpOptions.syntheticMainConnectors = host;
+    },
     admitMember: async (member: Member, route: "/me" | "/account" = "/me") => {
       await addProtectedSubject(stateDir, {
         issuer,

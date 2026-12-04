@@ -5766,14 +5766,21 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
       return entry.fetch(request, onSettled);
     }),
   );
-  const remote = (route: string, hold?: "export" | "read") =>
+  const remote = (
+    route: string,
+    hold?: "export" | "read",
+    body?: object,
+    member: Member = "admin",
+  ) =>
     fetch(`${entryUrl}/api/protected/v1${route}`, {
+      ...(body && { method: "POST", body: JSON.stringify(body) }),
       headers: {
         origin,
-        "x-test-subject": subjects.admin,
-        "x-grogu-profile": owner.profileId,
+        "x-test-subject": subjects[member],
+        "x-grogu-profile": id(member),
         "x-alcove-capabilities": capabilities,
         ...(hold && { "x-test-hold": hold }),
+        ...(body && { "content-type": "application/json" }),
       },
     });
   const mark = (authority = owner) => bound.markExistingMainPrivate(authority, t.signal);
@@ -5835,6 +5842,202 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   );
   const entryRow = await chats.readEntry(owner, chatId);
   assert.ok(entryRow.lifecycleRevision);
+  const connectorNames = ["calendar_list_events", "gmail_search_threads", "recent_messages"];
+  const connectorCalls: string[] = [];
+  const toolResults: string[] = [];
+  const offered: string[][] = [];
+  const revoked = new AbortController();
+  let probe: "ordinary" | "all" | "isolated" | "revoke" = "ordinary";
+  const canonical = await canonicalProtectedTurns(
+    t,
+    stateDir,
+    "active",
+    (body, respond) => {
+      if (!Array.isArray(body.tools)) {
+        respond({ content: "Synthetic title" }, true);
+        return;
+      }
+      assert.ok(Array.isArray(body.messages));
+      const lastUser = body.messages.findLastIndex(
+        (message) => isRecord(message) && message.role === "user",
+      );
+      const currentResults = body.messages
+        .slice(lastUser + 1)
+        .filter((message) => isRecord(message) && message.role === "tool");
+      if (currentResults.length) {
+        toolResults.push(JSON.stringify(currentResults));
+        respond({ content: "Synthetic private connector reply" }, true);
+        return;
+      }
+      const names = body.tools.flatMap((tool) =>
+        isRecord(tool) && isRecord(tool.function) && typeof tool.function.name === "string"
+          ? [tool.function.name]
+          : [],
+      );
+      offered.push(names);
+      const calls =
+        probe === "all" ? connectorNames : probe === "revoke" ? [connectorNames[0]!] : [];
+      if (!calls.length) {
+        respond({ content: "Synthetic ordinary reply" }, true);
+        return;
+      }
+      respond(
+        {
+          tool_calls: calls.map((name, index) => ({
+            index,
+            id: `synthetic-connector-${index}`,
+            type: "function",
+            function: { name, arguments: "{}" },
+          })),
+        },
+        false,
+      );
+    },
+    false,
+    undefined,
+    true,
+  );
+  const calendar = {
+    calendarId: "synthetic-calendar",
+    start: "2026-03-08T08:00:00Z",
+    end: "2026-03-09T08:00:00Z",
+    limit: 1,
+  };
+  const connectorClient = (name: string, args: object, reply: object) => ({
+    revoked: revoked.signal,
+    client: {
+      async callTool(operation: { name: string; arguments?: object }) {
+        assert.ok(await marker(), "A provider operation must observe committed privacy.");
+        assert.deepEqual(operation, { name, arguments: args });
+        connectorCalls.push(name);
+        if (probe === "revoke") {
+          revoked.abort();
+        }
+        return { content: [{ type: "text" as const, text: JSON.stringify(reply) }] };
+      },
+    },
+  });
+  const grantRequests = new Set<string>();
+  const host = {
+    owner,
+    model: "synthetic",
+    operationsForRequest(requestId: string) {
+      if (!grantRequests.has(requestId)) {
+        return undefined;
+      }
+      return {
+        calendar: {
+          ...connectorClient("calendar_list_events", calendar, {
+            events: [
+              {
+                calendarId: calendar.calendarId,
+                title: probe === "revoke" ? "REVOKED_CALENDAR_CANARY" : "SYNTHETIC_CALENDAR_CANARY",
+                start: calendar.start,
+                end: calendar.end,
+                isAllDay: false,
+              },
+            ],
+            truncated: false,
+          }),
+          selectedIds: [calendar.calendarId],
+          operation: calendar,
+        },
+        gmail: {
+          ...connectorClient(
+            "search_threads",
+            { query: "synthetic query", pageSize: 1 },
+            {
+              resultType: "complete",
+              structuredContent: {
+                threads: [
+                  {
+                    id: "synthetic-thread",
+                    messages: [
+                      {
+                        id: "synthetic-message",
+                        subject: "SYNTHETIC_GMAIL_CANARY",
+                        plaintextBody: "RAW_GMAIL_CANARY",
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ),
+          query: "synthetic query",
+          pageSize: 1,
+        },
+        messages: {
+          ...connectorClient(
+            "recent_messages",
+            { since_ts: 100, before_ts: 200, limit: 1, offset: 0, include_text: false },
+            {
+              source: "live_chat_db",
+              observed_at_ts: 201,
+              newest_source_ts: 150,
+              since_ts: 100,
+              before_ts: 200,
+              limit: 1,
+              offset: 0,
+              has_more: false,
+              next_offset: null,
+              messages: [
+                {
+                  message_id: 1,
+                  chat_id: 1,
+                  ts: 150,
+                  is_from_me: false,
+                  sender: "RAW_SENDER_CANARY",
+                  has_attachment: false,
+                },
+              ],
+            },
+          ),
+          operation: { sinceTs: 100, beforeTs: 200, limit: 1 },
+        },
+      };
+    },
+  };
+  fixture.useSyntheticMainConnectors(host);
+  fixture.useCanonicalTurns({
+    ...canonical.turns,
+    async run(turn) {
+      if (probe === "isolated") {
+        assert.ok(turn.mainConnectorGrant, "The negative control must supply a real grant.");
+        await canonical.turns.run({ ...turn, automationContextAccess: "isolated" });
+        return;
+      }
+      await canonical.turns.run(turn);
+    },
+  });
+  const sendConnectorTurn = (member: Member = "admin", destination = chatId, grant = true) => {
+    const requestId = randomUUID();
+    if (grant) {
+      grantRequests.add(requestId);
+    }
+    return remote(
+      `/chats/${destination}/turns`,
+      undefined,
+      {
+        text: "Synthetic connector proof",
+        provider: "sparky",
+        model: "synthetic",
+        requestId,
+      },
+      member,
+    );
+  };
+  const expectTurn = async (response: Response) => {
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
+  };
+  const assertNoConnectorTools = () => {
+    assert.ok(offered.at(-1)?.length);
+    assert.ok(!offered.at(-1)!.some((name) => connectorNames.includes(name)));
+  };
+  await expectTurn(await sendConnectorTurn());
+  assertNoConnectorTools();
+  assert.deepEqual(connectorCalls, []);
   await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), {
     status: 403,
     code: "owner_required",
@@ -6002,6 +6205,11 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
     await Promise.race([closing.promise, beforeMarked]);
     assert.equal((await remote(feedback)).status, 503);
     assert.equal(await marker(), false);
+    const requestsBefore = canonical.requests.length;
+    const closedTurn = await sendConnectorTurn();
+    assert.equal(closedTurn.status, 503, await closedTurn.text());
+    assert.equal(canonical.requests.length, requestsBefore);
+    assert.deepEqual(connectorCalls, []);
   } finally {
     finishRead.resolve();
   }
@@ -6021,6 +6229,53 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   assert.equal(await marker(), true);
   await mark();
   await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), { status: 403 });
+
+  await expectTurn(await sendConnectorTurn("admin", chatId, false));
+  assertNoConnectorTools();
+  const beforeForeign = canonical.requests.length;
+  const foreign = await sendConnectorTurn("owner", chatId);
+  assert.equal(foreign.status, 404, await foreign.text());
+  assert.equal(canonical.requests.length, beforeForeign);
+  const { chatId: otherMain } = await ok(
+    await call("owner", "/conversations/main", {}, capabilities),
+  );
+  await expectTurn(await sendConnectorTurn("owner", otherMain));
+  assertNoConnectorTools();
+  probe = "isolated";
+  await expectTurn(await sendConnectorTurn());
+  assertNoConnectorTools();
+  assert.deepEqual(connectorCalls, []);
+
+  probe = "all";
+  await expectTurn(await sendConnectorTurn());
+  assert.deepEqual([...offered.at(-1)!].toSorted(), connectorNames);
+  assert.deepEqual(connectorCalls.toSorted(), [
+    "calendar_list_events",
+    "recent_messages",
+    "search_threads",
+  ]);
+  const projected = toolResults.at(-1)!;
+  assert.match(projected, /SYNTHETIC_CALENDAR_CANARY/u);
+  assert.match(projected, /SYNTHETIC_GMAIL_CANARY/u);
+  assert.match(projected, /isFromMe/u);
+  assert.doesNotMatch(projected, /RAW_GMAIL_CANARY|RAW_SENDER_CANARY|synthetic-calendar/u);
+
+  fixture.useSyntheticMainConnectors({
+    ...host,
+    owner: { ...owner, revision: owner.revision + 1 },
+  });
+  const beforeStale = canonical.requests.length;
+  const stale = await sendConnectorTurn();
+  assert.match(await stale.text(), /"type":"error"/u);
+  assert.equal(canonical.requests.length, beforeStale);
+  assert.equal(connectorCalls.length, 3);
+  fixture.useSyntheticMainConnectors(host);
+
+  probe = "revoke";
+  await expectTurn(await sendConnectorTurn());
+  assert.equal(connectorCalls.length, 4);
+  assert.match(toolResults.at(-1)!, /read was not released/u);
+  assert.doesNotMatch(toolResults.at(-1)!, /REVOKED_CALENDAR_CANARY/u);
 
   await fixture.stop();
   await closeOpenClawStateDatabaseByPathAsync(databasePath);

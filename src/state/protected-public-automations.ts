@@ -7,10 +7,8 @@ import {
 } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { readProtectedAutomationPublication } from "./protected-automation-sharing.js";
-import {
-  parseProtectedAutomationDefinition,
-  type ProtectedAutomationDatabase,
-} from "./protected-automations.js";
+import { parseProtectedAutomationDefinition } from "./protected-automation-storage-codec.js";
+import type { ProtectedAutomationDatabase } from "./protected-automations.js";
 import { isActiveMember } from "./protected-sharing.js";
 
 type CatalogDatabase = ProtectedAutomationDatabase & {

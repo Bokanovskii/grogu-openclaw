@@ -18,8 +18,8 @@ import { readProtectedAutomationCheck } from "./protected-automation-pacing.js";
 import { isOwner, protectedAutomationResultNotification } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationFollowerGrant } from "./protected-automation-sharing.js";
+import { parseProtectedAutomationDefinition } from "./protected-automation-storage-codec.js";
 import {
-  parseProtectedAutomationDefinition,
   readProtectedAutomation,
   selectOwnedAutomationCounts,
   selectOwnedAutomationRows,

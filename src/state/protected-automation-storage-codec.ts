@@ -1,6 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import { sql } from "kysely";
-import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
+import { Value } from "typebox/value";
+import {
+  isValidProtectedAutomationPacing,
+  ProtectedAutomationDraftSchema,
+  type ProtectedAutomationDraft,
+} from "../../packages/gateway-protocol/src/protected.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
@@ -84,6 +89,43 @@ export function readStoredDefinition(
     throw new Error("Stored protected automation envelope is invalid.");
   }
   return openSqliteStorageText(db, envelope, protectedAutomationDefinitionContext(row.id));
+}
+
+export function assertValidDraft(draft: ProtectedAutomationDraft): void {
+  if (!Value.Check(ProtectedAutomationDraftSchema, draft)) {
+    throw new TypeError("Protected automation definition does not match its schema.");
+  }
+  if (draft.pacing && !isValidProtectedAutomationPacing(draft.schedule, draft.pacing)) {
+    throw new TypeError("Protected automation pacing range must contain its fallback interval.");
+  }
+}
+
+export function parseProtectedAutomationDefinition(
+  db: DatabaseSync,
+  row: Pick<
+    ProtectedAutomationDatabase["protected_automations"],
+    "id" | "definition_json" | "pacing_min_ms" | "pacing_max_ms"
+  >,
+): ProtectedAutomationDraft {
+  const definitionJson = readStoredDefinition(db, row);
+  let definition: unknown;
+  try {
+    definition = JSON.parse(definitionJson);
+  } catch {
+    throw new Error("Stored protected automation definition is invalid JSON.");
+  }
+  if (!Value.Check(ProtectedAutomationDraftSchema, definition) || definition.pacing !== undefined) {
+    throw new Error("Stored protected automation definition does not match its schema.");
+  }
+  if (row.pacing_min_ms === null && row.pacing_max_ms === null) {
+    return definition;
+  }
+  if (row.pacing_min_ms === null || row.pacing_max_ms === null) {
+    throw new Error("Stored protected automation pacing bounds are incomplete.");
+  }
+  const paced = { ...definition, pacing: { minMs: row.pacing_min_ms, maxMs: row.pacing_max_ms } };
+  assertValidDraft(paced);
+  return paced;
 }
 
 /** Rewrites existing definitions within the shared-state schema transaction. */

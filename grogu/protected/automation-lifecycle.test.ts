@@ -1155,7 +1155,7 @@ void test("scheduled personal reads dispatch and release only for a live worker 
 });
 
 void test("scheduled Calendar discloses a bounded result only at an exact fresh run's private effect", async (t) => {
-  const f = await fixture(t, { contextAccess: "isolated" });
+  const f = await fixture(t, { contextAccess: "member" });
   const admissions = await listProtectedAdmissions(f.stateDir);
   const identity = (profileId: string, subject: string) => {
     const admission = admissions.find((entry) => entry.profileId === profileId);
@@ -1361,7 +1361,7 @@ void test("scheduled Calendar discloses a bounded result only at an exact fresh 
           runId,
           trigger,
           definitionRevision: f.revision,
-          contextAccess: "isolated",
+          contextAccess: "member",
           scheduledAtMs,
           now: scheduledAtMs,
         })
@@ -1511,8 +1511,113 @@ void test("scheduled Calendar discloses a bounded result only at an exact fresh 
   await fenced.finish();
 });
 
-void test("scheduled personal read grants install on review and retire with the automation", async (t) => {
+void test("isolated automations reject all scheduled personal read grants but allow revocation", async (t) => {
   const f = await fixture(t, { contextAccess: "isolated" });
+  const owner = (await listProtectedAdmissions(f.stateDir)).find(
+    (entry) => entry.profileId === f.ownerId,
+  );
+  assert.ok(owner);
+  const context = captureProtectedStateWorkerContext(f.stateDir);
+  const assertCurrent = () => {};
+  const mutationAuthority = { profileId: f.ownerId, assertCurrent };
+  const { contextAccess: _contextAccess, ...legacyDefinition } = f.definition;
+  const legacy = await createProtectedAutomationWithAdmission(
+    context,
+    { profileId: f.ownerId, definition: legacyDefinition, now: 3 },
+    mutationAuthority,
+  );
+  assert.equal(legacy.status, "created");
+  const enabled = await patchProtectedAutomationWithAdmission(
+    context,
+    {
+      profileId: f.ownerId,
+      automationId: legacy.automation.id,
+      expectedRevision: legacy.automation.definitionRevision,
+      enabled: true,
+      now: 4,
+    },
+    mutationAuthority,
+  );
+  assert.equal(enabled.status, "updated");
+  const run = (command: ProtectedAutomationPersonalReadGrantCommand) =>
+    runProtectedAutomationPersonalReadGrantForOwner(context, command, {
+      human: { ...owner, profileId: f.ownerId, issuer, subject: f.ownerSubject },
+      configuredOwner: { issuer, subject: f.ownerSubject },
+      assertCurrent,
+    });
+  const db = new DatabaseSync(resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: f.stateDir }));
+  try {
+    const scopes = [];
+    for (const kind of ["gmail", "calendar", "messages"] as const) {
+      const legacyScope: Pick<
+        ProtectedAutomationPersonalReadGrantCommand,
+        "kind" | "automationId" | "definitionRevision"
+      > = {
+        kind,
+        automationId: enabled.automation.id,
+        definitionRevision: enabled.automation.definitionRevision,
+      };
+      const binding = {
+        connectionId: `synthetic-${kind}`,
+        connectionGeneration: "generation-1",
+        policyId: "bounded-read-v1",
+      };
+      const review = await run({ ...legacyScope, action: "prepare", binding });
+      assert.equal(review.status, "review_prepared");
+      const grant = await run({ ...legacyScope, action: "approve", epoch: review.epoch });
+      assert.equal(grant.status, "grant_recorded");
+      assert.deepEqual(
+        await run({ ...legacyScope, action: "check", binding, epoch: grant.epoch }),
+        { status: "grant_matches" },
+      );
+
+      // Recreate a predecessor's grant without going through definition edits, which retire it.
+      assert.equal(
+        db
+          .prepare(
+            `UPDATE protected_automation_personal_read_grants
+           SET automation_id = ?, definition_revision = ?
+           WHERE automation_id = ? AND kind = ?`,
+          )
+          .run(f.automationId, f.revision, legacyScope.automationId, kind).changes,
+        1,
+      );
+      const scope = { kind, automationId: f.automationId, definitionRevision: f.revision };
+      assert.deepEqual(await run({ ...scope, action: "check", binding, epoch: grant.epoch }), {
+        status: "unsupported_automation",
+      });
+      // An otherwise approvable review must be denied too.
+      assert.equal(
+        db
+          .prepare(
+            `UPDATE protected_automation_personal_read_grants SET state = 'review'
+           WHERE automation_id = ? AND kind = ?`,
+          )
+          .run(f.automationId, kind).changes,
+        1,
+      );
+      assert.deepEqual(await run({ ...scope, action: "approve", epoch: grant.epoch }), {
+        status: "unsupported_automation",
+      });
+      assert.deepEqual(await run({ ...scope, action: "prepare", binding }), {
+        status: "unsupported_automation",
+      });
+      scopes.push({ ...scope, epoch: grant.epoch });
+    }
+
+    // Simulate a paused predecessor snapshot whose old slots were not retired.
+    db.prepare("UPDATE protected_automations SET enabled = 0 WHERE id = ?").run(f.automationId);
+    for (const scope of scopes) {
+      assert.deepEqual(await run({ ...scope, action: "revoke" }), { status: "revoked" });
+      assert.deepEqual(await run({ ...scope, action: "revoke" }), { status: "needs_review" });
+    }
+  } finally {
+    db.close();
+  }
+});
+
+void test("scheduled personal read grants install on review and retire with the automation", async (t) => {
+  const f = await fixture(t, { contextAccess: "member" });
   const dbPath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: f.stateDir });
   const context = () => captureProtectedStateWorkerContext(f.stateDir);
   const admissions = await listProtectedAdmissions(f.stateDir);
@@ -1692,12 +1797,12 @@ void test("scheduled personal read grants install on review and retire with the 
       kind: "queue",
       runId,
       definitionRevision: f.revision,
-      contextAccess: "isolated",
+      contextAccess: "member",
       trigger: "scheduled",
       scheduledAtMs: 10,
       now: 11,
     }),
-    queuedAdmission(f.revision, "isolated"),
+    queuedAdmission(f.revision, "member"),
   );
   assert.equal(
     (await write({ kind: "start", runId, chatId: randomUUID(), now: 12 })).status,

@@ -2262,21 +2262,22 @@ The real entry and worker must finish marking the existing Main before a
 connector grant can open. The canonical runner offers only fixed reads for the
 exact turn. Calendar and Messages still use synthetic sources in the proof.
 Gmail uses the same foreground read broker, credential custody, and Gmail MCP
-adapter as Settings. The approved input contains one query (at most 256
-characters) and a limit of 1 to 10 threads. The model cannot supply arguments.
-The model receives only bounded subjects and message counts, not IDs, message
-bodies, or pagination tokens.
+adapter as Settings. On a normal turn, the model decides whether to call the
+argument-free Gmail tool. A call reads at most 10 inbox threads from the past
+seven days. The provider receives only the fixed inbox query and limit, not
+the user's message or other data from the turn. The model filters the returned
+subjects and message counts privately; it receives no IDs, message bodies, or
+pagination tokens.
 
-The internal `fetchApprovedMainGmailTurn` entry requires approval for the exact
-configured owner admission, login, Main lifecycle, request, and model. The
-runtime checks committed privacy before granting the tool. It checks the owner,
-run, privacy, and same Gmail credential again before dispatch and release.
-The online store does not record the OAuth client. Main therefore requires a
-credential verified by the current Gmail owner instance during online sign-in.
-After a runtime restart, a stored credential alone does not grant Main access.
-Settings retains its existing behavior. If Google requests more approval, Main
-refuses the read because it has no owner-bound prompt. No grant passes to a
-specialist or automation.
+The source-only `localMainGmail` host binding is not installed or enabled by
+default. It requires the exact configured human owner admission, current
+login, existing marked native Main, and pinned loopback model. The grant binds
+that Main revision and run, and checks current authority, privacy, and the same
+Gmail credential again at dispatch and release. A stored credential alone does
+not grant Main access after a restart: the current Gmail owner must have
+verified it during online sign-in. Settings retains its existing behavior. If
+Google requests more approval, Main refuses the read because it has no
+owner-bound prompt. No grant passes to a specialist or automation.
 
 The durable marker also limits tool execution on every later Main turn and on
 request-owned specialists started from Main, including retries. The runner can

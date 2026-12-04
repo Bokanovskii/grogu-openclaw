@@ -8,7 +8,8 @@ import { MAIN_CONNECTOR_PLUGIN_ID, MAIN_CONNECTOR_TOOL_NAMES } from "./contract.
 const parameters = Type.Object({}, { additionalProperties: false });
 const descriptions = {
   calendar_list_events: "Read the calendar events selected for this private turn.",
-  gmail_search_threads: "Read the Gmail thread previews selected for this private turn.",
+  gmail_search_threads:
+    "Read up to 10 Gmail inbox thread previews from the past 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned subjects and message counts here.",
   recent_messages: "Read the recent Messages metadata selected for this private turn.",
 };
 

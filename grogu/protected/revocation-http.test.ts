@@ -567,12 +567,37 @@ void test("standalone foreground Gmail search releases only the exact live priva
     timeout: "none",
     outcome: "refused",
   };
-  const admitted = { ...receipt, stage: "access-token-available", providerHttp: "2xx" };
+  const admitted = {
+    ...receipt,
+    stage: "access-token-available",
+    providerStage: "initial-tool-call",
+    providerHttp: "2xx",
+  };
   const parsedResult = { ...admitted, responseParse: "result" };
   const projected = { ...parsedResult, stage: "preview-projection" };
   const privateProviderDetail = "synthetic-private-provider-detail";
   const providerDeadline = new AbortController();
-  let providerFailure: "http" | "framing" | "timeout" | undefined;
+  let providerFailure: "framing" | "timeout" | undefined;
+  let providerHttpError: (() => Response) | undefined;
+  const codedError = (
+    status: unknown,
+    reason: unknown,
+    domain = "googleapis.com",
+    type = "type.googleapis.com/google.rpc.ErrorInfo",
+  ) =>
+    Response.json(
+      {
+        error: {
+          code: 418,
+          status,
+          message: privateProviderDetail,
+          details: [
+            { "@type": type, domain, reason, metadata: { consumer: privateProviderDetail } },
+          ],
+        },
+      },
+      { status: 403 },
+    );
   const choices = [
     { value: "DENY_ONCE", label: "Provider: deny once" },
     { value: "ALLOW_ONCE", label: "Provider: allow once" },
@@ -638,14 +663,16 @@ void test("standalone foreground Gmail search releases only the exact live priva
           options.signal?.throwIfAborted();
           assert.fail("Provider deadline must stop the guarded fetch.");
         }
-        if (providerFailure) {
+        if (providerFailure === "framing") {
           return {
             response: new Response(privateProviderDetail, {
-              status: providerFailure === "http" ? 503 : 200,
               headers: { "content-type": "text/plain", "x-test-provider": privateProviderDetail },
             }),
             release: async () => {},
           };
+        }
+        if (providerHttpError && (!promptRequired || id === 2)) {
+          return { response: providerHttpError(), release: async () => {} };
         }
         const result =
           promptRequired && id === 1
@@ -919,7 +946,11 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const allow = await captureArm(await answer(approved.id), 204);
   const approvedStream = await approved.outcome(completed);
   assert.equal(searchDiagnostics.length, beforeApproval + 1);
-  assert.deepEqual(latestDiagnostic(), { ...projected, outcome: "result" });
+  assert.deepEqual(latestDiagnostic(), {
+    ...projected,
+    providerStage: "approval-replay",
+    outcome: "result",
+  });
   const replay = await captureArm(await answer(approved.id), 404);
   const [first, second] = calls;
   assert.ok(first && second);
@@ -1044,7 +1075,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
   grantVersion = "synthetic-grant";
   retireOnReply = false;
   for (const [failure, expected] of [
-    ["http", { providerHttp: "5xx" }],
     ["framing", { providerHttp: "2xx", responseParse: "unusable" }],
     ["timeout", { timeout: "provider" }],
   ] as const) {
@@ -1064,6 +1094,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
       assert.deepEqual(latestDiagnostic(), {
         ...receipt,
         stage: "access-token-available",
+        providerStage: "initial-tool-call",
         outcome: "unavailable",
         ...expected,
       });
@@ -1072,7 +1103,68 @@ void test("standalone foreground Gmail search releases only the exact live priva
       providerFailure = undefined;
     }
   }
+  const httpFailure = {
+    ...receipt,
+    stage: "access-token-available",
+    providerStage: "initial-tool-call",
+    providerHttp: "4xx",
+    providerHttpStatus: 403,
+    providerErrorStatus: "other",
+    providerErrorReason: "other",
+    outcome: "unavailable",
+  };
+  for (const [response, expected] of [
+    [
+      () => codedError("PERMISSION_DENIED", "SERVICE_DISABLED"),
+      { providerErrorStatus: "PERMISSION_DENIED", providerErrorReason: "SERVICE_DISABLED" },
+    ],
+    [() => codedError(privateProviderDetail, privateProviderDetail), {}],
+    [
+      () => codedError("PERMISSION_DENIED", "SERVICE_DISABLED", privateProviderDetail),
+      { providerErrorStatus: "PERMISSION_DENIED" },
+    ],
+    [
+      () =>
+        codedError(
+          "PERMISSION_DENIED",
+          "SERVICE_DISABLED",
+          "googleapis.com",
+          privateProviderDetail,
+        ),
+      { providerErrorStatus: "PERMISSION_DENIED" },
+    ],
+    [
+      () =>
+        new Response(`{"error":${privateProviderDetail}`, {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        }),
+      { providerHttp: "5xx", providerHttpStatus: 503 },
+    ],
+  ] as const) {
+    providerHttpError = response;
+    const beforeHttpError = searchDiagnostics.length;
+    assert.deepEqual(
+      JSON.parse(await privateResponse(await fetch(request(route, "POST", search)), 200)),
+      unavailable,
+    );
+    assert.equal(searchDiagnostics.length, beforeHttpError + 1);
+    assert.deepEqual(latestDiagnostic(), { ...httpFailure, ...expected });
+  }
   promptRequired = true;
+  providerHttpError = () => codedError("PERMISSION_DENIED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+  const rejectedReplay = await open();
+  const beforeRejectedReplay = searchDiagnostics.length;
+  await privateResponse(await answer(rejectedReplay.id), 204);
+  await rejectedReplay.outcome(unavailable);
+  assert.equal(searchDiagnostics.length, beforeRejectedReplay + 1);
+  assert.deepEqual(latestDiagnostic(), {
+    ...httpFailure,
+    providerStage: "approval-replay",
+    providerErrorStatus: "PERMISSION_DENIED",
+    providerErrorReason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+  });
+  providerHttpError = undefined;
   const revokedConnection = await open();
   connector.abort();
   await revokedConnection.outcome(unavailable);
@@ -1080,7 +1172,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   await privateResponse(await cancel(revokedConnection.id), 404);
   await privateResponse(await fetch(request(route, "POST", search)), 404);
   await readMe(await fetch(meRequest()));
-  assert.equal(calls.length, 15);
+  assert.equal(calls.length, 21);
 
   const diagnosticText = searchDiagnostics.join("");
   for (const privateValue of [

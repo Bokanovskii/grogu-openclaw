@@ -14,6 +14,7 @@ type Rpc = {
 const captured: Array<{ options: GuardedFetchOptions; rpc: Rpc }> = [];
 let reply: (rpc: Rpc) => Response;
 let beforeWire: () => void;
+let releases: number;
 const guard = mock.module("../../src/infra/net/fetch-guard.js", {
   exports: {
     fetchWithSsrFGuard: async (options: GuardedFetchOptions) => {
@@ -21,7 +22,12 @@ const guard = mock.module("../../src/infra/net/fetch-guard.js", {
       options.beforeRequest?.();
       const rpc: Rpc = JSON.parse(String(options.init?.body));
       captured.push({ options, rpc });
-      return { response: reply(rpc), release: async () => {} };
+      return {
+        response: reply(rpc),
+        release: async () => {
+          releases++;
+        },
+      };
     },
   },
 });
@@ -86,6 +92,7 @@ function admitted(request: AdmittedGmailMcpOperation["request"] = getMessage) {
 
 beforeEach(() => {
   captured.length = 0;
+  releases = 0;
   beforeWire = () => {};
   reply = ({ id }) => complete(id, message);
 });
@@ -230,6 +237,113 @@ test("fails explicitly without echoing provider content or retrying failed and u
   });
   assert.equal(captured.length, 5);
   assert.ok(captured.every(({ options }) => options.url.endsWith("/mcp/v1")));
+});
+
+test("cancels oversized or stalled error bodies and releases the guarded fetch", async (t) => {
+  for (const kind of ["oversized", "stalled"] as const) {
+    let canceled = false;
+    let sent = false;
+    const deadline = new AbortController();
+    const requestDeadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    let diagnosticBudget: number | undefined;
+    const clock =
+      kind === "stalled"
+        ? t.mock.method(AbortSignal, "timeout", (ms: number) => {
+            if (ms === 30_000) {
+              return requestDeadline.signal;
+            }
+            if (ms > 250) {
+              return timeout(ms);
+            }
+            diagnosticBudget = ms;
+            return deadline.signal;
+          })
+        : undefined;
+    try {
+      reply = () =>
+        new Response(
+          new ReadableStream(
+            {
+              pull(controller) {
+                if (kind === "oversized") {
+                  if (sent) {
+                    controller.close();
+                  } else {
+                    sent = true;
+                    controller.enqueue(new Uint8Array(16 * 1024));
+                  }
+                } else {
+                  (diagnosticBudget === undefined ? requestDeadline : deadline).abort(
+                    new DOMException(syntheticBody, "TimeoutError"),
+                  );
+                }
+              },
+              cancel() {
+                canceled = true;
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { status: 503, headers: { "content-type": "application/json" } },
+        );
+      const observed: number[] = [];
+      await assert.rejects(
+        executeGmailMcpOperation({
+          ...admitted(searchInbox),
+          diagnostics: {
+            providerRequest() {},
+            providerResponse: (status) => observed.push(status),
+            providerError() {
+              assert.fail("An incomplete body must not yield error codes.");
+            },
+            parsed() {
+              assert.fail("An HTTP error must not be parsed as a tool result.");
+            },
+            timedOut() {
+              assert.fail("The diagnostic deadline is not a provider request timeout.");
+            },
+          },
+        }),
+        { message: "Gmail MCP request failed. Check the connection and provider access." },
+      );
+      assert.deepEqual(observed, [503]);
+      assert.equal(releases, captured.length);
+      assert.ok(canceled);
+      if (kind === "stalled") {
+        assert.ok(diagnosticBudget && diagnosticBudget <= 250);
+      }
+    } finally {
+      clock?.mock.restore();
+    }
+  }
+});
+
+test("discards the error body without reading it outside Settings diagnostics", async () => {
+  let pulled = false;
+  let canceled = false;
+  reply = () =>
+    new Response(
+      new ReadableStream(
+        {
+          pull(controller) {
+            pulled = true;
+            controller.close();
+          },
+          cancel() {
+            canceled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      { status: 403, headers: { "content-type": "application/json" } },
+    );
+  await assert.rejects(executeGmailMcpOperation(admitted(searchInbox)), {
+    message: "Gmail MCP request failed. Check the connection and provider access.",
+  });
+  assert.equal(pulled, false);
+  assert.equal(canceled, true);
+  assert.equal(releases, 1);
 });
 
 test("unattended, canceled, persistent or no longer authorized approvals cannot replay the read", async () => {

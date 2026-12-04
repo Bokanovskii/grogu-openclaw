@@ -11,10 +11,48 @@ type Parse = "not-observed" | "unusable" | "approval" | "result";
 type Timeout = "none" | "settings" | "provider" | "approval";
 type Outcome = "refused" | "unavailable" | "result" | "denied" | "canceled";
 
+type ProviderStage = "initial-tool-call" | "approval-replay";
+
+export const gmailProviderErrorStatuses = [
+  "CANCELLED",
+  "UNKNOWN",
+  "INVALID_ARGUMENT",
+  "DEADLINE_EXCEEDED",
+  "NOT_FOUND",
+  "ALREADY_EXISTS",
+  "PERMISSION_DENIED",
+  "RESOURCE_EXHAUSTED",
+  "FAILED_PRECONDITION",
+  "ABORTED",
+  "OUT_OF_RANGE",
+  "UNIMPLEMENTED",
+  "INTERNAL",
+  "UNAVAILABLE",
+  "DATA_LOSS",
+  "UNAUTHENTICATED",
+  "other",
+] as const;
+
+export const gmailProviderErrorReasons = [
+  "SERVICE_DISABLED",
+  "MCP_SERVER_DISABLED",
+  "ACCESS_TOKEN_EXPIRED",
+  "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+  "ACCESS_TOKEN_TYPE_UNSUPPORTED",
+  "CREDENTIALS_MISSING",
+  "ACCOUNT_STATE_INVALID",
+  "USER_BLOCKED_BY_ADMIN",
+  "other",
+] as const;
+
+type ProviderErrorStatus = (typeof gmailProviderErrorStatuses)[number];
+type ProviderErrorReason = (typeof gmailProviderErrorReasons)[number];
+
 export type GmailSearchProgress = {
   stage: (value: Exclude<Stage, "received">) => void;
-  providerRequest: () => void;
+  providerRequest: (stage: ProviderStage) => void;
   providerResponse: (status: number) => void;
+  providerError: (status: ProviderErrorStatus, reason: ProviderErrorReason) => void;
   parsed: (value: "approval" | "result") => void;
   timedOut: (where: Exclude<Timeout, "none">) => void;
 };
@@ -29,22 +67,39 @@ export function createGmailSearchDiagnostics() {
   });
   return () => {
     let stage: Stage = "received";
+    let providerStage: ProviderStage | undefined;
     let providerHttp: HttpClass = "not-observed";
+    let providerHttpStatus: number | undefined;
+    let providerErrorStatus: ProviderErrorStatus | undefined;
+    let providerErrorReason: ProviderErrorReason | undefined;
     let responseParse: Parse = "not-observed";
     let timeout: Timeout = "none";
     const progress: GmailSearchProgress = {
       stage(value) {
         stage = value;
       },
-      providerRequest() {
+      providerRequest(value) {
+        providerStage = value;
         providerHttp = "not-observed";
+        providerHttpStatus = undefined;
+        providerErrorStatus = undefined;
+        providerErrorReason = undefined;
         responseParse = "not-observed";
       },
       providerResponse(status) {
         providerHttp = httpClasses[Math.floor(status / 100)] ?? "other";
+        if (Number.isInteger(status) && status >= 400 && status <= 599) {
+          providerHttpStatus = status;
+          providerErrorStatus = "other";
+          providerErrorReason = "other";
+        }
         if (providerHttp === "2xx") {
           responseParse = "unusable";
         }
+      },
+      providerError(status, reason) {
+        providerErrorStatus = status;
+        providerErrorReason = reason;
       },
       parsed(value) {
         responseParse = value;
@@ -63,7 +118,11 @@ export function createGmailSearchDiagnostics() {
             `${JSON.stringify({
               event: "protected-settings-gmail-search",
               stage,
+              providerStage,
               providerHttp,
+              providerHttpStatus,
+              providerErrorStatus,
+              providerErrorReason,
               responseParse,
               timeout,
               outcome,

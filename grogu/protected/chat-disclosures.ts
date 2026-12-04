@@ -107,19 +107,30 @@ export function createProtectedChatDisclosures() {
       },
     } as const;
   };
+  const tryAcquireDisclosure = (
+    target: ProtectedChatTarget,
+    kind: ProtectedChatDisclosureKind = "disclosure",
+  ) => {
+    const id = key(target);
+    return closed.has(id) ? undefined : hold(id, kind === "export");
+  };
   return {
     admitTranscriptWrite,
     beginCloseTrackedAdmission,
+    tryAcquireDisclosure,
     tryHold(
       target: ProtectedChatTarget,
       onSettled?: OnProtectedResponseSettled,
       kind: ProtectedChatDisclosureKind = "disclosure",
     ) {
-      const id = key(target);
-      if (closed.has(id)) {
+      if (!onSettled) {
+        return !closed.has(key(target));
+      }
+      const release = tryAcquireDisclosure(target, kind);
+      if (!release) {
         return false;
       }
-      onSettled?.(hold(id, kind === "export"));
+      onSettled(release);
       return true;
     },
     async withTranscriptWrite<T>(

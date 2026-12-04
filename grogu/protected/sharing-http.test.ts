@@ -78,7 +78,7 @@ import {
   measureProtectedStorage,
   storageEntryOverheadBytes,
 } from "./capacity.js";
-import { proxyDisclosureHeader } from "./chat-disclosures.js";
+import { proxyDisclosureHeader, runtimeDisclosureHeader } from "./chat-disclosures.js";
 import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
 import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
@@ -94,7 +94,7 @@ import {
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
-import { createProtectedEntryDisclosures } from "./release-entry.js";
+import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import {
   createProtectedResearchStorage,
@@ -5909,6 +5909,247 @@ void test("report lists and descriptions hold the exact chat through HTTP cancel
   assert.equal(closed.status, "closed");
   closed.reopen();
   assert.equal(entry.status(target), "idle");
+});
+
+void test("Main inbox copies hold the exact target through HTTP and Web Push settlement", async (t) => {
+  const entry = createProtectedEntryDisclosures();
+  const generation = "synthetic-runtime";
+  const { app, call, ok, id, databasePath } = await createSharingFixture(
+    t,
+    async (turn) => turn.decideNotification?.(true),
+    undefined,
+    {
+      proxyDisclosures: (request) => {
+        const requestId = request.headers.get(proxyDisclosureHeader);
+        return requestId
+          ? async (target, kind) => entry.hold(requestId, randomUUID(), target, kind)
+          : undefined;
+      },
+    },
+  );
+  const origin = "https://alcove.example";
+  const capabilities =
+    "automation-runs-v1,automation-conversations-v1,automation-inbox-details-v1,member-push-v1";
+  const inbox = "/automations/inbox";
+  const ownerProfileId = id("owner");
+  const { chatId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  await ok(await call("recipient", "/conversations/main", {}, capabilities));
+  const target = { ownerProfileId, chatId };
+  const started = createDeferredCore<string>();
+  const settleSend = createDeferredCore<void>();
+  const diagnostics = Array.from({ length: 3 }, () => createDeferredCore<string>());
+  const pendingDiagnostics = [...diagnostics];
+  const stderr = process.stderr.write;
+  t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
+    const line = String(args[0]);
+    if (line.startsWith('{"event":"automation-alert-push"')) {
+      pendingDiagnostics.shift()?.resolve(line);
+    }
+    return Reflect.apply(stderr, process.stderr, args);
+  });
+  let markDuringPreparation = false;
+  let sends = 0;
+  t.mock.module("web-push", {
+    exports: {
+      default: {
+        generateVAPIDKeys: () => ({
+          publicKey: "synthetic-public",
+          privateKey: "synthetic-private",
+        }),
+        setVapidDetails() {
+          if (markDuringPreparation) {
+            // Exercise the last marker check after projection, without adding a marker writer.
+            const db = new DatabaseSync(databasePath);
+            try {
+              db.prepare(
+                "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+              ).run(ownerProfileId, chatId);
+            } finally {
+              db.close();
+            }
+          }
+        },
+        async sendNotification(_subscription: unknown, payload: string) {
+          sends++;
+          started.resolve(payload);
+          await settleSend.promise;
+          throw Object.assign(new Error("Synthetic transport failure"), { statusCode: 503 });
+        },
+      },
+    },
+  });
+  const catalog = await ok(await call("owner", "/automations/catalog"));
+  const create = async (name: string) =>
+    (
+      await ok(
+        await call("owner", "/automations", {
+          method: "POST",
+          body: {
+            name,
+            instructions: "Summarize synthetic material.",
+            whenToNotify: "Only when useful.",
+            agentId: catalog.defaultAgentId,
+            model: { provider: "sparky", id: "synthetic" },
+            schedule: { kind: "every", everyMs: 60_000 },
+          },
+        }),
+        201,
+      )
+    ).automation.id;
+  const first = await create("First synthetic alert");
+  const second = await create("Second synthetic alert");
+  const third = await create("Third synthetic alert");
+  await app.startAutomations(() => {});
+  await ok(
+    await call(
+      "owner",
+      "/push/subscribe",
+      {
+        method: "POST",
+        body: {
+          endpoint: "https://push.example.invalid/main",
+          keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
+        },
+      },
+      capabilities,
+    ),
+  );
+  const run = async (automationId: string) =>
+    await ok(
+      await call("owner", `/automations/${automationId}/run`, { method: "POST" }, capabilities),
+      202,
+    );
+  const listen = async (server: ReturnType<typeof createProtectedServer>) => {
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    });
+    return `http://127.0.0.1:${address.port}`;
+  };
+  const pauseBody = async (request: Request, response: Response) => {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes);
+          if (request.signal.aborted) {
+            controller.close();
+          } else {
+            request.signal.addEventListener("abort", () => controller.close(), { once: true });
+          }
+        },
+      }),
+      response,
+    );
+  };
+  const runtimeSettled = createDeferredCore<void>();
+  const runtimeUrl = await listen(
+    createProtectedServer(origin, async (request, onSettled) => {
+      const response = await app.fetch(request, onSettled);
+      response.headers.set(runtimeDisclosureHeader, generation);
+      if (request.headers.get("x-test-pause-body") === "0" && response.ok) {
+        onSettled(runtimeSettled.resolve);
+        return await pauseBody(request, response);
+      }
+      return response;
+    }),
+  );
+  const proxy = createProtectedReleaseEntry({ origin, runtimeUrl, fetch, disclosures: entry });
+  const settled = [createDeferredCore<void>(), createDeferredCore<void>()];
+  const entryUrl = await listen(
+    createProtectedServer(origin, async (request, onSettled) => {
+      const response = await proxy.fetch(request, onSettled);
+      const pause = request.headers.get("x-test-pause-body");
+      if (pause === null || !response.ok) {
+        return response;
+      }
+      onSettled(() => settled[Number(pause)]!.resolve());
+      return pause === "1" ? await pauseBody(request, response) : response;
+    }),
+  );
+  const cancel = [new AbortController(), new AbortController()];
+  const remote = (member: "owner" | "recipient", index?: number) =>
+    fetch(`${entryUrl}/api/protected/v1${inbox}`, {
+      headers: {
+        origin,
+        "x-test-subject": subjects[member],
+        "x-grogu-profile": id(member),
+        "X-Alcove-Capabilities": capabilities,
+        ...(index === undefined ? {} : { "x-test-pause-body": String(index) }),
+      },
+      signal: index === undefined ? undefined : cancel[index]!.signal,
+    });
+  try {
+    const firstRun = await run(first);
+    const payload = JSON.parse(await started.promise);
+    assert.match(payload.url, new RegExp(`^/#main/${chatId}/`));
+    assert.match(payload.body, /^First synthetic alert: /u);
+    const pushActive = app.chatDisclosures.hasActive(target);
+    for (const index of [0, 1]) {
+      const response = await remote("owner", index);
+      assert.equal(response.status, 200);
+      const { value } = await response.body!.getReader().read();
+      const projected = JSON.parse(new TextDecoder().decode(value));
+      assert.equal(projected.entries[0].main.chatId, chatId);
+      assert.match(projected.entries[0].text, /Synthetic reply/u);
+    }
+    assert.equal(entry.status(target), "active");
+    assert.equal(pushActive, true, "The native send must still hold Main before it settles.");
+    const drain = app.chatDisclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000));
+    await ok(await remote("owner"), 503);
+    assert.deepEqual(await ok(await remote("recipient")), { entries: [] });
+    const secondRun = await run(second);
+    assert.deepEqual(JSON.parse(await diagnostics[0]!.promise), {
+      event: "automation-alert-push",
+      runId: secondRun.runId,
+      outcome: "main-admission-closed",
+    });
+    assert.equal(sends, 1);
+    settleSend.resolve();
+    assert.partialDeepStrictEqual(JSON.parse(await diagnostics[1]!.promise), {
+      runId: firstRun.runId,
+      outcome: "rejected",
+      accepted: 0,
+      failed: 1,
+    });
+    assert.equal(app.chatDisclosures.hasActive(target), true, "The runtime body is still open.");
+    cancel[0]!.abort();
+    await settled[0]!.promise;
+    await runtimeSettled.promise;
+    const closed = await drain;
+    assert.equal(closed.status, "closed");
+    assert.equal(
+      entry.status(target),
+      "active",
+      "The second public body outlives its runtime body.",
+    );
+    cancel[1]!.abort();
+    await settled[1]!.promise;
+    assert.equal(entry.status(target), "idle");
+    closed.reopen();
+
+    markDuringPreparation = true;
+    const thirdRun = await run(third);
+    assert.deepEqual(JSON.parse(await diagnostics[2]!.promise), {
+      event: "automation-alert-push",
+      runId: thirdRun.runId,
+      outcome: "failed",
+    });
+    assert.equal(sends, 1, "A marker observed after projection must prevent the transport start.");
+    const marked = await ok(await remote("owner"));
+    assert.ok(marked.entries.some((item: { runId: string }) => item.runId === thirdRun.runId));
+    assert.ok(marked.entries.every((item: object) => !("main" in item) && !("text" in item)));
+  } finally {
+    cancel.forEach((controller) => controller.abort());
+    settleSend.resolve();
+  }
 });
 
 void test("Main reports bind the alert provenance rather than an unrelated chat prompt", async (t) => {

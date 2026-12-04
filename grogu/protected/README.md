@@ -3410,6 +3410,34 @@ The existing service owns manifest validation, mutual TLS, and retirement.
 The launcher rejects Messages until the release owner supplies and qualifies a
 separate reviewed Messages executable and its macOS Full Disk Access identity.
 
+The release lead can check a prepared Seaglass payload without running it:
+
+```sh
+/usr/bin/python3 grogu/deploy/personal-reader-build.py check-seaglass-payload \
+  --payload "$G_SEAGLASS_PAYLOAD" --manifest "$G_SEAGLASS_MANIFEST" \
+  --manifest-sha256 "$G_REVIEWED_SEAGLASS_MANIFEST_SHA256"
+```
+
+Use an unchanged, private `0700` payload directory and a manifest outside it.
+Take the manifest digest from the release review, not from the candidate files.
+The manifest has `sourceRevision`, `pythonVersion` (major.minor), and `files`.
+`sourceRevision` must be `b56b92dc3036884e294bb6dcb608503a8557d780`.
+`files` maps every slash-separated payload path to its lowercase SHA-256 digest.
+Place the native entry at `bin/ai.grogu.seaglass-reader` and CPython at
+`lib/libpython<version>.dylib`. Place the standard library and extensions under
+`lib/python<version>/`, with one `_sqlite3` extension in `lib-dynload/`. Place Seaglass and
+its runtime dependencies under `deps/`. No extra files or startup hooks are
+allowed.
+
+This check proves file inventory and byte identity only. It does not check
+architecture, binary linkage, code signing, or macOS privacy grants. The
+release lead still needs to pin a reviewed arm64 CPython build and its full
+native and Python dependency set. The native entry must embed that runtime and
+open SQLite in the same process. It must ignore interpreter startup settings,
+accept no interpreter flags, and expose only `recent_messages` and
+`get_conversation`. Seaglass's Messages-only mode alone does not enforce that
+tool list. This check does not add Seaglass to the Calendar release output.
+
 Build from the reviewed backend revision as an unprivileged arm64 macOS build
 user. For a build that stays on Grogubot, use `--signing local` and an existing
 canonical absolute, private `0700` staging directory:

@@ -393,7 +393,7 @@ import {
   createForegroundMessagesConversation,
   type createPersonalMcpBroker,
   type LocalForegroundCalendarList,
-  type LocalForegroundMessagesConversation,
+  type LocalForegroundMessagesReader,
   type LocalForegroundRecentMessages,
   type ObservedPersonalConnection,
   type PrivatePersonalRead,
@@ -749,8 +749,8 @@ export function createProtectedHttp(options: {
   syntheticForegroundCalendarList?: SyntheticForegroundCalendarList;
   localForegroundCalendarList?: LocalForegroundCalendarList;
   syntheticForegroundRecentMessages?: SyntheticForegroundRecentMessages;
-  localForegroundRecentMessages?: LocalForegroundRecentMessages;
-  localForegroundMessagesReader?: LocalForegroundMessagesConversation;
+  localForegroundRecentMessages?: Omit<LocalForegroundRecentMessages, "main">;
+  localForegroundMessagesReader?: LocalForegroundMessagesReader;
   syntheticForegroundMessagesConversation?: SyntheticForegroundMessagesConversation;
   syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
   syntheticMainConnectors?: SyntheticMainConnectorHost;
@@ -1166,8 +1166,11 @@ export function createProtectedHttp(options: {
     localForegroundRecentMessages ??
     syntheticForegroundRecentMessages;
   const foregroundMessages = messagesSource && createForegroundRecentMessages(messagesSource);
+  const reviewedConversation = localForegroundMessagesReader?.reviewedConversation;
   const conversationSource =
-    localForegroundMessagesReader ?? syntheticForegroundMessagesConversation;
+    localForegroundMessagesReader && reviewedConversation
+      ? { ...localForegroundMessagesReader, reviewedConversation }
+      : syntheticForegroundMessagesConversation;
   const foregroundConversation =
     conversationSource && createForegroundMessagesConversation(conversationSource);
   const conversationReadStatus = localForegroundMessagesReader && foregroundMessages?.status;
@@ -10581,7 +10584,7 @@ export function createProtectedHttp(options: {
             : undefined;
         const messagesHost =
           existingMain && foregroundMessages?.available(profile.id, session.sessionHash)
-            ? localForegroundRecentMessages?.main
+            ? localForegroundMessagesReader?.main
             : undefined;
         const configuredOwner = (
           gmailHost ??

@@ -23,10 +23,15 @@ type MainRegistration = Readonly<{
   model: string;
 }>;
 
-type RecentMessages = Connector & { main?: MainRegistration };
-
 type FixedReader = Omit<Connector, "operator"> &
   Parameters<typeof createPersonalReaderForegroundOperator>[0];
+
+type ReviewedMessages = Pick<LocalForegroundMessagesConversation, "reviewedConversation">;
+type MessagesReader = FixedReader &
+  (
+    | (ReviewedMessages & { main?: MainRegistration })
+    | ({ main: MainRegistration } & Partial<ReviewedMessages>)
+  );
 
 type CalendarReader = FixedReader &
   Pick<LocalForegroundCalendarList, "selectedCalendars"> & {
@@ -43,13 +48,13 @@ export type ProtectedPersonalConnectionHost = Readonly<{
   (
     | {
         calendar: Connector & Pick<LocalForegroundCalendarList, "selectedCalendars">;
-        recentMessages: RecentMessages;
+        recentMessages: Connector;
       }
     | { calendarReader: CalendarReader }
-    | { recentMessages: RecentMessages; calendarReader?: CalendarReader }
+    | { recentMessages: Connector; calendarReader?: CalendarReader }
     | {
-        messagesReader: FixedReader &
-          Pick<LocalForegroundMessagesConversation, "reviewedConversation">;
+        messagesReader: MessagesReader;
+        recentMessages?: never;
         calendarReader?: CalendarReader;
       }
   );
@@ -80,9 +85,7 @@ export function composeProtectedPersonalConnectionHost(
     host.ownerSubject !== settings.ownerSubject ||
     !host.profileId ||
     !host.sessionId ||
-    (recentMessages?.main &&
-      (!/^[a-f0-9]{64}$/u.test(host.sessionId) ||
-        ![host.profileId, recentMessages.operator.generation].every(validId))) ||
+    (messagesReader && recentMessages) ||
     ("calendar" in host
       ? ![host.calendar.id, host.recentMessages.id].every(validId) ||
         host.calendar.id === host.recentMessages.id
@@ -119,10 +122,7 @@ export function composeProtectedPersonalConnectionHost(
     operator: { sessionId, generation, slot, observeStatus, admit, retire },
   });
   const recent = recentMessages && {
-    localForegroundRecentMessages: {
-      ...bind(recentMessages),
-      ...(recentMessages.main && { main: bindMain(recentMessages.main) }),
-    },
+    localForegroundRecentMessages: bind(recentMessages),
   };
   if ("calendar" in host) {
     return {
@@ -151,7 +151,10 @@ export function composeProtectedPersonalConnectionHost(
           ...messagesReader,
           operator: createPersonalReaderForegroundOperator(messagesReader),
         }),
-        reviewedConversation: messagesReader.reviewedConversation,
+        ...(messagesReader.reviewedConversation && {
+          reviewedConversation: messagesReader.reviewedConversation,
+        }),
+        ...(messagesReader.main && { main: bindMain(messagesReader.main) }),
       },
     }),
   };

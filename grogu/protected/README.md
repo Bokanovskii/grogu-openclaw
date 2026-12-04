@@ -2233,9 +2233,17 @@ reader disconnects. Chat-result reconciliation holds an exact Main source
 through native Research binding and delivery. A marked Main cannot supply
 these cross-chat copies; results that do not use Main keep their existing path.
 
-This fence does not mark Main or enable connector use. The marker transaction
-still needs its own exact configured-owner authority. An owner-only Main screen
-does not make a device preview private.
+When a tool in a different chat resolves the exact Main, it takes a local hold
+before checking the privacy marker. It refuses closed or marked Main. A grant
+keeps Main held through the requesting turn, including tool result delivery and
+turn cleanup after the response disconnects. The owner's Main screen still
+reads the owner's chat.
+
+This fence does not mark Main or enable connector use. Title and agent changes
+still patch the native session entry outside this fence. File actions use the
+native session lifecycle lock, not the Main disclosure registry. The marker
+transaction needs to exclude those writes and prove exact configured-owner
+authority. An owner-only Main screen does not make a device preview private.
 The automation result commit and inbox writer still handle ordinary run data.
 They need separate source proof before any private automation result can use
 them, including proof for existing follower access.
@@ -3857,13 +3865,18 @@ and later Research publication recovery have separate owners. In particular,
 `sessions_send` steering enters through `trySessionsSendActiveRunDelivery`,
 not the protected HTTP steering route. Research delivery uses
 `conversations.deliverResearch`; holding the source through immediate
-reconciliation does not fence the destination. Main, automation run and
-authoring chats, and side chats are outside this foreground fence.
+reconciliation does not fence the destination. Main has the additional
+[holds described above](#main-alerts-and-reply-destinations). Automation run and
+authoring chats, and side chats are outside the ordinary foreground fence.
 
 Neither fence makes an existing chat private. A future transition must keep
 both fences live, fence profile workers and derived output, and check the live
 link and grants in the same sharing transaction that writes the marker. The
 socket alone cannot make that database write atomic with entry-process failure.
+After the final lease check, the local owner must still exclude new exact
+reads and writes until native commit settles. An entry that dies cannot send
+more bytes. A new or mixed runtime generation cannot grant access using the
+old lease.
 Missing or uncertain authority must refuse. An active share or export
 must refuse first use: “This chat is shared. Stop sharing to use Gmail, Calendar
 or Messages here.” Do not revoke access as part of the transition.

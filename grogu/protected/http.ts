@@ -290,6 +290,7 @@ import {
   draftMismatch,
   firstTurnChatId,
   hasMemberFacingMainAlert,
+  isExactProtectedMainChat,
   protectedConversationId,
   readAuthoringDraft,
   tracksProtectedChatTurnWrites,
@@ -3157,6 +3158,7 @@ export function createProtectedHttp(options: {
       await checkRun();
     };
     let chatPublicationRequested = false;
+    let releaseMainToolAccess: (() => void) | undefined;
     const sessionAccess = {
       creatorProfileId: profile.id,
       ...(ownerPrivate ? { memoryDisabled: true as const } : {}),
@@ -3361,16 +3363,33 @@ export function createProtectedHttp(options: {
         ) {
           return undefined;
         }
+        let release: (() => void) | undefined;
         try {
           const entry = await chats.readEntry(runAuthority, targetId);
+          const crossChatMain = targetId !== id && isExactProtectedMainChat(entry, profile.id);
+          if (crossChatMain) {
+            release = chatDisclosures.tryAcquireDisclosure({
+              ownerProfileId: profile.id,
+              chatId: targetId,
+            });
+            if (!release) {
+              return undefined;
+            }
+          }
           if (
-            !ownerPrivate &&
             targetId !== id &&
+            (crossChatMain || !ownerPrivate) &&
             (await chats.isOwnerPrivate(runAuthority, targetId))
           ) {
             return undefined;
           }
           await checkRun();
+          // A tool's grant outlives this resolver and its result can feed the rest of the turn.
+          if (release && !releaseMainToolAccess) {
+            assertRun();
+            releaseMainToolAccess = release;
+            release = undefined;
+          }
           return {
             sessionKey: chats.scope(runAuthority, targetId).sessionKey,
             sessionId: entry.sessionId,
@@ -3382,6 +3401,8 @@ export function createProtectedHttp(options: {
             return undefined;
           }
           throw error;
+        } finally {
+          release?.();
         }
       },
     };
@@ -4296,6 +4317,7 @@ export function createProtectedHttp(options: {
             .finally(() => {
               chatWrite?.release();
               replySource.admission?.release();
+              releaseMainToolAccess?.();
             }),
         );
       },

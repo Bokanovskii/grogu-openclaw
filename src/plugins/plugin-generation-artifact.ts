@@ -661,6 +661,8 @@ function createPluginGenerationArtifact(
       sourceRoot,
       rootDir: root,
       sourceAliases,
+      /** Copies path facts only. Release preparation never receives the live loader callbacks. */
+      snapshotCapturedPaths: () => new Map(capturedPaths),
       linkHost: (hostRoot: string) => {
         sourceCapture.linkHost(hostRoot);
         for (const [source, identity] of nativeAdmission.linkHost(hostRoot)) {

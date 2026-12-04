@@ -9,10 +9,26 @@ import { createJiti } from "./jiti-factory.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { visitPluginSourceReferences } from "./plugin-source-references.js";
 
+type CapturedDependencyReference = {
+  importer: string;
+  specifier: string;
+  kind: "import" | "require";
+  target: string;
+};
+
+type CapturedDependencyInventory = {
+  entry: string;
+  root: string;
+  sourceDigest: string;
+  paths: ReadonlyMap<string, string>;
+  references: readonly CapturedDependencyReference[];
+};
+
 /** Acquire the same literal module inputs as execution, without evaluating plugin code. */
 export function inspectPluginSourceDependencies(
   entries: readonly { rootDir: string; entryFile: string }[],
   dependencyLookupBoundary?: Parameters<typeof capturePluginGenerationArtifact>[5],
+  onCaptured?: (capture: CapturedDependencyInventory) => void,
 ) {
   const files = new Set<string>();
   const packageRoots = new Set<string>();
@@ -37,6 +53,7 @@ export function inspectPluginSourceDependencies(
       dependencyLookupBoundary,
     );
     try {
+      const capturedReferences: CapturedDependencyReference[] = [];
       const pending = [artifact.resolve(source)];
       const visited = new Set<string>();
       for (const captured of pending) {
@@ -82,6 +99,14 @@ export function inspectPluginSourceDependencies(
                 const originalTarget = selected && artifact.sourceForCaptured(selected);
                 if (selected && originalTarget) {
                   references.push({ source: original, specifier, target: originalTarget });
+                  if (onCaptured) {
+                    capturedReferences.push({
+                      importer: original,
+                      specifier,
+                      kind,
+                      target: originalTarget,
+                    });
+                  }
                   pending.push(selected);
                 }
               } else if (local && !result) {
@@ -124,6 +149,13 @@ export function inspectPluginSourceDependencies(
         }
       }
       artifact.assertSourceCurrent();
+      onCaptured?.({
+        entry: source,
+        root: artifact.boundaryRoot,
+        sourceDigest: artifact.sourceDigest,
+        paths: artifact.snapshotCapturedPaths(),
+        references: capturedReferences,
+      });
       checks.push(artifact.assertSourceCurrent);
     } finally {
       artifact.dispose();

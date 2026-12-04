@@ -36,7 +36,18 @@ it("inspects retained import.meta reads and assignments without evaluating depen
   fs.writeFileSync(glue, "export {};");
   fs.writeFileSync(resolved, "export {};");
 
-  const inspection = inspectPluginSourceDependencies([{ rootDir: root, entryFile }]);
+  const inspection = inspectPluginSourceDependencies(
+    [{ rootDir: root, entryFile }],
+    undefined,
+    ({ paths, root: captureRoot, sourceDigest }) => {
+      expect(sourceDigest).toMatch(/^[a-f0-9]{64}$/u);
+      for (const original of [entryFile, codec, glue, resolved]) {
+        const selected = paths.get(fs.realpathSync(original));
+        expect(selected?.startsWith(`${captureRoot}${path.sep}`)).toBe(true);
+        expect(fs.readFileSync(selected!, "utf8")).toBe(fs.readFileSync(original, "utf8"));
+      }
+    },
+  );
   expect(inspection.references).toEqual([
     { source: entryFile, specifier: "./codec.mjs", target: codec },
     { source: codec, specifier: "./glue.mjs", target: glue },

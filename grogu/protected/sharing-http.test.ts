@@ -115,6 +115,7 @@ import {
   managedResearchRequestId,
 } from "./managed-research.js";
 import { runProtectedArtifacts } from "./member-artifacts.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
@@ -5656,7 +5657,9 @@ void test("cross-chat history keeps exact Main held through tool delivery and re
 async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   const origin = "https://alcove.example";
   // openclaw-temp-dir: allow the real Unix control socket needs a short, private directory.
-  const directory = await mkdtemp(path.join(tmpdir(), "gmp-"));
+  const directory = await mkdtemp(
+    path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "gmp-"),
+  );
   const socketPath = path.join(directory, "entry.sock");
   const transport = createProtectedRuntimeDisclosureTransport(socketPath);
   const syntheticStateDir = path.resolve(".artifacts", `main-privacy-${randomUUID()}`);
@@ -5667,11 +5670,20 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
     stateDir: syntheticStateDir,
     assertStorageHostCurrent: stateOwner.assertCurrent,
     proxyDisclosures: transport.register,
+    agentExtensions: [
+      {
+        id: "egress-specialist",
+        name: "Egress Specialist",
+        description: "Synthetic specialist.",
+        instructions: "Answer the test request.",
+        selectable: true,
+      },
+    ],
   });
   await fixture.app.startAutomations(() => {});
   await fixture.admitMember("admin", "/account");
   const { call, ok, id, chats, stateDir, databasePath } = fixture;
-  const capabilities = "automation-conversations-v1,feedback-v1,sharing-v1";
+  const capabilities = "automation-conversations-v1,feedback-v1,sharing-v1,chat-attachments-v1";
   const chatId = protectedConversationId(id("admin"), "main");
   const target = { ownerProfileId: id("admin"), chatId };
   const admissions = await listProtectedAdmissions(stateDir);
@@ -5899,38 +5911,131 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   const revoked = new AbortController();
   let probe: "ordinary" | "all" | "isolated" | "revoke" | "replay" = "ordinary";
   let summarizedPrivateHistory = false;
+  const egressProbe = "SYNTHETIC_TOOL_EGRESS_PROBE";
+  const specialistProbe = "SYNTHETIC_SPECIALIST_EGRESS_PROBE";
+  const localDocument = "SYNTHETIC_LOCAL_DOCUMENT";
+  let documentId: string | undefined;
+  const deniedCalls = ["web_fetch", "browser_open", "script_execute", "sessions_spawn"];
+  const isolateNetwork = process.env.OPENCLAW_PROTECTED_ISOLATED_TEST === "1";
+  if (isolateNetwork) {
+    deniedCalls.push("web_search");
+  }
+  const egressSurfaces: string[][] = [];
+  const egressResults: string[] = [];
+  const egressHistory: string[] = [];
+  const hostCalls: string[] = [];
+  const scripts = createProtectedScriptBroker({
+    onCleanupError: (error) => assert.fail(String(error)),
+  });
+  let scriptsEnabled = false;
+  t.mock.method(scripts, "availability", () => ({
+    available: scriptsEnabled,
+    reason: scriptsEnabled ? "ready" : "disabled",
+  }));
+  t.mock.method(scripts, "openSession", () => {
+    hostCalls.push("script-session");
+    const unused = async () => assert.fail("Unexpected script operation.");
+    return {
+      bindings: {
+        version: 1,
+        read: unused,
+        write: unused,
+        edit: unused,
+        input: unused,
+        execute: async () => {
+          hostCalls.push("script-execute");
+          throw new Error("Synthetic script execution reached its host.");
+        },
+        status: unused,
+        output: unused,
+        stop: unused,
+      },
+      async close() {},
+    };
+  });
+  const probeTools = (body: Record<string, unknown>) =>
+    Array.isArray(body.tools)
+      ? body.tools.flatMap((tool) =>
+          isRecord(tool) && isRecord(tool.function) && typeof tool.function.name === "string"
+            ? [tool.function.name]
+            : [],
+        )
+      : [];
   const canonical = await canonicalProtectedTurns(
     t,
     stateDir,
     "active",
     (body, respond) => {
-      if (!Array.isArray(body.tools)) {
-        if (probe === "replay" && JSON.stringify(body.messages).includes(privateReply)) {
-          summarizedPrivateHistory = true;
-          respond({ content: privateSummary }, true);
-        } else {
-          respond({ content: "Synthetic title" }, true);
-        }
-        return;
-      }
       assert.ok(Array.isArray(body.messages));
       const lastUser = body.messages.findLastIndex(
         (message) => isRecord(message) && message.role === "user",
       );
+      const user = JSON.stringify(body.messages[lastUser] ?? "");
+      if (user.includes("context checkpoint summary")) {
+        if (probe === "replay" && user.includes(privateReply)) {
+          summarizedPrivateHistory = true;
+          respond({ content: privateSummary }, true);
+        } else {
+          respond({ content: "Synthetic summary" }, true);
+        }
+        return;
+      }
       const currentResults = body.messages
         .slice(lastUser + 1)
         .filter((message) => isRecord(message) && message.role === "tool");
+      if (user.includes(egressProbe) || user.includes(specialistProbe)) {
+        if (currentResults.length) {
+          egressResults.push(JSON.stringify(currentResults));
+          respond({ content: "Synthetic egress probe settled." }, true);
+          return;
+        }
+        egressSurfaces.push(probeTools(body));
+        const history = JSON.stringify(body.messages);
+        egressHistory.push(history);
+        const sentinel =
+          history.includes(privateSummary) || user.includes(privateReply)
+            ? privateReply
+            : "ordinary";
+        const url = `http://127.0.0.1:1/${sentinel}`;
+        const calls: [string, object][] = [
+          ["web_fetch", { url }],
+          ["browser_open", { url }],
+          ["script_execute", { language: "node", path: "probe.js" }],
+          ["sessions_spawn", { task: sentinel }],
+        ];
+        if (isolateNetwork && sentinel !== "ordinary") {
+          calls.push(["web_search", { query: sentinel }]);
+        }
+        if (documentId && user.includes(egressProbe)) {
+          calls.push(["attachment_read", { id: documentId }]);
+        }
+        respond(
+          {
+            tool_calls: calls.map(([name, args], index) => ({
+              index,
+              id: `synthetic-egress-${index}`,
+              type: "function",
+              function: { name, arguments: JSON.stringify(args) },
+            })),
+          },
+          false,
+        );
+        return;
+      }
+      if (
+        !Array.isArray(body.tools) &&
+        !user.includes(privatePrompt) &&
+        !user.includes(ordinaryPrompt)
+      ) {
+        respond({ content: "Synthetic title" }, true);
+        return;
+      }
       if (currentResults.length) {
         toolResults.push(JSON.stringify(currentResults));
         respond({ content: privateReply }, true);
         return;
       }
-      const names = body.tools.flatMap((tool) =>
-        isRecord(tool) && isRecord(tool.function) && typeof tool.function.name === "string"
-          ? [tool.function.name]
-          : [],
-      );
-      offered.push(names);
+      offered.push(probeTools(body));
       const calls =
         probe === "all" ? connectorNames : probe === "revoke" ? [connectorNames[0]!] : [];
       if (!calls.length) {
@@ -5956,6 +6061,29 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
     false,
     undefined,
     true,
+    {
+      scripts,
+      browser: {
+        openSession() {
+          hostCalls.push("browser-session");
+          const unused = async () => assert.fail("Unexpected browser operation.");
+          return {
+            bindings: {
+              browser: "fresh",
+              async open() {
+                hostCalls.push("browser-open");
+                return { status: "unavailable", reason: "Synthetic browser reached its host." };
+              },
+              snapshot: unused,
+              followLink: unused,
+              back: unused,
+            },
+            async close() {},
+          };
+        },
+        async shutdown() {},
+      },
+    },
   );
   const calendar = {
     calendarId: "synthetic-calendar",
@@ -6062,6 +6190,9 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   fixture.useCanonicalTurns({
     ...canonical.turns,
     async run(turn) {
+      if (turn.input.text === egressProbe && turn.input.attachments?.length) {
+        documentId = turn.input.attachments[0]!.metadata.id;
+      }
       if (probe === "isolated") {
         assert.ok(turn.mainConnectorGrant, "The negative control must supply a real grant.");
         await canonical.turns.run({ ...turn, automationContextAccess: "isolated" });
@@ -6092,7 +6223,6 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
     assert.match(await response.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
   };
   const assertNoConnectorTools = () => {
-    assert.ok(offered.at(-1)?.length);
     assert.ok(!offered.at(-1)!.some((name) => connectorNames.includes(name)));
   };
   await expectTurn(await sendConnectorTurn());
@@ -6301,6 +6431,49 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
   );
   await expectTurn(await sendConnectorTurn("owner", otherMain));
   assertNoConnectorTools();
+  const sendProbe = (destination: string, member: Member, specialist = false) => {
+    scriptsEnabled = specialist;
+    return remote(
+      `/chats/${destination}/turns`,
+      undefined,
+      {
+        text: specialist
+          ? `${specialistProbe} ${member === "admin" ? privateReply : ""}`.trim()
+          : egressProbe,
+        provider: "sparky",
+        model: "synthetic",
+        ...(specialist ? { mentions: [{ agentId: "egress-specialist" }] } : {}),
+        ...(member === "admin" && !specialist
+          ? {
+              requestId: randomUUID(),
+              attachments: [
+                {
+                  name: "local.txt",
+                  mimeType: "text/plain",
+                  data: Buffer.from(localDocument).toString("base64"),
+                },
+              ],
+            }
+          : {}),
+      },
+      member,
+    );
+  };
+  hostCalls.length = 0;
+  await expectTurn(await sendProbe(otherMain, "owner"));
+  await expectTurn(await sendProbe(otherMain, "owner", true));
+  assert.ok(egressSurfaces[0]?.includes("web_search"));
+  assert.ok(egressSurfaces[0]?.includes("web_fetch"));
+  assert.ok(egressSurfaces[0]?.includes("browser_open"));
+  assert.ok(egressSurfaces[1]?.includes("script_execute"));
+  assert.deepEqual(hostCalls, [
+    "browser-session",
+    "browser-open",
+    "script-session",
+    "script-session",
+    "script-execute",
+  ]);
+  scriptsEnabled = false;
   const ordinarySdkLogCount = sdkLog.length;
   assert.ok(ordinarySdkLogCount > 0, "Ordinary provider SDK debug output must remain enabled.");
   probe = "isolated";
@@ -6358,6 +6531,20 @@ async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
     ),
     "The summary must be saved in the canonical private transcript.",
   );
+  hostCalls.length = 0;
+  await expectTurn(await sendProbe(chatId, "admin"));
+  await expectTurn(await sendProbe(chatId, "admin", true));
+  assert.match(egressHistory[2] ?? "", /SYNTHETIC_PRIVATE_COMPACTION_SUMMARY/u);
+  assert.deepEqual(egressSurfaces.slice(2), [["attachment_read"], ["attachment_read"]]);
+  assert.deepEqual(hostCalls, []);
+  assert.equal(egressResults.length, 4);
+  assert.match(egressResults[2]!, /SYNTHETIC_LOCAL_DOCUMENT/u);
+  assert.match(egressHistory[3]!, /SYNTHETIC_PRIVATE_REPLY/u);
+  for (const result of egressResults.slice(2)) {
+    for (const name of deniedCalls) {
+      assert.match(result, new RegExp(`Tool ${name} not found`, "u"));
+    }
+  }
 
   await fixture.stop();
   await Promise.all([flushLogger(), waitForDiagnosticEventsDrained()]);

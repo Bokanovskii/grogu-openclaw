@@ -2868,6 +2868,7 @@ export function createProtectedHttp(options: {
       parentLifecycleRevision,
       parentSessionId,
     } = admission;
+    const privateMain = ownerPrivate && isExactProtectedMainChat(sessionEntry, profile.id);
     if (ownerPrivate) {
       timing.suppressLog();
     }
@@ -3646,7 +3647,7 @@ export function createProtectedHttp(options: {
                   connectorHost &&
                   connectorOwner &&
                   assertStorageHostCurrent &&
-                  ownerPrivate &&
+                  privateMain &&
                   parentLifecycleRevision &&
                   requestId &&
                   input.provider === "sparky" &&
@@ -3656,8 +3657,7 @@ export function createProtectedHttp(options: {
                   !context.automationId &&
                   context.automationContextAccess === undefined &&
                   !originalTask &&
-                  !mentionedAgents.length &&
-                  isExactProtectedMainChat(sessionEntry, profile.id)
+                  !mentionedAgents.length
                 ) {
                   const assertCurrent = () => {
                     assertRun();
@@ -3713,6 +3713,7 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
+                    ...(privateMain ? { privateMain: true as const } : {}),
                     ...(mainConnectorGrant ? { mainConnectorGrant } : {}),
                     automationContextAccess: context.automationContextAccess,
                     ...(researchPass ? { researchPass: true as const } : {}),
@@ -4382,11 +4383,7 @@ export function createProtectedHttp(options: {
           }
           return { runId: run.id, outcome, errorCode, responseId };
         };
-        completion = track(
-          ownerPrivate && isExactProtectedMainChat(sessionEntry, profile.id)
-            ? withPrivateLogScope(complete)
-            : complete(),
-        );
+        completion = track(privateMain ? withPrivateLogScope(complete) : complete());
         void track(
           completion
             .then(

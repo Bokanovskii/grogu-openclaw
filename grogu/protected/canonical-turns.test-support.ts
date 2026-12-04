@@ -28,6 +28,7 @@ export async function canonicalProtectedTurns(
   notify = false,
   memoryFlushTranscriptBytes?: number,
   includeMainConnectors = false,
+  toolHosts?: Pick<Parameters<typeof createCanonicalProtectedTurns>[0], "browser" | "scripts">,
 ) {
   const previousStateDir = process.env.OPENCLAW_STATE_DIR;
   if (previousStateDir !== stateDir) {
@@ -454,6 +455,7 @@ export async function canonicalProtectedTurns(
     ],
     resolveSparkyKey: async () => "synthetic-proof-key",
     memberMemory,
+    ...toolHosts,
   });
   return {
     requests,

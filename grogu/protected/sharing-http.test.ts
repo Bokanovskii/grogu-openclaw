@@ -2528,7 +2528,8 @@ void test("shared downloads and multi-chat exports hold their targets until the 
   const exportReady = createDeferredCore<void>();
   const releaseExport = createDeferredCore<void>();
   const exportSettled = createDeferredCore<void>();
-  const abortedDownloadSettled = createDeferredCore<void>();
+  const firstDownloadSettled = createDeferredCore<void>();
+  const secondDownloadSettled = createDeferredCore<void>();
   const errorSettled = createDeferredCore<void>();
   const downloadSettled = createDeferredCore<void>();
   const server = createProtectedServer("https://alcove.example", async (request, onSettled) => {
@@ -2539,8 +2540,12 @@ void test("shared downloads and multi-chat exports hold their targets until the 
       await releaseExport.promise;
     } else if (request.headers.has("if-match")) {
       onSettled(() => errorSettled.resolve());
-    } else if (request.headers.has("x-test-pause-body") && response.body) {
-      onSettled(() => abortedDownloadSettled.resolve());
+    } else if (request.headers.has("x-test-pause-body") && response.ok && response.body) {
+      const settled =
+        request.headers.get("x-test-pause-body") === "1"
+          ? firstDownloadSettled
+          : secondDownloadSettled;
+      onSettled(() => settled.resolve());
       const disconnected = request.signal.aborted
         ? Promise.resolve()
         : new Promise<void>((resolve) => {
@@ -2557,7 +2562,7 @@ void test("shared downloads and multi-chat exports hold their targets until the 
         ),
         response,
       );
-    } else {
+    } else if (response.ok && new URL(request.url).pathname.endsWith("/download")) {
       onSettled(() => downloadSettled.resolve());
     }
     return response;
@@ -2568,9 +2573,11 @@ void test("shared downloads and multi-chat exports hold their targets until the 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const abort = new AbortController();
+  const abortSecond = new AbortController();
   t.after(() => {
     releaseExport.resolve();
     abort.abort();
+    abortSecond.abort();
     server.closeAllConnections();
     return new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -2602,15 +2609,24 @@ void test("shared downloads and multi-chat exports hold their targets until the 
   assert.equal(active(first.id), true);
   assert.equal(active(second.id), false);
   assert.equal(active(first.id, id("recipient")), false);
+  const secondDownload = await remote(
+    "recipient",
+    route,
+    { "x-test-pause-body": "2" },
+    abortSecond.signal,
+  );
+  assert.equal(secondDownload.status, 200);
+  const secondReader = secondDownload.body!.getReader();
+  assert.equal(new TextDecoder().decode((await secondReader.read()).value), "s");
 
   const exporting = remote("owner", "/export");
   await exportReady.promise;
   assert.ok(exportTargets.every((target) => active(target)));
-  abort.abort();
-  await assert.rejects(reader.read(), { name: "AbortError" });
-  await abortedDownloadSettled.promise;
-  assert.equal(active(first.id), true);
-  assert.equal(active(second.id), true);
+  const target = { ownerProfileId, chatId: first.id };
+  const closing = new AbortController();
+  const closeAdmission = (signal = closing.signal) =>
+    app.chatDisclosures.closeTrackedAdmission(target, signal);
+  assert.deepEqual(await closeAdmission(), { status: "exporting" });
 
   releaseExport.resolve();
   const exported = await ok(await exporting);
@@ -2619,7 +2635,54 @@ void test("shared downloads and multi-chat exports hold their targets until the 
     new Set(exportTargets),
   );
   await exportSettled.promise;
-  assert.ok(exportTargets.every((target) => !active(target)));
+  assert.equal(active(first.id), true, "The overlapping downloads still hold their target.");
+  assert.equal(active(second.id), false);
+
+  const canceledClose = new AbortController();
+  const canceledDrain = closeAdmission(canceledClose.signal);
+  canceledClose.abort();
+  await assert.rejects(canceledDrain, { name: "AbortError" });
+  let drained = false;
+  const draining = closeAdmission().then((result) => {
+    drained = true;
+    return result;
+  });
+  assert.deepEqual(await closeAdmission(), { status: "already_closed" });
+  const blockedRead = await remote("recipient", route);
+  assert.equal(blockedRead.status, 503);
+  assert.equal((await blockedRead.json()).error.code, "unavailable");
+  const secondTarget = { ownerProfileId, chatId: second.id };
+  const secondClosed = await app.chatDisclosures.closeTrackedAdmission(
+    secondTarget,
+    closing.signal,
+  );
+  assert.equal(secondClosed.status, "closed");
+  const blockedShare = await remote("owner", `/chats/${second.id}/share`, {}, undefined, "POST");
+  assert.equal(blockedShare.status, 503);
+  assert.equal((await blockedShare.json()).error.code, "unavailable");
+  assert.deepEqual(await ok(await call("owner", `/chats/${second.id}/share`)), { share: null });
+  secondClosed.reopen();
+  const otherShare = await remote("owner", `/chats/${second.id}/share`, {}, undefined, "POST");
+  assert.equal(otherShare.status, 200);
+  await otherShare.json();
+  await ok(await call("owner", `/chats/${second.id}/share`, { method: "DELETE" }), 204);
+  assert.equal(drained, false);
+
+  abort.abort();
+  await assert.rejects(reader.read(), { name: "AbortError" });
+  await firstDownloadSettled.promise;
+  assert.equal(drained, false);
+
+  abortSecond.abort();
+  await assert.rejects(secondReader.read(), { name: "AbortError" });
+  await secondDownloadSettled.promise;
+  const closed = await draining;
+  assert.equal(closed.status, "closed");
+  assert.equal(active(first.id), false);
+  const stillBlocked = await remote("recipient", route);
+  assert.equal(stillBlocked.status, 503);
+  await stillBlocked.text();
+  closed.reopen();
 
   const stale = await remote("recipient", route, { "if-match": "stale" });
   assert.equal(stale.status, 412);

@@ -41,11 +41,13 @@ export function createProtectedEntryDisclosures() {
       if (!request || (request.runtimeRequest && request.runtimeRequest !== runtimeRequest)) {
         throw new Error("The public disclosure request is no longer available.");
       }
+      if (!disclosures.tryHold(target, (release) => request.releases.push(release))) {
+        throw new Error("The public disclosure target is closed.");
+      }
       if (!request.runtimeRequest) {
         request.runtimeRequest = runtimeRequest;
         unconfirmed--;
       }
-      disclosures.hold(target, (release) => request.releases.push(release));
     },
     status(target: ProtectedChatTarget): ProtectedEntryDisclosureStatus {
       if (disclosures.hasActive(target)) {

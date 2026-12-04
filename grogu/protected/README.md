@@ -4043,12 +4043,24 @@ the configured Google subject to the returned bearer, and exactly `openid`,
 the tokens. The adapter does not replace online or retired records, retry a
 failed exchange, or create a credential reader.
 
-There is no refresh path. [OpenID Connect §12.2](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse)
-allows refresh responses without an ID token, and [Google's refresh response contract](https://developers.google.com/identity/protocols/oauth2/web-server#offline)
-does not guarantee fresh signed account and bearer binding. Unattended refresh
-needs a documented, verified provider mechanism proving the exact subject,
-client, bearer, and scopes, or a separately approved authority contract. A
-consent challenge is not approval. Real offline consent and continuity require
+There is no installed refresh path. The
+[source-only refresh proof](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7397386869)
+starts with a synthetic, already-admitted offline grant. It checks the current
+owner, Google subject, client, and version against live authority, checks
+independent continuity, and listens for revocation. After the fixed Google
+refresh request, it sends the new bearer only in the Authorization header of a
+POST to Google's fixed `tokeninfo` endpoint. Both replies must report the exact
+scopes; the shorter of the refresh lifetime and the attested expiry limits the
+grant. Tokeninfo must also attest the exact client and Google `sub`.
+
+[OpenID Connect §12.2](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse)
+allows refresh replies without an ID token. If present, the adapter verifies its
+signature, issuer, client, subject, timing, and bearer hash. It cannot verify a
+refresh nonce and does not change the required nonce for initial consent. Only
+private custody receives verified material, including any verified token
+rotation. A consent challenge or missing proof yields only
+`personal_read_reauthorization_required`; it does not start consent or a Gmail
+read. There is still no offline reader or restart continuity. Real use requires
 explicit operator approval and qualification of the exact release, including
 restore and downgrade.
 

@@ -12962,7 +12962,18 @@ export function createProtectedHttp(options: {
       automationScheduler.beginClose();
       return releaseMaintenance.drain(signal);
     },
-    async startAutomations(assertHostCurrent: () => void) {
+    async startAutomations(
+      assertHostCurrent: () => void,
+      recordStep?: (
+        step:
+          | "admissionsMs"
+          | "storageRecoveryMs"
+          | "interruptedRunsMs"
+          | "removedResearchMs"
+          | "memberStartupMs"
+          | "managedResearchMs",
+      ) => void,
+    ) {
       if (automationSchedulerStarted || !admitStorage) {
         return;
       }
@@ -13005,9 +13016,11 @@ export function createProtectedHttp(options: {
             });
           }
         }
+        recordStep?.("admissionsMs");
         automationStorageRecovery.close();
         await automationStorageRecovery.reconcile();
         automationStorageRecovery.assertSettled();
+        recordStep?.("storageRecoveryMs");
         const profiles = new Set(
           admissions.flatMap((member) => (member.profileId ? [member.profileId] : [])),
         );
@@ -13066,6 +13079,7 @@ export function createProtectedHttp(options: {
           }
         }
         automationStorageRecovery.reopen();
+        recordStep?.("interruptedRunsMs");
         if (researchStorage && automationOperator) {
           const removalGrant = automationAuthority(automationOperator);
           for (const removed of admissions) {
@@ -13086,6 +13100,7 @@ export function createProtectedHttp(options: {
             }
           }
         }
+        recordStep?.("removedResearchMs");
         for (const member of members.values()) {
           const authority = automationAuthority(member);
           await authority.revalidate();
@@ -13133,6 +13148,7 @@ export function createProtectedHttp(options: {
           }
         }
         automationSchedulerStarted = true;
+        recordStep?.("memberStartupMs");
         if (managedResearch) {
           for (const member of members.values()) {
             if (!subjectPattern.test(member.subject)) {
@@ -13152,6 +13168,7 @@ export function createProtectedHttp(options: {
           }
         }
         assertHostCurrent();
+        recordStep?.("managedResearchMs");
       } catch (error) {
         automationSchedulerStarted = false;
         automationScheduler.beginClose();

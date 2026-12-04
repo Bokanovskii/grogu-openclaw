@@ -50,6 +50,19 @@ let releaseStateOwner = () => {};
 
 class ProtectedStartupError extends Error {}
 
+function startPhaseBreakdown() {
+  let startedAt = performance.now();
+  const timings: Array<[string, number]> = [];
+  return {
+    timings,
+    record(name: string) {
+      const now = performance.now();
+      timings.push([name, Math.round(now - startedAt)]);
+      startedAt = now;
+    },
+  };
+}
+
 export async function startProtectedRuntime(configPath: string | undefined) {
   const startupTrace = createGatewayStartupTrace(
     createSubsystemLogger("protected-startup"),
@@ -171,24 +184,39 @@ async function startProtectedRuntimeWithEntries({
   }
   const workspaceDir = path.join(stateRoot.rootReal, "workspace");
   const agentDir = path.join(stateRoot.rootReal, "agents", "protected", "agent");
+  const imports = startPhaseBreakdown();
   const { createProviderRelay } = await import("./provider-relay.js");
+  imports.record("providerRelayMs");
   const { resolveSecretRefString } = await import("../../src/secrets/resolve.js");
+  imports.record("secretResolverMs");
   const { createCanonicalProtectedTurns } = await import("./turns.js");
+  imports.record("turnsMs");
   const { withThinking } = await import("./models.js");
+  imports.record("modelsMs");
   const { resolveBundledProviderStaticCatalogModel } =
     await import("../../src/agents/embedded-agent-runner/model.static-catalog.js");
+  imports.record("catalogMs");
   const { createCloudflareAccessVerifier, protectedTestClientSubject } =
     await import("./identity.js");
+  imports.record("identityMs");
   const { createProtectedHttp } = await import("./http.js");
+  imports.record("httpMs");
   const { createProtectedMemberMemory } = await import("./member-memory.js");
+  imports.record("memberMemoryMs");
   const { createProtectedMemoryReview } = await import("./memory-review.js");
+  imports.record("memoryReviewMs");
   const { createProtectedServer } = await import("./server.js");
   const { closeProtectedServer } = await import("./server-close.js");
+  imports.record("serverMs");
   const admissionStore = await import("./admission-store.js");
+  imports.record("admissionStoreMs");
   const { startProtectedUsageRetention } = await import("./usage-retention.js");
+  imports.record("usageRetentionMs");
   const { createProtectedInviteAwarePolicySync, supportsProtectedInvitePolicy } =
     await import("./policy-sync.js");
+  imports.record("policySyncMs");
   startupTrace.mark("protected.runtime-imports");
+  startupTrace.detail("protected.runtime-import-breakdown", imports.timings);
   await admissionStore.migrateProtectedSubjects(stateDir, {
     subjects: allowedSubjects,
     issuer: accessIssuer,
@@ -450,14 +478,17 @@ async function startProtectedRuntimeWithEntries({
   }
   await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
   startupTrace.mark("protected.recovery");
-  await app.startAutomations(stateOwner.assertCurrent).catch((error: unknown) => {
+  const scheduler = startPhaseBreakdown();
+  await app.startAutomations(stateOwner.assertCurrent, scheduler.record).catch((error: unknown) => {
     throw new ProtectedStartupError(
       `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
       { cause: error },
     );
   });
   const retention = await startProtectedUsageRetention(stateDir);
+  scheduler.record("usageRetentionMs");
   startupTrace.mark("protected.scheduler-and-retention");
+  startupTrace.detail("protected.scheduler-breakdown", scheduler.timings);
   policySync.trigger();
   const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
   const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);

@@ -485,8 +485,11 @@ void test(
                 role: "assistant",
                 content: summary
                   ? "Synthetic summary."
-                  : routineAutomationReport
-                    ? "No new updates. Check complete."
+                  : body.tools?.some(
+                        (tool: { function: { name: string } }) =>
+                          tool.function.name === "notification_decision",
+                      )
+                    ? `[[GROGU_NOTIFICATION]]\n${routineAutomationReport ? "No new updates. Check complete." : "Synthetic answer."}\n[[/GROGU_NOTIFICATION]]`
                     : "Synthetic answer.",
               };
         response.writeHead(200, { "content-type": "text/event-stream" });
@@ -2055,7 +2058,9 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
       const complete = (id: string, input: object) => ({ id, name: "automation_complete", input });
       const completionCalls = [
         complete("completeforeign", { reason: "Foreign.", automationId: "other" }),
-        complete("completefirst", { reason: "Synthetic booking confirmation." }),
+        complete("completefirst", {
+          reason: "Synthetic booking confirmation and notify:true decision.",
+        }),
         complete("completerepeat", { reason: "Repeated evidence." }),
         { id: "completenotify", name: "notification_decision", input: { notify: false } },
       ];
@@ -2103,7 +2108,11 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
                   }
                 : {
                     role: "assistant",
-                    content: script ? "Synthetic answer." : "Temporary file staged.",
+                    content: script
+                      ? "Synthetic answer."
+                      : completable
+                        ? "Private run note.\n[[GROGU_NOTIFICATION]]\n🌤️ A spot opened for the Seattle class.\n[[/GROGU_NOTIFICATION]]"
+                        : "Temporary file staged.",
                   },
               finish_reason: null,
             },
@@ -2735,6 +2744,7 @@ void test("a done-when watch pauses itself once and still delivers its result", 
     "a run with doneWhen exposes its completion tool",
   );
   assert.match(JSON.stringify(runRequests[0]?.messages), /Call automation_complete only when/u);
+  assert.match(JSON.stringify(runRequests[0]?.messages), /\[\[GROGU_NOTIFICATION\]\]/u);
   const receipts = new Map(
     (runRequests.at(-1)?.messages ?? []).flatMap((message) => {
       const tool = message as { role: string; tool_call_id?: string; content?: unknown };
@@ -2756,10 +2766,23 @@ void test("a done-when watch pauses itself once and still delivers its result", 
   const result = (await (await call(`/automations/${watched.id}/runs`)).json()).runs.find(
     (row: { runId: string }) => row.runId === run.id,
   );
-  assert.equal(
-    result?.text,
-    `✅ Done: ${doneWhen} — paused. Synthetic booking confirmation.\n\nTemporary file staged.`,
+  const alertHeaders = {
+    "x-alcove-capabilities": "automation-runs-v1,automation-conversations-v1",
+  };
+  const inbox = await call("/automations/inbox", { headers: alertHeaders });
+  assert.equal(inbox.status, 200, await inbox.clone().text());
+  const { entries } = await inbox.json();
+  const alert = entries.find((row: { runId: string }) => row.runId === run.id);
+  assert.ok(alert?.main, "completion still delivers its report even after a quiet decision");
+  const { chat: main } = await (await call(`/chats/${alert.main.chatId}`)).json();
+  const mainPost = main.messages.find(
+    (message: { id: string }) => message.id === alert.main.messageId,
   );
+  assert.equal(
+    mainPost?.text,
+    "**From Synthetic watch**\n\n🌤️ A spot opened for the Seattle class.",
+  );
+  assert.equal(result?.text, "Private run note.\n\n🌤️ A spot opened for the Seattle class.");
   assert.ok(
     (await (await call("/automations/inbox")).json()).entries.some(
       (row: { runId: string }) => row.runId === run.id,

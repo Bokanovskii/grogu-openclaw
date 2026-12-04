@@ -101,6 +101,7 @@ import {
   protectedUserMessage,
   type PreparedAttachment,
 } from "./attachments.js";
+import { extractAutomationNotice } from "./automation-notification-text.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import type {
   createProtectedChatDisclosures,
@@ -170,19 +171,30 @@ function transcriptText(content: unknown): string {
 }
 
 function memberFacingAlertText(text: string, allowRoutine = false): string {
+  const notice = extractAutomationNotice(text);
+  if (!notice) {
+    return "";
+  }
   const internalCopy =
-    /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|no research (?:sources|providers) were available|source_list|I made no fresh web checks|(?:recheck|next check) was proposed|proposed the next check|I logged the uncertainty|(?:missing|no) retirement (?:authorization|admission)|no (?:Main )?post was (?:delivered|staged|sent))\b/iu;
-  const body = text
+    /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|no research (?:sources|providers) were available|source_list|I made no fresh web checks|(?:recheck|next check) was proposed|proposed the next check|I logged the uncertainty|(?:missing|no) retirement (?:authorization|admission)|no (?:Main )?post was (?:delivered|staged|sent)|(?:notify|notification_decision)\s*:\s*(?:true|false))\b/iu;
+  const body = notice
     .split(/\r?\n/u)
     .map((line) => {
+      const heading = line.replace(/^[^\p{L}\p{N}]+/u, "").replace(/[*_`]/gu, "");
+      if (
+        /^(?:paused|run summary|run status|delivery status|source budget)\s*:/iu.test(heading) ||
+        /^done\s*:.* — paused\./iu.test(heading)
+      ) {
+        return "";
+      }
       if (!internalCopy.test(line)) {
         return line;
       }
       const retained = line
         .split(/;\s+|(?<=[.!?])\s+|,\s+(?:and|but|so)\s+/iu)
         .filter((part) => !internalCopy.test(part));
-      const text = retained.join("; ").trim();
-      return text && !/[.!?]$/u.test(text) ? `${text}.` : text;
+      const clause = retained.join("; ").trim();
+      return clause && !/[.!?]$/u.test(clause) ? `${clause}.` : clause;
     })
     .join("\n")
     .trim();
@@ -198,8 +210,8 @@ function memberFacingAlertText(text: string, allowRoutine = false): string {
     : "";
 }
 
-export function hasMemberFacingMainAlert(text: string): boolean {
-  return Boolean(memberFacingAlertText(text));
+export function hasMemberFacingMainAlert(text: string, allowRoutine = false): boolean {
+  return Boolean(memberFacingAlertText(text, allowRoutine));
 }
 
 function mainAlertText(
@@ -208,7 +220,7 @@ function mainAlertText(
   allowRoutine: boolean,
 ): string {
   const body = memberFacingAlertText(text, allowRoutine);
-  const literal = (text: string) => escapeMarkdownText(text.trim().replace(/\s+/gu, " "));
+  const literal = (label: string) => escapeMarkdownText(label.trim().replace(/\s+/gu, " "));
   const name = alert.automationName && literal(alert.automationName);
   const topic = alert.topicTitle && literal(alert.topicTitle);
   return body && name ? `**From ${name}${topic ? `: ${topic}` : ""}**\n\n${body}` : body;
@@ -1589,12 +1601,12 @@ export function createProtectedChats(options: {
         message,
         ...(alert
           ? {
-              beforeMessageWrite: ({ message }) => {
-                if (message.role !== "assistant") {
+              beforeMessageWrite: ({ message: pendingMessage }) => {
+                if (pendingMessage.role !== "assistant") {
                   return null;
                 }
                 const text = mainAlertText(
-                  transcriptText(message.content),
+                  transcriptText(pendingMessage.content),
                   alert,
                   input.allowRoutineAlert === true,
                 );
@@ -1605,7 +1617,7 @@ export function createProtectedChats(options: {
                     "There is no member-facing Main update.",
                   );
                 }
-                return { ...message, content: [{ type: "text", text }] };
+                return { ...pendingMessage, content: [{ type: "text", text }] };
               },
             }
           : {}),

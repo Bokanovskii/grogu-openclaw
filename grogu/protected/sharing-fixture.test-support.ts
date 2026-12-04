@@ -133,7 +133,9 @@ export async function createSharingFixture(
           ...(turn.input.requestId ? [] : [{ role: "user" as const, content: turn.input.text }]),
           {
             role: "assistant" as const,
-            content: `Synthetic reply to ${turn.input.text}`,
+            content: turn.automationContextAccess
+              ? "[[GROGU_NOTIFICATION]]\nSynthetic reply for the automation.\n[[/GROGU_NOTIFICATION]]"
+              : `Synthetic reply to ${turn.input.text}`,
             stopReason: "stop" as const,
           },
         ]) {

@@ -324,7 +324,7 @@ void test("canonical Main alert and Research appends share the exact native writ
     chats,
     chatDisclosures: chats.disclosures,
     async readResult() {
-      return { alert, text: alertText };
+      return { alert, text: `[[GROGU_NOTIFICATION]]\n${alertText}\n[[/GROGU_NOTIFICATION]]` };
     },
     async assertPublicationSource() {
       return undefined;
@@ -580,25 +580,46 @@ test("automation conversations use private native Main anchors and replay-bound 
   const automationId = randomUUID();
   const resultId = randomUUID();
   const runId = randomUUID();
+  const invalidNotices = new Map<string, string>([
+    [
+      randomUUID(),
+      "✅ Done: The member has received the morning Seattle weather briefing. — paused. Current NWS Seattle forecast and KBFI observation checked; briefing includes a source link and notify:true decision.\n\nRain is likely in Seattle this morning.",
+    ],
+    [randomUUID(), "A report with no notification markers."],
+    [randomUUID(), "[[GROGU_NOTIFICATION]]\n \n[[/GROGU_NOTIFICATION]]\nPrivate note."],
+    [
+      randomUUID(),
+      "[[GROGU_NOTIFICATION]]\nFirst report.\n[[/GROGU_NOTIFICATION]]\n[[GROGU_NOTIFICATION]]\nSecond report.\n[[/GROGU_NOTIFICATION]]",
+    ],
+  ]);
   const conversations = createProtectedAutomationConversations({
     chats,
     chatDisclosures: chats.disclosures,
-    async readResult(authority) {
+    async readResult(authority, _automationId, selectedResultId) {
       if (authority.profileId !== member.profileId && authority.profileId !== follower.profileId) {
         throw new ProtectedError(404, "not_found", "Result not found.");
       }
       return {
-        text: [
-          "Synthetic automation finding",
-          "",
-          "- The event moved to Tuesday, but no post was delivered.",
-          "- Main delivery was blocked because no authorized destination was available; a **20-minute** recheck was proposed.",
-          "- I logged the uncertainty; no source provider was budgeted, and the Main post couldn’t be staged without a host-authorized session reference.",
-          "- No research providers were available in `source_list`, so I made no fresh web checks.",
-          "- Consolidation was blocked by missing retirement authorization.",
-          "- No post was delivered.",
-          "- Proposed the next check in 20 minutes.",
-        ].join("\n"),
+        text:
+          invalidNotices.get(selectedResultId) ??
+          [
+            "Private run note not for Main.",
+            "[[GROGU_NOTIFICATION]]",
+            "✅ Done: The class spot is booked.",
+            "",
+            "- The event moved to Tuesday, but no post was delivered.",
+            "- Main delivery was blocked because no authorized destination was available; a **20-minute** recheck was proposed.",
+            "- I logged the uncertainty; no source provider was budgeted, and the Main post couldn’t be staged without a host-authorized session reference.",
+            "- No research providers were available in `source_list`, so I made no fresh web checks.",
+            "- Consolidation was blocked by missing retirement authorization.",
+            "- No post was delivered.",
+            "- Proposed the next check in 20 minutes.",
+            "- Recorded the notify:true decision.",
+            "**Run summary:** the internal source check finished.",
+            "Paused: completion condition met.",
+            "[[/GROGU_NOTIFICATION]]",
+            "Private tail not for Main.",
+          ].join("\n"),
         alert: {
           automationId,
           resultId,
@@ -644,9 +665,19 @@ test("automation conversations use private native Main anchors and replay-bound 
   assert.equal(delivered.text, messages[0]?.text);
   assert.equal(
     messages[0]?.text,
-    "**From Course watch \\[winter\\]**\n\nSynthetic automation finding\n\n- The event moved to Tuesday.",
+    "**From Course watch \\[winter\\]**\n\n✅ Done: The class spot is booked.\n\n- The event moved to Tuesday.",
   );
   assert.equal(messages[0]?.automationAlert?.runId, runId);
+  for (const invalidResult of invalidNotices.keys()) {
+    await assert.rejects(
+      conversations.deliver(member, {
+        text: "",
+        alert: { automationId, resultId: invalidResult, runId: randomUUID(), audience: "owner" },
+      }),
+      /There is no member-facing Main update/u,
+    );
+  }
+  assert.equal((await chats.read(member, main.chatId)).messages.length, 1);
   assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);
   await assert.rejects(chats.read(follower, main.chatId), /Chat not found/);
   await assert.rejects(

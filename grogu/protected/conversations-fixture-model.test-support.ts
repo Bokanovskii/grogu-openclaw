@@ -184,7 +184,13 @@ export function createConversationsFixtureModel() {
             },
           ]);
         } else {
-          respond({ content: "A synthetic bounded automation report." }, true);
+          respond(
+            {
+              content:
+                "[[GROGU_NOTIFICATION]]\nA synthetic bounded automation report.\n[[/GROGU_NOTIFICATION]]",
+            },
+            true,
+          );
         }
         return;
       }
@@ -310,7 +316,7 @@ export function createConversationsFixtureModel() {
             sessionKey: "main",
             contextId: actual.deliveryContextId,
             operationId: `fixture-main-finding-${dueCall.id}`,
-            message: `Synthetic ${completed ? "completed" : "checked"} finding for ${topic.title}.`,
+            message: `[[GROGU_NOTIFICATION]]\nSynthetic ${completed ? "completed" : "checked"} finding for ${topic.title}.\n[[/GROGU_NOTIFICATION]]`,
           },
         },
       ];

@@ -244,7 +244,8 @@ export async function canonicalProtectedTurns(
                       sessionKey: "main",
                       contextId: completed.deliveryContextId,
                       operationId: "native-main-finding",
-                      message: "Synthetic queued Research finding.",
+                      message:
+                        "[[GROGU_NOTIFICATION]]\nSynthetic queued Research finding.\n[[/GROGU_NOTIFICATION]]",
                     }),
                   },
                 },

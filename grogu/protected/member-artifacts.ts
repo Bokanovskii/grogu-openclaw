@@ -13,6 +13,7 @@ import {
   type AuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type {
   ProtectedArtifactPending,
@@ -487,11 +488,20 @@ export function createProtectedMemberArtifacts(options: {
       await commit(scope, row.id, row, record, null, policy);
       receipt?.settle();
     } catch (error) {
-      const current = (await rows(scope)).find((item) => item.id === row.id);
-      if (current?.current?.artifact.version === record.artifact.version) {
-        receipt?.settle();
-      } else {
-        receipt?.rollback();
+      try {
+        const current = (await rows(scope)).find((item) => item.id === row.id);
+        if (current?.current?.artifact.version === record.artifact.version) {
+          receipt?.settle();
+        } else {
+          receipt?.rollback();
+        }
+      } catch (recoveryError) {
+        if (!hasSqliteWorkerOutcomeUnknown(error)) {
+          throw recoveryError;
+        }
+        throw new AggregateError([error, recoveryError], "Artifact rewrite recovery failed.", {
+          cause: recoveryError,
+        });
       }
       throw error;
     }
@@ -1172,17 +1182,23 @@ export function createProtectedMemberArtifacts(options: {
     } catch (error) {
       if (!committed) {
         // Reconcile the canonical journal before releasing quota. An uncertain commit stays held.
-        const stored = (await rows(scope)).find((row) => row.id === id);
-        if (stored?.current?.artifact.version === version) {
-          if (stored.pending) {
-            await resume(scope, stored);
-          }
-          receipt?.settle();
-        } else {
+        try {
+          const stored = (await rows(scope)).find((row) => row.id === id);
           if (stored?.pending) {
             await resume(scope, stored);
           }
-          receipt?.rollback();
+          if (stored?.current?.artifact.version === version) {
+            receipt?.settle();
+          } else {
+            receipt?.rollback();
+          }
+        } catch (recoveryError) {
+          if (!hasSqliteWorkerOutcomeUnknown(error)) {
+            throw recoveryError;
+          }
+          throw new AggregateError([error, recoveryError], "File write recovery failed.", {
+            cause: recoveryError,
+          });
         }
       }
       throw error;

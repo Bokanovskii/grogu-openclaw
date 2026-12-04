@@ -3729,27 +3729,34 @@ export function createProtectedHttp(options: {
                     memoryFiles: storageFiles,
                     fileActions: {
                       execute: (fileAction) =>
-                        chats.withFileAction(runAuthority, id, () =>
-                          memberArtifacts.execute(artifactContext, fileAction),
+                        chats.withFileAction(
+                          runAuthority,
+                          id,
+                          () => memberArtifacts.execute(artifactContext, fileAction),
+                          chatWrite,
                         ),
                       bindChild: (assertChildCurrent) => ({
                         execute: (fileAction) =>
-                          chats.withFileAction(runAuthority, id, () =>
-                            memberArtifacts.execute(
-                              {
-                                ...artifactContext,
-                                isolated: true,
-                                assertCurrent() {
-                                  assertRun();
-                                  assertChildCurrent();
+                          chats.withFileAction(
+                            runAuthority,
+                            id,
+                            () =>
+                              memberArtifacts.execute(
+                                {
+                                  ...artifactContext,
+                                  isolated: true,
+                                  assertCurrent() {
+                                    assertRun();
+                                    assertChildCurrent();
+                                  },
+                                  async revalidate() {
+                                    await checkRun();
+                                    assertChildCurrent();
+                                  },
                                 },
-                                async revalidate() {
-                                  await checkRun();
-                                  assertChildCurrent();
-                                },
-                              },
-                              fileAction,
-                            ),
+                                fileAction,
+                              ),
+                            chatWrite,
                           ),
                       }),
                     },

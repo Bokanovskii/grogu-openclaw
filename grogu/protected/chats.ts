@@ -545,25 +545,27 @@ export function createProtectedChats(options: {
       );
     }
     let committed = false;
-    const entry = await applySessionEntryOperation(
-      scope(authority, id),
-      {
-        kind: "fields",
-        expected: {
-          sessionId: id,
-          createdVia: "plugin",
-          createdActorProfileId: authority.profileId,
-          updatedAt: current.updatedAt,
+    const entry = await withMainWrite(authority, current, () =>
+      applySessionEntryOperation(
+        scope(authority, id),
+        {
+          kind: "fields",
+          expected: {
+            sessionId: id,
+            createdVia: "plugin",
+            createdActorProfileId: authority.profileId,
+            updatedAt: current.updatedAt,
+          },
+          patch: { ...patch, updatedAt: Math.max(Date.now(), current.updatedAt + 1) },
         },
-        patch: { ...patch, updatedAt: Math.max(Date.now(), current.updatedAt + 1) },
-      },
-      {
-        workerGuard: { assertCurrent: authority.assertCurrent },
-        requireWriteSuccess: true,
-        onCommitted: () => {
-          committed = true;
+        {
+          workerGuard: { assertCurrent: authority.assertCurrent },
+          requireWriteSuccess: true,
+          onCommitted: () => {
+            committed = true;
+          },
         },
-      },
+      ),
     );
     authority.assertCurrent();
     if (!entry) {
@@ -1743,17 +1745,29 @@ export function createProtectedChats(options: {
       }
       return removeFiles(authority.profileId, sessionId, authority.assertCurrent);
     },
-    withFileAction<T>(authority: ProtectedChatAuthority, id: string, use: () => Promise<T>) {
+    async withFileAction<T>(
+      authority: ProtectedChatAuthority,
+      id: string,
+      use: () => Promise<T>,
+      admittedTurn?: ProtectedChatWriteAdmission,
+    ) {
       const target = scope(authority, id);
-      return runExclusiveSessionLifecycle({
-        scope: storePath,
-        identities: [id, target.sessionKey],
-        run: async () => {
-          await readEntry(authority, id);
-          authority.assertCurrent();
-          return await use();
-        },
-      });
+      const run = () =>
+        runExclusiveSessionLifecycle({
+          scope: storePath,
+          identities: [id, target.sessionKey],
+          run: async () => {
+            await readEntry(authority, id);
+            authority.assertCurrent();
+            return await use();
+          },
+        });
+      if (!options.chatDisclosures || id !== protectedConversationId(authority.profileId, "main")) {
+        return await run();
+      }
+      // Take Main custody before waiting for the native lock. The locked read still checks liveness.
+      const entry = await readEntry(authority, id);
+      return await withMainWrite(authority, entry, run, admittedTurn);
     },
     async saveChildResult(
       authority: ProtectedChatAuthority,

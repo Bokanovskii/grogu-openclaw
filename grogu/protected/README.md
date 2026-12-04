@@ -2239,14 +2239,24 @@ keeps Main held through the requesting turn, including tool result delivery and
 turn cleanup after the response disconnects. The owner's Main screen still
 reads the owner's chat.
 
-This fence does not mark Main or enable connector use. Title and agent changes
-still patch the native session entry outside this fence. File actions use the
-native session lifecycle lock, not the Main disclosure registry. The marker
-transaction needs to exclude those writes and prove exact configured-owner
-authority. An owner-only Main screen does not make a device preview private.
-The automation result commit and inbox writer still handle ordinary run data.
-They need separate source proof before any private automation result can use
-them, including proof for existing follower access.
+Title and agent changes on exact Main hold admission through the native session
+entry write. Chat-scoped file actions hold it through the native session
+lifecycle lock and artifact work. File tools in an already admitted Main turn
+reuse that admission so they can finish while the fence drains. If a native
+write outcome cannot be confirmed, the affected Main cannot close admission in
+that runtime generation.
+
+This fence does not mark Main or enable connector use. Main's first creation is
+outside the fence; a marker operation must prove the exact native entry already
+exists and prove current configured-owner authority. Artifact mutations aimed
+at a different chat can affect files also linked to Main; library deletion,
+member-wide migration and pending-journal recovery also run outside Main's
+chat-scoped admission. Before marking Main, the marker owner must quiesce or
+transactionally exclude those writers for affected artifacts, including
+unsettled journals. An owner-only Main screen does not make a device preview
+private. The automation result commit and inbox writer still handle ordinary
+run data. They need separate source proof before any private automation result
+can use them, including proof for existing follower access.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads

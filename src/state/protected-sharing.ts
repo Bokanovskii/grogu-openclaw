@@ -62,7 +62,38 @@ const newShareId = () => randomBytes(32).toString("base64url");
 const displayName = (value: string | null | undefined) =>
   (value?.trim() || "Family member").slice(0, 40);
 
-export function isProtectedChatOwnerPrivate(db: DatabaseSync, ref: ChatRef): boolean {
+function hasRawChatDisclosure(db: DatabaseSync, ref: ChatRef): boolean {
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (!schema) {
+    throw new Error("Chat privacy requires an admitted sharing schema.");
+  }
+  const tables = ["protected_chat_shares", "protected_chat_share_grants"] as const;
+  const [links, grants] = tables.map((table) => schema.tables.has(table));
+  if (links !== grants) {
+    throw new Error("Chat privacy requires a complete sharing schema.");
+  }
+  // Include unclaimed links and legacy grants even when a marker hides them from readers.
+  return Boolean(
+    links &&
+    tables.some(
+      (table) =>
+        executeSqliteQuerySync(
+          db,
+          queries(db)
+            .selectFrom(table)
+            .select("chat_id")
+            .where("owner_profile_id", "=", ref.ownerProfileId)
+            .where("chat_id", "=", ref.chatId)
+            .limit(1),
+        ).rows[0],
+    ),
+  );
+}
+
+export function isProtectedChatOwnerPrivate(
+  db: DatabaseSync,
+  ref: ChatRef & { requireUnshared?: true },
+): boolean {
   return (
     isSqliteStorageValueEncryptionStrict(db) &&
     Boolean(
@@ -74,7 +105,8 @@ export function isProtectedChatOwnerPrivate(db: DatabaseSync, ref: ChatRef): boo
           .where("owner_profile_id", "=", ref.ownerProfileId)
           .where("chat_id", "=", ref.chatId),
       ).rows[0],
-    )
+    ) &&
+    (!ref.requireUnshared || !hasRawChatDisclosure(db, ref))
   );
 }
 
@@ -149,30 +181,8 @@ export function markExistingProtectedChatPrivate(
       ) {
         return "owner_changed";
       }
-      const schema = getAdmittedSqliteSchemaFacts(db);
-      if (!schema) {
-        throw new Error("Chat privacy requires an admitted sharing schema.");
-      }
-      const tables = ["protected_chat_shares", "protected_chat_share_grants"] as const;
-      const [links, grants] = tables.map((table) => schema.tables.has(table));
-      if (links !== grants) {
-        throw new Error("Chat privacy requires a complete sharing schema.");
-      }
-      // Check the raw rows, including unclaimed links and any grants behind a marker.
-      for (const table of links ? tables : []) {
-        if (
-          executeSqliteQuerySync(
-            db,
-            queries(db)
-              .selectFrom(table)
-              .select("chat_id")
-              .where("owner_profile_id", "=", input.ownerProfileId)
-              .where("chat_id", "=", input.chatId)
-              .limit(1),
-          ).rows[0]
-        ) {
-          return "shared";
-        }
+      if (hasRawChatDisclosure(db, input)) {
+        return "shared";
       }
       executeSqliteQuerySync(
         db,

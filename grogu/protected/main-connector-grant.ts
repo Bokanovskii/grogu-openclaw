@@ -3,7 +3,8 @@ import {
   type ProtectedForegroundRecentMessagesInput,
 } from "@openclaw/gateway-protocol/protected";
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
-import { isExactProtectedMainChat } from "./chats.js";
+import { isExactProtectedMainChat, isExactProtectedOrdinaryChat } from "./chats.js";
+import type { ExistingOrdinaryChatPrivacyTarget } from "./deployment-control.js";
 import {
   MAIN_CONNECTOR_TOOL_NAMES,
   type MainConnectorBindings,
@@ -27,13 +28,26 @@ type SyntheticOperations = Readonly<{
   calendar?: SyntheticReader & { selectedIds: readonly string[]; operation: CalendarOperation };
   messages?: SyntheticReader & { operation: ProtectedForegroundRecentMessagesInput };
 }>;
-export type SyntheticMainConnectorHost = Readonly<{
+export type LocalMainConnectorHost = Readonly<{
   owner: ProtectedAdmissionIdentity;
   model: string;
-  operationsForRequest: (requestId: string) => SyntheticOperations | undefined;
+  ordinary?: ExistingOrdinaryChatPrivacyTarget & Readonly<{ sessionHash: string }>;
 }>;
 
-export type LocalMainConnectorHost = Pick<SyntheticMainConnectorHost, "owner" | "model">;
+export type SyntheticMainConnectorHost = Pick<LocalMainConnectorHost, "owner" | "model"> &
+  Readonly<{
+    operationsForRequest: (requestId: string) => SyntheticOperations | undefined;
+  }>;
+
+export function matchesPrivateConnectorChat(
+  entry: NonNullable<ProtectedTurn["sessionEntry"]>,
+  profileId: string,
+  ordinary: ExistingOrdinaryChatPrivacyTarget | undefined,
+) {
+  return ordinary
+    ? isExactProtectedOrdinaryChat(entry, profileId, ordinary.chatId, ordinary.lifecycleRevision)
+    : isExactProtectedMainChat(entry, profileId);
+}
 
 type BoundRead = Readonly<{
   read: (signal?: AbortSignal) => Promise<string>;
@@ -46,6 +60,7 @@ type Scope = Readonly<{
   sessionKey: string;
   storePath: string;
   lifecycleRevision: string;
+  ordinary?: ExistingOrdinaryChatPrivacyTarget;
   requestId: string | undefined;
   runId: string;
   signal: AbortSignal;
@@ -142,7 +157,7 @@ export function createMainConnectorGrant(
         turn.specialistRetry ||
         !turn.privateReplay ||
         !turn.sessionEntry ||
-        !isExactProtectedMainChat(turn.sessionEntry, turn.profileId) ||
+        !matchesPrivateConnectorChat(turn.sessionEntry, turn.profileId, scope.ordinary) ||
         turn.profileId !== scope.profileId ||
         turn.id !== scope.chatId ||
         turn.target.lifecycleRevision !== scope.lifecycleRevision ||

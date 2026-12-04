@@ -5920,10 +5920,13 @@ async function proveExistingChatPrivacy(
     | "unshared"
     | "connectors"
     | "messages-reader"
+    | "ordinary-connectors"
     | "ordinary-replay"
     | "ordinary-transition" = "full",
 ) {
-  const withGmail = mode === "connectors";
+  const withOrdinaryConnectors = mode === "ordinary-connectors";
+  const withGmail = mode === "connectors" || withOrdinaryConnectors;
+  const connectorLogin = "a".repeat(64);
   const origin = withGmail ? "https://chat.bokanovski.com" : "https://alcove.example";
   // openclaw-temp-dir: allow the real Unix control socket needs a short, private directory.
   const directory = await mkdtemp(
@@ -5990,7 +5993,8 @@ async function proveExistingChatPrivacy(
     };
   };
   const owner = authorityFor("admin");
-  const marker = () => chats.isOwnerPrivate(owner, chatId);
+  let ordinaryTarget: { chatId: string; lifecycleRevision: string } | undefined;
+  const marker = () => chats.isOwnerPrivate(owner, ordinaryTarget?.chatId ?? chatId);
   let calendarOptions: ReturnType<typeof composeProtectedPersonalConnectionHost>;
   const gmailCalls: unknown[] = [];
   let gmailTransportAttempts = 0;
@@ -6099,7 +6103,13 @@ async function proveExistingChatPrivacy(
       await fixture.restart({
         ...calendarOptions,
         ownerGmail: createOwnerGmail({ origin, operator, store }),
-        localMainGmail: { owner, model: "synthetic" },
+        localMainGmail: {
+          owner,
+          model: "synthetic",
+          ...(ordinaryTarget && {
+            ordinary: { ...ordinaryTarget, sessionHash: connectorLogin },
+          }),
+        },
       });
       bound = transport.bind(fixture.app, t.signal);
     };
@@ -6122,6 +6132,7 @@ async function proveExistingChatPrivacy(
           gmailConnectionRoute,
           {
             method: "POST",
+            ...(withOrdinaryConnectors && { headers: { "x-test-login": connectorLogin } }),
           },
           PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
         ),
@@ -6133,7 +6144,12 @@ async function proveExistingChatPrivacy(
       const callback = await fixture.app.fetch(
         new Request(
           `${origin}${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}?state=${authorization.searchParams.get("state")}&code=synthetic-code`,
-          { headers: { "x-test-subject": owner.subject } },
+          {
+            headers: {
+              "x-test-subject": owner.subject,
+              ...(withOrdinaryConnectors && { "x-test-login": connectorLogin }),
+            },
+          },
         ),
       );
       assert.equal(callback.headers.get("location"), "/?gmailSignIn=connected");
@@ -6262,6 +6278,12 @@ async function proveExistingChatPrivacy(
       db.close();
     }
   };
+  if (withOrdinaryConnectors) {
+    const { chat } = await ok(await remote("/chats", undefined, { title: "Synthetic ordinary" }));
+    const { lifecycleRevision } = await chats.readEntry(owner, chat.id);
+    assert.ok(lifecycleRevision);
+    ordinaryTarget = { chatId: chat.id, lifecycleRevision };
+  }
   if (mode === "ordinary-transition") {
     const create = async (member: Member = "admin") =>
       (await ok(await remote("/chats", undefined, { title: "Synthetic ordinary" }, member))).chat;
@@ -7053,8 +7075,13 @@ async function proveExistingChatPrivacy(
     return;
   }
   if (connectGmail && restartGmail) {
-    const { proveCalendar, sendMessages } = await prepareCalendar();
+    const { proveCalendar, sendMessages, proveOrdinaryConnectors } = await prepareCalendar();
     await connectGmail();
+    if (ordinaryTarget) {
+      await proveOrdinaryConnectors(ordinaryTarget);
+      await assertPrivateDiagnostics();
+      return;
+    }
     await expectTurn(await sendMessages());
     assertNoConnectorTools();
     await proveGmail(connectGmail, restartGmail, proveCalendar);
@@ -7404,7 +7431,7 @@ async function proveExistingChatPrivacy(
     const tls = connectionFixtureCertificates(directory);
     const reviewedIds = ["fixture-first-calendar", "fixture-second-calendar"];
     const calendarId = reviewedIds[0]!;
-    const sessionId = "a".repeat(64);
+    const sessionId = connectorLogin;
     const registration = {
       profileId: owner.profileId,
       sessionId,
@@ -7533,7 +7560,7 @@ async function proveExistingChatPrivacy(
           messagesState === "unknown-retirement" ? { ...binding, runId: randomUUID() } : binding,
       };
     }
-    const reader = withGmail
+    let reader = withGmail
       ? await listenLocalConnectionRpc(
           { ...tls.server, port: 18792 },
           async (payload, rpcContext) => {
@@ -7681,7 +7708,7 @@ async function proveExistingChatPrivacy(
             id: messagesRegistration.connectionId,
             generation: messagesRegistration.registrationGeneration,
             revoked: messagesRevoked.signal,
-            main: { admission: owner, model: "synthetic" },
+            main: { admission: owner, model: "synthetic", ordinary: ordinaryTarget },
             ...(includeConversation && {
               reviewedConversation: { chatId: 456, label: "Reviewed chat" },
             }),
@@ -7703,7 +7730,7 @@ async function proveExistingChatPrivacy(
                 calendarId: reviewedId,
                 label: `Reviewed ${i + 1}`,
               })),
-              main: { admission: owner, model: "synthetic" },
+              main: { admission: owner, model: "synthetic", ordinary: ordinaryTarget },
               async assertEnabled(binding) {
                 assert.deepEqual(binding, registration);
                 if (!enabled) {
@@ -7916,7 +7943,96 @@ async function proveExistingChatPrivacy(
       assertNoConnectorTools();
       assert.equal(launches, 4);
     };
-    return { proveCalendar, sendMessages, proveMessages, proveMessagesRevocation };
+    const proveOrdinaryConnectors = async (selection: NonNullable<typeof ordinaryTarget>) => {
+      const { chatId: ordinaryId } = selection;
+      const route = `/chats/${ordinaryId}`;
+      const turn = (text = ordinaryPrompt, login = sessionId, destination = ordinaryId) =>
+        send(text, login, "admin", destination);
+      const markOrdinary = (selected = selection) =>
+        bound.markExistingOrdinaryChatPrivate(owner, selected, t.signal);
+      await ok(await remote(`${route}/share`, undefined, {}));
+      await assert.rejects(markOrdinary(), shared);
+      await expectTurn(await turn());
+      assertNoConnectorTools();
+      assert.equal(await marker(), false);
+      await ok(
+        await remote(`${route}/share`, undefined, undefined, "admin", undefined, {
+          method: "DELETE",
+        }),
+        204,
+      );
+      await markOrdinary();
+      assert.equal(await marker(), true);
+
+      const orphanRecipient = id("owner");
+      fixtureSql((db) => {
+        db.prepare("INSERT INTO protected_chat_share_grants VALUES (?, ?, ?, ?)").run(
+          owner.profileId,
+          ordinaryId,
+          orphanRecipient,
+          Date.now(),
+        );
+      });
+      await expectTurn(await turn());
+      assertNoConnectorTools();
+      fixtureSql((db) => {
+        db.prepare(
+          "DELETE FROM protected_chat_share_grants WHERE owner_profile_id = ? AND chat_id = ? AND recipient_profile_id = ?",
+        ).run(owner.profileId, ordinaryId, orphanRecipient);
+      });
+      await expectTurn(await turn(messagesPrompt, "b".repeat(64)));
+      assertNoConnectorTools();
+      const { chat: other } = await ok(
+        await remote("/chats", undefined, { title: "Other ordinary" }),
+      );
+      const { lifecycleRevision } = await chats.readEntry(owner, other.id);
+      assert.ok(lifecycleRevision);
+      await markOrdinary({ chatId: other.id, lifecycleRevision });
+      await expectTurn(await turn(messagesPrompt, sessionId, other.id));
+      assertNoConnectorTools();
+      const { chat: memberChat } = await ok(
+        await remote("/chats", undefined, { title: "Member ordinary" }, "owner"),
+      );
+      assert.equal((await sendMessages(sessionId, "owner", memberChat.id)).status, 401);
+
+      await expectTurn(await turn());
+      assert.deepEqual(offered.at(-1)?.toSorted(), [...connectorNames].toSorted());
+      assert.deepEqual([gmailTransportAttempts, providerReads, launches], [0, 0, 0]);
+
+      assert.match(await (await turn(inboxPrompt)).text(), /I found a matching inbox thread/u);
+      assert.match(toolResults.at(-1)!, /SYNTHETIC_GMAIL_CANARY/u);
+      assert.doesNotMatch(toolResults.at(-1)!, /RAW_GMAIL_CANARY|synthetic-thread/u);
+      earliest = Date.now();
+      assert.match(await (await turn(calendarPrompt)).text(), /I found an appointment/u);
+      assert.match(toolResults.at(-1)!, /SYNTHETIC_CALENDAR_CANARY/u);
+      assert.doesNotMatch(toolResults.at(-1)!, /RAW_CALENDAR_CANARY|fixture-first-calendar/u);
+      // The fake Calendar endpoint reserves the fixed listener port until disposed.
+      // The sealed Messages worker needs that same port after Calendar has retired.
+      await reader?.[Symbol.asyncDispose]();
+      reader = undefined;
+      await expectTurn(await turn(messagesPrompt));
+      assert.match(toolResults.at(-1)!, /isFromMe/u);
+      assert.doesNotMatch(toolResults.at(-1)!, /sender|message_id|chat_id|has_attachment/u);
+      assert.deepEqual(
+        [gmailTransportAttempts, providerReads, launches, retirements],
+        [1, 1, 1, 1],
+      );
+
+      messagesState = "revoke-at-retirement";
+      await expectTurn(await turn(messagesPrompt));
+      assert.match(toolResults.at(-1)!, /read was not released/u);
+      assert.doesNotMatch(toolResults.at(-1)!, /isFromMe/u);
+      await expectTurn(await turn(messagesPrompt));
+      assert.deepEqual(offered.at(-1)?.toSorted(), [calendarTool, gmailTool].toSorted());
+      assert.deepEqual([launches, retirements], [2, 2]);
+    };
+    return {
+      proveCalendar,
+      sendMessages,
+      proveMessages,
+      proveMessagesRevocation,
+      proveOrdinaryConnectors,
+    };
   }
 
   async function proveGmail(
@@ -8117,6 +8233,9 @@ void test("owner-private Main Gmail, Calendar, and iMessages read bounded result
 
 void test("marked Main and reviewed Settings share the sealed Messages reader", (t) =>
   proveExistingChatPrivacy(t, "messages-reader"));
+
+void test("existing ordinary chat connectors use the exact durable privacy transition", (t) =>
+  proveExistingChatPrivacy(t, "ordinary-connectors"));
 
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);

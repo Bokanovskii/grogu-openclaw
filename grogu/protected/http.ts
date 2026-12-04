@@ -291,7 +291,6 @@ import {
   draftMismatch,
   firstTurnChatId,
   hasMemberFacingMainAlert,
-  isExactProtectedMainChat,
   isProtectedMainChat,
   protectedConversationId,
   readAuthoringDraft,
@@ -348,6 +347,7 @@ import {
 } from "./identity.js";
 import {
   createMainConnectorGrant,
+  matchesPrivateConnectorChat,
   type LocalMainConnectorHost,
   type SyntheticMainConnectorHost,
 } from "./main-connector-grant.js";
@@ -2166,6 +2166,7 @@ export function createProtectedHttp(options: {
     profile: { id: string; displayName?: string | null };
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
+    ordinaryConnectorTarget?: LocalMainConnectorHost["ordinary"];
     mainCalendar?: { model: string; sessionHash: string };
     mainMessages?: { model: string; sessionHash: string };
     mainGmail?: { model: string; sessionHash: string; expiresAt: number };
@@ -3687,13 +3688,14 @@ export function createProtectedHttp(options: {
                 const mainMessages =
                   context.mainMessages?.model === input.model ? context.mainMessages : undefined;
                 const connectorOwner = context.mainConnectorOwner;
+                const ordinary = context.ordinaryConnectorTarget;
                 const requestId = input.requestId;
                 let mainConnectorGrant: ProtectedTurn["mainConnectorGrant"];
                 if (
                   connectorOwner &&
                   assertStorageHostCurrent &&
                   privateReplay &&
-                  isExactProtectedMainChat(sessionEntry, profile.id) &&
+                  matchesPrivateConnectorChat(sessionEntry, profile.id, ordinary) &&
                   parentLifecycleRevision &&
                   (mainGmail ||
                     mainCalendar ||
@@ -3705,7 +3707,8 @@ export function createProtectedHttp(options: {
                   !context.automationId &&
                   context.automationContextAccess === undefined &&
                   !originalTask &&
-                  !mentionedAgents.length
+                  !mentionedAgents.length &&
+                  (!ordinary || (await chats.isOwnerPrivate(runAuthority, id, true)))
                 ) {
                   const assertCurrent = () => {
                     assertRun();
@@ -3715,6 +3718,7 @@ export function createProtectedHttp(options: {
                       connectorOwner.subject !== options.ownerSubject ||
                       connectorOwner.issuer !== options.accessIssuer ||
                       connectorOwner.issuer !== options.directory.issuer ||
+                      (ordinary && run.sessionHash !== ordinary.sessionHash) ||
                       retiringProfiles.has(profile.id) ||
                       !options.directory.allowedSubjects.includes(connectorOwner.subject)
                     ) {
@@ -3727,10 +3731,10 @@ export function createProtectedHttp(options: {
                     await checkRun();
                     const entry = await chats.readEntry(connectorAuthority, id);
                     if (
-                      !isExactProtectedMainChat(entry, profile.id) ||
+                      !matchesPrivateConnectorChat(entry, profile.id, ordinary) ||
                       entry.archivedAt !== undefined ||
                       entry.lifecycleRevision !== parentLifecycleRevision ||
-                      !(await chats.isOwnerPrivate(connectorAuthority, id)) ||
+                      !(await chats.isOwnerPrivate(connectorAuthority, id, ordinary && true)) ||
                       !(await isProtectedAdmissionCurrent(options.stateDir, connectorOwner))
                     ) {
                       unauthorized();
@@ -3767,6 +3771,7 @@ export function createProtectedHttp(options: {
                         sessionKey,
                         storePath,
                         lifecycleRevision: parentLifecycleRevision,
+                        ordinary,
                         requestId,
                         runId: run.id,
                         signal,
@@ -10576,22 +10581,27 @@ export function createProtectedHttp(options: {
         first?: Parameters<typeof startProtectedTurn>[0]["first"],
       ) => {
         requireProfile();
-        const existingMain = !first && id === protectedConversationId(profile.id, "main");
-        const gmailHost = ownerGmail && existingMain ? options.localMainGmail : undefined;
-        const calendarHost =
-          existingMain && foregroundCalendar?.available(profile.id, session.sessionHash)
-            ? localForegroundCalendarList?.main
+        const existingMain = id === protectedConversationId(profile.id, "main");
+        const forChat = (host: LocalMainConnectorHost | undefined) =>
+          !first &&
+          host &&
+          (host.ordinary
+            ? !existingMain &&
+              host.ordinary.chatId === id &&
+              host.ordinary.sessionHash === session.sessionHash
+            : existingMain)
+            ? host
             : undefined;
-        const messagesHost =
-          existingMain && foregroundMessages?.available(profile.id, session.sessionHash)
-            ? localForegroundMessagesReader?.main
-            : undefined;
-        const configuredOwner = (
-          gmailHost ??
-          calendarHost ??
-          messagesHost ??
-          options.syntheticMainConnectors
-        )?.owner;
+        const gmailHost = ownerGmail ? forChat(options.localMainGmail) : undefined;
+        const calendarHost = foregroundCalendar?.available(profile.id, session.sessionHash)
+          ? forChat(localForegroundCalendarList?.main)
+          : undefined;
+        const messagesHost = foregroundMessages?.available(profile.id, session.sessionHash)
+          ? forChat(localForegroundMessagesReader?.main)
+          : undefined;
+        const configuredHost =
+          gmailHost ?? calendarHost ?? messagesHost ?? forChat(options.syntheticMainConnectors);
+        const configuredOwner = configuredHost?.owner;
         const connectorOwner =
           configuredOwner &&
           isOwner &&
@@ -10607,13 +10617,15 @@ export function createProtectedHttp(options: {
           host.owner.revision === connectorOwner.revision &&
           host.owner.profileId === connectorOwner.profileId &&
           host.owner.issuer === connectorOwner.issuer &&
-          host.owner.subject === connectorOwner.subject;
+          host.owner.subject === connectorOwner.subject &&
+          host.ordinary?.lifecycleRevision === configuredHost?.ordinary?.lifecycleRevision;
         const turn = await startProtectedTurn({
           request,
           id,
           first,
           profile,
           personalMcpEligible: identity.kind === "human",
+          ordinaryConnectorTarget: configuredHost?.ordinary,
           ...(gmailHost && connectorOwner
             ? {
                 mainGmail: {

@@ -2324,6 +2324,17 @@ signed macOS reader or grant Messages access. See the [owner-private boundary
 decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7399126061)
 and [marked Main read decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7407638606).
 
+The same trusted source bindings can opt into one existing ordinary chat
+instead of Main. The host supplies the exact chat ID and native lifecycle
+revision from the existing-chat privacy transition, and binds the current owner
+login. A normal turn only gets the same bounded tools after the durable marker
+commits and the transition's write fence reopens. The runtime verifies the
+native creator and lifecycle, checks for raw share links and grants, and
+revalidates them before a read and before release. Other ordinary chats, even
+if marked private, get no connector tools from that binding. Neither a turn
+request nor a model can select a target or change the operation. This source
+support does not register a host or deploy a privacy-transition caller.
+
 The durable marker also limits tool execution on later turns in Main and in
 ordinary chats already reserved as owner-private, including their request-owned
 specialists and retries. The runner can read already admitted documents and use

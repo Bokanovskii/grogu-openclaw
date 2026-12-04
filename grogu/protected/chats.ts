@@ -347,6 +347,33 @@ export function isExactProtectedMainChat(entry: SessionEntry, profileId: string)
   );
 }
 
+export function isExactProtectedOrdinaryChat(
+  entry: InternalSessionEntry,
+  profileId: string,
+  chatId: string,
+  lifecycleRevision: string,
+) {
+  return (
+    entry.sessionId === chatId &&
+    entry.lifecycleRevision === lifecycleRevision &&
+    entry.archivedAt === undefined &&
+    entry.createdVia === "plugin" &&
+    sessionCreatorProfileId(entry.createdActor) === profileId &&
+    chatId !== protectedConversationId(profileId, "main") &&
+    conversationOf(entry) === undefined &&
+    entry.protectedAutomationId === undefined &&
+    entry.protectedSideParentId === undefined &&
+    entry.protectedSideRequestId === undefined &&
+    entry.protectedSideForkedAt === undefined &&
+    entry.protectedAutomationRunId === undefined &&
+    entry.protectedAuthoringKind === undefined &&
+    entry.transientLifetime === undefined &&
+    entry.parentSessionKey === undefined &&
+    entry.spawnedBy === undefined &&
+    entry.spawnedBySessionId === undefined
+  );
+}
+
 export function tracksProtectedChatAdmission(entry: SessionEntry, profileId: string) {
   return isOrdinaryProtectedChat(entry) || isExactProtectedMainChat(entry, profileId);
 }
@@ -408,11 +435,15 @@ export function createProtectedChats(options: {
     "openclaw-agent.sqlite",
   );
   const prefix = (profileId: string) => `agent:${agentId}:family:${profileId}:`;
-  const isOwnerPrivate = (authority: ProtectedChatAuthority, chatId: string) =>
+  const isOwnerPrivate = (
+    authority: ProtectedChatAuthority,
+    chatId: string,
+    requireUnshared?: true,
+  ) =>
     runProtectedSharing(
       options.stateDir,
       "protectedSharing.isOwnerPrivateChat",
-      { ownerProfileId: authority.profileId, chatId },
+      { ownerProfileId: authority.profileId, chatId, requireUnshared },
       authority.assertCurrent,
     );
   const assertUnmarkedPublicationChat = async (authority: ProtectedChatAuthority, id: string) => {
@@ -1309,19 +1340,12 @@ export function createProtectedChats(options: {
                 }
               } else {
                 if (
-                  entry.lifecycleRevision !== target.lifecycleRevision ||
-                  chatId === protectedConversationId(authority.profileId, "main") ||
-                  conversationOf(entry) !== undefined ||
-                  entry.protectedAutomationId !== undefined ||
-                  entry.protectedSideParentId !== undefined ||
-                  entry.protectedSideRequestId !== undefined ||
-                  entry.protectedSideForkedAt !== undefined ||
-                  entry.protectedAutomationRunId !== undefined ||
-                  entry.protectedAuthoringKind !== undefined ||
-                  entry.transientLifetime !== undefined ||
-                  entry.parentSessionKey !== undefined ||
-                  entry.spawnedBy !== undefined ||
-                  entry.spawnedBySessionId !== undefined
+                  !isExactProtectedOrdinaryChat(
+                    entry,
+                    authority.profileId,
+                    chatId,
+                    target.lifecycleRevision,
+                  )
                 ) {
                   return missing();
                 }

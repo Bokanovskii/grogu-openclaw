@@ -698,37 +698,35 @@ export function parseRequest(value: unknown): Request {
 const toolIntroduction =
   "Internal shared Research Topics owner; no routine ledger narration to the user. ";
 const sharedEditingDescription =
-  "Review semantic equivalence in this turn, get the full brief, then add/update/merge. " +
   "add needs a new stable slug id and title. update patches supplied fields inside changes and requires expectedRevision. " +
   "notes is a short lookup summary (max 2,000 characters); each write replaces it, so never append history; details and history go in brief. On conflict reread " +
-  "and reconcile, never blindly replay. merge also requires sourceRevision and reconciled title/brief; ";
-const sharedToolIntroduction =
-  toolIntroduction +
-  "lookup (default 8, max 20) finds bounded candidates by title/aliases/summary; category only filters lookup/due by tag, so label topics with tags. " +
-  sharedEditingDescription;
+  "and reconcile, never blindly replay. ";
 
 const personalSessionsDescription =
-  "it unions links and returns affectedSessionRefs for you to update those sessions. New sessionRefs " +
+  "merge also requires sourceRevision and reconciled title/brief; it unions links and returns affectedSessionRefs for you to update those sessions. New sessionRefs " +
   "must be your current conversation; existing refs survive updates/merges. To receive updates on an existing " +
   "topic your conversation did not add, call link_session with only id after you contribute to it (add already " +
   "links you; scheduled runs cannot link). sourceIds are " +
   "provider budgets, not conversations. No claims: overlapping research is allowed. " +
   "Intake runs bounded new-evidence passes; only the research worker advances old topics. ";
 
-const sharedSchedulingDescription =
+const sharedSchedulingDescription = (observationActions: string) =>
   "due orders least-served first, then priority and oldest waiting. record_check uses expectedRevision " +
   "and a unique operationId per completed unit; it preserves content and keeps unfinished work ready. " +
   "Monitoring is workState monitoring with an actual monitoringReason and nextDueAtMs in the same call; other states take neither, and there is no default timer. " +
   "When creating or reviewing a time-bound goal, set expiresAtMs to the actual natural deadline (for a one-day follow-up, about 24 hours); leave durable goals without an expiry. " +
-  "Use observation on add, update, merge, or record_check to record what this source checked or found and any next useful step. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. " +
+  `Use observation on ${observationActions} to record what this source checked or found and any next useful step. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
   "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. " +
   "Before each fetch use source_attempt; its id is the provider from source_list, never a topic id. If denied do not fetch. Record its attemptId via source_result " +
   "(ok/throttled/error/skipped, retryAfterMinutes for Retry-After). Saved-info synthesis needs no fetch. ";
 
 export const toolDescription =
-  sharedToolIntroduction +
+  toolIntroduction +
+  "lookup (default 8, max 20) finds bounded candidates by title/aliases/summary; category only filters lookup/due by tag, so label topics with tags. " +
+  "Review semantic equivalence in this turn, get the full brief, then add/update/merge. " +
+  sharedEditingDescription +
   personalSessionsDescription +
-  sharedSchedulingDescription +
+  sharedSchedulingDescription("add, update, merge, or record_check") +
   "complete freezes the topic with a reason and resolves configured Main itself. " +
   "For an explicit owner correction, reopen with expectedRevision, then update the returned revision; " +
   "this invalidates the old completion. Ordinary producer updates must not reopen automatically. " +
@@ -745,11 +743,12 @@ export const toolDescription =
 export const memberToolDescription =
   toolIntroduction +
   "Encrypted MEMBER lookup supports exact id and text through a transient in-memory index. Use list/get/due; category filters lookup/due by exact tag. " +
+  "Get the full brief before adding a distinct goal or updating a matching goal. If duplicate goals already exist, use the best match, leave the others unchanged, and do not report skipped consolidation. " +
   sharedEditingDescription +
-  "it unions links and returns affectedSessionRefs. New sessionRefs must be the host-bound originating conversation; " +
-  "existing refs survive updates/merges. Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
+  "New sessionRefs must be the host-bound originating conversation; existing refs survive updates. " +
+  "Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
   "No claims: overlapping research is allowed. " +
-  sharedSchedulingDescription +
+  sharedSchedulingDescription("add, update, or record_check") +
   "When sessions_send provides mode=post, use it to stage results for main or an exact recorded linked-chat reference. " +
   "For topic updates, pass the current topic's deliveryContextId as contextId; never invent native destination identities. " +
   "A staged pending-source-commit result is not a delivery receipt and starts no model turn. " +
@@ -758,7 +757,6 @@ export const memberToolDescription =
   "and leave the topic active or pending. For an explicit owner correction, reopen with expectedRevision, " +
   "then update the returned revision; this invalidates the old completion. Ordinary producer updates must not reopen automatically. " +
   "forget is unavailable in MEMBER mode; only the host's confirmed Close operation can remove a goal without completion. " +
-  "Finalize and merge require host result-retirement admission before deletion. " +
   "No archives, source fetches, or per-topic jobs are created.";
 
 export const memberProducerToolDescription =

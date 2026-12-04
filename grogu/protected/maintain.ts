@@ -133,6 +133,18 @@ async function main() {
       path.join(configDir, "runtime-control.sock"),
       action,
     );
+    if (action === "member-worker-acceptance" && isRecord(result) && isRecord(result.evidence)) {
+      const { evidence } = result;
+      if (evidence.failure === "program-settlement" || "settlementFailure" in evidence) {
+        const { isMemberWorkerAcceptanceSettlement } = await import("./member-worker-contract.js");
+        if (
+          evidence.outcome !== "failed" ||
+          !isMemberWorkerAcceptanceSettlement(evidence.settlementFailure)
+        ) {
+          throw new MaintenanceRefused("The private worker settlement evidence is invalid.");
+        }
+      }
+    }
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (
       action === "member-worker-acceptance" &&

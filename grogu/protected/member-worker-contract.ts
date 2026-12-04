@@ -1,3 +1,4 @@
+import { ProtectedScriptExecutionStatusSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedError } from "./errors.js";
@@ -6,6 +7,29 @@ import type { HostNetworkExchange } from "./member-network/contract.js";
 export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
+export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
+
+const acceptanceSettlementSchema = Type.Object(
+  {
+    status: ProtectedScriptExecutionStatusSchema,
+    failedChecks: Type.Array(
+      Type.Union([
+        Type.Literal("state"),
+        Type.Literal("exitCode"),
+        Type.Literal("executionSettled"),
+        Type.Literal("workspaceClosed"),
+        Type.Literal("textTruncated"),
+        Type.Literal("textBytes"),
+      ]),
+      { minItems: 1, maxItems: 6, uniqueItems: true },
+    ),
+  },
+  { additionalProperties: false },
+);
+export type MemberWorkerAcceptanceSettlement = Static<typeof acceptanceSettlementSchema>;
+export const isMemberWorkerAcceptanceSettlement = (
+  value: unknown,
+): value is MemberWorkerAcceptanceSettlement => Value.Check(acceptanceSettlementSchema, value);
 
 export const statusFields = {
   state: Type.Union([

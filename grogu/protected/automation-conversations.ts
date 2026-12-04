@@ -493,6 +493,7 @@ export function createProtectedAutomationConversations(input: {
           operationId: `protected-automation-alert:${result.alert.runId}`,
           text: admitted.text,
           requireUnmarkedDestination: true,
+          allowRoutineAlert: true,
           alert: {
             ...admitted.alert,
             runId: result.alert.runId,

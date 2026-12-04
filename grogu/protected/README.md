@@ -2728,11 +2728,12 @@ storage budgets. Runs use the owner's protected turn and one dedicated
 chat per automation. At most 50 runs and results per automation and 200 inbox
 entries per recipient are retained, oldest first. An inbox
 delivery that cannot fit remains pending for retry.
-Every new run gets the run-bound `notification_decision` tool and must record
-`notify:true` only when the member's notification rule is met, or `notify:false`
-for a quiet check. The encrypted result retains that decision and the full report.
-Quiet runs do not create inbox entries. A missing decision is logged and defaults
-to quiet. Older results without a decision are unclassified and excluded from
+Every new run gets the run-bound `notification_decision` tool. A successful
+scheduled user automation alerts by default, including when it omits that
+decision. It may decline when the member's notification rule says to stay
+quiet. Manual runs require a positive decision. The encrypted result retains
+the decision and the full report. Quiet runs do not create inbox entries.
+Older results without a decision are unclassified and excluded from
 Notifications, but remain readable in Results. No historical prose is interpreted
 as a decision and no retroactive phone pushes are sent. Empty results and exact
 `NO_REPLY` or `HEARTBEAT_OK` acknowledgements never alert.

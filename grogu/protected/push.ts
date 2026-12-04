@@ -278,6 +278,9 @@ const automationAlertPreviewLimit = 120;
 /** Plain-text headline of a Main alert: its first meaningful line, Markdown removed, emoji kept. */
 export function automationAlertPreview(text: string): string | undefined {
   for (const line of text.split(/\r?\n/u)) {
+    if (/^\*\*From .+\*\*$/u.test(line)) {
+      continue;
+    }
     const plain = line
       .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
       .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/u, "")

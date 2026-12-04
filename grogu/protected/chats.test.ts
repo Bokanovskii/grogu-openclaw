@@ -338,7 +338,13 @@ test("automation conversations use private native Main anchors and replay-bound 
   assert.notEqual(followerMain.chatId, main.chatId);
   const delivered = await conversations.deliver(member, {
     text: "Never trust supplied delivery text",
-    alert: { automationId, resultId, runId, audience: "owner" },
+    alert: {
+      automationId,
+      resultId,
+      runId,
+      audience: "owner",
+      automationName: "Course watch [winter]",
+    },
   });
   assert.deepEqual(
     await conversations.deliver(member, {
@@ -351,7 +357,10 @@ test("automation conversations use private native Main anchors and replay-bound 
   assert.equal(messages.length, 1);
   assert.equal(messages[0]?.id, delivered.messageId);
   assert.equal(delivered.text, messages[0]?.text);
-  assert.equal(messages[0]?.text, "Synthetic automation finding\n\n- The event moved to Tuesday.");
+  assert.equal(
+    messages[0]?.text,
+    "**From Course watch \\[winter\\]**\n\nSynthetic automation finding\n\n- The event moved to Tuesday.",
+  );
   assert.equal(messages[0]?.automationAlert?.runId, runId);
   assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);
   await assert.rejects(chats.read(follower, main.chatId), /Chat not found/);

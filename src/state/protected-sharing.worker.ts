@@ -14,16 +14,26 @@ import {
   claimProtectedChatShare,
   createProtectedChatShare,
   deleteProtectedChatShare,
+  isProtectedChatOwnerPrivate,
   listProtectedSharedChats,
   readProtectedChatAccess,
   readProtectedChatShare,
   readProtectedSharingStorageUsage,
   removeProtectedChatShareRecipient,
+  reserveProtectedOwnerPrivateChat,
   resolveProtectedChatShare,
 } from "./protected-sharing.js";
 import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operation-registry.js";
 
 export const protectedSharingOperations = {
+  "protectedSharing.reserveOwnerPrivateChat": (
+    input: Parameters<typeof reserveProtectedOwnerPrivateChat>[1],
+    { open },
+  ) => reserveProtectedOwnerPrivateChat(open(), input),
+  "protectedSharing.isOwnerPrivateChat": (
+    input: Parameters<typeof isProtectedChatOwnerPrivate>[1],
+    { open },
+  ) => isProtectedChatOwnerPrivate(open().db, input),
   "protectedSharing.read": (input: Parameters<typeof readProtectedChatShare>[1], { open }) =>
     readProtectedChatShare(open(), input),
   "protectedSharing.create": (input: Parameters<typeof createProtectedChatShare>[1], { open }) =>

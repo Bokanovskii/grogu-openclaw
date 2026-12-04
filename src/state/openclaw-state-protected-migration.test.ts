@@ -21,6 +21,7 @@ import {
 import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-protected-cleanup.js";
 import {
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
@@ -371,6 +372,7 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
 const predecessors = [
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
+  PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -452,9 +454,14 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         UPDATE schema_meta SET schema_version = ${previousVersion};
         UPDATE config_machine_state SET value_json = '${previousVersion}'
          WHERE state_key = 'state.schema.contentVersion';
-        DROP TABLE protected_automation_run_lifecycle;
-        ${extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "protected_automation_run_lifecycle")}
-        ${lifecycleIndexes.map((row) => `${row.sql};`).join("\n")}
+        DROP TABLE protected_owner_private_chats;
+        ${
+          previousVersion < PROTECTED_RUN_FAILURE_SCHEMA_VERSION
+            ? `DROP TABLE protected_automation_run_lifecycle;
+               ${extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "protected_automation_run_lifecycle")}
+               ${lifecycleIndexes.map((row) => `${row.sql};`).join("\n")}`
+            : ""
+        }
         INSERT INTO protected_automation_run_lifecycle
           VALUES (2, 'old', 'automation', 'member', 1, 'scheduled', 10, 11,
                   'failed', 12, 13, 'provider_busy', NULL, NULL, 0);
@@ -464,11 +471,13 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         DELETE FROM protected_automation_run_lifecycle WHERE id = 'retired';
         INSERT INTO protected_usage_daily VALUES ('synthetic','2020-01-01',2,3,'[]',0,0,0);
       `);
-      expect(() =>
-        migrated.exec(
-          "UPDATE protected_automation_run_lifecycle SET error_code = 'personal_read_needs_review'",
-        ),
-      ).toThrow(/CHECK constraint/u);
+      if (previousVersion < PROTECTED_RUN_FAILURE_SCHEMA_VERSION) {
+        expect(() =>
+          migrated.exec(
+            "UPDATE protected_automation_run_lifecycle SET error_code = 'personal_read_needs_review'",
+          ),
+        ).toThrow(/CHECK constraint/u);
+      }
       if (previousVersion === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
         migrated.exec(`
         DROP TABLE protected_usage_coverage;
@@ -511,6 +520,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       expect(predecessor.schemas.incompatible).toEqual([
         expect.objectContaining({ foundVersion: PROTECTED_SHARED_STATE_SCHEMA_VERSION }),
       ]);
+      expect(reader.prepare("SELECT chat_id FROM protected_owner_private_chats").all()).toEqual([]);
       expect(
         reader
           .prepare(

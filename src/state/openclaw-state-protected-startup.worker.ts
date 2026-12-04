@@ -30,7 +30,7 @@ import {
 } from "./openclaw-state-protected-marker.js";
 import {
   migrateProtectedSharedStateInTransaction,
-  migrateProtectedRunFailureSchemaInTransaction,
+  migrateExistingProtectedSharedStateInTransaction,
 } from "./openclaw-state-protected-migration.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import type { WorkerWriteOperationContext } from "./worker-operation-registry.js";
@@ -67,11 +67,11 @@ export function prepareProtectedSharedStateInWorker(params: {
               db,
               () => {
                 assertCurrent();
-                migrateProtectedRunFailureSchemaInTransaction(db, version);
+                migrateExistingProtectedSharedStateInTransaction(db, version);
                 admit("commit");
                 assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
               },
-              { databaseLabel: pathname, operationLabel: "state.protected.runFailures" },
+              { databaseLabel: pathname, operationLabel: "state.protected.migrateExisting" },
             );
             invalidateSqliteSchemaFacts(db);
           }

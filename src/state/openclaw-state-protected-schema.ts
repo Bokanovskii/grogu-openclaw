@@ -13,6 +13,7 @@ import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encrypti
 import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
 import {
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
+  PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
@@ -47,18 +48,25 @@ const protectedLifecycle = predecessorLifecycle.replace(
     "    'personal_read_needs_review', 'personal_read_connection_unavailable',\n" +
     "    'personal_read_reauthorization_required'\n  )))",
 );
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = predecessorSchema.replace(
-  predecessorLifecycle,
-  protectedLifecycle,
-);
+const runFailureSchema = predecessorSchema.replace(predecessorLifecycle, protectedLifecycle);
+export const PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_owner_private_chats (
+  owner_profile_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  PRIMARY KEY (owner_profile_id, chat_id)
+) STRICT;
+`;
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${runFailureSchema}\n${PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA}`;
 
 export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (!isSqliteStorageValueEncryptionStrict(db)) {
     return OPENCLAW_STATE_SCHEMA_SQL;
   }
-  return getAdmittedStateSchemaVersion(db) === PROTECTED_SHARED_STATE_SCHEMA_VERSION
-    ? PROTECTED_SHARED_STATE_SCHEMA_SQL
-    : predecessorSchema;
+  const version = getAdmittedStateSchemaVersion(db);
+  if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+    return PROTECTED_SHARED_STATE_SCHEMA_SQL;
+  }
+  return version === PROTECTED_RUN_FAILURE_SCHEMA_VERSION ? runFailureSchema : predecessorSchema;
 }
 
 export function widenProtectedAutomationRunFailuresInDatabase(

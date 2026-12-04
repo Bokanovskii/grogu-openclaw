@@ -2971,7 +2971,7 @@ valid key and encryption marker. It refuses a missing or plaintext database
 instead of creating or migrating it. Stop the listener and use the maintenance
 command below to provision or migrate plaintext state.
 Protected encrypted agent databases use schema version 26 so older builds
-refuse them. Protected shared-state databases use schema version 23. Ordinary
+refuse them. Protected shared-state databases use schema version 24. Ordinary
 personal Grogu databases keep the upstream schemas and versions. When merging
 this fork with upstream, select unused protected versions above the updated
 upstream versions. Update the protected-version contracts, migration checks,
@@ -3676,6 +3676,17 @@ no new failure codes have been written. Reinstalling the predecessor does not
 roll back migrated state. Use forward recovery, keep connector execution off,
 and do not trust grants from older writers or restored state without independent
 revocation continuity. Release qualification is separate from this source change.
+
+Protected schema 24 reserves a new ordinary chat as permanently owner-private
+before the native chat exists. The reservation cannot convert existing chats,
+Main, side chats, or automation run chats. An unknown reservation outcome does
+not create a native chat. Older protected builds refuse schema 24; use a
+compatible build for forward recovery. Personal/global schema 20 is unchanged.
+
+The owner can read a reserved chat normally. The chat cannot be shared,
+exported, forked into a side chat, or submitted as feedback evidence. This
+storage boundary does not register connectors or enable delivery to memory,
+artifacts, notifications, or automation runs.
 
 The [personal automation fixtures](personal-automation-mirrors.fixture.ts)
 use placeholder schedules and synthetic inputs. They create paused records

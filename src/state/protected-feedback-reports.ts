@@ -36,6 +36,7 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
+import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
 
 type StoredReport = FeedbackDatabase["protected_feedback_reports"];
 type Db = ReturnType<typeof getNodeSqliteKysely<FeedbackDatabase>>;
@@ -251,10 +252,16 @@ export function submitProtectedFeedbackReport(
       entries: ProtectedStoredDataEntry[];
     }
   | { kind: "already_reported" }
+  | { kind: "owner_private_chat" }
   | { kind: "submission_conflict" } {
   ensureProtectedFeedbackSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
+      if (
+        isProtectedChatOwnerPrivate(db, { ownerProfileId: input.profileId, chatId: input.chatId })
+      ) {
+        return { kind: "owner_private_chat" as const };
+      }
       const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
       const bySubmission = executeSqliteQuerySync(
         db,

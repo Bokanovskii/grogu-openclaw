@@ -1,7 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
+import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
   runOpenClawStateWriteTransaction,
@@ -26,6 +28,7 @@ type SharingDatabase = {
     recipient_profile_id: string;
     granted_at: number;
   };
+  protected_owner_private_chats: { owner_profile_id: string; chat_id: string };
 };
 
 export type ProtectedChatShareRecord = {
@@ -53,6 +56,52 @@ const queries = (db: DatabaseSync) => getNodeSqliteKysely<SharingDatabase>(db);
 const newShareId = () => randomBytes(32).toString("base64url");
 const displayName = (value: string | null | undefined) =>
   (value?.trim() || "Family member").slice(0, 40);
+
+export function isProtectedChatOwnerPrivate(db: DatabaseSync, ref: ChatRef): boolean {
+  return (
+    isSqliteStorageValueEncryptionStrict(db) &&
+    Boolean(
+      executeSqliteQuerySync(
+        db,
+        queries(db)
+          .selectFrom("protected_owner_private_chats")
+          .select("chat_id")
+          .where("owner_profile_id", "=", ref.ownerProfileId)
+          .where("chat_id", "=", ref.chatId),
+      ).rows[0],
+    )
+  );
+}
+
+/** Issue a fresh ID rather than trying to prove that an existing chat was never exposed. */
+export function reserveProtectedOwnerPrivateChat(
+  database: OpenClawStateDatabase,
+  input: { ownerProfileId: string },
+): string {
+  const admit = (stage: "transaction" | "commit") =>
+    requestSqliteWorkerOperationAdmission({ stage, facts: input });
+  admit("transaction");
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      if (!isSqliteStorageValueEncryptionStrict(db) || !isActiveMember(db, input.ownerProfileId)) {
+        throw new Error("Owner-private chat reservation requires current protected membership.");
+      }
+      const chatId = randomUUID();
+      executeSqliteQuerySync(
+        db,
+        queries(db).insertInto("protected_owner_private_chats").values({
+          owner_profile_id: input.ownerProfileId,
+          chat_id: chatId,
+        }),
+      );
+      admit("commit");
+      return chatId;
+    },
+    { path: database.path },
+    { operationLabel: "protected.sharing.reserveOwnerPrivateChat" },
+  );
+}
+
 // Links are charged to their owner and grants to their recipient. HTTP recovery matches these ids.
 const shareEntry = (ref: ChatRef, createdAt: number, bytes: number): ProtectedStoredDataEntry => ({
   id: `chat-share:${ref.chatId}:${createdAt}`,
@@ -109,6 +158,9 @@ export function readDisplayName(db: DatabaseSync, profileId: string) {
 }
 
 function readShare(db: DatabaseSync, ref: ChatRef): ProtectedChatShareRecord | undefined {
+  if (isProtectedChatOwnerPrivate(db, ref)) {
+    return undefined;
+  }
   const share = executeSqliteQuerySync(
     db,
     queries(db)
@@ -195,7 +247,7 @@ export function createProtectedChatShare(
   ensureProtectedSharingSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      if (!isActiveMember(db, input.ownerProfileId)) {
+      if (!isActiveMember(db, input.ownerProfileId) || isProtectedChatOwnerPrivate(db, input)) {
         return undefined;
       }
       const existing = readShare(db, input);
@@ -299,6 +351,9 @@ function resolveShare(
     return undefined;
   }
   const ref = { ownerProfileId: share.owner_profile_id, chatId: share.chat_id };
+  if (isProtectedChatOwnerPrivate(db, ref)) {
+    return undefined;
+  }
   const owner = share.owner_profile_id === input.profileId;
   return {
     ...ref,
@@ -386,7 +441,14 @@ export function listProtectedSharedChats(
       .where("g.recipient_profile_id", "=", input.profileId)
       .orderBy("g.granted_at", "desc"),
   )
-    .rows.filter((row) => isActiveMember(db, row.owner_profile_id))
+    .rows.filter(
+      (row) =>
+        isActiveMember(db, row.owner_profile_id) &&
+        !isProtectedChatOwnerPrivate(db, {
+          ownerProfileId: row.owner_profile_id,
+          chatId: row.chat_id,
+        }),
+    )
     .map((row) => ({
       ownerProfileId: row.owner_profile_id,
       chatId: row.chat_id,
@@ -408,6 +470,7 @@ export function readProtectedChatAccess(
     if (
       !tableExists(db, "protected_chat_shares") ||
       !isActiveMember(db, input.ownerProfileId) ||
+      isProtectedChatOwnerPrivate(db, input) ||
       !hasGrant(db, input, input.profileId)
     ) {
       return undefined;

@@ -4,6 +4,7 @@ import { migrateCronJobsToProtectedStorageInDatabase } from "../cron/store/job-e
 import { migrateCronQuarantineToProtectedStorageInDatabase } from "../cron/store/quarantine.kernel.js";
 import { migrateCronHistoryToProtectedStorageInDatabase } from "../cron/store/run-history-encryption.js";
 import { migrateCronReceiptsToProtectedStorageInDatabase } from "../cron/store/run-receipt-encryption.js";
+import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
@@ -22,12 +23,14 @@ import {
 import {
   createProtectedSharedStateKeyCheck,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
 import {
+  PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
   widenProtectedAutomationRunFailuresInDatabase,
   widenProtectedCronScratchInDatabase,
@@ -91,15 +94,16 @@ export function migrateProtectedSharedStateInTransaction(db: DatabaseSync): void
     if (!marker.cleanupPending) {
       throw new Error("Protected shared-state migration could not verify its cleanup marker.");
     }
-    publishProtectedRunFailureSchema(db, OPENCLAW_STATE_SCHEMA_VERSION);
+    publishProtectedSharedStateSchema(db, OPENCLAW_STATE_SCHEMA_VERSION);
   });
 }
 
-export function migrateProtectedRunFailureSchemaInTransaction(
+export function migrateExistingProtectedSharedStateInTransaction(
   db: DatabaseSync,
   previous:
     | typeof LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
-    | typeof PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
+    | typeof PROTECTED_USAGE_RETENTION_SCHEMA_VERSION
+    | typeof PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -108,19 +112,30 @@ export function migrateProtectedRunFailureSchemaInTransaction(
     readProtectedSharedStateMarker(db).cleanupPending ||
     readStateSchemaPublicationBlocker(db)
   ) {
-    throw new Error("Protected run failure migration requires settled v21 or v22 shared state.");
+    throw new Error("Protected shared-state migration requires settled v21, v22, or v23 state.");
   }
-  publishProtectedRunFailureSchema(db, previous);
+  publishProtectedSharedStateSchema(db, previous);
 }
 
-function publishProtectedRunFailureSchema(db: DatabaseSync, previousVersion: number): void {
+function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: number): void {
   const now = Date.now();
   if (previousVersion < PROTECTED_USAGE_RETENTION_SCHEMA_VERSION) {
     initializeProtectedAutomationUsage(db, now);
   }
-  widenProtectedAutomationRunFailuresInDatabase(
+  if (previousVersion < PROTECTED_RUN_FAILURE_SCHEMA_VERSION) {
+    widenProtectedAutomationRunFailuresInDatabase(
+      db,
+      tableExists(db, "protected_automation_run_lifecycle"),
+    );
+  }
+  if (tableExists(db, "protected_owner_private_chats")) {
+    throw new Error("Protected owner-private chats already exist before schema publication.");
+  }
+  db.exec(PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA);
+  assertSqliteSchemaContains(
     db,
-    tableExists(db, "protected_automation_run_lifecycle"),
+    "Protected owner-private chats",
+    PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
   );
   const updated = db
     .prepare(

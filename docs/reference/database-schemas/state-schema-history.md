@@ -43,10 +43,26 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 19      | Durable original channel-owner authorization and revocation continuity                                                                                                                                                                                                                                                          | `v2026.9.7`         |
 | 20      | Cron receipt delivery-attempt fence prevents replay of ambiguous one-shot completions                                                                                                                                                                                                                                           | `v2026.10.1-beta.1` |
 | 21      | Grogu protected only: shared-state encryption and Cron scratch ciphertext bound                                                                                                                                                                                                                                                 | `Unreleased`        |
+| 24      | Grogu protected only: permanent owner-private chat reservations                                                                                                                                                                                                                                                                 | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
 `v2026.7.2-beta.4`, and schema 6 in `v2026.7.2-beta.5`.
+
+### Grogu protected state schema 24
+
+The protected startup owner creates `protected_owner_private_chats` and
+publishes all version markers in one transaction. Each row reserves a fresh
+server-generated chat ID for one owner before the native chat exists. The row
+has no connector data and does not treat the absence of an old share as proof
+that a chat was never exposed. The migration does not backfill existing chats.
+An uncertain reservation leaves no native chat; a committed reservation is not
+reused. The personal shared-state schema remains at 20.
+
+Older protected builds refuse schema 24 because they cannot enforce the
+reservation. Reinstalling an older build does not roll back migrated state;
+use a compatible build for forward recovery. This migration and its fresh-chat
+scope follow the [maintainer's accepted privacy design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7399144217).
 
 ### Grogu protected state schema 21
 

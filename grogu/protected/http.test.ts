@@ -2341,7 +2341,7 @@ void test("Main reports a busy Sparky after three rejected provider requests", a
   assert.equal(requests.length - requestStart, 3, stream);
   assert.match(
     stream,
-    /"code":"provider_busy","message":"Sparky is busy\. Wait a moment, then try again\."/,
+    /"code":"provider_busy","message":"Sparky could not accept this request\. Try again later or choose another model\."/,
   );
   assert.doesNotMatch(stream, /"type":"(?:done|delta|reasoning|activity)"/);
 });

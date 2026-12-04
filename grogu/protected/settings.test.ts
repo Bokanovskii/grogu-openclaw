@@ -13,6 +13,20 @@ import { parseRuntimeSettings, protectedOpenClawConfig, sparky, sparkyRef } from
 
 const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
 
+void test("protected web search loads only the selected provider and disables shared caching", () => {
+  for (const provider of ["duckduckgo", "brave"] as const) {
+    const config = protectedOpenClawConfig("/private/isolated/state", serviceRoot, false, provider);
+    const other = provider === "brave" ? "duckduckgo" : "brave";
+    assert.deepEqual(config.tools?.web?.search, { enabled: true, provider, cacheTtlMinutes: 0 });
+    assert.ok(config.plugins?.allow?.includes(provider));
+    assert.ok(
+      config.plugins?.load?.paths?.includes(path.join(serviceRoot, "extensions", provider)),
+    );
+    assert.equal(config.plugins?.entries?.[provider]?.enabled, true);
+    assert.equal(config.plugins?.allow?.includes(other), false);
+  }
+});
+
 void test("member scripts require an explicit boolean startup setting and native readiness", async () => {
   const configuration = {
     origin: "https://chat.bokanovski.com",

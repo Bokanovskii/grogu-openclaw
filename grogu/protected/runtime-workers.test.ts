@@ -68,6 +68,13 @@ void test("protected runtime selects complete production workers and retains sou
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, "");
   }
+  await assert.rejects(
+    prepareProtectedRuntimeDistribution(serviceRoot),
+    /missing extensions\/brave/u,
+  );
+  const brave = path.join(serviceRoot, "extensions/brave/openclaw.plugin.json");
+  await mkdir(path.dirname(brave), { recursive: true });
+  await writeFile(brave, "");
   await prepareProtectedRuntimeDistribution(serviceRoot);
   await rm(path.join(dist, memoryCpuProcessEntrypoints.ephemeral.distWorkerPath));
   await assert.rejects(

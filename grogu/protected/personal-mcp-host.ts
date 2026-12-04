@@ -33,14 +33,14 @@ type MessagesReader = FixedReader &
   (
     | (ReviewedMessages & { main?: MainRegistration })
     | ({ main: MainRegistration } & Partial<ReviewedMessages>)
-  );
+  ) & { mainOnly?: true };
 
 type CalendarReader = FixedReader &
   Pick<LocalForegroundCalendarList, "selectedCalendars"> & {
     main?: MainRegistration;
   };
 
-/** Supplied by trusted host code, never by member requests or runtime JSON. */
+/** Supplied by trusted host code, never by member requests. */
 export type ProtectedPersonalConnectionHost = Readonly<{
   issuer: string;
   ownerSubject: string;
@@ -158,6 +158,7 @@ export function composeProtectedPersonalConnectionHost(
           reviewedConversation: messagesReader.reviewedConversation,
         }),
         ...(messagesReader.main && { main: bindMain(messagesReader.main) }),
+        ...(messagesReader.mainOnly && { mainOnly: true as const }),
       },
     }),
   };

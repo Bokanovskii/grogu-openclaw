@@ -2,11 +2,9 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { onAgentEvent } from "../../src/infra/agent-events.js";
-import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import type { FixtureCleanup } from "./sharing-fixture.test-support.js";
@@ -29,6 +27,7 @@ export async function canonicalProtectedTurns(
   memoryFlushTranscriptBytes?: number,
   includeMainConnectors = false,
   toolHosts?: Pick<Parameters<typeof createCanonicalProtectedTurns>[0], "browser" | "scripts">,
+  modelId = "synthetic",
 ) {
   const previousStateDir = process.env.OPENCLAW_STATE_DIR;
   if (previousStateDir !== stateDir) {
@@ -92,7 +91,7 @@ export async function canonicalProtectedTurns(
             id: `synthetic-completion-${requests.length}`,
             object: "chat.completion.chunk",
             created: Math.floor(Date.now() / 1000),
-            model: "synthetic",
+            model: modelId,
             choices: [{ index: 0, delta, finish_reason: finished ? "stop" : "tool_calls" }],
             ...(promptTokens === undefined
               ? {}
@@ -369,22 +368,18 @@ export async function canonicalProtectedTurns(
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const config = protectedOpenClawConfig(stateDir, process.cwd());
+  const config = protectedOpenClawConfig(stateDir, process.cwd(), includeMainConnectors);
   if (includeMainConnectors) {
     config.diagnostics = {
       enabled: true,
       otel: { enabled: true, captureContent: true },
     };
-    const plugins = config.plugins!;
-    plugins.allow!.push(MAIN_CONNECTOR_PLUGIN_ID);
-    plugins.load!.paths!.push(fileURLToPath(new URL("./main-connector-tools", import.meta.url)));
-    plugins.entries![MAIN_CONNECTOR_PLUGIN_ID] = { enabled: true };
   }
   config.agents = {
     ...config.agents,
     defaults: {
       ...config.agents?.defaults,
-      model: { primary: "sparky/synthetic" },
+      model: { primary: `sparky/${modelId}` },
       compaction: {
         ...config.agents?.defaults?.compaction,
         ...(includeMainConnectors ? { keepRecentTokens: 32 } : {}),
@@ -402,7 +397,7 @@ export async function canonicalProtectedTurns(
         api: "openai-completions",
         models: [
           {
-            id: "synthetic",
+            id: modelId,
             name: "Synthetic",
             reasoning: true,
             input: ["text"],
@@ -448,7 +443,7 @@ export async function canonicalProtectedTurns(
     models: [
       {
         provider: "sparky",
-        id: "synthetic",
+        id: modelId,
         label: "Synthetic",
         thinking: { levels: ["medium"], default: "medium" },
       },
@@ -459,6 +454,7 @@ export async function canonicalProtectedTurns(
   });
   return {
     requests,
+    modelBaseUrl: config.models.providers?.sparky?.baseUrl,
     get completedRequests() {
       return completedRequests;
     },

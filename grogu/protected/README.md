@@ -2307,8 +2307,8 @@ launch and settlement path, and the same reviewed selection and owner login.
 The synthetic loopback proof is not that qualification. Settings keeps its
 existing calendar choices and explicit per-read approval.
 
-Apple Messages is a source-only opt-in on the sealed native Seaglass reader
-registration (`messagesReader.main`). The same owner, admission, exact login,
+Apple Messages uses the sealed native Seaglass reader registration
+(`messagesReader.main`). The same owner, admission, exact login,
 model, and already-marked Main checks apply. The model may request one
 argument-free read alongside Gmail and Calendar. The worker requests up to
 10 rows for the 24 hours ending at invocation, with `offset: 0` and
@@ -2360,12 +2360,12 @@ compaction. Replies and summaries still save in the private transcript.
 Unmarked chats keep their normal diagnostics. This does not mark existing
 ordinary chats or grant them connector access.
 
-The installed service does not call the marker operation, load the connector
-tool plugin, or supply these Main host bindings. No public turn field selects
-or approves a provider operation. Text, request IDs, and tool arguments cannot
-grant access. The local fixtures use a loopback model, fake Google, and fake
-Calendar and Seaglass readers. They grant no permanent connector permission or access
-in other chats, stored run chats, specialists, or automations.
+The installed service does not call the marker operation. It can supply only
+the [Seaglass Main binding](#stage-the-installed-seaglass-registration), which
+is off by default. No public turn field selects or approves a provider operation.
+Text, request IDs, and tool arguments cannot grant access. The local fixtures
+use a loopback model, fake Google, and fake Calendar and Seaglass readers.
+They grant no access in other chats, stored run chats, specialists, or automations.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads
@@ -3280,10 +3280,9 @@ automation authoring and run chats, side chats, and specialist retries are ineli
 ### Owner-only host registration (off by default)
 
 Leave `localPersonalConnections` absent or `false` in protected settings.
-Setting it to `true` requires trusted native code to call
-`startProtectedRuntime(configPath, host)` with a `ProtectedPersonalConnectionHost`.
-The installed launcher does not supply that binding and rejects the enabled
-flag. The source `calendarReader` binding composes Calendar alone, without
+Enabled startup requires the
+[fixed Seaglass registration pins](#stage-the-installed-seaglass-registration).
+It does not install or activate Calendar. The source `calendarReader` binding composes Calendar alone, without
 Messages, unless trusted code also supplies a separate `messagesReader`.
 Calendar requires a trusted `assertEnabled` callback that checks the durable
 owner Settings record for the exact registration and rejects stale generations.
@@ -3319,9 +3318,8 @@ chat, and scheduled runs are not part of this binding.
 The fixed Messages operator checks exact registration readiness without
 launching, binds each approved read to the one-shot service over local mTLS,
 and confirms retirement before release. The fixed controller does not report
-a legacy MCP Messages registration as ready or launch it. This source does not
-register an installed reader. A qualified reader artifact, release integration, and proof
-that macOS grants protected reads to that exact artifact are still required.
+a legacy MCP Messages registration as ready or launch it. The startup binding does
+not qualify the reader artifact or prove that macOS grants access to that artifact.
 Live activation requires separate approval.
 
 For each connector the host must observe current readiness for that registration
@@ -3343,6 +3341,47 @@ If retirement is uncertain, it blocks both connectors for the life of that
 runtime. The host must retain its own fence across protected runtime restarts.
 Use one fixed private admission directory for both connectors and keep the used
 markers. A later read needs its own approval and grant.
+
+#### Stage the installed Seaglass registration
+
+For a disabled stage, set `localPersonalConnections` to `false` in protected settings.
+Keep the native Messages registration disabled in root-only `host.json`.
+Keep Calendar disabled. The runtime does not open the pin file or call the controller.
+It offers no Seaglass status or tool and cannot start the reader.
+
+Provision `/private/etc/ai.grogu.personal-reader-runtime.json` as root, mode `0644`.
+Use an ordinary file with one link. Use root-owned ancestor directories with no group or other write access.
+Do not grant extra access to `host.json`, the manifest, or the retirement ledger.
+Keep review records and login digests out of Git and shared logs.
+
+The pin file has exactly `profileId`, `sessionId`, `connectionId`, `registrationGeneration`, and `tls`.
+Match the first four fields to the native Messages registration in `host.json`.
+Use the SHA-256 digest of the current verified Access assertion for `sessionId`, never the assertion.
+Use exactly `ca`, `cert`, and `key` in `tls`, with distinct canonical absolute paths.
+Do not include certificate or key bytes in the file.
+
+Use the runtime's trust bundle for the reader, the runtime client certificate, and its private key.
+Use root-owned mode `0644` for the bundle and certificate.
+Use root-owned mode `0640` for the key, with the dedicated `groguProtected` group.
+Use ordinary files with one link and the same ancestor custody as the pin file.
+Do not use the reader-side certificate or key for the runtime.
+Do not grant extra access through extended ACLs.
+
+Keep both gates off until the release owner qualifies the exact signed payload,
+native privacy attribution, TLS roles, and launch and retirement on the installed host.
+The fixed, no-argument controller and existing sudo rule remain unchanged.
+Enabled startup validates the runtime pins. Missing or unsafe pins prevent enabled startup.
+The installed model endpoint is not loopback, so the binding stays dormant even with valid pins.
+Only a controlled loopback fixture can use the enabled binding in this revision.
+Do not change the model endpoint or remove this guard to activate the reader.
+Changed pins invalidate a running binding.
+Rotate the registration generation when the login or TLS files change.
+
+The runtime derives issuer, subject, profile, and revision from the configured human owner's admission.
+Only that owner's pinned login can use a pre-existing, durably marked Main.
+The runtime does not mark a chat, rebind a login, or expose an installed Settings read.
+The controller must report readiness before a marked Main turn receives the tool.
+Readiness does not launch a reader. A read still requires exact launch and retirement receipts.
 
 #### macOS host control source (not installed)
 

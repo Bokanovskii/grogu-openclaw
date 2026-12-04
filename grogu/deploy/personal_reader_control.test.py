@@ -164,6 +164,12 @@ class ReaderControlTest(unittest.TestCase):
                 self.call("admit", binding)
         self.assertEqual(self.reader.launches, [])
         registration["provider"] = provider
+        registration["enabled"] = False
+        self.assertEqual(self.status(binding), {"status": "unavailable"})
+        self.assertEqual(self.call("admit", binding), {"status": "unavailable"})
+        self.assertFalse(self.manifest.exists())
+        self.assertEqual(self.reader.launches, [])
+        registration["enabled"] = True
         self.assertEqual(self.call("admit", binding), {"status": "launched", "binding": binding})
         self.assertEqual(self.reader.launches[0]["provider"], provider)
 

@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import childProcess, { ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import fs, {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import {
+  PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
   PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
@@ -123,6 +133,7 @@ import {
 } from "./feedback-store.js";
 import { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
 import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
+import { loadInstalledSeaglass } from "./installed-seaglass.js";
 import { listenLocalConnectionRpc } from "./local-connection-rpc.js";
 import { connectionFixtureCertificates } from "./local-connection-rpc.test-support.js";
 import {
@@ -149,6 +160,7 @@ import {
 } from "./research-storage.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { createProtectedServer } from "./server.js";
+import { sparky } from "./settings.js";
 import { createSharingFixture, subjects, type Member } from "./sharing-fixture.test-support.js";
 import {
   canMemberReadAutomation,
@@ -5920,12 +5932,15 @@ async function proveExistingChatPrivacy(
     | "unshared"
     | "connectors"
     | "messages-reader"
+    | "installed-seaglass"
     | "ordinary-connectors"
     | "ordinary-replay"
     | "ordinary-transition" = "full",
 ) {
   const withOrdinaryConnectors = mode === "ordinary-connectors";
   const withGmail = mode === "connectors" || withOrdinaryConnectors;
+  const installedSeaglass = mode === "installed-seaglass";
+  const modelId = installedSeaglass ? sparky.id : "synthetic";
   const connectorLogin = "a".repeat(64);
   const origin = withGmail ? "https://chat.bokanovski.com" : "https://alcove.example";
   // openclaw-temp-dir: allow the real Unix control socket needs a short, private directory.
@@ -5946,14 +5961,15 @@ async function proveExistingChatPrivacy(
     gmailStore?.stateDir ?? path.resolve(".artifacts", `main-privacy-${randomUUID()}`);
   const stateOwner = gmailStore ?? (await acquireProtectedStateOwner(syntheticStateDir));
   assert.ok(stateOwner);
+  const assertStateCurrent =
+    "assertOwnerCurrent" in stateOwner ? stateOwner.assertOwnerCurrent : stateOwner.assertCurrent;
   if ("release" in stateOwner) {
     t.after(() => stateOwner.release());
   }
   const fixture = await createSharingFixture(t, undefined, "admin", {
     origin,
     stateDir: syntheticStateDir,
-    assertStorageHostCurrent:
-      "assertOwnerCurrent" in stateOwner ? stateOwner.assertOwnerCurrent : stateOwner.assertCurrent,
+    assertStorageHostCurrent: assertStateCurrent,
     proxyDisclosures: transport.register,
     agentExtensions: [
       {
@@ -6835,6 +6851,7 @@ async function proveExistingChatPrivacy(
         async shutdown() {},
       },
     },
+    modelId,
   );
   const calendar = {
     calendarId: "synthetic-calendar",
@@ -6912,7 +6929,7 @@ async function proveExistingChatPrivacy(
       };
     },
   };
-  if (!gmailStore && mode !== "messages-reader") {
+  if (!gmailStore && mode !== "messages-reader" && !installedSeaglass) {
     fixture.useSyntheticMainConnectors(host);
   }
   fixture.useCanonicalTurns({
@@ -6944,7 +6961,7 @@ async function proveExistingChatPrivacy(
       {
         text: probe === "ordinary" ? ordinaryPrompt : privatePrompt,
         provider: "sparky",
-        model: "synthetic",
+        model: modelId,
         requestId,
       },
       member,
@@ -7029,15 +7046,22 @@ async function proveExistingChatPrivacy(
     await assertPrivateDiagnostics();
     return;
   }
-  await expectTurn(await sendConnectorTurn());
-  assertNoConnectorTools();
-  assert.deepEqual(connectorCalls, []);
-  if (mode === "messages-reader") {
-    const { sendMessages, proveMessages, proveMessagesRevocation } = await prepareCalendar();
+  if (!installedSeaglass) {
+    await expectTurn(await sendConnectorTurn());
+    assertNoConnectorTools();
+    assert.deepEqual(connectorCalls, []);
+  }
+  if (mode === "messages-reader" || installedSeaglass) {
+    const { sendMessages, proveMessages, proveMessagesRevocation, proveInstalledSeaglass } =
+      await prepareCalendar();
     const restart = async () => {
       await fixture.restart(calendarOptions);
       bound = transport.bind(fixture.app, t.signal);
     };
+    if (installedSeaglass) {
+      await proveInstalledSeaglass(restart);
+      return;
+    }
     await restart();
     await expectTurn(await sendMessages());
     assertNoConnectorTools();
@@ -7448,6 +7472,7 @@ async function proveExistingChatPrivacy(
     let active: object | undefined;
     let dispatch: ReturnType<typeof createLocalPersonalMcpRpcDispatch> | undefined;
     const messagesRegistration = { ...registration, connectionId: "fixture-messages" };
+    const messagesActions: string[] = [];
     let messagesRevoked = new AbortController();
     let messagesState: "ready" | "stale" | "revoke-at-retirement" | "unknown-retirement" = "ready";
     let launches = 0;
@@ -7495,10 +7520,13 @@ async function proveExistingChatPrivacy(
       binding: typeof messagesRegistration & { generation?: string; runId?: string },
     ) {
       const { generation, runId, ...exact } = binding;
+      messagesActions.push(action);
       assert.deepEqual(exact, messagesRegistration);
       if (action === "status") {
         assert.deepEqual(binding, messagesRegistration);
-        return { status: "connected" };
+        return {
+          status: installedSeaglass && messagesState === "stale" ? "unavailable" : "connected",
+        };
       }
       if (action === "admit") {
         assert.equal(messagesService, undefined);
@@ -7752,12 +7780,188 @@ async function proveExistingChatPrivacy(
       remote(
         `/chats/${destination}/turns`,
         undefined,
-        { text, provider: "sparky", model: "synthetic" },
+        { text, provider: "sparky", model: modelId },
         member,
         login,
       );
     const sendMessages = (login = sessionId, member: Member = "admin", destination = chatId) =>
       send(messagesPrompt, login, member, destination);
+    async function proveInstalledSeaglass(restart: () => Promise<void>) {
+      const readPin = "/private/etc/ai.grogu.personal-reader-runtime.json";
+      const paths = {
+        ca: "/private/etc/fixture-runtime-ca",
+        cert: "/private/etc/fixture-runtime-cert",
+        key: "/private/etc/fixture-runtime-key",
+      };
+      const pin = path.join(directory, "runtime-pin.json");
+      const files = new Map([
+        [readPin, pin],
+        [paths.ca, path.join(directory, "ca.pem")],
+        [paths.cert, path.join(directory, "runtime.pem")],
+        [paths.key, path.join(directory, "runtime.key")],
+      ]);
+      for (const [file, fileMode] of [
+        [paths.ca, 0o644],
+        [paths.cert, 0o644],
+        [paths.key, 0o640],
+      ] as const) {
+        await chmod(files.get(file)!, fileMode);
+      }
+      const writePin = (fields: object = {}) =>
+        writeFile(pin, JSON.stringify({ ...messagesRegistration, tls: paths, ...fields }), {
+          mode: 0o644,
+        });
+      let claimedUid = 0;
+      let pinOpens = 0;
+      const open = fs.open;
+      t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+        const [file, ...options] = args;
+        const fixturePath = typeof file === "string" ? files.get(file) : undefined;
+        if (!fixturePath) {
+          return open(...args);
+        }
+        pinOpens += Number(file === readPin);
+        const handle = await open(fixturePath, ...options);
+        const fstat = handle.stat.bind(handle);
+        t.mock.method(handle, "stat", async () =>
+          Object.assign(await fstat(), {
+            uid: file === readPin ? claimedUid : 0,
+            gid: process.getegid?.(),
+          }),
+        );
+        return handle;
+      });
+      const lstat = fs.lstat;
+      let unsafeParent = false;
+      t.mock.method(fs, "lstat", async (file: Parameters<typeof fs.lstat>[0]) => {
+        const fixtureAncestor =
+          process.platform !== "darwin" && ["/private", "/private/etc"].includes(String(file));
+        const info = await lstat(fixtureAncestor ? "/" : file);
+        if (unsafeParent && file === "/private/etc") {
+          info.mode |= 0o020;
+        }
+        return info;
+      });
+      const stage = async (
+        enabledFlag?: boolean,
+        installed = true,
+        modelBaseUrl = canonical.modelBaseUrl,
+      ) => {
+        const env = captureEnv(["OPENCLAW_PROTECTED_RELEASE_ENTRY"]);
+        try {
+          process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY = installed ? "1" : "0";
+          return await loadInstalledSeaglass(
+            {
+              accessIssuer: owner.issuer,
+              ownerSubject: owner.subject,
+              stateDir,
+              localPersonalConnections: enabledFlag,
+            },
+            admissions,
+            assertStateCurrent,
+            t.signal,
+            modelBaseUrl,
+          );
+        } finally {
+          env.restore();
+        }
+      };
+      const refuses = () => assert.rejects(stage(true), /current, trusted reader pins/u);
+      assert.equal(await stage(), undefined);
+      assert.equal(await stage(false), undefined);
+      assert.equal(pinOpens, 0);
+      await refuses();
+      await writePin({ profileId: "obsolete-profile" });
+      await refuses();
+      await writePin({ tls: { ...paths, key: "/private/etc/../etc/fixture-runtime-key" } });
+      await refuses();
+      await writePin({ provider: "untrusted" });
+      await refuses();
+      await writePin();
+      await assert.rejects(stage(true, false), /current, trusted reader pins/u);
+      unsafeParent = true;
+      await refuses();
+      unsafeParent = false;
+      claimedUid = 501;
+      await refuses();
+      claimedUid = 0;
+      await rm(pin);
+      const linkTarget = `${pin}.target`;
+      await writeFile(linkTarget, JSON.stringify({ ...messagesRegistration, tls: paths }), {
+        mode: 0o644,
+      });
+      await symlink(linkTarget, pin);
+      await refuses();
+      await rm(pin);
+      await writePin();
+      assert.equal(await stage(true, true, "https://model.example/v1"), undefined);
+      calendarOptions = await stage(true);
+      assert.ok(calendarOptions?.localForegroundMessagesReader);
+      await restart();
+
+      await expectTurn(await sendMessages());
+      assertNoConnectorTools();
+      assert.equal(await marker(), false);
+      await mark();
+      assert.equal(await marker(), true);
+      await expectTurn(await sendMessages("b".repeat(64)));
+      assertNoConnectorTools();
+      const { chatId: otherMembersMain } = await ok(
+        await call("owner", "/conversations/main", {}, capabilities),
+      );
+      assert.equal((await sendMessages(sessionId, "owner", otherMembersMain)).status, 401);
+      const { chat: ordinaryChat } = await ok(
+        await remote("/chats", undefined, { title: "Not Main" }),
+      );
+      const { lifecycleRevision } = await chats.readEntry(owner, ordinaryChat.id);
+      assert.ok(lifecycleRevision);
+      await bound.markExistingOrdinaryChatPrivate(
+        owner,
+        { chatId: ordinaryChat.id, lifecycleRevision },
+        t.signal,
+      );
+      await expectTurn(await sendMessages(sessionId, "admin", ordinaryChat.id));
+      assertNoConnectorTools();
+      assert.equal(
+        (
+          await remote("/personal-connections/status", undefined, undefined, "admin", sessionId, {
+            method: "GET",
+            headers: {
+              "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
+            },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await remote("/personal-connections/recent-messages", undefined, {}, "admin", sessionId, {
+            method: "POST",
+            headers: { "x-alcove-capabilities": PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY },
+          })
+        ).status,
+        404,
+      );
+      assert.deepEqual(messagesActions, []);
+
+      messagesState = "stale";
+      await expectTurn(await sendMessages());
+      assertNoConnectorTools();
+      assert.deepEqual(messagesActions, ["status"]);
+      messagesState = "ready";
+      await expectTurn(await send(ordinaryPrompt));
+      assert.deepEqual(offered.at(-1), [messagesTool]);
+      assert.equal(launches, 0);
+      await expectTurn(await sendMessages());
+      assert.match(toolResults.at(-1)!, /isFromMe/u);
+      assert.doesNotMatch(toolResults.at(-1)!, /sender|message_id|chat_id|has_attachment/u);
+      assert.deepEqual([launches, retirements], [1, 1]);
+      await writePin({ registrationGeneration: "rotated" });
+      const actions = messagesActions.length;
+      await expectTurn(await sendMessages());
+      assertNoConnectorTools();
+      assert.equal(messagesActions.length, actions);
+    }
     const proveCalendar = async (connect: () => Promise<void>) => {
       assert.equal(await marker(), true);
       await expectTurn(await sendMessages("b".repeat(64)));
@@ -8032,6 +8236,7 @@ async function proveExistingChatPrivacy(
       proveMessages,
       proveMessagesRevocation,
       proveOrdinaryConnectors,
+      proveInstalledSeaglass,
     };
   }
 
@@ -8233,6 +8438,9 @@ void test("owner-private Main Gmail, Calendar, and iMessages read bounded result
 
 void test("marked Main and reviewed Settings share the sealed Messages reader", (t) =>
   proveExistingChatPrivacy(t, "messages-reader"));
+
+void test("installed Seaglass offers the sealed reader only to the pinned marked Main", (t) =>
+  proveExistingChatPrivacy(t, "installed-seaglass"));
 
 void test("existing ordinary chat connectors use the exact durable privacy transition", (t) =>
   proveExistingChatPrivacy(t, "ordinary-connectors"));

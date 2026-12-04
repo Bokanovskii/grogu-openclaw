@@ -5570,21 +5570,29 @@ void test(
   },
 );
 
-void test("cross-chat history keeps exact Main held through tool delivery and refuses closed or marked Main", async (t) => {
+void test("cross-chat history holds every exact target through detached delivery and refuses closed or marked sources", async (t) => {
   const fixture = await createSharingFixture(t);
   const { call, ok, id, chats, stateDir, databasePath, useCanonicalTurns, restart } = fixture;
   const capabilities = "sharing-v1,automation-conversations-v1";
-  const { chatId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  const { chatId: mainId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
   const authority = { profileId: id("owner"), assertCurrent() {} };
-  const target = { ownerProfileId: authority.profileId, chatId };
+  const [firstOrdinary, secondOrdinary, unrelated] = await Promise.all([
+    chats.create(authority),
+    chats.create(authority),
+    chats.create(authority),
+  ]);
+  const targets = [mainId, firstOrdinary.id, secondOrdinary.id].map((chatId, index) => ({
+    ownerProfileId: authority.profileId,
+    chatId,
+    text: `Synthetic target ${index} transcript, not the requesting chat.`,
+  }));
   const source = await chats.create(authority);
-  const text = "Synthetic Main transcript, not the requesting chat.";
-  await appendTranscriptMessages(
-    { ...chats.scope(authority, chatId), sessionId: chatId },
-    {
-      messages: [{ message: { role: "user", content: text } }],
-    },
-  );
+  for (const { chatId, text } of targets) {
+    await appendTranscriptMessages(
+      { ...chats.scope(authority, chatId), sessionId: chatId },
+      { messages: [{ message: { role: "user", content: text } }] },
+    );
+  }
   const delivered = createDeferredCore<string>();
   const finish = createDeferredCore();
   const results: string[] = [];
@@ -5592,7 +5600,9 @@ void test("cross-chat history keeps exact Main held through tool delivery and re
     assert.ok(Array.isArray(body.messages));
     const result = body.messages.at(-1);
     if (isRecord(result) && result.role === "tool") {
-      const output = JSON.stringify(result.content);
+      const entries = body.messages.slice(-targets.length);
+      assert.ok(entries.every((entry) => isRecord(entry) && entry.role === "tool"));
+      const output = JSON.stringify(entries);
       results.push(output);
       if (results.length === 1) {
         delivered.resolve(output);
@@ -5603,17 +5613,15 @@ void test("cross-chat history keeps exact Main held through tool delivery and re
     }
     respond(
       {
-        tool_calls: [
-          {
-            index: 0,
-            id: `synthetic-main-history-${results.length}`,
-            type: "function",
-            function: {
-              name: "sessions_history",
-              arguments: JSON.stringify({ sessionKey: chatId }),
-            },
+        tool_calls: targets.map(({ chatId }, index) => ({
+          index,
+          id: `synthetic-history-${results.length}-${index}`,
+          type: "function",
+          function: {
+            name: "sessions_history",
+            arguments: JSON.stringify({ sessionKey: chatId }),
           },
-        ],
+        })),
       },
       false,
     );
@@ -5621,53 +5629,87 @@ void test("cross-chat history keeps exact Main held through tool delivery and re
   useCanonicalTurns(canonical.turns);
   await restart();
   const { app } = fixture;
-  const readMainFromSource = () =>
+  const readFromSource = () =>
     call("owner", `/chats/${source.id}/turns`, {
       method: "POST",
-      body: { text: "Read Main history.", provider: "sparky", model: "synthetic" },
+      body: { text: "Read the requested chat histories.", provider: "sparky", model: "synthetic" },
     });
-  const first = await readMainFromSource();
-  let closing: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission>;
+  const first = await readFromSource();
+  let closing: Promise<Awaited<ReturnType<typeof app.chatDisclosures.closeTrackedAdmission>>[]>;
   try {
     assert.equal(first.status, 200);
-    assert.ok((await delivered.promise).includes(text));
+    const output = await delivered.promise;
+    for (const { text } of targets) {
+      assert.ok(output.includes(text));
+    }
     await first.body?.cancel();
-    assert.equal(app.chatDisclosures.hasActive(target), true);
-    closing = app.chatDisclosures.closeTrackedAdmission(target, t.signal);
+    for (const target of targets) {
+      assert.equal(app.chatDisclosures.hasActive(target), true);
+    }
+    let drained = 0;
+    closing = Promise.all(
+      targets.map(async (target) => {
+        const closed = await app.chatDisclosures.closeTrackedAdmission(target, t.signal);
+        drained++;
+        return closed;
+      }),
+    );
+    const otherClosed = await app.chatDisclosures.closeTrackedAdmission(
+      { ownerProfileId: authority.profileId, chatId: unrelated.id },
+      t.signal,
+    );
+    assert.equal(otherClosed.status, "closed");
+    otherClosed.reopen();
+    assert.equal(drained, 0);
   } finally {
     finish.resolve();
   }
   const closed = await closing;
-  assert.equal(closed.status, "closed");
-  if (closed.status !== "closed") {
-    return;
-  }
-  const denied = async () => {
-    const response = await readMainFromSource();
+  assert.ok(closed.every((entry) => entry.status === "closed"));
+  assert.ok(
+    (await chats.read(authority, source.id)).messages.some(
+      (message) => message.text === "Synthetic answer.",
+    ),
+    "The detached requesting turn saved its answer before the targets drained.",
+  );
+  const readAgain = async () => {
+    const response = await readFromSource();
     assert.equal(response.status, 200);
     assert.match(await response.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
     assert.ok(results.at(-1));
-    assert.equal(results.at(-1)!.includes(text), false);
+    return results.at(-1)!;
   };
   try {
-    await denied();
+    const output = await readAgain();
+    for (const { text } of targets) {
+      assert.ok(!output.includes(text));
+    }
   } finally {
-    closed.reopen();
+    for (const entry of closed) {
+      entry.reopen();
+    }
   }
 
   // Synthetic predecessor state, not a production transition.
   const db = new DatabaseSync(databasePath);
   try {
-    db.prepare(
+    const seed = db.prepare(
       "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-    ).run(target.ownerProfileId, target.chatId);
+    );
+    for (const target of targets.slice(0, 2)) {
+      seed.run(target.ownerProfileId, target.chatId);
+    }
   } finally {
     db.close();
   }
-  await denied();
+  const output = await readAgain();
   assert.equal(results.length, 3);
-  const ownerView = await ok(await call("owner", `/chats/${chatId}`, {}, capabilities));
-  assert.ok(JSON.stringify(ownerView.chat.messages).includes(text));
+  for (const target of targets.slice(0, 2)) {
+    assert.ok(!output.includes(target.text));
+    const ownerView = await ok(await call("owner", `/chats/${target.chatId}`, {}, capabilities));
+    assert.ok(JSON.stringify(ownerView.chat.messages).includes(target.text));
+  }
+  assert.ok(output.includes(targets[2]!.text));
 });
 
 async function proveExistingMainPrivacy(

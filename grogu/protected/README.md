@@ -2233,18 +2233,24 @@ reader disconnects. Chat-result reconciliation holds an exact Main source
 through native Research binding and delivery. A marked Main cannot supply
 these cross-chat copies; results that do not use Main keep their existing path.
 
-When a tool in a different chat resolves the exact Main, it takes a local hold
-before checking the privacy marker. It refuses closed or marked Main. A grant
-keeps Main held through the requesting turn, including tool result delivery and
-turn cleanup after the response disconnects. The owner's Main screen still
-reads the owner's chat.
+Cross-chat tools hold each exact Main or ordinary chat they resolve before
+checking its marker or reading its transcript. A closed or marked target
+cannot grant new access. Earlier grants stay held through tool result delivery,
+requesting-turn cleanup, and native source transcript settlement, even if the
+response disconnects. The owner's direct chat screen is unaffected.
 
-Title and agent changes on exact Main hold admission through the native session
-entry write. Chat-scoped file actions hold it through the native session
-lifecycle lock and artifact work. File tools in an already admitted Main turn
-reuse that admission so they can finish while the fence drains. If a native
-write outcome cannot be confirmed, the affected Main cannot close admission in
-that runtime generation.
+Title and agent changes on these targets hold admission through the native
+session entry write. Chat-scoped file actions hold it through the native
+lifecycle lock and artifact work. File tools in an already admitted turn reuse
+that admission while the fence drains. Side forks and returns hold the parent
+through their native write, and a marked ordinary parent refuses both. A
+genuinely unknown native write outcome prevents that target from closing
+admission in the current runtime generation.
+
+This does not make existing ordinary chats ready to mark. Chat-source Research
+publication recovery still only holds Main across reconciliation; ordinary chat
+deletion and its side-chat cascade also need to be serialized with conversion.
+The shared artifact and journal limits below apply to ordinary conversion too.
 
 This fence does not mark Main or enable connector use. Main's first creation is
 outside the fence; a marker operation must prove the exact native entry already

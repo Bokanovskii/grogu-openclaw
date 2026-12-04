@@ -347,7 +347,7 @@ export function isExactProtectedMainChat(entry: SessionEntry, profileId: string)
   );
 }
 
-export function tracksProtectedChatTurnWrites(entry: SessionEntry, profileId: string) {
+export function tracksProtectedChatAdmission(entry: SessionEntry, profileId: string) {
   return isOrdinaryProtectedChat(entry) || isExactProtectedMainChat(entry, profileId);
 }
 
@@ -421,13 +421,13 @@ export function createProtectedChats(options: {
     }
     authority.assertCurrent();
   };
-  const withMainWrite = <T>(
+  const withTrackedChatWrite = <T>(
     authority: ProtectedChatAuthority,
     entry: SessionEntry,
     write: () => Promise<T>,
     admittedTurn?: ProtectedChatWriteAdmission,
   ) =>
-    options.chatDisclosures && isExactProtectedMainChat(entry, authority.profileId)
+    options.chatDisclosures && tracksProtectedChatAdmission(entry, authority.profileId)
       ? options.chatDisclosures.withTranscriptWrite(
           { ownerProfileId: authority.profileId, chatId: entry.sessionId },
           write,
@@ -546,7 +546,7 @@ export function createProtectedChats(options: {
       );
     }
     let committed = false;
-    const entry = await withMainWrite(authority, current, () =>
+    const entry = await withTrackedChatWrite(authority, current, () =>
       applySessionEntryOperation(
         scope(authority, id),
         {
@@ -1550,7 +1550,7 @@ export function createProtectedChats(options: {
           };
         },
       };
-      const saved = await withMainWrite(
+      const saved = await withTrackedChatWrite(
         authority,
         entry,
         async () => {
@@ -1795,12 +1795,12 @@ export function createProtectedChats(options: {
             return await use();
           },
         });
-      if (!options.chatDisclosures || id !== protectedConversationId(authority.profileId, "main")) {
+      if (!options.chatDisclosures) {
         return await run();
       }
-      // Take Main custody before waiting for the native lock. The locked read still checks liveness.
+      // Take custody before waiting for the native lock. The locked read still checks liveness.
       const entry = await readEntry(authority, id);
-      return await withMainWrite(authority, entry, run, admittedTurn);
+      return await withTrackedChatWrite(authority, entry, run, admittedTurn);
     },
     async saveChildResult(
       authority: ProtectedChatAuthority,
@@ -1874,7 +1874,7 @@ export function createProtectedChats(options: {
         });
       const target = { ownerProfileId: authority.profileId, chatId: id };
       const saved =
-        options.chatDisclosures && tracksProtectedChatTurnWrites(entry, authority.profileId)
+        options.chatDisclosures && tracksProtectedChatAdmission(entry, authority.profileId)
           ? await options.chatDisclosures.withTranscriptWrite(target, append, admission)
           : await append();
       authority.assertCurrent();
@@ -2088,95 +2088,88 @@ export function createProtectedChats(options: {
       const parent = requested.protectedSideParentId
         ? await readEntry(authority, requested.protectedSideParentId)
         : requested;
-      if (
-        parent.protectedAutomationRunId ||
-        parent.protectedAuthoringKind ||
-        (await isOwnerPrivate(authority, parent.sessionId))
-      ) {
-        throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
-      }
-      const owned = await ownedEntries(authority);
-      const replay = owned.find((entry) => entry.protectedSideRequestId === input.requestId);
-      if (replay) {
-        if (replay.protectedSideParentId !== parent.sessionId) {
-          throw new ProtectedError(
-            409,
-            "request_conflict",
-            "This request already created a side chat for another chat.",
-          );
-        }
-        return { chat: summary(replay), created: false };
-      }
-      if (owned.filter(chargesChatBudget).length >= options.maxChatsPerUser) {
-        throw new ProtectedError(
-          413,
-          "quota_exceeded",
-          "Your chat budget is full. Export or delete a chat.",
-        );
-      }
-      const parentAgentId = summary(parent).selectedAgentId;
-      const selectedAgentId =
-        input.selectedAgentId ??
-        (parentAgentId && options.agentCatalog.getSelectable(parentAgentId)
-          ? parentAgentId
-          : options.agentCatalog.defaultAgentId);
-      if (!options.agentCatalog.getSelectable(selectedAgentId)) {
-        throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
-      }
-      const parentEvents = await loadTranscriptEvents({
-        ...scope(authority, parent.sessionId),
-        sessionId: parent.sessionId,
-      });
-      authority.assertCurrent();
-      const source = resolveParentForkSourceTranscript(parentEvents, "last-completed");
-      const id = randomUUID();
-      const now = Date.now();
-      const entry: SessionEntry = {
-        sessionId: id,
-        lifecycleRevision: randomUUID(),
-        updatedAt: now,
-        createdAt: now,
-        displayName: input.title ?? "Side chat",
-        protectedAgentId: selectedAgentId,
-        protectedSideParentId: parent.sessionId,
-        protectedSideRequestId: input.requestId,
-        createdVia: "plugin",
-        createdActor: { type: "human", source: "profile", id: authority.profileId },
-      };
-      const forkEvents = source
-        ? buildForkedChildTranscriptEvents({
-            parentSessionFile: formatSqliteSessionFileMarker({
-              agentId,
-              sessionId: parent.sessionId,
-              storePath,
-            }),
-            source,
-            targetSessionId: id,
-          })
-        : [];
-      const inherited = projectTranscriptSource(entry, forkEvents).chat.messages;
-      const last = inherited.at(-1);
-      if (!last) {
-        throw new ProtectedError(
-          422,
-          "side_unavailable",
-          "Send a message in this chat before starting a side chat.",
-        );
-      }
-      entry.protectedSideForkedAt = {
-        messageId: last.id,
-        messageCount: inherited.length,
-        eventCount: forkEvents.length,
-      };
-      const result = await withMainWrite(authority, parent, async () => {
-        // A fork can prepare its snapshot before admission, but cannot copy it after privacy wins.
+      return await withTrackedChatWrite(authority, parent, async () => {
         if (
-          isExactProtectedMainChat(parent, authority.profileId) &&
+          parent.protectedAutomationRunId ||
+          parent.protectedAuthoringKind ||
           (await isOwnerPrivate(authority, parent.sessionId))
         ) {
           throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
         }
-        return await createSessionEntryWithTranscript(
+        const owned = await ownedEntries(authority);
+        const replay = owned.find((entry) => entry.protectedSideRequestId === input.requestId);
+        if (replay) {
+          if (replay.protectedSideParentId !== parent.sessionId) {
+            throw new ProtectedError(
+              409,
+              "request_conflict",
+              "This request already created a side chat for another chat.",
+            );
+          }
+          return { chat: summary(replay), created: false };
+        }
+        if (owned.filter(chargesChatBudget).length >= options.maxChatsPerUser) {
+          throw new ProtectedError(
+            413,
+            "quota_exceeded",
+            "Your chat budget is full. Export or delete a chat.",
+          );
+        }
+        const parentAgentId = summary(parent).selectedAgentId;
+        const selectedAgentId =
+          input.selectedAgentId ??
+          (parentAgentId && options.agentCatalog.getSelectable(parentAgentId)
+            ? parentAgentId
+            : options.agentCatalog.defaultAgentId);
+        if (!options.agentCatalog.getSelectable(selectedAgentId)) {
+          throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
+        }
+        const parentEvents = await loadTranscriptEvents({
+          ...scope(authority, parent.sessionId),
+          sessionId: parent.sessionId,
+        });
+        authority.assertCurrent();
+        const source = resolveParentForkSourceTranscript(parentEvents, "last-completed");
+        const id = randomUUID();
+        const now = Date.now();
+        const entry: SessionEntry = {
+          sessionId: id,
+          lifecycleRevision: randomUUID(),
+          updatedAt: now,
+          createdAt: now,
+          displayName: input.title ?? "Side chat",
+          protectedAgentId: selectedAgentId,
+          protectedSideParentId: parent.sessionId,
+          protectedSideRequestId: input.requestId,
+          createdVia: "plugin",
+          createdActor: { type: "human", source: "profile", id: authority.profileId },
+        };
+        const forkEvents = source
+          ? buildForkedChildTranscriptEvents({
+              parentSessionFile: formatSqliteSessionFileMarker({
+                agentId,
+                sessionId: parent.sessionId,
+                storePath,
+              }),
+              source,
+              targetSessionId: id,
+            })
+          : [];
+        const inherited = projectTranscriptSource(entry, forkEvents).chat.messages;
+        const last = inherited.at(-1);
+        if (!last) {
+          throw new ProtectedError(
+            422,
+            "side_unavailable",
+            "Send a message in this chat before starting a side chat.",
+          );
+        }
+        entry.protectedSideForkedAt = {
+          messageId: last.id,
+          messageCount: inherited.length,
+          eventCount: forkEvents.length,
+        };
+        const result = await createSessionEntryWithTranscript(
           scope(authority, id),
           ({ existingEntry }) => {
             authority.assertCurrent();
@@ -2186,12 +2179,12 @@ export function createProtectedChats(options: {
           },
           { requireWriteSuccess: true, commitGuard: authority.assertCurrent },
         );
+        authority.assertCurrent();
+        if (!result.ok) {
+          throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
+        }
+        return { chat: summary(result.entry), created: true };
       });
-      authority.assertCurrent();
-      if (!result.ok) {
-        throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
-      }
-      return { chat: summary(result.entry), created: true };
     },
     /** Copies chosen side replies into the parent as one message; no model call. */
     async returnSide(
@@ -2207,82 +2200,86 @@ export function createProtectedChats(options: {
         throw new ProtectedError(422, "side_unavailable", "This chat is not a side chat.");
       }
       const parentId = side.protectedSideParentId;
-      const source = await readTranscriptSource(authority, parentId);
-      const settle = (parent: SessionEntry, events: typeof source.events, messageId: string) => {
-        const message = projectTranscriptSource(parent, events).chat.messages.find(
-          (candidate) => candidate.id === messageId,
+      const parentEntry = await readEntry(authority, parentId);
+      return await withTrackedChatWrite(authority, parentEntry, async () => {
+        if (isOrdinaryProtectedChat(parentEntry) && (await isOwnerPrivate(authority, parentId))) {
+          throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
+        }
+        const source = await readTranscriptSource(authority, parentId);
+        const settle = (parent: SessionEntry, events: typeof source.events, messageId: string) => {
+          const message = projectTranscriptSource(parent, events).chat.messages.find(
+            (candidate) => candidate.id === messageId,
+          );
+          if (!message?.sideNote || message.sideNote.chatId !== sideId) {
+            throw new ProtectedError(
+              409,
+              "request_conflict",
+              "This request already sent a reply from another chat.",
+            );
+          }
+          return { parent: { id: parentId, version: String(parent.updatedAt) }, message };
+        };
+        const idempotencyKey = `protected-side-return:${input.requestId}`;
+        const prior = source.events.find(
+          (event) =>
+            isRecord(event) &&
+            isRecord(event.message) &&
+            event.message.idempotencyKey === idempotencyKey,
         );
-        if (!message?.sideNote || message.sideNote.chatId !== sideId) {
+        if (prior && isRecord(prior) && typeof prior.id === "string") {
+          return settle(source.entry, source.events, prior.id);
+        }
+        const own = (await readWithUsage(authority, sideId)).chat.messages;
+        const chosen = new Set(input.messageIds);
+        const replies = own.filter((message) => chosen.has(message.id));
+        if (
+          replies.length !== chosen.size ||
+          replies.some(
+            (reply) =>
+              reply.role !== "assistant" ||
+              reply.status !== "complete" ||
+              (!reply.text.trim() && !reply.widgets?.length),
+          )
+        ) {
           throw new ProtectedError(
-            409,
-            "request_conflict",
-            "This request already sent a reply from another chat.",
+            422,
+            "invalid_message",
+            "Choose finished replies from this side chat.",
           );
         }
-        return { parent: { id: parentId, version: String(parent.updatedAt) }, message };
-      };
-      const idempotencyKey = `protected-side-return:${input.requestId}`;
-      const prior = source.events.find(
-        (event) =>
-          isRecord(event) &&
-          isRecord(event.message) &&
-          event.message.idempotencyKey === idempotencyKey,
-      );
-      if (prior && isRecord(prior) && typeof prior.id === "string") {
-        return settle(source.entry, source.events, prior.id);
-      }
-      const own = (await readWithUsage(authority, sideId)).chat.messages;
-      const chosen = new Set(input.messageIds);
-      const replies = own.filter((message) => chosen.has(message.id));
-      if (
-        replies.length !== chosen.size ||
-        replies.some(
-          (reply) =>
-            reply.role !== "assistant" ||
-            reply.status !== "complete" ||
-            (!reply.text.trim() && !reply.widgets?.length),
-        )
-      ) {
-        throw new ProtectedError(
-          422,
-          "invalid_message",
-          "Choose finished replies from this side chat.",
-        );
-      }
-      const widgets = [
-        ...new Map(
-          replies.flatMap((reply) => reply.widgets ?? []).map((widget) => [widget.id, widget]),
-        ).values(),
-      ]
-        .slice(0, 20)
-        .map((widget) => ({ id: widget.id, title: widget.title }));
-      const title = side.displayName ?? "Side chat";
-      const message = {
-        role: "assistant",
-        content: [
-          {
-            type: "text",
-            text: composeSideReturnText(
-              replies.map((reply) => reply.text),
-              input.note,
-              widgets.map((widget) => widget.title),
-            ),
-          },
-        ],
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        model: sideReturnModel,
-        usage: makeZeroUsageSnapshot(),
-        stopReason: "stop",
-        timestamp: Date.now(),
-        protectedSideNote: { chatId: sideId, title },
-        protectedSideWidgets: widgets,
-      } satisfies SessionTranscriptAssistantMessage & {
-        protectedSideNote: { chatId: string; title: string };
-        protectedSideWidgets: Widget[];
-      };
-      const saved = await withMainWrite(authority, source.entry, () =>
-        withStorage(() =>
+        const widgets = [
+          ...new Map(
+            replies.flatMap((reply) => reply.widgets ?? []).map((widget) => [widget.id, widget]),
+          ).values(),
+        ]
+          .slice(0, 20)
+          .map((widget) => ({ id: widget.id, title: widget.title }));
+        const title = side.displayName ?? "Side chat";
+        const message = {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: composeSideReturnText(
+                replies.map((reply) => reply.text),
+                input.note,
+                widgets.map((widget) => widget.title),
+              ),
+            },
+          ],
+          api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+          provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+          model: sideReturnModel,
+          usage: makeZeroUsageSnapshot(),
+          stopReason: "stop",
+          timestamp: Date.now(),
+          protectedSideNote: { chatId: sideId, title },
+          protectedSideWidgets: widgets,
+        } satisfies SessionTranscriptAssistantMessage & {
+          protectedSideNote: { chatId: string; title: string };
+          protectedSideWidgets: Widget[];
+        };
+        const saved = await withStorage(() =>
           appendExactAssistantMessageToSessionTranscript({
             ...scope(authority, parentId),
             expectedSessionId: parentId,
@@ -2291,14 +2288,14 @@ export function createProtectedChats(options: {
             message,
             assertCurrent: authority.assertCurrent,
           }),
-        ),
-      );
-      authority.assertCurrent();
-      if (!saved.ok) {
-        throw new ProtectedError(500, "save_failed", "The reply could not be sent.");
-      }
-      const after = await readTranscriptSource(authority, parentId);
-      return settle(after.entry, after.events, saved.messageId);
+        );
+        authority.assertCurrent();
+        if (!saved.ok) {
+          throw new ProtectedError(500, "save_failed", "The reply could not be sent.");
+        }
+        const after = await readTranscriptSource(authority, parentId);
+        return settle(after.entry, after.events, saved.messageId);
+      });
     },
     async selectAgent(
       authority: ProtectedChatAuthority,

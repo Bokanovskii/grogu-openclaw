@@ -1,5 +1,7 @@
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
+import { unavailable } from "./errors.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 
 export type ProtectedChatTarget = { ownerProfileId: string; chatId: string };
@@ -21,8 +23,31 @@ export function stripPrivateDisclosureHeaders(headers: Headers) {
 export function createProtectedChatDisclosures() {
   const active = new Map<string, { holds: number; exports: number }>();
   const closed = new Map<string, () => void>();
+  const unconfirmedWrites = new Set<string>();
   const key = ({ ownerProfileId, chatId }: ProtectedChatTarget) =>
     JSON.stringify([ownerProfileId, chatId]);
+  const hold = (id: string, exporting: boolean) => {
+    const state = active.get(id) ?? { holds: 0, exports: 0 };
+    active.set(id, state);
+    state.holds++;
+    if (exporting) {
+      state.exports++;
+    }
+    return () => {
+      if (exporting) {
+        state.exports--;
+      }
+      if (--state.holds === 0) {
+        active.delete(id);
+        closed.get(id)?.();
+      }
+    };
+  };
+  const assertWritesSettled = (id: string) => {
+    if (unconfirmedWrites.has(id)) {
+      unavailable("The service could not confirm an earlier chat write.");
+    }
+  };
   const beginCloseTrackedAdmission = (target: ProtectedChatTarget) => {
     const id = key(target);
     if (closed.has(id)) {
@@ -57,36 +82,40 @@ export function createProtectedChatDisclosures() {
       if (closed.has(id)) {
         return false;
       }
-      if (!onSettled) {
-        return true;
-      }
-      const state = active.get(id) ?? { holds: 0, exports: 0 };
-      active.set(id, state);
-      state.holds++;
-      if (kind === "export") {
-        state.exports++;
-      }
-      onSettled(() => {
-        if (kind === "export") {
-          state.exports--;
-        }
-        if (--state.holds === 0) {
-          active.delete(id);
-          closed.get(id)?.();
-        }
-      });
+      onSettled?.(hold(id, kind === "export"));
       return true;
+    },
+    async withTranscriptWrite<T>(target: ProtectedChatTarget, write: () => Promise<T>): Promise<T> {
+      const id = key(target);
+      if (closed.has(id)) {
+        unavailable("The service could not save this chat update. Try again shortly.");
+      }
+      const release = hold(id, false);
+      try {
+        // The exact append joins retained native settlement, not just its commit grant.
+        return await write();
+      } catch (error) {
+        if (hasSqliteWorkerOutcomeUnknown(error)) {
+          unconfirmedWrites.add(id);
+        }
+        throw error;
+      } finally {
+        release();
+      }
     },
     // This closes only this registry's tracked admissions. It is not authority to write a marker.
     async closeTrackedAdmission(target: ProtectedChatTarget, signal: AbortSignal) {
       signal.throwIfAborted();
+      const id = key(target);
       const admission = beginCloseTrackedAdmission(target);
       if (admission.status !== "closing") {
         return admission;
       }
       try {
+        assertWritesSettled(id);
         await admission.drain(signal);
         signal.throwIfAborted();
+        assertWritesSettled(id);
         return { status: "closed", reopen: admission.reopen } as const;
       } catch (error) {
         admission.reopen();

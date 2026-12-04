@@ -3753,6 +3753,12 @@ on that runtime can keep serving. The socket stays open during the operation;
 maintenance, cancellation, timeout, or disconnect invalidates the lease. A
 completed or disconnected lease cannot be reused.
 
+The local fence also blocks new writes that save specialist replies to an
+ordinary chat. It waits for the SQLite worker to settle earlier writes. If the
+worker cannot confirm a write outcome, the runtime refuses to close admission
+for that chat. This does not cover ordinary turn writes, file writes, or
+member-visible feedback and Usage.
+
 Neither fence makes an existing chat private. A future transition must keep
 both fences live, fence profile workers and derived output, and check the live
 link and grants in the same sharing transaction that writes the marker. The

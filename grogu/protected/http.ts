@@ -761,8 +761,8 @@ export function createProtectedHttp(options: {
   const encryption = options.encryption ?? ownedEncryption;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
-  const chats = createProtectedChats({ ...options, agentCatalog });
   const chatDisclosures = createProtectedChatDisclosures();
+  const chats = createProtectedChats({ ...options, agentCatalog, chatDisclosures });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
   const admitStorage = options.storageLimits

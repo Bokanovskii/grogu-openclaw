@@ -12,9 +12,11 @@ import type {
   ScriptInvocation,
 } from "./member-scripts.js";
 import {
+  MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES as outputBytes,
   MemberWorkerAdmissionFailure,
   MemberWorkerFailure,
   memberWorkerAdmissionCode,
+  type MemberWorkerAcceptanceSettlement,
   type MemberWorkerAdmissionCode,
 } from "./member-worker-contract.js";
 
@@ -23,7 +25,6 @@ const probeMilliseconds = 90_000;
 const expiryMilliseconds = 45_000;
 const cleanupMilliseconds = 180_000;
 const evidenceMilliseconds = 5_000;
-const outputBytes = 2048;
 const probePath = "installed_acceptance.py";
 const idleNanoseconds = BigInt(idleMilliseconds) * 1_000_000n;
 const runtimeResultPath = "runtime-result.txt";
@@ -121,6 +122,7 @@ export type MemberWorkerAcceptanceEvidence = {
   scopesRetired: boolean;
   retention: "pending" | "confirmed" | "unconfirmed";
   failure?: string;
+  settlementFailure?: MemberWorkerAcceptanceSettlement;
   admissionFailure?: {
     phase: "broker-admission" | "current-authority" | "native-readiness" | "browser-module";
     code: MemberWorkerAdmissionCode | "authority-lost" | "aborted";
@@ -467,14 +469,38 @@ export async function runMemberWorkerAcceptance(options: {
           await assertCurrent();
           status = await session.bindings.status();
         }
-        if (
-          status.state !== "exited" ||
-          status.exitCode !== 0 ||
-          !status.executionSettled ||
-          status.workspaceClosed ||
-          status.textTruncated ||
-          status.textBytes > outputBytes
-        ) {
+        const failedChecks: MemberWorkerAcceptanceSettlement["failedChecks"] = [];
+        if (status.state !== "exited") {
+          failedChecks.push("state");
+        }
+        if (status.exitCode !== 0) {
+          failedChecks.push("exitCode");
+        }
+        if (!status.executionSettled) {
+          failedChecks.push("executionSettled");
+        }
+        if (status.workspaceClosed) {
+          failedChecks.push("workspaceClosed");
+        }
+        if (status.textTruncated) {
+          failedChecks.push("textTruncated");
+        }
+        if (status.textBytes > outputBytes) {
+          failedChecks.push("textBytes");
+        }
+        if (failedChecks.length > 0) {
+          evidence.settlementFailure = {
+            failedChecks,
+            status: {
+              state: status.state,
+              settled: status.settled,
+              executionSettled: status.executionSettled,
+              workspaceClosed: status.workspaceClosed,
+              exitCode: status.exitCode,
+              textBytes: status.textBytes,
+              textTruncated: status.textTruncated,
+            },
+          };
           fail("program-settlement");
         }
         const output = await session.bindings.output({ offset: 0, limit: outputBytes });

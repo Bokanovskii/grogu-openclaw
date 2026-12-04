@@ -512,6 +512,10 @@ errors retain only their known codes. Untyped or unrecognized errors use
 boundary, not a diagnosis of an untyped exception. Previously latched failures
 still refuse admission; this diagnostic does not reset them or retry work.
 Existing receipt fields, failed outcomes, cleanup, and deadlines are unchanged.
+For `program-settlement`, `evidence.settlementFailure` names each failed check
+and records the terminal status flags, exit code, and output byte count.
+It contains no program output. The maintenance client checks this shape and
+still returns a nonzero exit status for a failed acceptance.
 
 ### Prepare exact artifacts
 

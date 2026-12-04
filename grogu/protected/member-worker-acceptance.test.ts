@@ -345,6 +345,22 @@ for (const [language, kind, reason, cleanup] of [
     assert.ok("value" in result);
     assert.equal(result.value.outcome, "failed");
     assert.equal(result.value.failure, reason);
+    if (kind === "execution") {
+      assert.deepEqual(result.value.settlementFailure, {
+        failedChecks: ["exitCode"],
+        status: {
+          state: "exited",
+          settled: true,
+          executionSettled: true,
+          workspaceClosed: false,
+          exitCode: 1,
+          textBytes: 8,
+          textTruncated: false,
+        },
+      });
+    } else {
+      assert.equal(result.value.settlementFailure, undefined);
+    }
     assert.equal(result.value.idleElapsedNs, undefined);
     assert.equal(result.value.cleanup, cleanup ? "unconfirmed" : "confirmed");
     assert.ok(Buffer.byteLength(JSON.stringify(f.owner.currentResult())) < 8192);

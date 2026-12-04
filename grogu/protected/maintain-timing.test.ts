@@ -1,11 +1,84 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createProtectedDeploymentControl } from "./deployment-control.js";
 import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
+
+void test("worker maintenance emits bounded settlement failure evidence and refuses raw output", async (t) => {
+  const cleanupState: { closeControl?: () => Promise<void> } = {};
+  const home = useAutoCleanupTempDirTracker((cleanup) =>
+    t.after(async () => {
+      await cleanupState.closeControl?.();
+      cleanup();
+    }),
+  ).make("gproof-");
+  const config = path.join(home, "config");
+  await mkdir(config, { mode: 0o700 });
+  const status = {
+    state: "failed",
+    settled: true,
+    executionSettled: true,
+    workspaceClosed: false,
+    exitCode: null,
+    textBytes: 43,
+    textTruncated: false,
+  };
+  const settlementFailure = { failedChecks: ["state", "exitCode"], status };
+  let includeRawOutput = false;
+  const control = await createProtectedDeploymentControl(
+    path.join(config, "runtime-control.sock"),
+    async () => ({
+      ownership: "operator-synthetic",
+      scope: "ordinary-runtime-clock-idle-expiry",
+      evidence: {
+        outcome: "failed",
+        failure: "program-settlement",
+        settlementFailure: includeRawOutput
+          ? { ...settlementFailure, status: { ...status, output: "never-export" } }
+          : settlementFailure,
+      },
+    }),
+  );
+  cleanupState.closeControl = () => control.close();
+  const run = () =>
+    new Promise<{ code: string | number | undefined; stdout: string; stderr: string }>(
+      (resolve) => {
+        execFile(
+          process.execPath,
+          [
+            "--import",
+            "./scripts/tsx.mjs",
+            "grogu/protected/maintain.ts",
+            "member-worker-acceptance",
+          ],
+          {
+            env: {
+              ...process.env,
+              HOME: home,
+              OPENCLAW_STATE_DIR: path.join(home, "state"),
+              OPENCLAW_CONFIG_PATH: path.join(config, "openclaw.json"),
+              OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets", "storage-key"),
+            },
+          },
+          (error, stdout, stderr) => resolve({ code: error?.code ?? undefined, stdout, stderr }),
+        );
+      },
+    );
+  const refusal = await run();
+  assert.equal(refusal.code, 1, refusal.stderr);
+  assert.deepEqual(JSON.parse(refusal.stdout).evidence.settlementFailure, settlementFailure);
+  includeRawOutput = true;
+  const invalid = await run();
+  assert.equal(invalid.code, 1);
+  assert.equal(invalid.stdout, "");
+  assert.match(invalid.stderr, /settlement evidence is invalid/u);
+  assert.doesNotMatch(invalid.stderr, /never-export/u);
+});
 
 void test("maintenance returns only recent numeric turn timing fields", async (t) => {
   const home = path.resolve(".artifacts", `protected-timing-${randomUUID()}`);

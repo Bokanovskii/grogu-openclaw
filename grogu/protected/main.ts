@@ -9,6 +9,7 @@ import { createProtectedBrowserBroker } from "./browser/broker.js";
 import {
   createProtectedDeploymentControl,
   createProtectedRuntimeDisclosureTransport,
+  ownerCopilotQualificationAction,
 } from "./deployment-control.js";
 import { readSettingsJson } from "./deployment-settings.js";
 import { publicError } from "./errors.js";
@@ -414,6 +415,8 @@ export async function startProtectedRuntime(configPath: string | undefined) {
       let result: unknown;
       if (action === "member-worker-acceptance") {
         result = await scriptAcceptance.run(signal);
+      } else if (action === ownerCopilotQualificationAction) {
+        result = await app.qualifyOwnerCopilot(signal);
       } else if (action === "drain") {
         scriptAcceptance.beginClose();
         result = await app.drainUserRequests();

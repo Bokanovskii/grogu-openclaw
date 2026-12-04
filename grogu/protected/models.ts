@@ -204,7 +204,7 @@ export function createProtectedCopilotModelLookup(
           "The private model route is unavailable.",
         );
       }
-      if (domain === DEFAULT_GITHUB_COPILOT_DOMAIN) {
+      if (pinnedEndpoint === undefined && domain === DEFAULT_GITHUB_COPILOT_DOMAIN) {
         key = createHash("sha256")
           .update(JSON.stringify([authority.profileId, credential.accessToken]))
           .digest("hex");

@@ -9,6 +9,71 @@ import { createProtectedDeploymentControl } from "./deployment-control.js";
 import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 
+void test("Copilot maintenance accepts no selection and prints only a closed status", async (t) => {
+  const cleanupState: { closeControl?: () => Promise<void> } = {};
+  const home = useAutoCleanupTempDirTracker((cleanup) =>
+    t.after(async () => {
+      await cleanupState.closeControl?.();
+      cleanup();
+    }),
+  ).make("gproof-");
+  const config = path.join(home, "config");
+  await mkdir(config, { mode: 0o700 });
+  let result: unknown = "qualified";
+  let calls = 0;
+  const control = await createProtectedDeploymentControl(
+    path.join(config, "runtime-control.sock"),
+    async (action) => {
+      assert.equal(action, "qualify-owner-copilot");
+      calls++;
+      return result;
+    },
+  );
+  cleanupState.closeControl = () => control.close();
+  const run = (...args: string[]) =>
+    new Promise<{ code: string | number | undefined; stdout: string; stderr: string }>(
+      (resolve) => {
+        execFile(
+          process.execPath,
+          [
+            "--import",
+            "./scripts/tsx.mjs",
+            "grogu/protected/maintain.ts",
+            "qualify-owner-copilot",
+            ...args,
+          ],
+          {
+            env: {
+              ...process.env,
+              HOME: home,
+              OPENCLAW_STATE_DIR: path.join(home, "state"),
+              OPENCLAW_CONFIG_PATH: path.join(config, "openclaw.json"),
+              OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets", "storage-key"),
+            },
+          },
+          (error, stdout, stderr) => resolve({ code: error?.code, stdout, stderr }),
+        );
+      },
+    );
+  const qualified = await run();
+  assert.equal(qualified.code, undefined, qualified.stderr);
+  assert.equal(qualified.stdout, '{"status":"qualified"}\n');
+  result = "unavailable";
+  const unavailable = await run();
+  assert.equal(unavailable.code, 1, unavailable.stderr);
+  assert.equal(unavailable.stdout, '{"status":"unavailable"}\n');
+  result = { status: "qualified", details: "synthetic-private-diagnostic" };
+  const invalid = await run();
+  assert.equal(invalid.code, 1);
+  assert.equal(invalid.stdout, "");
+  assert.match(invalid.stderr, /qualification status is invalid/u);
+  assert.doesNotMatch(invalid.stderr, /synthetic-private-diagnostic/u);
+  const selection = await run("another-owner");
+  assert.equal(selection.code, 1);
+  assert.equal(selection.stdout, "");
+  assert.equal(calls, 3);
+});
+
 void test("worker maintenance emits bounded settlement failure evidence and refuses raw output", async (t) => {
   const cleanupState: { closeControl?: () => Promise<void> } = {};
   const home = useAutoCleanupTempDirTracker((cleanup) =>

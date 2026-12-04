@@ -982,7 +982,6 @@ export function createProtectedHttp(options: {
     request: Request,
     account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
     presentation?: Parameters<typeof fetchProtectedCopilotModels>[2],
-    settingsSignal?: AbortSignal,
   ) => {
     const pinned = presentation?.freshPublicAccountEndpoint !== undefined;
     try {
@@ -990,10 +989,10 @@ export function createProtectedHttp(options: {
         account.credential,
         {
           profileId: account.requestProfileId,
-          signal: settingsSignal ?? request.signal,
+          signal: request.signal,
           revalidate: pinned ? account.revalidateOwnSelection : account.revalidate,
           ...(pinned ? { assertCurrent: account.assertCurrent } : {}),
-          ...(settingsSignal ? {} : { invalidate: account.invalidate }),
+          invalidate: account.invalidate,
         },
         presentation,
       );
@@ -1233,8 +1232,28 @@ export function createProtectedHttp(options: {
       ? { origin, status: conversationReadStatus }
       : undefined;
   };
+  const qualifyOwnCopilotAccount = async (
+    scope: ProtectedChatAuthority & { revalidate(): Promise<void> },
+    origin: string,
+    signal: AbortSignal,
+  ) => {
+    const account = await modelAccounts.prepare(scope);
+    const models = await fetchProtectedCopilotModels(
+      account.credential,
+      {
+        profileId: account.requestProfileId,
+        signal,
+        assertCurrent: account.assertCurrent,
+        revalidate: account.revalidateOwnSelection,
+      },
+      { freshPublicAccountEndpoint: origin },
+    );
+    if (!models.some((model) => isQualifiedPrivateCopilotModel(model, origin))) {
+      throw new ProtectedError(403, "model_unavailable", "The private model route is unavailable.");
+    }
+    return account;
+  };
   const qualifyMainMessagesSettings = async (
-    request: Request,
     sessionHash: string,
     owner: LocalMainConnectorHost["owner"],
     scope: ProtectedChatAuthority & { revalidate(): Promise<void> },
@@ -1259,22 +1278,8 @@ export function createProtectedHttp(options: {
       throw error;
     };
     try {
-      const account = await modelAccounts.prepare(scope, {
-        modelId: PRIVATE_CONNECTOR_COPILOT_MODEL,
-      });
-      if (account.grant || account.requestProfileId !== owner.profileId) {
-        return settingsUnavailable();
-      }
-      const models = await fetchServerCopilotModels(
-        request,
-        account,
-        { freshPublicAccountEndpoint: host.origin },
-        signal,
-      );
-      if (
-        !models.some((model) => isQualifiedPrivateCopilotModel(model, host.origin)) ||
-        !(await host.status.observe(signal))
-      ) {
+      const account = await qualifyOwnCopilotAccount(scope, host.origin, signal);
+      if (!(await host.status.observe(signal))) {
         return settingsUnavailable();
       }
       await account.revalidateOwnSelection();
@@ -7735,13 +7740,7 @@ export function createProtectedHttp(options: {
             ? {
                 confirmMainPrivate: "confirmMainPrivate" in update,
                 qualify: (currentOwner, scope, signal) =>
-                  qualifyMainMessagesSettings(
-                    request,
-                    session.sessionHash,
-                    currentOwner,
-                    scope,
-                    signal,
-                  ),
+                  qualifyMainMessagesSettings(session.sessionHash, currentOwner, scope, signal),
               }
             : undefined,
         ).catch((error: unknown) => {
@@ -12905,6 +12904,74 @@ export function createProtectedHttp(options: {
       withClosedAdmission?: WithClosedProtectedChatAdmission,
     ) {
       return fetchProtected(request, onSettled, withClosedAdmission);
+    },
+    async qualifyOwnerCopilot(lifetime: AbortSignal): Promise<"qualified" | "unavailable"> {
+      const {
+        ownerSubject: subject,
+        accessIssuer: issuer,
+        privateConnectorCopilotOrigin,
+      } = options;
+      if (
+        !assertStorageHostCurrent ||
+        !subject ||
+        !privateConnectorCopilotOrigin ||
+        !isPublicCopilotAccountEndpoint(privateConnectorCopilotOrigin)
+      ) {
+        return "unavailable";
+      }
+      const signal = AbortSignal.any([lifetime, shutdown.signal]);
+      const assertRuntimeCurrent = () => {
+        signal.throwIfAborted();
+        assertStorageHostCurrent();
+        if (releaseMaintenance.active) {
+          throw new ProtectedError(503, "service_maintenance", "The service is updating.");
+        }
+      };
+      try {
+        assertRuntimeCurrent();
+        const owner = (await listProtectedAdmissions(options.stateDir)).find(
+          (entry) =>
+            entry.status === "approved" && entry.issuer === issuer && entry.subject === subject,
+        );
+        if (!owner?.profileId) {
+          return "unavailable";
+        }
+        const { id, profileId, revision } = owner;
+        const assertCurrent = () => {
+          assertRuntimeCurrent();
+          if (
+            retiringAdmissions.has(id) ||
+            retiringProfiles.has(profileId) ||
+            deniedProfiles.has(profileId)
+          ) {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
+        };
+        const revalidate = async () => {
+          if (
+            !(await updateCanonicalUserProfileAccess(
+              { action: "protected-profile-current", id, profileId, issuer, subject, revision },
+              { env: chats.env, assertCurrent },
+            ))
+          ) {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
+          assertCurrent();
+        };
+        const account = await qualifyOwnCopilotAccount(
+          { profileId, assertCurrent, revalidate },
+          privateConnectorCopilotOrigin,
+          signal,
+        );
+        await account.revalidateOwnSelection();
+        account.assertCurrent();
+        return "qualified";
+      } catch (error) {
+        if (error instanceof ProtectedError) {
+          return "unavailable";
+        }
+        throw error;
+      }
     },
     async drainUserRequests(signal?: AbortSignal) {
       releaseMaintenance.begin();

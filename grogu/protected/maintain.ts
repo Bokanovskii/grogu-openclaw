@@ -123,6 +123,24 @@ async function main() {
   resolveProtectedStorageKeyFile();
   const configDir = path.dirname(configPath);
   const runtimePath = path.join(configDir, "protected.json");
+  if (action === "qualify-owner-copilot" && arg === undefined && rest.length === 0) {
+    const { callProtectedDeploymentControl, ownerCopilotQualificationAction } =
+      await import("./deployment-control.js");
+    const status = await callProtectedDeploymentControl(
+      path.join(configDir, "runtime-control.sock"),
+      ownerCopilotQualificationAction,
+    ).catch(() => {
+      throw new MaintenanceRefused("The installed runtime could not run Copilot qualification.");
+    });
+    if (status !== "qualified" && status !== "unavailable") {
+      throw new MaintenanceRefused("The Copilot qualification status is invalid.");
+    }
+    process.stdout.write(`${JSON.stringify({ status })}\n`);
+    if (status === "unavailable") {
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (
     (action === "drain" || action === "member-worker-acceptance") &&
     arg === undefined &&
@@ -960,7 +978,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, qualify-owner-copilot, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

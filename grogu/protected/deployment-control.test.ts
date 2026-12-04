@@ -30,7 +30,7 @@ async function fixture(
   return { directory, socketPath, close };
 }
 
-test("private control carries only fixed empty acceptance and drain requests", async (t) => {
+test("private runtime control carries only fixed empty operations", async (t) => {
   const actions: string[] = [];
   const f = await fixture(t, async (action, signal) => {
     signal.throwIfAborted();
@@ -38,12 +38,17 @@ test("private control carries only fixed empty acceptance and drain requests", a
     return { operation: action };
   });
   assert.equal((await lstat(f.socketPath)).mode & 0o777, 0o600);
-  for (const action of ["member-worker-acceptance", "drain"]) {
+  const operations = ["member-worker-acceptance", "drain", "qualify-owner-copilot"];
+  for (const action of operations) {
     assert.deepEqual(await callProtectedDeploymentControl(f.socketPath, action), {
       operation: action,
     });
   }
-  assert.deepEqual(actions, ["member-worker-acceptance", "drain"]);
+  assert.deepEqual(actions, operations);
+  assert.throws(
+    () => callProtectedDeploymentControl(f.socketPath, "qualify-owner-copilot", "entry"),
+    /Unknown/u,
+  );
   for (const action of ["execute", "begin", "ready", "status"]) {
     assert.throws(() => callProtectedDeploymentControl(f.socketPath, action), /Unknown/u);
   }
@@ -58,6 +63,7 @@ test("private control rejects methods, payloads and caller-selected options befo
   const cases = [
     { method: "GET", route: "/member-worker-acceptance" },
     { method: "POST", route: "/member-worker-acceptance?runId=chosen" },
+    { method: "POST", route: "/qualify-owner-copilot?profile=chosen" },
     { method: "POST", route: "/execute" },
     { method: "POST", route: "/begin" },
     { method: "POST", route: "/ready" },
@@ -66,7 +72,7 @@ test("private control rejects methods, payloads and caller-selected options befo
     { method: "POST", route: "/member-worker-acceptance/", body: "" },
     {
       method: "POST",
-      route: "/member-worker-acceptance",
+      route: "/qualify-owner-copilot",
       headers: { "content-length": "1" },
       body: "x",
     },

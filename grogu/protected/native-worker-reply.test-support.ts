@@ -4,12 +4,36 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
+function nativeCommand(request: unknown): Record<string, unknown> | undefined {
+  if (isRecord(request) && request.type === "execute" && request.input instanceof Uint8Array) {
+    const command: unknown = deserialize(request.input);
+    if (isRecord(command)) {
+      return command;
+    }
+  }
+  return undefined;
+}
+
 export function holdNextNativeReply(
   t: TestContext,
   matches: (command: Record<string, unknown>) => boolean,
+  assertDispatch?: () => void,
 ) {
   const heldReply = Promise.withResolvers<() => void>();
-  const posted = t.mock.method(Worker.prototype, "postMessage");
+  const postMessage = Worker.prototype.postMessage;
+  const posted = t.mock.method(
+    Worker.prototype,
+    "postMessage",
+    function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
+      if (assertDispatch) {
+        const command = nativeCommand(args[0]);
+        if (command && matches(command)) {
+          assertDispatch();
+        }
+      }
+      postMessage.apply(this, args);
+    },
+  );
   let intercepted = false;
   t.mock.method(
     Worker.prototype,
@@ -21,18 +45,12 @@ export function holdNextNativeReply(
           ({ this: worker, arguments: [candidate] }) =>
             worker === this && isRecord(candidate) && candidate.id === reply.id,
         )?.arguments[0];
-        if (
-          isRecord(request) &&
-          request.type === "execute" &&
-          request.input instanceof Uint8Array
-        ) {
-          const command: unknown = deserialize(request.input);
-          if (isRecord(command) && matches(command)) {
-            intercepted = true;
-            // The grant and write are real. Hold only delivery of the native reply.
-            heldReply.resolve(() => EventEmitter.prototype.emit.call(this, event, ...args));
-            return true;
-          }
+        const command = nativeCommand(request);
+        if (command && matches(command)) {
+          intercepted = true;
+          // The grant and write are real. Hold only delivery of the native reply.
+          heldReply.resolve(() => EventEmitter.prototype.emit.call(this, event, ...args));
+          return true;
         }
       }
       return EventEmitter.prototype.emit.call(this, event, ...args);

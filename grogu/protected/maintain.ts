@@ -537,6 +537,39 @@ async function main() {
         }
       },
     );
+  if (action === "report-reader" && (arg === "issue" || arg === "revoke") && !rest.length) {
+    const [{ acquireProtectedStateOwner }, { issueProtectedReportReader }] = await Promise.all([
+      import("./state-owner.js"),
+      import("./report-reader.js"),
+    ]);
+    const owner = await acquireProtectedStateOwner(stateDir);
+    if (!owner) {
+      throw new MaintenanceRefused("Stop the listener before changing the reports reader grant.");
+    }
+    let token: string | undefined;
+    try {
+      await updateSettings((settings, original) => {
+        owner.assertCurrent();
+        const { reportReaderDigest: _previous, ...rest } = original;
+        if (arg === "revoke") {
+          return rest;
+        }
+        if (!settings.ownerSubject || !settings.testClientId) {
+          throw new MaintenanceRefused("Configure the owner and protected test client first.");
+        }
+        const grant = issueProtectedReportReader(settings.ownerSubject, settings.testClientId);
+        token = grant.token;
+        return { ...rest, reportReaderDigest: grant.digest };
+      });
+    } finally {
+      owner.release();
+    }
+    process.stderr.write("Restart the listener to apply the reports reader change.\n");
+    if (token) {
+      process.stdout.write(`${token}\n`);
+    }
+    return;
+  }
   if (
     action === "member-scripts" &&
     (arg === "status" || arg === "true" || arg === "false" || arg === "none") &&
@@ -911,7 +944,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

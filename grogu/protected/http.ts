@@ -708,6 +708,7 @@ export function createProtectedHttp(options: {
   stateDir: string;
   accessIssuer: string;
   ownerSubject?: string;
+  reportReader?: ReturnType<typeof import("./report-reader.js").createProtectedReportReader>;
   onRemoveSubject?: (subject: string) => void;
   onPolicyChanged?: () => void;
   isPolicyInFlight?: (id: string) => boolean;
@@ -5886,6 +5887,91 @@ export function createProtectedHttp(options: {
         await checkGrant();
         assertCurrent();
       };
+      if (pathname === "/report-reader/reports" || pathname.startsWith("/report-reader/reports/")) {
+        const reports = options.reportReader;
+        const reportId = /^\/report-reader\/reports\/([^/]+)$/u.exec(pathname)?.[1];
+        const listing = pathname === "/report-reader/reports";
+        const query = new URL(request.url).searchParams;
+        if (
+          !reports ||
+          method !== "GET" ||
+          (!listing && (!reportId || !uuidPattern.test(reportId))) ||
+          [...query.keys()].some((key) => key !== "status") ||
+          query.getAll("status").length > (listing ? 1 : 0) ||
+          (query.has("status") && query.get("status") !== "open" && query.get("status") !== "all")
+        ) {
+          return notFound();
+        }
+        const access = reports.admit(request, identity);
+        if (access === "denied") {
+          return notFound();
+        }
+        if (access === "rate-limited") {
+          reports.audit("rate-limited");
+          throw new ProtectedError(429, "rate_limit", "Try again later.");
+        }
+        const revalidateReport = async () => {
+          await revalidate();
+          const owner = (await listProtectedAdmissions(options.stateDir)).find(
+            (entry) =>
+              entry.status === "approved" &&
+              entry.issuer === options.accessIssuer &&
+              entry.subject === options.ownerSubject,
+          );
+          if (
+            !owner?.subject ||
+            !owner.profileId ||
+            deniedProfiles.has(owner.profileId) ||
+            !(await updateCanonicalUserProfileAccess(
+              {
+                action: "protected-profile-current",
+                id: owner.id,
+                profileId: owner.profileId,
+                issuer: owner.issuer,
+                subject: owner.subject,
+                revision: owner.revision,
+              },
+              { env: chats.env, assertCurrent },
+            )) ||
+            deniedProfiles.has(owner.profileId)
+          ) {
+            throw new ProtectedError(404, "not_found", "Not found.");
+          }
+          assertCurrent();
+        };
+        try {
+          await revalidateReport();
+          if (listing) {
+            const result = await listProtectedFeedbackReports(options.stateDir, {
+              status: query.get("status") === "all" ? "all" : "open",
+              now: Date.now(),
+              allTime: {},
+            });
+            await revalidateReport();
+            reports.audit("listed");
+            return json({
+              reports: result.reports.map(feedbackReportSummary),
+              openCount: result.openCount,
+            });
+          }
+          const report = await readProtectedFeedbackReport(options.stateDir, reportId!);
+          await revalidateReport();
+          if (!report) {
+            reports.audit("not-found");
+            return notFound();
+          }
+          reports.audit("read");
+          return json({
+            report: {
+              ...feedbackReportSummary(report),
+              description: redactFeedbackText(report.description).slice(0, 2000),
+            },
+          });
+        } catch (error) {
+          reports.audit("failed");
+          throw error;
+        }
+      }
       const holdLocalChatDisclosure = (
         target: ProtectedChatTarget,
         kind?: ProtectedChatDisclosureKind,

@@ -140,7 +140,7 @@ export function createMainConnectorGrant(
         turn.automationDraft ||
         turn.mentionedAgents.length ||
         turn.specialistRetry ||
-        !turn.privateMain ||
+        !turn.privateReplay ||
         !turn.sessionEntry ||
         !isExactProtectedMainChat(turn.sessionEntry, turn.profileId) ||
         turn.profileId !== scope.profileId ||

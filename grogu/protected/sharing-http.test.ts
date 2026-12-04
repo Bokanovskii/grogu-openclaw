@@ -5672,7 +5672,7 @@ void test("cross-chat history keeps exact Main held through tool delivery and re
 
 async function proveExistingMainPrivacy(
   t: TestContext,
-  mode: "full" | "unshared" | "connectors" = "full",
+  mode: "full" | "unshared" | "connectors" | "ordinary-replay" = "full",
 ) {
   const withGmail = mode === "connectors";
   const origin = withGmail ? "https://chat.bokanovski.com" : "https://alcove.example";
@@ -6025,7 +6025,7 @@ async function proveExistingMainPrivacy(
     assertSharingUnused();
     return;
   }
-  if (!gmailStore) {
+  if (mode === "full") {
     await assert.rejects(mark(authorityFor("owner")), { status: 403, code: "owner_required" });
     await assert.rejects(
       transport.bind(fixture.app, t.signal).markExistingMainPrivate(owner, t.signal),
@@ -6205,7 +6205,7 @@ async function proveExistingMainPrivacy(
         const history = JSON.stringify(body.messages);
         egressHistory.push(history);
         const sentinel =
-          history.includes(privateSummary) || user.includes(privateReply)
+          history.includes(privateSummary) || history.includes(privateReply)
             ? privateReply
             : "ordinary";
         const url = `http://127.0.0.1:1/${sentinel}`;
@@ -6465,6 +6465,66 @@ async function proveExistingMainPrivacy(
   const assertNoConnectorTools = () => {
     assert.ok(!offered.at(-1)!.some((name) => connectorNames.has(name)));
   };
+  const privateTools = [
+    "attachment_read",
+    ...SCRIPT_TOOL_NAMES.filter((name) => name !== "script_publish"),
+  ].toSorted();
+  if (mode === "ordinary-replay") {
+    const ordinary = await chats.create(owner, "Ordinary control");
+    const marked = await chats.create(
+      owner,
+      "Private replay",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "owner-private",
+    );
+    assert.equal(await chats.isOwnerPrivate(owner, ordinary.id), false);
+    assert.equal(await chats.isOwnerPrivate(owner, marked.id), true);
+    await appendTranscriptMessages(
+      { ...chats.scope(owner, marked.id), sessionId: marked.id },
+      {
+        messages: [
+          { message: { role: "user", content: privatePrompt } },
+          { message: { role: "assistant", content: privateReply, stopReason: "stop" } },
+        ],
+      },
+    );
+    await expectTurn(await sendConnectorTurn("admin", ordinary.id, false));
+    hostCalls.length = 0;
+    await expectTurn(await sendProbe(ordinary.id, "admin"));
+    assert.ok(egressSurfaces[0]?.includes("web_fetch"));
+    assert.ok(egressSurfaces[0]?.includes("browser_open"));
+    assert.doesNotMatch(egressHistory[0]!, /SYNTHETIC_PRIVATE_/u);
+    assert.deepEqual(hostCalls, ["browser-session", "browser-open"]);
+    const ordinarySdkLogCount = sdkLog.length;
+    assert.ok(ordinarySdkLogCount > 0);
+
+    hostCalls.length = 0;
+    localScriptsSupported = true;
+    const requestId = randomUUID();
+    grantRequests.add(requestId);
+    await expectTurn(await sendProbe(marked.id, "admin", false, requestId));
+    assert.match(egressHistory[1]!, /SYNTHETIC_PRIVATE_REPLY/u);
+    assert.deepEqual(egressSurfaces[1]?.toSorted(), privateTools);
+    assert.deepEqual(connectorCalls, []);
+    assert.deepEqual(hostCalls, ["private-script-session", "private-script-execute"]);
+    assert.match(egressResults[1]!, /SYNTHETIC_LOCAL_DOCUMENT/u);
+    for (const name of deniedCalls) {
+      assert.match(egressResults[1]!, new RegExp(`Tool ${name} not found`, "u"));
+    }
+
+    await mark();
+    scriptsEnabled = false;
+    probe = "all";
+    await expectTurn(await sendConnectorTurn());
+    assert.deepEqual(offered.at(-1)?.toSorted(), syntheticConnectorNames);
+    assert.deepEqual(connectorCalls.toSorted(), syntheticConnectorNames);
+    assert.equal(sdkLog.length, ordinarySdkLogCount);
+    await assertPrivateDiagnostics();
+    return;
+  }
   await expectTurn(await sendConnectorTurn());
   assertNoConnectorTools();
   assert.deepEqual(connectorCalls, []);
@@ -6689,7 +6749,12 @@ async function proveExistingMainPrivacy(
   );
   await expectTurn(await sendConnectorTurn("owner", otherMain));
   assertNoConnectorTools();
-  const sendProbe = (destination: string, member: Member, specialist = false) => {
+  function sendProbe(
+    destination: string,
+    member: Member,
+    specialist = false,
+    requestId = randomUUID(),
+  ) {
     scriptsEnabled = specialist || localScriptsSupported;
     return remote(
       `/chats/${destination}/turns`,
@@ -6703,7 +6768,7 @@ async function proveExistingMainPrivacy(
         ...(specialist ? { mentions: [{ agentId: "egress-specialist" }] } : {}),
         ...(member === "admin" && !specialist
           ? {
-              requestId: randomUUID(),
+              requestId,
               attachments: [
                 {
                   name: "local.txt",
@@ -6716,7 +6781,7 @@ async function proveExistingMainPrivacy(
       },
       member,
     );
-  };
+  }
   hostCalls.length = 0;
   await expectTurn(await sendProbe(otherMain, "owner"));
   await expectTurn(await sendProbe(otherMain, "owner", true));
@@ -6788,10 +6853,6 @@ async function proveExistingMainPrivacy(
   await expectTurn(await sendProbe(chatId, "admin"));
   await expectTurn(await sendProbe(chatId, "admin", true));
   assert.match(egressHistory[2] ?? "", /SYNTHETIC_PRIVATE_COMPACTION_SUMMARY/u);
-  const privateTools = [
-    "attachment_read",
-    ...SCRIPT_TOOL_NAMES.filter((name) => name !== "script_publish"),
-  ].toSorted();
   assert.deepEqual(
     egressSurfaces.slice(2).map((names) => names.toSorted()),
     [privateTools, privateTools],
@@ -7444,6 +7505,9 @@ void test("existing Main privacy does not require sharing to have been used", (t
 
 void test("existing Main privacy waits for the real entry and worker, then survives restart", (t) =>
   proveExistingMainPrivacy(t));
+
+void test("marked ordinary chat replay confines tools and diagnostics without granting connectors", (t) =>
+  proveExistingMainPrivacy(t, "ordinary-replay"));
 
 void test("owner-private Main Gmail, Calendar, and iMessages read bounded results only on invocation", (t) =>
   proveExistingMainPrivacy(t, "connectors"));

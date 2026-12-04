@@ -2313,16 +2313,17 @@ is uncertain, and revocation or unconfirmed retirement withholds the result.
 Settings approval is unchanged. This source path does not install or qualify
 a signed macOS reader or grant Messages access.
 
-The durable marker also limits tool execution on every later Main turn and on
-request-owned specialists started from Main, including retries. The runner can
-read already admitted documents and use the usual temporary script tools when
-the native worker confirms networkless execution. Bash, Python, and Node run
+The durable marker also limits tool execution on later turns in Main and in
+ordinary chats already reserved as owner-private, including their request-owned
+specialists and retries. The runner can read already admitted documents and use
+the usual temporary script tools when the native worker confirms networkless
+execution. Bash, Python, and Node run
 in the existing isolated guest container without a network adapter or broker
 socket, and may stage only exact input bytes admitted to the current turn.
 Browser-language jobs, downloads, package installs, external credentials,
 and script publication are unavailable. Specialists use separate scratch
 and never inherit connector grants. An older or unconfirmed worker does not
-offer these script tools in marked Main, and never falls back to ordinary execution.
+offer script tools in these marked chats and never falls back to ordinary execution.
 
 Replies and compaction still use the private transcript. The model cannot
 route or spawn more agents, call other sessions, publish files or widgets, or
@@ -2330,11 +2331,12 @@ use web search, fetch, or browser navigation from this scope. Even a read-only
 search or URL can send private text to another service. Unmarked chats keep
 their ordinary tools.
 
-Exact owner-private Main turns are excluded from runtime log and diagnostic
-capture, even with payload debugging enabled. The committed chat marker applies to
-later turns without a connector grant, including transcript compaction. Replies
-and summaries still save in the private transcript. Ordinary turns keep their
-normal diagnostics.
+Marked Main and marked ordinary chat turns are excluded from runtime log and
+diagnostic capture, even with payload debugging enabled. The committed chat
+marker applies to later turns without a connector grant, including transcript
+compaction. Replies and summaries still save in the private transcript.
+Unmarked chats keep their normal diagnostics. This does not mark existing
+ordinary chats or grant them connector access.
 
 The installed service does not call the marker operation, load the connector
 tool plugin, or supply these Main host bindings. No public turn field selects

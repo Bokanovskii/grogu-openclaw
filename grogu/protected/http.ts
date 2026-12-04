@@ -2874,7 +2874,7 @@ export function createProtectedHttp(options: {
       parentLifecycleRevision,
       parentSessionId,
     } = admission;
-    const privateMain = ownerPrivate && isExactProtectedMainChat(sessionEntry, profile.id);
+    const privateReplay = ownerPrivate && tracksProtectedChatTurnWrites(sessionEntry, profile.id);
     if (ownerPrivate) {
       timing.suppressLog();
     }
@@ -3663,7 +3663,8 @@ export function createProtectedHttp(options: {
                 if (
                   connectorOwner &&
                   assertStorageHostCurrent &&
-                  privateMain &&
+                  privateReplay &&
+                  isExactProtectedMainChat(sessionEntry, profile.id) &&
                   parentLifecycleRevision &&
                   (mainGmail ||
                     mainCalendar ||
@@ -3764,7 +3765,7 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
-                    ...(privateMain ? { privateMain: true as const } : {}),
+                    ...(privateReplay ? { privateReplay: true as const } : {}),
                     ...(mainConnectorGrant ? { mainConnectorGrant } : {}),
                     automationContextAccess: context.automationContextAccess,
                     ...(researchPass ? { researchPass: true as const } : {}),
@@ -4434,7 +4435,7 @@ export function createProtectedHttp(options: {
           }
           return { runId: run.id, outcome, errorCode, responseId };
         };
-        completion = track(privateMain ? withPrivateLogScope(complete) : complete());
+        completion = track(privateReplay ? withPrivateLogScope(complete) : complete());
         void track(
           completion
             .then(

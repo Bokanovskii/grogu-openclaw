@@ -32,9 +32,9 @@ import type {
 } from "../plugins/research-topics/schema.js";
 import { parseRequest } from "../plugins/research-topics/schema.js";
 import { listProtectedAdmissions } from "./admission-store.js";
-import { protectedConversationId } from "./automation-conversations.js";
 import { protectedAutomationStorageLeases } from "./automation-storage-leases.js";
 import { storageEntryOverheadBytes, type StorageAdmission } from "./capacity.js";
+import { protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataEntry } from "./storage-entry-quota.js";

@@ -2212,12 +2212,21 @@ needs the exact native reply for a chat source and does not turn a held
 publication into a completed outcome. It cannot quote a marked Main card into
 an automation discussion. It does not discard or revoke anything.
 
-This fence does not mark Main or enable connector use. Before it commits the
-marker, the transition must close and settle Main turns and specialist replies,
-side-chat forks and returns, and automation creation and reply bindings. It
-must also settle alert and Research appends, inbox previews, and Web Push
-sends. Private Web Push needs its own delivery policy. An owner-only Main
-screen does not make a device preview private.
+The exact native Main now uses the chat disclosure registry for foreground
+turns, specialist replies, and alert and Research appends. It also tracks side
+fork commits, returns to Main, and creation and reply records appended to Main.
+Closing admission waits for the native writer; an unknown outcome refuses the
+close. Another member's Main keeps its own admission.
+
+This fence does not mark Main or enable connector use. `conversations.start`
+can still save or activate an automation between its Main records.
+`conversations.reply` can read a Main card and bind it in another chat, and
+Research can read a Main source for publication to another chat. The inbox
+projection (`syncMainInbox`) and Web Push queue (`queueAutomationAlertPush`)
+can retain a Main preview after reading it; `notifyProtectedOwner` owns the
+actual send. These paths need settlement, and the marker transaction needs its
+own exact configured-owner authority. An owner-only Main screen does not make
+a device preview private.
 The automation result commit and inbox writer still handle ordinary run data.
 They need separate source proof before any private automation result can use
 them, including proof for existing follower access.

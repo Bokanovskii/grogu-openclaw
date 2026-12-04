@@ -38,7 +38,7 @@ import {
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
-import { chatTitleFromFirstInput, createProtectedChats } from "./chats.js";
+import { chatTitleFromFirstInput, createProtectedChats, protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
@@ -72,21 +72,7 @@ async function createChats(t: TestContext) {
   });
 }
 
-void test("the exact chat fence waits for a specialist reply's native writer settlement", async (t) => {
-  const chats = await createChats(t);
-  const authority = { profileId: "reply-owner", assertCurrent() {} };
-  const chat = await chats.create(authority);
-  const other = await chats.create(authority);
-  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
-  const entry = await chats.readEntry(authority, chat.id);
-  const otherEntry = await chats.readEntry(authority, other.id);
-  const result = {
-    runId: randomUUID(),
-    agentId: "research",
-    text: "Synthetic specialist reply.",
-    timestamp: Date.now(),
-    parentLifecycleRevision: entry.lifecycleRevision ?? null,
-  };
+function holdNextNativeAppendReply(t: TestContext, chatId: string) {
   const heldReply = Promise.withResolvers<() => void>();
   const posted = t.mock.method(Worker.prototype, "postMessage");
   let intercepted = false;
@@ -111,7 +97,7 @@ void test("the exact chat fence waits for a specialist reply's native writer set
             command.type === "session.turn.commit" &&
             isRecord(command.input) &&
             isRecord(command.input.options) &&
-            command.input.options.expectedSessionId === chat.id
+            command.input.options.expectedSessionId === chatId
           ) {
             intercepted = true;
             // The grant and write are real. Hold only delivery of the native reply.
@@ -123,9 +109,34 @@ void test("the exact chat fence waits for a specialist reply's native writer set
       return EventEmitter.prototype.emit.call(this, event, ...args);
     },
   );
+  return heldReply.promise;
+}
+
+void test("the exact Main fence waits for a specialist reply's native writer settlement", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "reply-owner", assertCurrent() {} };
+  const otherAuthority = { ...authority, profileId: "another-reply-owner" };
+  const main = (owner: typeof authority) =>
+    chats.create(owner, "Main", "grogu", undefined, undefined, {
+      chatId: protectedConversationId(owner.profileId, "main"),
+      kind: "main",
+    });
+  const chat = await main(authority);
+  const other = await main(otherAuthority);
+  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
+  const entry = await chats.readEntry(authority, chat.id);
+  const otherEntry = await chats.readEntry(otherAuthority, other.id);
+  const result = {
+    runId: randomUUID(),
+    agentId: "research",
+    text: "Synthetic specialist reply.",
+    timestamp: Date.now(),
+    parentLifecycleRevision: entry.lifecycleRevision ?? null,
+  };
+  const heldReply = holdNextNativeAppendReply(t, chat.id);
   const saved = chats.saveChildResult(authority, chat.id, result);
   const releaseReply = await Promise.race([
-    heldReply.promise,
+    heldReply,
     saved.then(() => assert.fail("Expected the real native commit reply")),
   ]);
   const signal = new AbortController().signal;
@@ -136,7 +147,7 @@ void test("the exact chat fence waits for a specialist reply's native writer set
   });
   try {
     const otherClosed = await chats.disclosures.closeTrackedAdmission(
-      { ...target, chatId: other.id },
+      { ownerProfileId: otherAuthority.profileId, chatId: other.id },
       signal,
     );
     assert.equal(otherClosed.status, "closed");
@@ -157,7 +168,7 @@ void test("the exact chat fence waits for a specialist reply's native writer set
       chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() }),
       { status: 503, code: "unavailable" },
     );
-    await chats.saveChildResult(authority, other.id, {
+    await chats.saveChildResult(otherAuthority, other.id, {
       ...result,
       runId: randomUUID(),
       parentLifecycleRevision: otherEntry.lifecycleRevision ?? null,
@@ -166,6 +177,95 @@ void test("the exact chat fence waits for a specialist reply's native writer set
     closed.reopen();
   }
   await chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() });
+});
+
+void test("canonical Main alert and Research appends share the exact native writer fence", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "notice-owner", assertCurrent() {}, async revalidate() {} };
+  const otherAuthority = { ...authority, profileId: "other-notice-owner" };
+  const automationId = randomUUID();
+  const resultId = randomUUID();
+  const alert = { automationId, resultId, audience: "owner" as const, runId: randomUUID() };
+  const alertText = "The synthetic trail forecast changed.";
+  const conversations = createProtectedAutomationConversations({
+    chats,
+    async readResult() {
+      return { alert, text: alertText };
+    },
+    async assertPublicationSource() {
+      return undefined;
+    },
+    withStorage: (_authority, _kind, operation) => operation(),
+    assertIdle() {},
+  });
+  const { chatId } = await conversations.main(authority);
+  const otherMain = await conversations.main(otherAuthority);
+  const target = { ownerProfileId: authority.profileId, chatId };
+  const publication = {
+    operationId: randomUUID(),
+    automationId: null,
+    runId: randomUUID(),
+    sourceSessionKey: null,
+    sourceSessionId: null,
+    sourceLifecycleRevision: null,
+    topicId: null,
+    topicCreatedAtMs: null,
+    topicRevision: null,
+    completionId: null,
+    kind: "main" as const,
+    sessionKey: chats.scope(authority, chatId).sessionKey,
+    sessionId: chatId,
+    message: "Synthetic Research found a new trail closure.",
+    requestFingerprint: "synthetic",
+    createdAtMs: Date.now(),
+    resultId,
+    receiptJson: null,
+    blockedCode: null,
+    destinationLifecycleRevision:
+      (await chats.readEntry(authority, chatId)).lifecycleRevision ?? null,
+  };
+  const heldReply = holdNextNativeAppendReply(t, chatId);
+  const delivering = conversations.deliver(authority, { alert, text: alertText });
+  const releaseReply = await Promise.race([
+    heldReply,
+    delivering.then(() => assert.fail("Expected the real native commit reply")),
+  ]);
+  const signal = new AbortController().signal;
+  let drained = false;
+  const closing = chats.disclosures.closeTrackedAdmission(target, signal).then((closure) => {
+    drained = true;
+    return closure;
+  });
+  try {
+    const otherClosed = await chats.disclosures.closeTrackedAdmission(
+      { ownerProfileId: otherAuthority.profileId, chatId: otherMain.chatId },
+      signal,
+    );
+    assert.equal(otherClosed.status, "closed");
+    otherClosed.reopen();
+    assert.equal(drained, false);
+  } finally {
+    releaseReply();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    await delivering;
+    const other = await conversations.deliver(otherAuthority, { alert, text: alertText });
+    assert.equal(other.chatId, otherMain.chatId);
+    await assert.rejects(conversations.deliverResearch(authority, publication), {
+      status: 503,
+      code: "unavailable",
+    });
+  } finally {
+    closed.reopen();
+  }
+  const receipt = await conversations.deliverResearch(authority, publication);
+  assert.equal(receipt.kind, "owner_inbox");
+  assert.deepEqual(
+    (await chats.read(authority, chatId)).messages.map(({ text }) => text),
+    [alertText, publication.message],
+  );
 });
 
 void test("an unconfirmed transcript write refuses an already waiting exact chat fence", async () => {

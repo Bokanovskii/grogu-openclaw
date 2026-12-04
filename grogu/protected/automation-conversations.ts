@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedMessage } from "@openclaw/gateway-protocol/protected";
 import type {
@@ -10,8 +9,10 @@ import type {
   ProtectedAutomationCreationReceipt,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import type { CompletionReceipt, ResearchPublication } from "../plugins/research-topics/schema.js";
+import type { ProtectedChatWriteAdmission } from "./chat-disclosures.js";
 import {
-  isProtectedMainChat,
+  isExactProtectedMainChat,
+  protectedConversationId,
   type createProtectedChats,
   type ProtectedChatAuthority,
 } from "./chats.js";
@@ -21,21 +22,10 @@ type Chats = ReturnType<typeof createProtectedChats>;
 export type ConversationAdmission = ProtectedChatAuthority & {
   revalidate(): Promise<void>;
   turnRunId?: string;
+  chatWrite?: ProtectedChatWriteAdmission;
   managedResearch?: true;
 };
 type Result = { alert: Omit<ProtectedAutomationAlert, "runId">; text: string };
-
-// UUID v4 form is required by the native protected chat owner. The hash binds a server operation
-// to one member without allowing a model or client to choose a session identity.
-export function protectedConversationId(profileId: string, operation: string) {
-  const bytes = createHash("sha256")
-    .update(JSON.stringify([profileId, operation]))
-    .digest();
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.subarray(0, 16).toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 export function createProtectedAutomationConversations(input: {
   chats: Chats;
@@ -139,7 +129,12 @@ export function createProtectedAutomationConversations(input: {
       const admission = { ...authority, assertCurrent };
       const prepared = typeof message === "function" ? await message(admission) : message;
       assertCurrent();
-      return input.chats.appendConversationMessage(admission, chatId, prepared);
+      return input.chats.appendConversationMessage(
+        admission,
+        chatId,
+        prepared,
+        authority.chatWrite,
+      );
     });
   };
   const assertResearchPublication = async (
@@ -156,9 +151,7 @@ export function createProtectedAutomationConversations(input: {
       destination.protectedAutomationRunId ||
       destination.protectedAuthoringKind ||
       (destination.lifecycleRevision ?? null) !== publication.destinationLifecycleRevision ||
-      (publication.kind === "main" &&
-        (!isProtectedMainChat(destination) ||
-          chatId !== protectedConversationId(authority.profileId, "main")))
+      (publication.kind === "main" && !isExactProtectedMainChat(destination, authority.profileId))
     ) {
       throw new ProtectedError(409, "delivery_pending", "Research destination is unavailable.");
     }

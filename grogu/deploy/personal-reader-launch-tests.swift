@@ -58,6 +58,7 @@ struct PersonalReaderLaunchTests {
       }
     }
     print("personal reader launch contract passed (synthetic)")
+    try checkDryReaderTLS()
 
     guard CommandLine.arguments.count > 1 else { return }
     guard let digests = ReaderPins.calendarDigests else {
@@ -90,6 +91,34 @@ struct PersonalReaderLaunchTests {
     try checkCalendarContents(app, digests: digests)
     print("local Calendar signature, exact bundle, and digest refusals passed")
     try checkSeaglassFixture(CommandLine.arguments[2])
+  }
+
+  static func checkDryReaderTLS() throws {
+    func check(_ role: String, owner: uid_t, mode: mode_t, type: mode_t = S_IFREG, links: nlink_t = 1) throws {
+      var info = stat()
+      info.st_uid = owner
+      info.st_mode = type | mode
+      info.st_nlink = links
+      let custody = try dryReaderTLSCustody(role)
+      try checkTrustedFileMetadata(info, mode: custody.mode, owner: custody.owner)
+    }
+
+    try check("key", owner: 501, mode: 0o400)
+    try expectRefused { try check("key", owner: 0, mode: 0o400) }
+    try expectRefused { try check("key", owner: 502, mode: 0o400) }
+    let wrongModes: [mode_t] = [0o000, 0o440, 0o600]
+    for mode in wrongModes {
+      try expectRefused { try check("key", owner: 501, mode: mode) }
+    }
+    try expectRefused { try check("key", owner: 501, mode: 0o400, links: 2) }
+    try expectRefused { try check("key", owner: 501, mode: 0o400, type: S_IFLNK) }
+    try expectRefused { try check("key", owner: 501, mode: 0o400, type: S_IFDIR) }
+    for role in ["ca", "cert"] {
+      try check(role, owner: 0, mode: 0o644)
+      try expectRefused { try check(role, owner: 501, mode: 0o400) }
+    }
+    try expectRefused { try check("other", owner: 0, mode: 0o644) }
+    print("dry reader TLS custody acceptance and refusals passed (synthetic stat)")
   }
 
   static func checkSeaglassFixture(_ payload: String) throws {

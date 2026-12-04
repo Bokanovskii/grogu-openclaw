@@ -2,9 +2,14 @@ import { writeSync } from "node:fs";
 import { claimPersonalMcpServiceAdmission } from "./personal-mcp-service-admission.js";
 import { loadPersonalMcpServiceConfig } from "./personal-mcp-service-config.js";
 import { PersonalMcpServiceError, runPersonalMcpService } from "./personal-mcp-service.js";
+import { sealedSeaglassMode } from "./personal-reader-seaglass.js";
 
 async function main(args: string[]) {
-  if (args.length !== 2 || args[0] !== "--config" || !args[1]) {
+  const sealedLaunch =
+    args.length === 3 &&
+    args[1] === "/private/var/db/ai.grogu.personal-reader/manifest.json" &&
+    args[2] === `--${sealedSeaglassMode}`;
+  if ((!sealedLaunch && args.length !== 2) || args[0] !== "--config" || !args[1]) {
     console.error("Usage: personal-mcp-service-main.ts --config <absolute-operator-file>");
     return 64;
   }
@@ -15,7 +20,7 @@ async function main(args: string[]) {
   try {
     let config: Awaited<ReturnType<typeof loadPersonalMcpServiceConfig>>;
     try {
-      config = await loadPersonalMcpServiceConfig(args[1]);
+      config = await loadPersonalMcpServiceConfig(args[1], sealedLaunch);
     } catch {
       // System and JSON errors can contain private paths or configuration text.
       console.error("Personal MCP operator configuration was rejected.");

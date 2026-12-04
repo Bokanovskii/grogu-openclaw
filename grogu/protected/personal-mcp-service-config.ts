@@ -10,6 +10,11 @@ import {
 } from "./personal-mcp-calendar-policy.js";
 import { seaglassMessagesOnlyPolicy } from "./personal-mcp-seaglass-policy.js";
 import type { PersonalMcpReadTool } from "./personal-mcp.js";
+import {
+  sealedSeaglassCommand,
+  sealedSeaglassMode,
+  sealedSeaglassReadTools,
+} from "./personal-reader-seaglass.js";
 
 const maxFileBytes = 64 * 1024;
 const maxLeaseMs = 2 ** 31 - 1;
@@ -46,14 +51,30 @@ function strings(value: unknown): string[] {
   return value.map(text);
 }
 
-function providerPolicy(provider: unknown): {
+function providerPolicy(
+  provider: unknown,
+  sealedLaunch: boolean,
+): {
   manifest: Record<"command" | "env" | "stateDir", unknown>;
   args: string[];
   readTools: readonly PersonalMcpReadTool[];
+  transport?: typeof sealedSeaglassMode;
   catalog?: readonly string[];
   unavailableTools?: ReadonlyMap<string, string>;
   fixedEnv?: Record<string, string>;
 } {
+  if (sealedLaunch) {
+    const manifest = record(provider, "mode", "stateDir");
+    if (manifest.mode !== sealedSeaglassMode) {
+      throw new Error("Sealed launcher requires the native Seaglass provider.");
+    }
+    return {
+      manifest: { command: sealedSeaglassCommand, env: {}, stateDir: manifest.stateDir },
+      args: [],
+      readTools: sealedSeaglassReadTools,
+      transport: sealedSeaglassMode,
+    };
+  }
   const common = ["command", "env", "stateDir"] as const;
   if (isPlainObject(provider) && Object.hasOwn(provider, "mode")) {
     if (
@@ -173,7 +194,7 @@ async function readFile(value: unknown, owners: readonly number[], privateOwner?
   }
 }
 
-export async function loadPersonalMcpServiceConfig(configFile: string) {
+export async function loadPersonalMcpServiceConfig(configFile: string, sealedLaunch: boolean) {
   const uid = process.getuid?.();
   if (uid === undefined || uid === 0 || uid !== process.geteuid?.()) {
     throw new Error("Run the helper as the non-root service account.");
@@ -211,8 +232,11 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
   if (new Set(Object.values(files)).size !== 3) {
     throw new Error("Peer trust, service certificate, and service key need separate files.");
   }
-  const { manifest, args, readTools, catalog, unavailableTools, fixedEnv } =
-    providerPolicy(provider);
+  const { manifest, args, readTools, catalog, unavailableTools, fixedEnv, transport } =
+    providerPolicy(provider, sealedLaunch);
+  if (!transport && manifest.command === sealedSeaglassCommand) {
+    throw new Error("The sealed Seaglass executable is not an MCP provider.");
+  }
   if (!isPlainObject(manifest.env)) {
     throw new Error("Provider requires an explicit environment.");
   }
@@ -270,6 +294,7 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
         env: { ...env, ...fixedEnv },
         stateDir: state.file,
         ...(catalog && { catalog }),
+        ...(transport && { transport }),
       },
       readTools,
       ...(unavailableTools && { unavailableTools }),

@@ -3340,7 +3340,7 @@ root-side command. It accepts no arguments and reads one JSON object, at most
 with the exact grant binding. `launched` acknowledges the native command; it does not attest mTLS readiness.
 The runtime checks the exact receipt and then uses loopback mTLS at
 `127.0.0.1:18792` to verify the reader's exact profile, connector, grant and
-run after provider startup. This check calls no provider tool and cannot
+run after the service is ready. This check calls no provider tool and cannot
 dispatch a read. Status never launches or contacts a provider.
 `connected` confirms the current registration, not a free launch slot. During
 an active launch it is available only for that exact, enabled registration
@@ -3370,8 +3370,10 @@ grant access to reader control.
 The fixed directory is `/private/var/db/ai.grogu.personal-reader`. Its root-only
 `host.json` pins `profileId`, `sessionId`, `runtimeUid`, reader-only `readerTls`
 paths (`ca`, `cert`, `key`), and `connectors`: Calendar, optionally followed by
-a legacy Messages registration. Each
-registration pins `connectionId`, `registrationGeneration`, explicit `enabled`,
+a Messages registration. The sealed native Messages provider is exactly
+`{mode: "seaglass-native-one-shot-v1", stateDir}`; the controller accepts no
+command, arguments, environment, or database-source override for this mode.
+Each registration pins `connectionId`, `registrationGeneration`, explicit `enabled`,
 and its reviewed `provider` from the existing reader manifest contract. Keep both
 disabled until qualified. Rotate registration generations when rebinding a
 login. Requests never supply paths, arguments, or provider fields.
@@ -3412,11 +3414,14 @@ provisioning are available and qualified. Leave Messages absent or disabled.
 The fixed native launcher runs only in the UID 501 console login, accepts no
 arguments, reads the controller's fixed `manifest.json`, and executes the
 existing service with an empty environment. It checks the fixed admission
-directory, port `18792`, reader-side TLS path pins, and the Calendar provider
-path and signature before launch. The provider environment must be `{}`.
-The existing service owns manifest validation, mutual TLS, and retirement.
-The launcher still refuses Messages even when a sealed Seaglass payload passes
-verification. Calendar packaging and signature requirements are unchanged.
+directory, port `18792`, and reader-side TLS path pins. Calendar still
+requires the same fixed provider path, empty environment, and signature.
+Only the distinct native Messages mode can select the one-shot adapter, and
+only after the fixed launcher verifies the sealed payload below. An older
+launcher, a launcher without the seal, or the legacy Messages MCP mode cannot
+start that native executable through this companion. The existing service
+owns manifest validation, mutual TLS, and child settlement; the controller
+still owns host retirement.
 
 The release lead can check a prepared Seaglass payload without running it:
 
@@ -3500,10 +3505,16 @@ at most 16,384 bytes) from stdin through EOF. Its only operations are
 `recent_messages` and `get_conversation`. Success is one JSON value followed
 by a newline on stdout and exit 0. A failed request returns a generic stderr
 diagnostic and exit 1; an unexpected argument returns exit 2. This is not an
-MCP stdio session. Leave Messages disabled until a separate one-shot transport
-integrates with the existing admission and retirement owner and the release
-lead qualifies the private artifact. The offline checks do not qualify macOS
-privacy grants.
+MCP stdio session. The adapter starts the fixed executable with no arguments
+and an empty environment only on the approved operation, not on readiness.
+It bounds the request, reply, diagnostics, and time; it rejects a second
+operation in the same admission. It holds the response until child settlement.
+The foreground broker also requires confirmed host retirement and current
+owner authority before returning metadata. The trusted `messagesReader`
+registration uses the existing fixed host control with its live enablement
+check and the shared foreground slot. Leave Messages disabled until the
+release lead qualifies the exact private artifact and matching companion.
+The source fixtures do not qualify macOS privacy grants.
 
 For source proof only, use a local Seaglass Git repository containing the exact
 pinned commit. The test extracts only the pinned query modules and runs their
@@ -3826,12 +3837,12 @@ bash grogu/protected/test-http-isolated.sh --file local-connection-rpc.test.ts \
   --test-name-pattern='^foreground Calendar admits one exact approved action'
 ```
 
-### Standalone reviewed Messages conversation (synthetic only)
+### Standalone reviewed Messages conversation (source only)
 
-The installed runtime does not register this source. A protected HTTP fixture
-can inject one reviewed label and native chat ID for one connection, owner,
+The installed runtime does not register this source. The trusted host binding
+supplies one reviewed label and native chat ID for one connection, owner,
 login, and source generation. Replacing the source invalidates its choices.
-The fixture does not discover conversations or connect to Messages.
+The isolated HTTP fixture uses a synthetic process, not Messages.
 
 Send `X-Alcove-Capabilities: foreground-messages-conversation-v1` on `/me` and
 every action request. Only the bound human login receives
@@ -3848,14 +3859,15 @@ same login. Consent applies once and expires no later than the choice.
 [Pinned Seaglass](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L700-L718)
 has no metadata-only option for `get_conversation`.
 Its [native query](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/imessage/conversation.py#L126-L163)
-reads bodies and sender handles. The protected broker receives that private
-reply in memory and checks the exact chat ID. It releases only timestamps and
-direction in the no-store response. It does not release bodies, handles,
+reads bodies and sender handles. The sealed dispatcher removes them before
+writing its reply. The protected broker checks the exact chat ID and releases
+only timestamps and direction in the no-store response. It does not release bodies, handles,
 identifiers, or attachments. Seaglass does not return a continuation field.
 Invalid replies and loss of authority prevent release.
 
-The existing isolated recent Messages test also exercises this route with one
-fake provider. It does not start Seaglass or access real Messages.
+The isolated HTTP fixture exercises this route with the fixed host control
+substituted and the one-shot adapter running a synthetic executable. It does
+not start Seaglass or access real Messages.
 
 ### Standalone Gmail search
 
@@ -4220,7 +4232,7 @@ The operator file is a UTF-8 JSON object with exactly these fields:
   and `calendar_list_events` for a selected ID with a positive RFC 3339 window
   of at most 31 days and an optional integer limit from 1 to 100. It rejects
   invalid calls before provider dispatch.
-- **Seaglass:** `{mode: "seaglass-messages-only", command, stateDir, env, chatDbSource}`.
+- **Legacy Seaglass MCP:** `{mode: "seaglass-messages-only", command, stateDir, env, chatDbSource}`.
   Point `command` at the reviewed Seaglass Messages-only artifact from
   [the pinned source](https://github.com/Bokanovskii/seaglass/tree/b56b92dc3036884e294bb6dcb608503a8557d780).
   Set `chatDbSource` to one operator-reviewed absolute path. The helper supplies no

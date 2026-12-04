@@ -104,7 +104,7 @@ async function waitForReader(
 }
 
 /** Source bridge; the caller must supply the live owner of the durable registration. */
-export function createPersonalReaderCalendarOperator({
+export function createPersonalReaderForegroundOperator({
   generation,
   tls,
   assertEnabled,

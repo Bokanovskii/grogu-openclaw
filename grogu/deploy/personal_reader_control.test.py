@@ -152,6 +152,22 @@ class ReaderControlTest(unittest.TestCase):
         self.assertEqual(self.reader.launches, [])
         self.assertEqual(self.reader.stops, 0)
 
+    def test_native_messages_registration_publishes_no_command_or_source_overrides(self):
+        registration = self.config["connectors"][1]
+        provider = {"mode": "seaglass-native-one-shot-v1", "stateDir": "/fixtures/native-state"}
+        binding = self.binding("messages")
+        for extra in (
+            {"command": "/fixtures/other"}, {"args": ["extra"]},
+            {"env": {}}, {"chatDbSource": "/fixtures/other"},
+        ):
+            registration["provider"] = {**provider, **extra}
+            with self.assertRaises(control.Refused):
+                self.call("admit", binding)
+        self.assertEqual(self.reader.launches, [])
+        registration["provider"] = provider
+        self.assertEqual(self.call("admit", binding), {"status": "launched", "binding": binding})
+        self.assertEqual(self.reader.launches[0]["provider"], provider)
+
     def test_calendar_only_registration_needs_no_messages_provider(self):
         self.config["connectors"].pop()
         binding = self.binding()

@@ -37,13 +37,24 @@ struct PersonalReaderLaunchTests {
       try expectRefused {
         _ = try plan(manifest.merging(fields) { _, new in new })
       }
-      let messages: [String: Any] = [
-        "mode": "seaglass-messages-only",
-        "command": "/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload/bin/ai.grogu.seaglass-reader",
-        "env": [:],
-      ]
+    }
+    let messages: [String: String] = [
+      "mode": "seaglass-native-one-shot-v1",
+      "stateDir": "/fixtures/state",
+    ]
+    let emptySeal = Data(#"{"files":{},"requirements":{}}"#.utf8).base64EncodedString()
+    let nativeManifest = manifest.merging(["provider": messages]) { _, new in new }
+    try expectRefused { _ = try plan(nativeManifest) }
+    try expectRefused { _ = try plan(nativeManifest, seal: emptySeal) }
+    for override: [String: Any] in [
+      ["command": "/fixtures/unreviewed"],
+      ["args": ["extra"]],
+      ["env": ["DYLD_INSERT_LIBRARIES": "/fixtures/extra"]],
+      ["mode": "seaglass-messages-only"],
+    ] {
       try expectRefused {
-        _ = try plan(manifest.merging(["provider": messages]) { _, new in new })
+        let changed = (messages as [String: Any]).merging(override) { _, new in new }
+        _ = try plan(manifest.merging(["provider": changed]) { _, new in new }, seal: emptySeal)
       }
     }
     print("personal reader launch contract passed (synthetic)")

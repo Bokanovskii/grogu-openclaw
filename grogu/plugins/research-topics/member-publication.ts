@@ -36,6 +36,7 @@ export function assertPublicationTopic(r: Records, publication: ResearchPublicat
   r.assertOpen(publication.topicId);
   const topic = r.topic(publication.topicId);
   if (
+    topic.status === "expired" ||
     topic.createdAtMs !== publication.topicCreatedAtMs ||
     (publication.completionId !== null &&
       (topic.status !== "completion_pending" || topic.completionId !== publication.completionId))
@@ -57,6 +58,12 @@ export function stagePublication(
   }
   const topic = post.topic ? r.topic(post.topic.id) : undefined;
   if (topic) {
+    if (
+      topic.status === "expired" ||
+      (topic.status === "active" && topic.expiresAtMs !== null && topic.expiresAtMs <= now)
+    ) {
+      throw new Error("This Research topic expired. Do not send an update.");
+    }
     if (topic.createdAtMs !== post.topic?.createdAtMs) {
       throw new Error("Result staging belongs to a retired topic generation.");
     }

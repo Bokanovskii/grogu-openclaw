@@ -13,7 +13,8 @@ CREATE TABLE topics (
   lastCheckedAtMs INTEGER, nextDueAtMs INTEGER, lastNotifiedAtMs INTEGER,
   serviceCount INTEGER NOT NULL CHECK(serviceCount >= 0), waitingSinceMs INTEGER NOT NULL,
   lastCheckOperationId TEXT, lastCheckFingerprint TEXT,
-  completionId TEXT, completionReason TEXT, ownerText TEXT, completedAtMs INTEGER
+  completionId TEXT, completionReason TEXT, ownerText TEXT, completedAtMs INTEGER,
+  expiresAtMs INTEGER
 ) STRICT;
 CREATE INDEX topics_due ON topics(status, workState, serviceCount, priority, waitingSinceMs, id);
 CREATE TABLE topic_sources (
@@ -64,7 +65,7 @@ CREATE TABLE sources (
 // Called once, inside the connection's admission transaction. DDL and migration roll back together.
 export function initializeLedgerDatabase(db: Database, now: number, search = true) {
   const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-  if (version > 2) {
+  if (version > 3) {
     throw new Error("Research ledger schema is newer than this plugin. Use the matching plugin.");
   }
   if (version === 0) {
@@ -117,7 +118,9 @@ export function initializeLedgerDatabase(db: Database, now: number, search = tru
       DROP TABLE legacy_topics;
       DROP TABLE legacy_sources;
     `);
-  } else if (version !== 2) {
+  } else if (version === 2) {
+    db.exec("ALTER TABLE topics ADD COLUMN expiresAtMs INTEGER");
+  } else if (version !== 3) {
     throw new Error("Unsupported research ledger schema. Use a compatible forward repair.");
   }
   if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
@@ -126,5 +129,5 @@ export function initializeLedgerDatabase(db: Database, now: number, search = tru
   if (db.prepare("PRAGMA foreign_key_check").get()) {
     throw new Error("Research ledger links failed integrity checks. Arrange a forward repair.");
   }
-  db.exec("PRAGMA user_version=2;");
+  db.exec("PRAGMA user_version=3;");
 }

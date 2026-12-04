@@ -115,6 +115,74 @@ beforeAll(() => {
 });
 
 describe("encrypted MEMBER research owner", () => {
+  it("expires a waiting topic without treating its deadline as evidence or delivery", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "topic-expiry.sqlite"));
+    const id = "day-limited";
+    await run(
+      {
+        action: "add",
+        id,
+        title: "Short follow-up",
+        workState: "waiting",
+        expiresAtMs: now,
+        notes: "Keep these observations.",
+        completionRule: "A person confirms the task is done.",
+      },
+      admit,
+      owner,
+    );
+    await expect(run({ action: "due" }, admit, owner)).resolves.toMatchObject({
+      topics: [{ id, expiresAtMs: now }],
+    });
+    await expect(
+      run(
+        {
+          action: "complete",
+          id,
+          expectedRevision: 1,
+          reason: "Synthetic evidence",
+        },
+        admit,
+        owner,
+      ),
+    ).rejects.toThrow("topic expired");
+    const post = (expectedRevision: number) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostStagePublication",
+            input: {
+              source: { kind: "automation", automationId: "watch", runId: "synthetic-run" },
+              topic: { id, expectedRevision, createdAtMs: now, completionId: null },
+              destination: { kind: "main", ...mainSession, lifecycleRevision: null },
+              mainSession,
+              operationId: "deadline-post",
+              message: "Must not publish an expired finding.",
+              now,
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    await expect(post(1)).rejects.toThrow("topic expired");
+    await expect(
+      run(
+        {
+          action: "record_check",
+          id,
+          expectedRevision: 1,
+          operationId: "deadline-check",
+        },
+        admit,
+        owner,
+      ),
+    ).resolves.toMatchObject({ status: "expired", notes: "Keep these observations." });
+    await expect(post(2)).rejects.toThrow("topic expired");
+    await expect(run({ action: "due" }, admit, owner)).resolves.toEqual({ topics: [] });
+  });
+
   it("persists a real chat source without inventing a topic or automation and binds only that run", async () => {
     const filename = path.join(path.dirname(databasePath), "chat-publication.sqlite");
     let owner = open(filename);

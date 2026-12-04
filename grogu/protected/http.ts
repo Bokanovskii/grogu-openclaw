@@ -7977,7 +7977,11 @@ export function createProtectedHttp(options: {
         return json(
           await readProtectedResearchTopic(
             options.stateDir,
-            { id: topicDetail[1]!, lane },
+            {
+              id: topicDetail[1]!,
+              lane,
+              expiry: hasClientCapability(request.headers, "research-topic-expiry-v1"),
+            },
             { ...authority, revalidate },
           ),
         );

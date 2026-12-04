@@ -450,6 +450,17 @@ export async function startConversationsFixture(options: {
           name: "research_topics",
           arguments: {
             action: "add",
+            id: "fixture-expired-topic",
+            title: "Short-lived fixture follow-up",
+            notes: "Keep the synthetic notes when the deadline passes.",
+            workState: "waiting",
+            expiresAtMs: Date.now() - 1,
+          },
+        },
+        {
+          name: "research_topics",
+          arguments: {
+            action: "add",
             id: "fixture-completed-topic",
             title: "Fixture retained topic",
             completionRule: "Synthetic evidence answers the recorded question.",
@@ -460,6 +471,13 @@ export async function startConversationsFixture(options: {
       const completedPass = await research("owner", "complete");
       assert.equal(completedPass.modelRequests, 5);
       assert.equal(completedPass.completedModelRequests, 5);
+      const expired = await fixture.ok(
+        await invoke("owner", "/research/topics/fixture-expired-topic?lane=member", {
+          headers: { "x-alcove-capabilities": `${capabilities}, research-topic-expiry-v1` },
+        }),
+      );
+      assert.equal(expired.topic.status, "expired");
+      assert.equal(expired.topic.notes, "Keep the synthetic notes when the deadline passes.");
       await setResearchEnabled("owner", false);
       const retained = await fixture.ok(await invoke("owner", "/research/outcomes"));
       assert.equal(retained.outcomes.length, 1);

@@ -10,7 +10,7 @@ import {
   runSqliteImmediateTransactionSync,
   type SqliteWorkerBackend,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { handleCompletion } from "./completion.js";
+import { expireResearchTopic, handleCompletion } from "./completion.js";
 import {
   bindPublications,
   confirmPublication,
@@ -134,6 +134,8 @@ class Ledger {
     let query = this.records.query.selectFrom("topics");
     if (input.status) {
       query = query.where("status", "=", input.status);
+    } else {
+      query = query.where("status", "!=", "expired");
     }
     if (input.after) {
       query = query.where("id", ">", input.after);
@@ -402,6 +404,7 @@ class Ledger {
           db,
           due
             .select(summaryColumns)
+            .orderBy((eb) => eb.case().when("expiresAtMs", "<=", now).then(0).else(1).end())
             .orderBy("serviceCount")
             .orderBy((eb) =>
               eb
@@ -456,6 +459,7 @@ class Ledger {
           ...schedule({ workState: "ready", monitoringReason: "", nextDueAtMs: null }, request),
           status: "active",
           completionRule: request.completionRule ?? null,
+          expiresAtMs: request.expiresAtMs ?? null,
           origin: request.origin ?? "owner",
           notifyBar: request.notifyBar ?? "",
           revision: 1,
@@ -532,6 +536,15 @@ class Ledger {
         const topic = r.topic(request.id);
         r.expectRevision(topic, request.expectedRevision);
         if (topic.status !== "completion_pending") {
+          if (topic.status === "expired") {
+            return r.bump(topic, now, {
+              status: "active",
+              workState: "ready",
+              expiresAtMs: null,
+              completedAtMs: null,
+              waitingSinceMs: now,
+            });
+          }
           throw new Error("Research topic is not pending completion. Use update for active work.");
         }
         executeSqliteQuerySync(
@@ -594,6 +607,9 @@ class Ledger {
           return { ...r.get(topic.id), replayed: true };
         }
         r.expectRevision(topic, request.expectedRevision);
+        if (topic.expiresAtMs !== null && topic.expiresAtMs <= now) {
+          return expireResearchTopic(r, topic, now);
+        }
         const next = schedule(
           { workState: "ready", monitoringReason: "", nextDueAtMs: null },
           request,

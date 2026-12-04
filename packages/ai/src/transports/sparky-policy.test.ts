@@ -4,6 +4,7 @@ import { projectSparkyImageHistory, retrySparkyAdmission } from "./sparky-policy
 
 beforeEach(() => {
   vi.stubEnv("GROGU_PROFILE_FILE", "/synthetic/profile.json");
+  vi.stubEnv("OPENCLAW_PROTECTED_RELEASE_ENTRY", "");
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -15,6 +16,42 @@ const rejected = (ms: number) =>
   });
 
 describe("Sparky rejected-admission retries", () => {
+  it("retries protected concurrency refusals without a personal profile and caps retries", async () => {
+    vi.stubEnv("GROGU_PROFILE_FILE", "");
+    vi.stubEnv("OPENCLAW_PROTECTED_RELEASE_ENTRY", "1");
+    const error = rejected(1);
+    let now = 0;
+    const delays: number[] = [];
+    const options = {
+      now: () => now,
+      sleep: async (ms: number) => {
+        delays.push(ms);
+        now += ms;
+      },
+    };
+    const recovers = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue("accepted");
+    await expect(retrySparkyAdmission({ provider: "sparky" }, recovers, options)).resolves.toBe(
+      "accepted",
+    );
+    expect(recovers).toHaveBeenCalledTimes(2);
+    delays.length = 0;
+    const busy = vi.fn<() => Promise<never>>().mockRejectedValue(error);
+    await expect(retrySparkyAdmission({ provider: "sparky" }, busy, options)).rejects.toBe(error);
+    expect(busy).toHaveBeenCalledTimes(3);
+    expect(delays).toHaveLength(2);
+    expect(delays[0]).toBeGreaterThanOrEqual(500);
+    expect(delays[1]).toBeGreaterThanOrEqual(1000);
+    expect(delays.reduce((sum, delay) => sum + delay, 0)).toBeLessThan(4000);
+    const slow = vi.fn<() => Promise<never>>().mockRejectedValue(rejected(5000));
+    await expect(retrySparkyAdmission({ provider: "sparky" }, slow, options)).rejects.toMatchObject(
+      { status: 429 },
+    );
+    expect(slow).toHaveBeenCalledOnce();
+  });
+
   it("preserves AbortError classification for a null admission-wait reason", async () => {
     const signal = new AbortController();
     const error = rejected(1);

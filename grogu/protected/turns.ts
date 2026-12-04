@@ -1732,11 +1732,16 @@ export function createCanonicalProtectedTurns(options: {
                           isFinalFallbackAttempt: candidateOptions.isFinalFallbackAttempt,
                           modelRoutingProvenance: candidateOptions.modelRoutingProvenance,
                           deferTerminalLifecycle: true,
-                          providerFailureRecovery: "caller",
                           modelFallbacksOverride: turn.input.fallback
                             ? [`${turn.input.fallback.provider}/${turn.input.fallback.model}`]
                             : [],
                         }
+                      : {}),
+                    // The installed Sparky transport owns admission retries. The runner must
+                    // not reopen its budget after the transport returns a failure.
+                    ...(candidateOptions ||
+                    (provider === "sparky" && process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1")
+                      ? { providerFailureRecovery: "caller" as const }
                       : {}),
                     ...turn.target,
                     sessionId: turn.id,

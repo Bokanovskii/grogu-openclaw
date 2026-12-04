@@ -2887,7 +2887,11 @@ and each provider controls which model requests it accepts.
 Sparky schedules concurrent requests and can queue them or reject them when busy.
 If Alcove and personal Grogu share a Sparky key, they also share its provider-side
 scheduling and quotas. A busy Grogu does not by itself mean that Alcove requests
-will fail. Alcove reports `provider_busy` when the provider rejects admission.
+will fail. The installed listener retries a confirmed concurrency refusal up to
+twice before the provider accepts the request. The retry window is four seconds.
+The listener does not shorten a provider's wait hint to fit the window. It does
+not replay an accepted stream. If Sparky stays busy, Alcove asks the member to
+wait a moment and try again.
 
 Sparky's context window is 262,144 tokens, the limit its server enforces. The
 model picker and the runtime use the same value, so compaction starts near the

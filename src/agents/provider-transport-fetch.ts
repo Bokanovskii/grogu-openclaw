@@ -510,7 +510,11 @@ export function buildGuardedModelFetch(
     } else {
       emitModelTransportDebug(log, responseMessage);
     }
-    if (!(groguProfile && model.provider === "sparky") && shouldBypassLongSdkRetry(response)) {
+    // Sparky's admission owner enforces its own budget and needs the provider's retry headers.
+    const sparkyOwnsAdmission =
+      model.provider === "sparky" &&
+      (groguProfile || process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1");
+    if (!sparkyOwnsAdmission && shouldBypassLongSdkRetry(response)) {
       const headers = new Headers(response.headers);
       headers.set("x-should-retry", "false");
       response = new Response(response.body, {

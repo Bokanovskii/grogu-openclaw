@@ -44,6 +44,7 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 20      | Cron receipt delivery-attempt fence prevents replay of ambiguous one-shot completions                                                                                                                                                                                                                                           | `v2026.10.1-beta.1` |
 | 21      | Grogu protected only: shared-state encryption and Cron scratch ciphertext bound                                                                                                                                                                                                                                                 | `Unreleased`        |
 | 24      | Grogu protected only: permanent owner-private chat reservations                                                                                                                                                                                                                                                                 | `Unreleased`        |
+| 25      | Grogu protected only: device-independent read receipts for automation inbox entries                                                                                                                                                                                                                                             | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
@@ -63,6 +64,14 @@ Older protected builds refuse schema 24 because they cannot enforce the
 reservation. Reinstalling an older build does not roll back migrated state;
 use a compatible build for forward recovery. This migration and its fresh-chat
 scope follow the [maintainer's accepted privacy design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7399144217).
+
+### Grogu protected state schema 25
+
+Protected startup adds a nullable `read_at_ms` to existing automation inbox
+rows and publishes the version in the same transaction. Existing alerts start
+unread. The read timestamp is scoped to the recipient and retires with its
+inbox row. The personal shared-state schema remains at 20. Use a compatible
+protected build for forward recovery; older builds refuse schema 25.
 
 ### Grogu protected state schema 21
 

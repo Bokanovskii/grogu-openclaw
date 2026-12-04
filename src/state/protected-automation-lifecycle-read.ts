@@ -274,6 +274,7 @@ export function readProtectedAutomationOwnerInbox(
         "inbox.automation_id as automationId",
         "inbox.result_id as resultId",
         "inbox.created_at_ms as createdAtMs",
+        "inbox.read_at_ms as readAtMs",
         "run.profile_id as ownerProfileId",
         "result.payload_json as payload_json",
       ])
@@ -311,6 +312,36 @@ export function readProtectedAutomationOwnerInbox(
       );
     })
     .map(({ ownerProfileId: _owner, payload_json: _payload, ...entry }) => entry);
+}
+
+export function markProtectedAutomationInboxRead(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; runIds: string[]; now: number },
+): { readAtMs: number } | undefined {
+  const requested = new Set(input.runIds);
+  if (!requested.size || requested.size > 100) {
+    throw new Error("Automation inbox read requires between 1 and 100 run IDs.");
+  }
+  const rows = readProtectedAutomationOwnerInbox(database, input).filter(({ runId }) =>
+    requested.has(runId),
+  );
+  if (rows.length !== requested.size) {
+    return undefined;
+  }
+  const unread = rows.filter(({ readAtMs }) => readAtMs === null).map(({ runId }) => runId);
+  if (unread.length) {
+    executeSqliteQuerySync(
+      database.db,
+      typed(database.db)
+        .updateTable("protected_automation_owner_inbox")
+        .set({ read_at_ms: input.now })
+        .where("profile_id", "=", input.profileId)
+        .where("run_id", "in", unread)
+        .where("read_at_ms", "is", null),
+    );
+    return { readAtMs: input.now };
+  }
+  return { readAtMs: Math.max(...rows.map(({ readAtMs }) => readAtMs ?? 0)) };
 }
 
 /** The cadence cursor is queue time, not the missed scheduled deadline or Run now. */

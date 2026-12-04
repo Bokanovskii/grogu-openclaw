@@ -15,7 +15,7 @@ import {
   isSqliteStorageValueEncryptionStrict,
 } from "../storage/sqlite-encryption.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { ensureFirstUseStateColumns, tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
   CONTENT_VERSION_KEY,
   readStateSchemaContentVersion,
@@ -23,6 +23,7 @@ import {
 import {
   createProtectedSharedStateKeyCheck,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
@@ -103,7 +104,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
   previous:
     | typeof LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
     | typeof PROTECTED_USAGE_RETENTION_SCHEMA_VERSION
-    | typeof PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
+    | typeof PROTECTED_RUN_FAILURE_SCHEMA_VERSION
+    | typeof PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -112,7 +114,7 @@ export function migrateExistingProtectedSharedStateInTransaction(
     readProtectedSharedStateMarker(db).cleanupPending ||
     readStateSchemaPublicationBlocker(db)
   ) {
-    throw new Error("Protected shared-state migration requires settled v21, v22, or v23 state.");
+    throw new Error("Protected shared-state migration requires settled v21 through v24 state.");
   }
   publishProtectedSharedStateSchema(db, previous);
 }
@@ -128,15 +130,18 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
       tableExists(db, "protected_automation_run_lifecycle"),
     );
   }
-  if (tableExists(db, "protected_owner_private_chats")) {
-    throw new Error("Protected owner-private chats already exist before schema publication.");
+  if (previousVersion < PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION) {
+    if (tableExists(db, "protected_owner_private_chats")) {
+      throw new Error("Protected owner-private chats already exist before schema publication.");
+    }
+    db.exec(PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA);
   }
-  db.exec(PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA);
   assertSqliteSchemaContains(
     db,
     "Protected owner-private chats",
     PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
   );
+  ensureFirstUseStateColumns(db, ["protected_automation_owner_inbox"]);
   const updated = db
     .prepare(
       `UPDATE schema_meta SET schema_version = ?, updated_at = ?

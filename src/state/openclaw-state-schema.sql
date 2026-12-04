@@ -3055,6 +3055,7 @@ CREATE TABLE IF NOT EXISTS protected_automation_owner_inbox (
   result_id TEXT NOT NULL,
   created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
   charged_bytes INTEGER NOT NULL CHECK (charged_bytes > 0),
+  read_at_ms INTEGER,
   UNIQUE (profile_id, run_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_protected_automation_owner_inbox_recipient

@@ -243,19 +243,21 @@ Responses echo version, request ID, operation, and the workspace/job handles pre
 They do not echo `memberKey`.
 Unknown fields, duplicate keys, and operations refuse.
 
-| Operation           | Additional request fields                                         | Success response fields                                                                             |
-| ------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `readiness`         | None                                                              | `ready: true`                                                                                       |
-| `workspace.open`    | `memberKey`                                                       | `opened: true`                                                                                      |
-| `workspace.write`   | `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
-| `workspace.read`    | `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
-| `workspace.edit`    | `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
-| `workspace.execute` | `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
-| `workspace.status`  | `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
-| `workspace.cancel`  | `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
-| `workspace.output`  | `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
-| `workspace.close`   | None                                                              | `closing: true`, `settled`                                                                          |
-| `network.exchange`  | `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`                                                                                          |
+| Operation                | Additional request fields                                         | Success response fields                                                                             |
+| ------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `readiness`              | None                                                              | `ready: true`                                                                                       |
+| `readiness.networkless`  | None                                                              | `ready: true`                                                                                       |
+| `workspace.open`         | `memberKey`                                                       | `opened: true`                                                                                      |
+| `workspace.write`        | `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
+| `workspace.read`         | `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.edit`         | `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
+| `workspace.execute`      | `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
+| `workspace.executeLocal` | `jobId`, `language` (`bash`, `python`, or `node`), `path`         | `accepted: true`                                                                                    |
+| `workspace.status`       | `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
+| `workspace.cancel`       | `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
+| `workspace.output`       | `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.close`        | None                                                              | `closing: true`, `settled`                                                                          |
+| `network.exchange`       | `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`                                                                                          |
 
 `data` is canonical base64 with at most 48 KiB decoded bytes per chunk.
 Input images and CSV files use multiple chunks, not an execution-source field.
@@ -306,6 +308,23 @@ The guest closes idle workspaces after ten minutes without an active execution.
 An active execution still has its own 60-second limit.
 The protected broker must close each workspace at turn cleanup.
 No browser resource option, grant credential, resource override, engine socket, or host path enters this contract.
+
+The two additive private operations keep the existing version and permission
+boundary. Only the authenticated host can request local execution; the broker
+selects it from the durable private Main marker, not from model arguments.
+The guest retains the ordinary scheduler, script-path check, container limits,
+and cleanup. Local jobs use `--network=none` without a network endpoint, socket
+mount, or browser profile. `network.exchange` refuses these jobs for their
+entire lifetime without creating a channel.
+
+The broker advertises local execution only after a request-bound capability
+reply. Older host controls reject the new probe; a newer control translates
+a clean, empty reply from an older guest into a request-bound `not-ready` only
+for this read-only probe. Each native worker instance requires its own confirmed
+probe before forwarding local execution. A confirmed refusal after replacement
+closes the private workspace and withdraws local availability without disabling
+ordinary scripts. An unsupported or uncertain local execute never retries as
+ordinary execution. Existing operations and replies are unchanged.
 
 `network.exchange` is the only network bridge operation.
 It carries `networkVersion: "member-network-private-v1"` on an existing broker-owned job and channel.

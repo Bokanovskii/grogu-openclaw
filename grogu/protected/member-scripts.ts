@@ -46,6 +46,7 @@ export type ScriptInvocation = {
   sessionId: string;
   runId: string;
   parentRunId?: string;
+  networkless?: true;
   signal: AbortSignal;
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
@@ -54,9 +55,7 @@ export type ScriptInvocation = {
   files?: AlcoveFileBindings;
 };
 type Job = {
-  id: string;
-  input: { language: "bash" | "python" | "node" | "browser"; path: string };
-  browser: boolean;
+  request: Extract<WorkspaceRequest, { op: "workspace.execute" | "workspace.executeLocal" }>;
   scope: Scope;
   status: ScriptStatus;
   startedAt?: number;
@@ -129,6 +128,7 @@ export function createProtectedScriptBroker(options: {
   let preparationFailurePhase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
   let browserModule: Buffer | undefined;
   let testAdmission: object | undefined;
+  let networklessReady = false;
 
   async function prepare(
     assertCurrent: () => void,
@@ -466,7 +466,7 @@ export function createProtectedScriptBroker(options: {
     const refreshing = (async () => {
       const result = await command(
         job.scope,
-        { op: "workspace.status", jobId: job.id },
+        { op: "workspace.status", jobId: job.request.jobId },
         statusFields,
       );
       await check(job.scope);
@@ -577,7 +577,7 @@ export function createProtectedScriptBroker(options: {
           return true;
         },
       },
-      { workspaceId: scope.workspaceId, jobId: job.id, channelId: randomUUID() },
+      { workspaceId: scope.workspaceId, jobId: job.request.jobId, channelId: randomUUID() },
       {
         signal: controller.signal,
         async exchange(operation, signal) {
@@ -709,32 +709,49 @@ export function createProtectedScriptBroker(options: {
         if ([...active].some((item) => item.scope.memberKey === job.scope.memberKey)) {
           break;
         }
-        if (job.browser && [...active].some((item) => item.browser)) {
+        if (
+          job.request.language === "browser" &&
+          [...active].some((item) => item.request.language === "browser")
+        ) {
           break;
         }
         pending.shift();
         try {
           await check(job.scope);
+          if (job.request.op === "workspace.executeLocal" && !networklessReady) {
+            await close(job.scope);
+            continue;
+          }
           active.add(job);
           job.status = emptyStatus("running");
           job.startedAt = Date.now();
-          bindNetwork(job);
-          await command(
-            job.scope,
-            {
-              op: "workspace.execute",
-              jobId: job.id,
-              ...job.input,
-            },
-            { accepted: Type.Literal(true) },
-          );
+          if (job.request.op === "workspace.execute") {
+            bindNetwork(job);
+          }
+          try {
+            await command(job.scope, job.request, { accepted: Type.Literal(true) });
+          } catch (error) {
+            if (
+              job.request.op === "workspace.executeLocal" &&
+              error instanceof MemberWorkerFailure &&
+              error.reason === "not-ready"
+            ) {
+              networklessReady = false;
+              await close(job.scope);
+              continue;
+            }
+            throw error;
+          }
           await check(job.scope);
-          if (job.browser) {
+          if (job.request.language === "browser") {
             job.network?.job.grantBrowser();
           }
           void watch(job);
+          if (!job.network) {
+            continue;
+          }
           try {
-            await job.network?.exchange();
+            await job.network.exchange();
           } catch (error) {
             if (
               !(error instanceof NetworkFailure) ||
@@ -804,7 +821,7 @@ export function createProtectedScriptBroker(options: {
           try {
             await command(
               scope,
-              { op: "workspace.cancel", jobId: scope.job.id },
+              { op: "workspace.cancel", jobId: scope.job.request.jobId },
               { cancelRequested: Type.Literal(true), settled: Type.Boolean() },
               true,
             );
@@ -867,10 +884,10 @@ export function createProtectedScriptBroker(options: {
   }
 
   const broker = {
-    availability() {
+    availability(networkless = false) {
       const reason: "disabled" | "unavailable" | "ready" = !options.enabled
         ? "disabled"
-        : ready && !closed && !failure
+        : ready && !closed && !failure && (!networkless || networklessReady)
           ? "ready"
           : "unavailable";
       return { available: reason === "ready", reason };
@@ -879,11 +896,19 @@ export function createProtectedScriptBroker(options: {
       if (!options.enabled) {
         return { available: false, reason: "disabled" as const };
       }
-      await prepare(() => {
+      const assertCurrent = () => {
         if (closed) {
           unavailable();
         }
-      });
+      };
+      await prepare(assertCurrent);
+      if (options.control?.supportsNetworklessExecution) {
+        networklessReady = false;
+        networklessReady = await options.control.supportsNetworklessExecution(
+          assertCurrent,
+          AbortSignal.timeout(15_000),
+        );
+      }
       return { available: true, reason: "ready" as const };
     },
     async admitTest(owner: { signal: AbortSignal; assertCurrent: () => void }) {
@@ -960,7 +985,7 @@ export function createProtectedScriptBroker(options: {
   };
 
   function openSession(invocation: ScriptInvocation) {
-    if (!ready || closed || failure) {
+    if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
     }
     invocation.assertCurrent();
@@ -1024,8 +1049,8 @@ export function createProtectedScriptBroker(options: {
     let executions = 0;
     const bindings: ScriptBindings = {
       version: 1,
-      browserAvailable: Boolean(browserModule),
-      ...(scope.invocation.files
+      browserAvailable: !scope.invocation.networkless && Boolean(browserModule),
+      ...(!scope.invocation.networkless && scope.invocation.files
         ? {
             async publish(input: ScriptPublish) {
               if (!isScriptPublish(input)) {
@@ -1100,6 +1125,13 @@ export function createProtectedScriptBroker(options: {
           invalid();
         }
         await check(scope);
+        if (scope.invocation.networkless && input.language === "browser") {
+          throw new ProtectedError(
+            422,
+            "script_browser_unavailable",
+            "Browser scripts are unavailable in private Main.",
+          );
+        }
         if (scope.busy || (scope.job && !scope.job.status.settled)) {
           conflict("Wait for this run's current script or file operation to settle.");
         }
@@ -1111,8 +1143,7 @@ export function createProtectedScriptBroker(options: {
           await open(scope);
           await check(scope);
           const jobId = randomUUID();
-          const browser = input.language === "browser";
-          let executable: Job["input"];
+          let jobRequest: Job["request"];
           if (input.language === "browser") {
             if (!browserModule) {
               throw new ProtectedError(
@@ -1143,16 +1174,24 @@ export function createProtectedScriptBroker(options: {
             await write(scope, GUEST_BROWSER_MODULE_PATH, browserModule);
             await write(scope, codePath, Buffer.from(code.text, "utf8"));
             await write(scope, launcherPath, Buffer.from(guestBrowserLauncher(codePath), "utf8"));
-            executable = { language: "browser", path: launcherPath };
+            jobRequest = {
+              op: "workspace.execute",
+              jobId,
+              language: "browser",
+              path: launcherPath,
+            };
           } else {
-            executable = { language: input.language, path: input.path };
+            jobRequest = {
+              op: scope.invocation.networkless ? "workspace.executeLocal" : "workspace.execute",
+              jobId,
+              language: input.language,
+              path: input.path,
+            };
           }
           await check(scope);
           executions++;
           const job: Job = {
-            id: jobId,
-            input: executable,
-            browser,
+            request: jobRequest,
             scope,
             status: emptyStatus("queued"),
           };
@@ -1189,7 +1228,7 @@ export function createProtectedScriptBroker(options: {
         if (!scope.job?.status.settled) {
           conflict("Wait for this run's script to settle.");
         }
-        const jobId = scope.job.id;
+        const jobId = scope.job.request.jobId;
         return fileOperation(scope, () =>
           readText(scope, {
             op: "workspace.output",

@@ -70,13 +70,23 @@ export type WorkspaceRequest =
       language: "bash" | "python" | "node" | "browser";
       path: string;
     }
+  | {
+      op: "workspace.executeLocal";
+      jobId: string;
+      language: "bash" | "python" | "node";
+      path: string;
+    }
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "workspace.output"; jobId: string; offset: number; limit: number }
   | { op: "workspace.close" };
 
 export type MemberWorkerRequest =
   | HostNetworkExchange
-  | { version: typeof MEMBER_WORKER_VERSION; requestId: string; op: "readiness" }
+  | {
+      version: typeof MEMBER_WORKER_VERSION;
+      requestId: string;
+      op: "readiness" | "readiness.networkless";
+    }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
@@ -85,6 +95,10 @@ export type MemberWorkerRequest =
 
 /** Implemented only by the fixed authenticated native transport, never an exec fallback. */
 export type MemberWorkerControl = {
+  supportsNetworklessExecution?: (
+    assertCurrent: () => void,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

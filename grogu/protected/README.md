@@ -2279,13 +2279,21 @@ refuses the read because it has no owner-bound prompt. No grant passes to a
 specialist or automation.
 
 The durable marker also limits tool execution on every later Main turn and on
-request-owned specialists started from Main, including retries. Without a grant,
-the only tool available is reading documents already admitted to that chat,
-when present. Replies and compaction still use the private transcript. The
-model cannot route or spawn more agents, call other sessions, publish files or
-widgets, or use web search, fetch, browser navigation, or scripts from this
-scope. Even a read-only search or URL can send private text to another service.
-Unmarked chats keep their ordinary tools.
+request-owned specialists started from Main, including retries. The runner can
+read already admitted documents and use the usual temporary script tools when
+the native worker confirms networkless execution. Bash, Python, and Node run
+in the existing isolated guest container without a network adapter or broker
+socket, and may stage only exact input bytes admitted to the current turn.
+Browser-language jobs, downloads, package installs, external credentials,
+and script publication are unavailable. Specialists use separate scratch
+and never inherit connector grants. An older or unconfirmed worker does not
+offer these script tools in marked Main, and never falls back to ordinary execution.
+
+Replies and compaction still use the private transcript. The model cannot
+route or spawn more agents, call other sessions, publish files or widgets, or
+use web search, fetch, or browser navigation from this scope. Even a read-only
+search or URL can send private text to another service. Unmarked chats keep
+their ordinary tools.
 
 Exact owner-private Main turns are excluded from runtime log and diagnostic
 capture, even with payload debugging enabled. The committed chat marker applies to

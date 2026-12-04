@@ -330,7 +330,8 @@ type ProtectedMemberMemoryLease = Awaited<
 >;
 
 const privateMainToolGuidance =
-  "This conversation is private. Web, browser, script, and sharing tools are unavailable here. Use only the tools offered for this turn; connector reads require a separate per-turn grant.";
+  "This conversation is private. Web, browser, and sharing tools are unavailable here. When offered, scripts run without network access and cannot publish files. Connector reads require a separate per-turn grant.";
+const privateMainScriptTools = SCRIPT_TOOL_NAMES.filter((name) => name !== "script_publish");
 
 function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
   const tools = turn.sessionAccess.memoryDisabled
@@ -497,7 +498,7 @@ async function runMentionedAgent(
         ? [ATTACHMENT_TOOL_NAME]
         : [];
       const tools = turn.privateMain
-        ? attachmentTools
+        ? [...attachmentTools, ...(child.scripts ? privateMainScriptTools : [])]
         : [
             ...turnAgentTools(turn, agent),
             ...attachmentTools,
@@ -1507,7 +1508,10 @@ export function createCanonicalProtectedTurns(options: {
             : undefined;
         const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
         const executionTools = turn.privateMain
-          ? [...(mainConnectors?.names ?? attachmentTools)]
+          ? [
+              ...(mainConnectors?.names ?? attachmentTools),
+              ...(scriptSession ? privateMainScriptTools : []),
+            ]
           : [
               ...turnAgentTools(turn, turn.agent),
               ...(automationTools?.names ?? []),
@@ -2211,7 +2215,7 @@ function openScriptSession(
   turn: ProtectedTurn,
   child?: { sessionId: string; runId: string; assertCurrent: () => void },
 ) {
-  if (turn.privateMain || !broker?.availability().available) {
+  if (!broker?.availability(turn.privateMain).available) {
     return undefined;
   }
   return broker.openSession({
@@ -2222,13 +2226,15 @@ function openScriptSession(
     signal: turn.signal,
     assertCurrent: child?.assertCurrent ?? turn.assertCurrent,
     revalidate: turn.revalidate,
-    ...(child
-      ? turn.fileActions?.bindChild
-        ? { files: turn.fileActions.bindChild(child.assertCurrent) }
-        : {}
-      : turn.fileActions
-        ? { files: turn.fileActions }
-        : {}),
+    ...(turn.privateMain
+      ? { networkless: true }
+      : child
+        ? turn.fileActions?.bindChild
+          ? { files: turn.fileActions.bindChild(child.assertCurrent) }
+          : {}
+        : turn.fileActions
+          ? { files: turn.fileActions }
+          : {}),
     inputs: (turn.input.attachments ?? []).map(({ metadata, bytes }) => {
       if (metadata.size !== bytes.length) {
         throw new Error("The admitted script input size changed.");

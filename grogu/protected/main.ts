@@ -268,7 +268,8 @@ export async function startProtectedRuntime(
     },
   });
   await scripts.start().catch((error: unknown) => {
-    process.stderr.write(`Protected script runtime unavailable (${publicError(error).code}).\n`);
+    const scope = scripts.availability().available ? "networkless execution" : "runtime";
+    process.stderr.write(`Protected script ${scope} unavailable (${publicError(error).code}).\n`);
   });
   const scriptAcceptance = createProtectedMemberWorkerAcceptance({
     broker: scripts,

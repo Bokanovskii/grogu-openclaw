@@ -244,12 +244,12 @@ struct ControlRequest {
     else { throw WorkerError.refused("Invalid private worker request.") }
     var keys: Set<String> = ["version", "requestId", "op"]
     try require(canonicalUUID(object["requestId"]), "A canonical request UUID is required.")
-    if op != "readiness" {
+    if op != "readiness" && op != "readiness.networkless" {
       keys.insert("workspaceId")
       try require(canonicalUUID(object["workspaceId"]), "A canonical workspace UUID is required.")
     }
     switch op {
-    case "readiness", "workspace.close": break
+    case "readiness", "readiness.networkless", "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -273,10 +273,12 @@ struct ControlRequest {
       let start = try boundedInteger(object["start"], maximum: 2 * 1024 * 1024)
       _ = try boundedInteger(object["end"], maximum: 2 * 1024 * 1024, minimum: start)
       _ = try chunk(object["data"])
-    case "workspace.execute":
+    case "workspace.execute", "workspace.executeLocal":
       keys.formUnion(["jobId", "language", "path"])
+      let language = object["language"] as? String ?? ""
       try require(
-        ["bash", "python", "node", "browser"].contains(object["language"] as? String ?? ""),
+        ["bash", "python", "node"].contains(language)
+          || (op == "workspace.execute" && language == "browser"),
         "Execution requires a fixed guest language.")
     case "workspace.status", "workspace.cancel":
       keys.insert("jobId")
@@ -311,7 +313,8 @@ struct ControlRequest {
     return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
   }
 
-  func validateResponse(_ bytes: Data) throws {
+  @discardableResult
+  func validateResponse(_ bytes: Data) throws -> Bool {
     let result = try privateJSONObject(bytes)
     var keys: Set<String> = ["version", "requestId", "op"]
     for key in [
@@ -331,7 +334,7 @@ struct ControlRequest {
         ].contains(error), "Unknown guest error.")
     } else {
       switch op {
-      case "readiness":
+      case "readiness", "readiness.networkless":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":
@@ -360,7 +363,7 @@ struct ControlRequest {
       case "workspace.edit":
         keys.insert("writtenBytes")
         _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
-      case "workspace.execute":
+      case "workspace.execute", "workspace.executeLocal":
         keys.insert("accepted")
         try require(try boolean(result["accepted"]), "Guest did not accept execution.")
       case "workspace.status":
@@ -401,6 +404,7 @@ struct ControlRequest {
       }
     }
     try require(Set(result.keys) == keys, "Unexpected guest response fields.")
+    return result["error"] == nil
   }
 }
 
@@ -462,7 +466,9 @@ final class FramedSocket {
         && fcntl(fd, F_SETFL, O_NONBLOCK) == 0, "Cannot bound control I/O.")
   }
 
-  func transfer(_ bytes: inout [UInt8], writing: Bool) throws {
+  enum EndOfStream: Error { case beforeFrame }
+
+  func transfer(_ bytes: inout [UInt8], writing: Bool, readingHeader: Bool = false) throws {
     var offset = 0
     while offset < bytes.count {
       let now = DispatchTime.now().uptimeNanoseconds
@@ -478,6 +484,7 @@ final class FramedSocket {
           : read(fd, $0.baseAddress!.advanced(by: offset), size)
       }
       if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+      if count == 0 && readingHeader && offset == 0 { throw EndOfStream.beforeFrame }
       try require(count > 0, "Private control peer closed.")
       offset += count
     }
@@ -485,7 +492,7 @@ final class FramedSocket {
 
   func readFrame(maximum: Int = frameLimit) throws -> Data {
     var header = [UInt8](repeating: 0, count: 4)
-    try transfer(&header, writing: false)
+    try transfer(&header, writing: false, readingHeader: true)
     let size = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
     try require(size > 0 && size <= min(maximum, frameLimit), "Private frame exceeds its limit.")
     var bytes = [UInt8](repeating: 0, count: Int(size))
@@ -511,6 +518,7 @@ final class WorkerService: VMOwner {
   var guests: [Int32: VZVirtioSocketConnection] = [:]
   var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
   var bootConnection: VZVirtioSocketConnection?
+  private var networklessAdmitted = false
   override var starting: Bool { super.starting || !startup.admitted }
 
   init(
@@ -576,7 +584,7 @@ final class WorkerService: VMOwner {
       complete(client)
       return
     }
-    if starting {
+    if starting || (request.op == "workspace.executeLocal" && !networklessAdmitted) {
       DispatchQueue.global().async {
         do {
           let host = try FramedSocket(client, seconds: 5)
@@ -632,8 +640,18 @@ final class WorkerService: VMOwner {
             }
             try require(admitted, "Worker boot custody was revoked.")
             try guest.writeFrame(request.bytes)
-            let response = try guest.readFrame()
-            try request.validateResponse(response)
+            let response: Data
+            do {
+              response = try guest.readFrame()
+            } catch FramedSocket.EndOfStream.beforeFrame where request.op == "readiness.networkless" {
+              // Older guest relays close on unknown operations. Only this read-only
+              // probe can translate clean EOF to a request-bound refusal.
+              response = try request.notReady()
+            }
+            let accepted = try request.validateResponse(response)
+            if request.op == "readiness.networkless" {
+              DispatchQueue.main.sync { self.networklessAdmitted = accepted }
+            }
             let host = try FramedSocket(client, seconds: 5)
             try host.writeFrame(response)
             DispatchQueue.main.async { self.complete(client) }

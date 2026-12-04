@@ -138,6 +138,21 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     }
   };
   assert.deepEqual(await control.exchange(warmRequest, assertCurrent), { ready: true });
+  const probe = control.supportsNetworklessExecution;
+  assert.ok(probe);
+  const probeSignal = new AbortController().signal;
+  reply = (request) => {
+    assert.equal(request.op, "readiness.networkless");
+    return { version: MEMBER_WORKER_VERSION, error: "invalid-request" };
+  };
+  assert.equal(await probe(assertCurrent, probeSignal), false);
+  reply = (request) => ({ ...request, error: "not-ready" });
+  assert.equal(await probe(assertCurrent, probeSignal), false);
+  reply = (request) => ({ ...request, requestId: warmRequest.requestId, ready: true });
+  await assert.rejects(probe(assertCurrent, probeSignal), /did not match the request/u);
+  reply = (request) => ({ ...request, ready: true });
+  assert.equal(await probe(assertCurrent, probeSignal), true);
+  reply = undefined;
   databaseMode = 0o40775;
   const beforeWritableParent = writes;
   await assert.rejects(control.exchange(warmRequest, assertCurrent), /directory custody/u);

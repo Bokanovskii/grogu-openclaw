@@ -130,6 +130,7 @@ import {
   protectedResearchDatabasePath,
   readProtectedResearchStorageUsage,
 } from "./research-storage.js";
+import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { createProtectedServer } from "./server.js";
 import { createSharingFixture, subjects, type Member } from "./sharing-fixture.test-support.js";
 import {
@@ -6084,7 +6085,7 @@ async function proveExistingMainPrivacy(
   const specialistProbe = "SYNTHETIC_SPECIALIST_EGRESS_PROBE";
   const localDocument = "SYNTHETIC_LOCAL_DOCUMENT";
   let documentId: string | undefined;
-  const deniedCalls = ["web_fetch", "browser_open", "script_execute", "sessions_spawn"];
+  const deniedCalls = ["web_fetch", "browser_open", "sessions_spawn"];
   const isolateNetwork = process.env.OPENCLAW_PROTECTED_ISOLATED_TEST === "1";
   if (isolateNetwork) {
     deniedCalls.push("web_search");
@@ -6097,12 +6098,18 @@ async function proveExistingMainPrivacy(
     onCleanupError: (error) => assert.fail(String(error)),
   });
   let scriptsEnabled = false;
-  t.mock.method(scripts, "availability", () => ({
-    available: scriptsEnabled,
-    reason: scriptsEnabled ? "ready" : "disabled",
-  }));
-  t.mock.method(scripts, "openSession", () => {
-    hostCalls.push("script-session");
+  let localScriptsSupported = false;
+  t.mock.method(scripts, "availability", (networkless = false) => {
+    const available = scriptsEnabled && (!networkless || localScriptsSupported);
+    return { available, reason: available ? "ready" : scriptsEnabled ? "unavailable" : "disabled" };
+  });
+  t.mock.method(scripts, "openSession", (invocation: Parameters<typeof scripts.openSession>[0]) => {
+    const prefix = invocation.networkless ? "private-script" : "script";
+    hostCalls.push(`${prefix}-session`);
+    if (invocation.networkless) {
+      assert.equal(invocation.files, undefined);
+      assert.equal(invocation.memberId, owner.profileId);
+    }
     const unused = async () => assert.fail("Unexpected script operation.");
     return {
       bindings: {
@@ -6112,8 +6119,16 @@ async function proveExistingMainPrivacy(
         edit: unused,
         input: unused,
         execute: async () => {
-          hostCalls.push("script-execute");
-          throw new Error("Synthetic script execution reached its host.");
+          hostCalls.push(`${prefix}-execute`);
+          return {
+            state: "exited" as const,
+            settled: true,
+            executionSettled: true,
+            workspaceClosed: false,
+            exitCode: 0,
+            textBytes: 0,
+            textTruncated: false,
+          };
         },
         status: unused,
         output: unused,
@@ -6624,7 +6639,7 @@ async function proveExistingMainPrivacy(
   await expectTurn(await sendConnectorTurn("owner", otherMain));
   assertNoConnectorTools();
   const sendProbe = (destination: string, member: Member, specialist = false) => {
-    scriptsEnabled = specialist;
+    scriptsEnabled = specialist || localScriptsSupported;
     return remote(
       `/chats/${destination}/turns`,
       undefined,
@@ -6718,11 +6733,20 @@ async function proveExistingMainPrivacy(
     "The summary must be saved in the canonical private transcript.",
   );
   hostCalls.length = 0;
+  localScriptsSupported = true;
   await expectTurn(await sendProbe(chatId, "admin"));
   await expectTurn(await sendProbe(chatId, "admin", true));
   assert.match(egressHistory[2] ?? "", /SYNTHETIC_PRIVATE_COMPACTION_SUMMARY/u);
-  assert.deepEqual(egressSurfaces.slice(2), [["attachment_read"], ["attachment_read"]]);
-  assert.deepEqual(hostCalls, []);
+  const privateTools = [
+    "attachment_read",
+    ...SCRIPT_TOOL_NAMES.filter((name) => name !== "script_publish"),
+  ].toSorted();
+  assert.deepEqual(
+    egressSurfaces.slice(2).map((names) => names.toSorted()),
+    [privateTools, privateTools],
+  );
+  assert.ok(hostCalls.every((event) => event.startsWith("private-script-")));
+  assert.equal(hostCalls.filter((event) => event === "private-script-execute").length, 2);
   assert.equal(egressResults.length, 4);
   assert.match(egressResults[2]!, /SYNTHETIC_LOCAL_DOCUMENT/u);
   assert.match(egressHistory[3]!, /SYNTHETIC_PRIVATE_REPLY/u);

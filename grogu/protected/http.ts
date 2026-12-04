@@ -6559,9 +6559,7 @@ export function createProtectedHttp(options: {
         identity.kind === "human" &&
         hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY);
       const connection =
-        /^\/providers\/(github-copilot|openai)\/connect(?:\/([a-f0-9-]{36})(\/poll)?)?$/u.exec(
-          pathname,
-        );
+        /^\/providers\/github-copilot\/connect(?:\/([a-f0-9-]{36})(\/poll)?)?$/u.exec(pathname);
       const calendarRoute =
         (method === "POST" || method === "DELETE") &&
         /^\/personal-connections\/calendar-events(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
@@ -8721,7 +8719,7 @@ export function createProtectedHttp(options: {
               ? { modelDefaults: true }
               : {}),
             copilotConnect: options.providerRelay !== undefined,
-            openaiConnect: options.providerRelay !== undefined,
+            openaiConnect: false,
             admin: isOwner,
             ...(options.accessInvites &&
             isOwner &&
@@ -10836,12 +10834,10 @@ export function createProtectedHttp(options: {
           if (!isProtectedServerModelAccountConnectRequest(await body(request))) {
             return invalid();
           }
-          return profileJson(
-            await relay.start("github-copilot", { ...relayAuthority, storage: "server" }),
-          );
+          return profileJson(await relay.start({ ...relayAuthority, storage: "server" }));
         }
         if (accountConnection?.[1] && method === "GET") {
-          const result = await relay.poll("github-copilot", accountConnection[1], {
+          const result = await relay.poll(accountConnection[1], {
             ...relayAuthority,
             storage: "server",
           });
@@ -10852,7 +10848,7 @@ export function createProtectedHttp(options: {
           return profileJson({ status: "authorized", account });
         }
         if (accountConnection?.[1] && method === "DELETE") {
-          await relay.cancel("github-copilot", accountConnection[1], {
+          await relay.cancel(accountConnection[1], {
             ...relayAuthority,
             storage: "server",
           });
@@ -10918,54 +10914,18 @@ export function createProtectedHttp(options: {
             "This provider connection is not enabled.",
           );
         }
-        const provider = connection[1] === "openai" ? "openai" : "github-copilot";
-        const id = connection[2];
+        const id = connection[1];
         if (method === "POST" && !id) {
-          return json(await relay.start(provider, relayAuthority));
+          return json(await relay.start(relayAuthority));
         }
-        if (method === "POST" && id && connection[3]) {
-          return json(await relay.poll(provider, id, relayAuthority));
+        if (method === "POST" && id && connection[2]) {
+          return json(await relay.poll(id, relayAuthority));
         }
-        if (method === "DELETE" && id && !connection[3]) {
-          await relay.cancel(provider, id, relayAuthority);
+        if (method === "DELETE" && id && !connection[2]) {
+          await relay.cancel(id, relayAuthority);
           return noContent();
         }
         return notFound();
-      }
-      if (pathname === "/providers/openai/renew" && method === "POST") {
-        requireProfile();
-        if (!relay) {
-          throw new ProtectedError(
-            503,
-            "provider_connect_unavailable",
-            "This provider connection is not enabled.",
-          );
-        }
-        const data = await body(request);
-        if (!isProtectedRenew(data)) {
-          return invalid();
-        }
-        const { credential } = data;
-        const generation = credential.generation;
-        if (
-          generation !== undefined &&
-          (typeof generation !== "number" ||
-            !Number.isSafeInteger(generation) ||
-            generation < 0 ||
-            generation >= Number.MAX_SAFE_INTEGER)
-        ) {
-          return invalid();
-        }
-        return json(
-          await relay.renew(
-            {
-              accessToken: text(credential.accessToken, 16_000),
-              refreshToken: text(credential.refreshToken, 16_000),
-              generation,
-            },
-            { ...relayAuthority, assertCurrent, revalidate },
-          ),
-        );
       }
       if (pathname === "/storage/chats" && method === "GET") {
         const items: ProtectedChatStorage["chats"] = [];

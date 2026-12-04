@@ -38,17 +38,11 @@ import {
 import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 import type { ProtectedModel } from "./turns.js";
 
-const anthropic: ProtectedModel = {
-  provider: "anthropic",
-  id: "claude-sonnet-4-6",
-  label: "Claude Sonnet 4.6",
-};
 const copilot: ProtectedModel = {
   provider: "github-copilot",
   id: "gpt-5.3-codex",
   label: "GitHub Copilot",
 };
-const openai: ProtectedModel = { provider: "openai", id: "gpt-5.6-luna", label: "ChatGPT" };
 
 let releaseStateOwner = () => {};
 
@@ -240,7 +234,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     origin,
   });
   const models = await Promise.all(
-    [sparky, anthropic, copilot, openai].map(async (model) => {
+    [sparky, copilot].map(async (model) => {
       if (model.provider === "sparky") {
         return withThinking(model, { ...model, reasoning: true });
       }

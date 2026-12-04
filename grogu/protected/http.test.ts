@@ -6412,7 +6412,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   const { user, capabilities } = meResponse;
   assert.deepEqual(capabilities, {
     copilotConnect: true,
-    openaiConnect: true,
+    openaiConnect: false,
     admin: false,
   });
   const negotiatedMe = await first.call("alice", "/me", {
@@ -6893,8 +6893,31 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(retiredSelection.status, 422);
   assert.equal((await retiredSelection.json()).error.code, "agent_unavailable");
   // A chat saved while Research was selectable keeps it after Research leaves the new-chat choices.
-  const earlierRuntime = await open(1, [{ ...protectedResearchAgent, selectable: true }]);
+  const earlierRuntime = await open(
+    1,
+    [{ ...protectedResearchAgent, selectable: true }],
+    fixtureModels.filter(({ provider }) => provider === "sparky"),
+  );
   t.after(() => earlierRuntime.shutdown());
+  const pausedProviderMe = await (await earlierRuntime.call("alice", "/me")).json();
+  assert.deepEqual(
+    pausedProviderMe.models.map(({ provider }: { provider: string }) => provider),
+    ["sparky"],
+  );
+  for (const provider of ["anthropic", "openai"]) {
+    const unavailable = await earlierRuntime.call("alice", `${route}/turns`, {
+      method: "POST",
+      headers: { "x-grogu-profile": user.id },
+      body: JSON.stringify({
+        provider,
+        text: "Continue an existing chat.",
+        credential: { accessToken: "synthetic-previously-connected" },
+      }),
+    });
+    assert.equal(unavailable.status, 422);
+    assert.equal((await unavailable.json()).error.code, "model_unavailable");
+  }
+  assert.deepEqual(earlierRuntime.observedAgents, []);
   const selected = await earlierRuntime.call("alice", `${route}/agent`, {
     method: "PATCH",
     headers: { "if-match": chat.version },
@@ -7065,13 +7088,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.doesNotMatch(tail, /Synthetic reply|"type":"done"/);
   const bobMe = await (await first.call("bob", "/me")).json();
   const originalFetch = globalThis.fetch;
-  const openaiPoll = Promise.withResolvers<void>();
   const githubExchange = Promise.withResolvers<void>();
-  const openaiExchange = Promise.withResolvers<void>();
-  const payload = Buffer.from(
-    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "synthetic-account" } }),
-  ).toString("base64url");
-  const openaiAccess = `e30.${payload}.synthetic`;
   const providerCalls: string[] = [];
   const patch = t.mock.method(
     globalThis,
@@ -7100,90 +7117,46 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
           assert.equal(form.get("device_code"), "synthetic-device-github");
           githubExchange.resolve();
           return Response.json({ access_token: "synthetic-github", token_type: "bearer" });
-        case "https://auth.openai.com/api/accounts/deviceauth/usercode":
-          assert.equal(form, '{"client_id":"app_EMoamEEZ73f0CkXaXp7hrann"}');
-          return Response.json({
-            device_auth_id: "synthetic-device-openai",
-            user_code: "WXYZ-9876",
-            interval: 1,
-          });
-        case "https://auth.openai.com/api/accounts/deviceauth/token":
-          await openaiPoll.promise;
-          return Response.json({
-            authorization_code: "synthetic-code",
-            code_verifier: "synthetic-verifier",
-          });
-        case "https://auth.openai.com/oauth/token": {
-          assert.ok(typeof form === "string" || form instanceof URLSearchParams);
-          const fields = new URLSearchParams(form);
-          assert.equal(fields.get("client_id"), "app_EMoamEEZ73f0CkXaXp7hrann");
-          const renewing = fields.get("grant_type") === "refresh_token";
-          assert.equal(
-            fields.get(renewing ? "refresh_token" : "code"),
-            renewing ? "synthetic-refresh" : "synthetic-code",
-          );
-          if (!renewing) {
-            openaiExchange.resolve();
-          }
-          return Response.json({
-            access_token: openaiAccess,
-            refresh_token: renewing ? "synthetic-rotated" : "synthetic-refresh",
-            expires_in: 60,
-          });
-        }
         default:
           return assert.fail(`Unexpected provider endpoint: ${endpoint}`);
       }
     },
   );
   try {
-    const providerPost = (endpoint: string, credential?: object) =>
+    const providerPost = (endpoint: string) =>
       first.call("bob", endpoint, {
         method: "POST",
         headers: { "x-grogu-profile": bobMe.user.id },
-        ...(credential && { body: JSON.stringify({ credential }) }),
       });
     assert.equal(
-      (await first.call("bob", "/providers/openai/connect", { method: "POST" })).status,
+      (await first.call("bob", "/providers/github-copilot/connect", { method: "POST" })).status,
       403,
     );
-    assert.deepEqual(providerCalls, []);
-    for (const [provider, verificationUrl, accessToken] of [
-      [
-        "github-copilot",
-        "https://github.com/login/device",
-        bindGithubCopilotToken("synthetic-github", "github.com"),
-      ],
-      ["openai", "https://auth.openai.com/codex/device", openaiAccess],
+    for (const endpoint of [
+      "/providers/openai/connect",
+      "/providers/openai/renew",
+      "/providers/anthropic/connect",
     ]) {
-      const connect = `/providers/${provider}/connect`;
-      const begin = await providerPost(connect);
-      assert.equal(begin.status, 200);
-      const challenge = await begin.json();
-      assert.equal(challenge.verificationUrl, verificationUrl);
-      const poll = `${connect}/${challenge.id}/poll`;
-      if (provider === "openai") {
-        assert.deepEqual(await (await providerPost(poll)).json(), { status: "pending" });
-        openaiPoll.resolve();
-      }
-      await (provider === "openai" ? openaiExchange.promise : githubExchange.promise);
-      const response = await providerPost(poll);
-      assert.equal(response.status, 200, `${provider} calls: ${providerCalls.join(", ")}`);
-      const result = await response.json();
-      assert.equal(result.status, "authorized");
-      assert.equal(result.credential.accessToken, accessToken);
-      assert.equal((await providerPost(poll)).status, 404);
-      if (provider === "openai") {
-        const renewal = await providerPost("/providers/openai/renew", result.credential);
-        assert.equal(renewal.status, 200);
-        const { credential } = await renewal.json();
-        assert.equal(credential.refreshToken, "synthetic-rotated");
-        assert.equal(credential.generation, 2);
-        assert.equal(credential.accountId, "synthetic-account");
-      }
+      assert.equal((await providerPost(endpoint)).status, 404, endpoint);
     }
+    assert.deepEqual(providerCalls, []);
+    const connect = "/providers/github-copilot/connect";
+    const begin = await providerPost(connect);
+    assert.equal(begin.status, 200);
+    const challenge = await begin.json();
+    assert.equal(challenge.verificationUrl, "https://github.com/login/device");
+    const poll = `${connect}/${challenge.id}/poll`;
+    await githubExchange.promise;
+    const response = await providerPost(poll);
+    assert.equal(response.status, 200, `Copilot calls: ${providerCalls.join(", ")}`);
+    const result = await response.json();
+    assert.equal(result.status, "authorized");
+    assert.equal(
+      result.credential.accessToken,
+      bindGithubCopilotToken("synthetic-github", "github.com"),
+    );
+    assert.equal((await providerPost(poll)).status, 404);
   } finally {
-    openaiPoll.resolve();
     patch.mock.restore();
   }
   const bobChat = await (await first.call("bob", "/chats", { method: "POST", body: "{}" })).json();

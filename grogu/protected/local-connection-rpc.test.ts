@@ -47,6 +47,7 @@ import {
   type LocalForegroundCalendarList,
   type LocalForegroundRecentMessages,
 } from "./personal-mcp.js";
+import { createPersonalReaderScheduledCalendarHost } from "./personal-reader-control.js";
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
@@ -561,6 +562,120 @@ void test("foreground owner host gates Calendar and recent Messages status and r
   proveForegroundReads(t, hostReadCases));
 void test("fixed Calendar control requires exact authenticated readiness and retires before release", (t) =>
   proveForegroundReads(t, fixedCalendarCases));
+void test("scheduled Calendar control checks exact receipts, reader identity, and current claim", async (t) => {
+  await withTestDir({ prefix: "scheduled-calendar-rpc-" }, async (dir) => {
+    const tls = certificates(dir);
+    const host = createPersonalReaderScheduledCalendarHost(tls.client);
+    const registration = {
+      kind: "scheduled-calendar",
+      profileId: "owner",
+      automationId: randomUUID(),
+      definitionRevision: 3,
+      connectionId: "connector",
+      connectionGeneration: "registered",
+      policyId: "reviewed",
+      epoch: randomUUID(),
+    } as const;
+    const binding = {
+      ...registration,
+      scheduledAtMs: 1_800_000_000_000,
+      generation: randomUUID(),
+      runId: randomUUID(),
+    };
+    const readerBinding = {
+      profileId: binding.profileId,
+      connectionId: binding.connectionId,
+      generation: binding.generation,
+      runId: binding.runId,
+    };
+    const signal = new AbortController().signal;
+    const actions: string[] = [];
+    let active = true;
+    let mode = "exact";
+    let probes = 0;
+    const verify = async () => {
+      assert.ok(active, "current occurrence claim required");
+    };
+    await using server = await listenLocalConnectionRpc(
+      { ...tls.server, port: 18792 },
+      (payload) => {
+        assert.deepEqual(payload, { action: "ready", binding: readerBinding });
+        probes++;
+        if (mode === "claim ends during readiness") {
+          active = false;
+        }
+        return mode === "wrong reader" ? { ...readerBinding, runId: randomUUID() } : readerBinding;
+      },
+    );
+    assert.ok(server.listening);
+    t.mock.method(childProcess, "execFile", (...args: unknown[]) => {
+      const [file, argv, , callback] = args;
+      assert.equal(file, "/usr/bin/sudo");
+      assert.deepEqual(argv, [
+        "-n",
+        "--",
+        "/Library/PrivilegedHelperTools/ai.grogu.personal-reader-control",
+      ]);
+      assert.ok(typeof callback === "function");
+      const child = new ChildProcess();
+      child.stdin = new Writable({
+        write(chunk, _encoding, done) {
+          const submitted: unknown = JSON.parse(String(chunk));
+          assert.ok(submitted && typeof submitted === "object" && "action" in submitted);
+          const { action } = submitted;
+          assert.ok(action === "status" || action === "admit" || action === "retire");
+          actions.push(action);
+          assert.deepEqual(submitted, {
+            action,
+            binding: action === "status" ? registration : binding,
+          });
+          if (action === "admit" && mode === "claim ends before readiness") {
+            active = false;
+          }
+          callback(
+            null,
+            JSON.stringify(
+              action === "status"
+                ? { status: "connected" }
+                : {
+                    status: action === "admit" ? "launched" : "retired",
+                    binding:
+                      mode === "wrong receipt"
+                        ? { ...binding, scheduledAtMs: binding.scheduledAtMs + 1 }
+                        : binding,
+                  },
+            ),
+          );
+          done();
+        },
+      });
+      return child;
+    });
+    assert.deepEqual(await host.observeStatus(registration, signal), registration);
+    assert.deepEqual(actions, ["status"]);
+    assert.equal(probes, 0);
+    active = false;
+    await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
+    assert.deepEqual(actions, ["status"]);
+    active = true;
+    mode = "wrong receipt";
+    await assert.rejects(host.admit(binding, signal, verify), /control is unavailable/u);
+    await assert.rejects(host.retire(binding), /control is unavailable/u);
+    mode = "claim ends before readiness";
+    await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
+    assert.equal(probes, 0);
+    active = true;
+    mode = "wrong reader";
+    await assert.rejects(host.admit(binding, signal, verify), /control is unavailable/u);
+    mode = "claim ends during readiness";
+    await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
+    active = true;
+    mode = "exact";
+    assert.deepEqual((await host.admit(binding, signal, verify)).binding, binding);
+    assert.deepEqual(await host.retire(binding), binding);
+    assert.equal(probes, 3);
+  });
+});
 void test("dedicated Seaglass relay binds one reviewed conversation to owner consent", (t) =>
   proveForegroundReads(t, messagesReaderCases));
 

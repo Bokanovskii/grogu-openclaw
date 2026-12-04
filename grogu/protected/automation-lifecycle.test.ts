@@ -1206,6 +1206,7 @@ void test("scheduled Calendar uses the durable owner grant only for an exact fre
   const revoked = new AbortController();
   const continuity = new AbortController();
   const steps: string[] = [];
+  let liveClaim = new AbortController();
   type Launch = Parameters<ScheduledCalendarRead["host"]["admit"]>[0];
   const launches: Launch[] = [];
   let mode = "ready";
@@ -1246,6 +1247,9 @@ void test("scheduled Calendar uses the durable owner grant only for an exact fre
     async retire(launch) {
       steps.push("retire");
       assert.deepEqual(launch, launches.at(-1));
+      if (mode === "claim ends at retirement") {
+        liveClaim.abort();
+      }
       return mode === "wrong-retire" ? { ...launch, generation: randomUUID() } : launch;
     },
   };
@@ -1268,13 +1272,12 @@ void test("scheduled Calendar uses the durable owner grant only for an exact fre
   const authorityForRun = { ...authority(f.ownerId).admission, retireDefinition() {} };
   let member = human;
   let scheduledRead = owner;
-  const signal = new AbortController().signal;
   const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
     writeProtectedAutomationLifecycle(
       f.stateDir,
       { ...command, profileId: f.ownerId, automationId: f.automationId },
       authorityForRun,
-      { scheduledRead: { owner: scheduledRead, member, signal, assertCurrent } },
+      { scheduledRead: { owner: scheduledRead, member, signal: liveClaim.signal, assertCurrent } },
     );
   assert.equal((await write({ kind: "provision" })).status, "committed");
   let time = 10;
@@ -1383,6 +1386,13 @@ void test("scheduled Calendar uses the durable owner grant only for an exact fre
   await finished.finish();
   await assert.rejects(inspect(finished.result), /Calendar read was interrupted/u);
   assert.deepEqual(steps, []);
+
+  mode = "claim ends at retirement";
+  const noRelease = await start();
+  await assert.rejects(inspect(noRelease.result), /Calendar read was interrupted/u);
+  assert.deepEqual(steps.splice(0), ["status", "admit", "read", "retire"]);
+  await noRelease.finish();
+  liveClaim = new AbortController();
 
   mode = "retired-during-admit";
   const retired = await start();

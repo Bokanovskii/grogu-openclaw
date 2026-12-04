@@ -1,5 +1,6 @@
 import childProcess from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createLocalConnectionRpcClient } from "./local-connection-rpc.js";
 import type { ForegroundPersonalReadOperator } from "./personal-mcp-foreground-admission.js";
@@ -7,18 +8,22 @@ import {
   matchesLocalPersonalMcpBinding,
   type LocalPersonalMcpBinding,
 } from "./personal-mcp-rpc-client.js";
+import type { ScheduledCalendarRead } from "./personal-mcp-scheduled-calendar.js";
 
 type Operator = Omit<ForegroundPersonalReadOperator, "sessionId" | "slot"> &
   Required<Pick<ForegroundPersonalReadOperator, "observeStatus">>;
 type Grant = Parameters<Operator["admit"]>[0];
 type Registration = Omit<Grant, "generation" | "runId">;
+type ScheduledHost = ScheduledCalendarRead["host"];
+type ScheduledRegistration = ScheduledCalendarRead["registration"];
+type ScheduledLaunch = Parameters<ScheduledHost["admit"]>[0];
 type RuntimeTls = Omit<Parameters<typeof createLocalConnectionRpcClient>[0], "port">;
 const limit = 4096;
 const unavailable = () => new Error("Personal reader control is unavailable.");
 
 function control(
   action: "status" | "admit" | "retire",
-  binding: Registration | Grant,
+  binding: Registration | Grant | ScheduledRegistration | ScheduledLaunch,
 ): Promise<unknown> {
   const body = JSON.stringify({ action, binding });
   if (Buffer.byteLength(body) > limit) {
@@ -53,38 +58,37 @@ function control(
   });
 }
 
-function requireReceipt(value: unknown, status: "launched" | "retired", grant: Grant) {
-  if (
-    !isRecord(value) ||
-    Object.keys(value).length !== 2 ||
-    value.status !== status ||
-    !isRecord(value.binding) ||
-    Object.keys(value.binding).length !== 6 ||
-    value.binding.profileId !== grant.profileId ||
-    value.binding.sessionId !== grant.sessionId ||
-    value.binding.connectionId !== grant.connectionId ||
-    value.binding.registrationGeneration !== grant.registrationGeneration ||
-    value.binding.generation !== grant.generation ||
-    value.binding.runId !== grant.runId
-  ) {
+function requireReceipt(
+  value: unknown,
+  status: "launched" | "retired",
+  binding: Grant | ScheduledLaunch,
+) {
+  if (!isDeepStrictEqual(value, { status, binding })) {
     throw unavailable();
   }
+}
+
+function isConnected(value: unknown) {
+  return isRecord(value) && Object.keys(value).length === 1 && value.status === "connected";
 }
 
 async function waitForReader(
   call: ReturnType<typeof createLocalConnectionRpcClient>,
   binding: LocalPersonalMcpBinding,
   signal: AbortSignal,
+  verify?: () => Promise<void>,
 ) {
   const deadline = Date.now() + 5_000;
   const waiting = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
   while (Date.now() < deadline) {
+    await verify?.();
     waiting.throwIfAborted();
+    const probeDeadline = Math.min(deadline, Date.now() + 500);
     let response: unknown;
     try {
       response = await call(
         { action: "ready", binding },
-        { deadlineMs: Math.min(deadline, Date.now() + 500), signal: waiting },
+        { deadlineMs: probeDeadline, signal: waiting },
       );
     } catch {
       // Launch acknowledgement can precede the listener. Never probe with a provider tool.
@@ -124,7 +128,7 @@ export function createPersonalReaderCalendarOperator({
       await verify(registration, signal);
       const status = await control("status", registration);
       await verify(registration, signal);
-      if (isRecord(status) && Object.keys(status).length === 1 && status.status === "connected") {
+      if (isConnected(status)) {
         return { binding, state: "connected" };
       }
       return undefined;
@@ -151,6 +155,33 @@ export function createPersonalReaderCalendarOperator({
     },
     async retire(binding) {
       requireReceipt(await control("retire", binding), "retired", binding);
+    },
+  };
+}
+
+/** Source only; the scheduled owner supplies live occurrence authority and continuity. */
+export function createPersonalReaderScheduledCalendarHost(tls: RuntimeTls): ScheduledHost {
+  const call = createLocalConnectionRpcClient({ ...tls, port: 18792 });
+  return {
+    async observeStatus(binding, signal) {
+      signal.throwIfAborted();
+      const status = await control("status", binding);
+      signal.throwIfAborted();
+      return isConnected(status) ? binding : undefined;
+    },
+    async admit(binding, signal, verify) {
+      await verify();
+      signal.throwIfAborted();
+      requireReceipt(await control("admit", binding), "launched", binding);
+      const { profileId, connectionId, generation, runId } = binding;
+      await waitForReader(call, { profileId, connectionId, generation, runId }, signal, verify);
+      await verify();
+      signal.throwIfAborted();
+      return { binding, call };
+    },
+    async retire(binding) {
+      requireReceipt(await control("retire", binding), "retired", binding);
+      return binding;
     },
   };
 }

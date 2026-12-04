@@ -3093,6 +3093,17 @@ dispatch a read. Status never launches or contacts a provider.
 an active launch it is available only for that exact, enabled registration
 while its grant is unexpired. Launch admission checks the slot separately.
 
+The optional `scheduledCalendar` entry in root-only `host.json` pins a separate
+`kind: "scheduled-calendar"` registration: `profileId`, `automationId`,
+`definitionRevision`, `connectionId`, `connectionGeneration`, `policyId`, and
+`epoch`, plus its own `enabled` and reviewed Apple Calendar `provider` with an
+empty environment. The policy ID must change if the reviewed operation or
+calendar scope changes. Its `profileId` must match the pinned `host.json`
+owner profile. Scheduled `status` takes the tagged registration only;
+`admit` and `retire` also take `scheduledAtMs`, the exact occurrence's `runId`,
+and a fresh launch `generation`. The two request shapes cannot substitute for
+one another. Neither accepts provider paths or tool arguments on stdin.
+
 The trust principal is the whole `groguProtected` Unix account. It must enforce
 owner Settings, current human login, and exact `allow_once` approval before
 calling the command. Code under that UID can fabricate a request within the
@@ -3123,6 +3134,11 @@ Retirement can fence a delayed admit before it starts. An uncertain launch or
 stop leaves the slot fenced; retrying, restarting the runtime, or a free port by
 itself does not clear it. At the replay ledger's size limit, new runs fail
 closed rather than evicting old approvals.
+Scheduled bindings use an additive exact-binding table in that ledger. The
+existing run and generation fences and active slot are shared; existing
+foreground records are not rewritten or treated as scheduled receipts. An
+already retired scheduled request can be acknowledged again only with its
+original complete binding.
 
 This source does not install any executable, sudo rule, or privacy grant. For
 a future qualified release, the reviewed controller is the fixed root-owned
@@ -3601,12 +3617,15 @@ reply and discards it. If a selected run loses authority, it stops before the
 model and uses the ordinary failure outcome. No Calendar data goes to a model,
 chat, result store, or notification.
 
-The installed helper still accepts only its pinned foreground login. It cannot
-back the scheduled seam. Activation requires a separate reviewed native
-registration and durable run/retirement fence, fixed mTLS and console/TCC
-qualification, and independent continuity proof after release, restart, or
-restore. The seam does not change host configuration, native permissions, or
-release readiness.
+The source-only native adapter uses the tagged root registration and durable
+run fence described above. It verifies the current occurrence before probing
+the exact reader over fixed mTLS and again before handing the reader to the
+broker; the broker still verifies authority before releasing a result. The
+adapter is not installed or wired into runtime startup. Activation still
+requires matching reviewed root and runtime configuration, a qualified reader
+release and console/TCC setup, and independent continuity proof after release,
+restart, or restore. There are no changes to native permissions or release
+readiness.
 
 The configured owner can negotiate `scheduled-personal-read-failures-v1`
 alongside `automation-runs-v1` on `GET /automations/:id/run-history`. A run chat

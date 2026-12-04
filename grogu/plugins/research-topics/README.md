@@ -166,6 +166,8 @@ refuses member finalize, confirmed Close, or merge of a source topic. Retention
 can succeed while the final ledger commit fails or conflicts; the result owner
 must make retention retry-safe by the native goal/revision/completion identity.
 The ledger creates neither a result store nor a retention receipt.
+The MEMBER model tool directs Research to update the best match. If it receives
+a merge request without retirement admission, it skips it and leaves both topics intact.
 The callback must not reenter the same ledger operation; use the supplied
 snapshots and the independent host/result owner.
 

@@ -2,19 +2,24 @@ import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import type { SqliteWorkerStoreContextV1 } from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   openNodeSqliteDatabase,
   openSqliteStorageBytes,
   sealSqliteStorageBytes,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { Check } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import researchPlugin from "./index.js";
 import {
   ResearchLedger,
   type MemberMutationAdmission,
   type MemberNativeSettlement,
   type MemberRetirementAdmission,
+  type ResearchMemberBinding,
 } from "./ledger.js";
 import type { HostResultPost } from "./member-publication.schema.js";
 import {
@@ -117,6 +122,62 @@ beforeAll(() => {
 });
 
 describe("encrypted MEMBER research owner", () => {
+  it("quietly skips duplicate consolidation without host retirement admission", async () => {
+    let factory: OpenClawPluginToolFactory<2> | undefined;
+    researchPlugin.register(
+      createTestPluginApi({
+        id: "research-topics",
+        pluginConfig: { ledgerMode: "member" },
+        runtimeSource,
+        registerTool: (registration) => {
+          if (
+            typeof registration === "object" &&
+            "contextVersion" in registration &&
+            registration.contextVersion === 2
+          ) {
+            factory = registration;
+          }
+        },
+      }),
+    );
+    const binding: ResearchMemberBinding = {
+      ledger: open(path.join(path.dirname(databasePath), "member-tool-merge.sqlite")),
+      conversation: caller,
+      assertCurrent,
+      withMutationAdmission: (operation) => operation(assertCurrent, admit),
+    };
+    const tool = factory?.create({
+      ...caller,
+      assertInvocationCurrent: assertCurrent,
+      toolRuntimeBindings: { "research-topics": binding },
+    });
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("Expected the registered Research tool");
+    }
+
+    const target = { action: "add", id: "registration", title: "Course registration" };
+    const duplicate = { action: "add", id: "course-watch", title: "Course registration watch" };
+    await tool.execute("add-target", target);
+    await tool.execute("add-duplicate", duplicate);
+    const merge = {
+      action: "merge",
+      id: target.id,
+      expectedRevision: 1,
+      sourceId: duplicate.id,
+      sourceRevision: 1,
+      changes: { title: target.title, brief: "Watch for registration dates." },
+    };
+    expect(Check(tool.parameters, merge)).toBe(true);
+    await expect(tool.execute("stale-merge", merge)).resolves.toMatchObject({
+      details: { status: "skipped" },
+    });
+    for (const { id, title } of [target, duplicate]) {
+      await expect(tool.execute(`get-${id}`, { action: "get", id })).resolves.toMatchObject({
+        details: { id, title, revision: 1 },
+      });
+    }
+  });
+
   it("retains topic-local observations stamped by chat and automation authority", async () => {
     const filename = path.join(path.dirname(databasePath), "topic-observations.sqlite");
     const writer = open(filename);

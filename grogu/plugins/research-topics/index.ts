@@ -395,7 +395,21 @@ export default definePluginEntry({
                 );
               const details =
                 mutation && member
-                  ? await member.withMutationAdmission(executeWithAdmission)
+                  ? await member.withMutationAdmission(
+                      async (assertAdmission, admitLedgerMutation, admitLedgerRetirement) => {
+                        // The host can only supply retirement authority inside this admission.
+                        if (request.action === "merge" && !admitLedgerRetirement) {
+                          assertCurrent();
+                          assertAdmission();
+                          return { status: "skipped" };
+                        }
+                        return executeWithAdmission(
+                          assertAdmission,
+                          admitLedgerMutation,
+                          admitLedgerRetirement,
+                        );
+                      },
+                    )
                   : await executeWithAdmission(() => {});
               if (
                 typeof details === "object" &&

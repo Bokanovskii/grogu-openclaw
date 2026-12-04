@@ -1,3 +1,4 @@
+import { SQLITE_IDLE_HANDLE_TTL_MS } from "../../infra/sqlite-handle-lifecycle.js";
 import {
   resolveWorkerPoolSize,
   SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
@@ -23,7 +24,9 @@ const modelContextReads = createSessionTranscriptReadPool<
   | SessionContextMessagesWorkerInput
 >({
   maxWorkers: SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
-  idleTimeoutMs: 5 * 60_000,
+  // Keep one reader until the native idle budget in the isolated protected runtime.
+  idleTimeoutMs:
+    process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1" ? SQLITE_IDLE_HANDLE_TTL_MS : 5 * 60_000,
   burstIdleTimeoutMs: 60_000,
 });
 

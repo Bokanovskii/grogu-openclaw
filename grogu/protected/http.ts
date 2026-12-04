@@ -264,7 +264,11 @@ import {
   type StorageAdmission,
   type StorageLimits,
 } from "./capacity.js";
-import { createProtectedChatDisclosures } from "./chat-disclosures.js";
+import {
+  createProtectedChatDisclosures,
+  type ProtectedChatDisclosureKind,
+  type ProtectedChatTarget,
+} from "./chat-disclosures.js";
 import {
   chatArtifactsDirectory,
   chatWidgetsDirectory,
@@ -5882,11 +5886,21 @@ export function createProtectedHttp(options: {
         await checkGrant();
         assertCurrent();
       };
-      const holdChatDisclosure = async (ownerProfileId: string, chatId: string) => {
-        const target = { ownerProfileId, chatId };
-        if (onSettled) {
-          chatDisclosures.hold(target, onSettled);
+      const holdLocalChatDisclosure = (
+        target: ProtectedChatTarget,
+        kind?: ProtectedChatDisclosureKind,
+      ) => {
+        if (!chatDisclosures.tryHold(target, onSettled, kind)) {
+          unavailable("The service could not prepare this chat response. Try again shortly.");
         }
+      };
+      const holdChatDisclosure = async (
+        ownerProfileId: string,
+        chatId: string,
+        kind?: ProtectedChatDisclosureKind,
+      ) => {
+        const target = { ownerProfileId, chatId };
+        holdLocalChatDisclosure(target, kind);
         if (holdAtEntry) {
           try {
             await holdAtEntry(target);
@@ -10072,7 +10086,7 @@ export function createProtectedHttp(options: {
         const result = [];
         for (const chat of await visibleChats()) {
           await revalidate();
-          await holdChatDisclosure(profile.id, chat.id);
+          await holdChatDisclosure(profile.id, chat.id, "export");
           if (await chats.isOwnerPrivate(authority, chat.id)) {
             continue;
           }
@@ -10881,6 +10895,7 @@ export function createProtectedHttp(options: {
           return json(response);
         }
         if (rest === "share" && method === "POST") {
+          holdLocalChatDisclosure(ref);
           if (runs.has(id) || mutations.has(id)) {
             throw new ProtectedError(409, "busy", "Try sharing again in a moment.");
           }
@@ -11447,7 +11462,11 @@ export function createProtectedHttp(options: {
     }
   };
   return {
-    chatDisclosures,
+    chatDisclosures: {
+      hasActive: chatDisclosures.hasActive,
+      closeTrackedAdmission: (target: ProtectedChatTarget, signal: AbortSignal) =>
+        chatDisclosures.closeTrackedAdmission(target, AbortSignal.any([signal, shutdown.signal])),
+    },
     fetch(this: void, request: Request, onSettled?: OnProtectedResponseSettled) {
       const pathname = new URL(request.url).pathname;
       const release =

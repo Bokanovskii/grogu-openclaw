@@ -149,7 +149,7 @@ void test("public disclosure holds survive overlapping delivery and runtime rest
       }
       const holdAtEntry = registrar(request);
       assert.equal(request.headers.has(proxyDisclosureHeader), false);
-      local.hold(target, onSettled);
+      assert.equal(local.tryHold(target, onSettled), true);
       await holdAtEntry?.(target);
       if (pathname === "/handler-error") {
         throw new Error("Synthetic handler failure.");

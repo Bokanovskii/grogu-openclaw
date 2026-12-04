@@ -2908,8 +2908,9 @@ scheduling and quotas. A busy Grogu does not by itself mean that Alcove requests
 will fail. The installed listener retries a confirmed concurrency refusal up to
 twice before the provider accepts the request. The retry window is four seconds.
 The listener does not shorten a provider's wait hint to fit the window. It does
-not replay an accepted stream. If Sparky stays busy, Alcove asks the member to
-wait a moment and try again.
+not replay an accepted stream. If Sparky still refuses the request, Alcove
+asks the member to try again later or choose another model. The same message
+also covers upstream rate limits that do not qualify for retry.
 
 The private runtime log records one `sparky-refusal` event per non-OK Sparky
 response. It contains the HTTP status, parsed retry delay, boolean retry hint,

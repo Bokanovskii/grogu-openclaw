@@ -93,6 +93,71 @@ class PackageTest(unittest.TestCase):
             check(expected, "Unpinned Seaglass payload path")
             files[hook] = hashlib.sha256(b"import startup\n").hexdigest()
             check(pin(), "Invalid Seaglass payload pin")
+            (payload / hook).unlink()
+            del files[hook]
+            for name in ("deps/grogu_seaglass_reader.py", "deps/reader_host.py"):
+                (payload / name).write_bytes(b"synthetic host")
+                files[name] = hashlib.sha256(b"synthetic host").hexdigest()
+            identifiers = {
+                "bin/ai.grogu.seaglass-reader": "ai.grogu.seaglass-reader",
+                "lib/libpython3.13.dylib": "fixture.libpython",
+                "lib/python3.13/lib-dynload/_sqlite3.so": "fixture.sqlite3",
+            }
+            release = {
+                "team": "TESTTEAM01", "leafSha1": "a" * 40, "intermediateSha1": "b" * 40,
+                "leafCommonName": "Apple Development: Synthetic Reader (TESTTEAM01)",
+                "identifiers": identifiers, "manifestSha256": pin(),
+            }
+            release_file = stage / "release-pins.json"
+            release_file.write_text(json.dumps(release))
+            seen = set()
+            rejected = set()
+            display_flags = b"CodeDirectory v=20500 flags=0x10000(runtime)\n"
+            entitlements = b""
+
+            def simulated_codesign(argv, *, capture_output):
+                self.assertTrue(capture_output)
+                relative = argv[-1].relative_to(payload).as_posix()
+                if "--display" in argv:
+                    return subprocess.CompletedProcess(argv, 0, entitlements, display_flags)
+                self.assertEqual(argv[:-2], ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures"])
+                expected_requirement = (
+                    f'-R=identifier "{identifiers[relative]}" and anchor apple generic'
+                    ' and certificate leaf = H"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
+                    ' and certificate leaf[subject.OU] = "TESTTEAM01"'
+                    ' and certificate leaf[subject.CN] = "Apple Development: Synthetic Reader (TESTTEAM01)"'
+                    ' and certificate 1 = H"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
+                    ' and certificate 1[field.1.2.840.113635.100.6.2.1] exists'
+                )
+                self.assertEqual(argv[-2], expected_requirement)
+                seen.add(relative)
+                return subprocess.CompletedProcess(argv, int(relative in rejected), b"", b"private diagnostic")
+
+            with patch.object(build.subprocess, "run", side_effect=simulated_codesign):
+                seal = build.check_signed_seaglass(payload, manifest, release_file)
+                self.assertEqual(seal["files"], files)
+                self.assertEqual(seen, set(identifiers))
+                for relative in identifiers:
+                    rejected.add(relative)
+                    with self.assertRaisesRegex(ValueError, "did not match the reviewed Apple Development"):
+                        build.check_signed_seaglass(payload, manifest, release_file)
+                    rejected.clear()
+                hardened_flags = display_flags
+                for display_flags, entitlements in (
+                    (b"CodeDirectory v=20500 flags=0x0(none)\n", b""),
+                    (hardened_flags, b"synthetic entitlements"),
+                ):
+                    with self.assertRaisesRegex(ValueError, "requires hardened runtime without entitlements"):
+                        build.check_signed_seaglass(payload, manifest, release_file)
+                extra = payload / "deps/hidden"
+                hidden = bytes.fromhex("cffaedfe")
+                extra.write_bytes(hidden)
+                files["deps/hidden"] = hashlib.sha256(hidden).hexdigest()
+                release_file.write_text(json.dumps({**release, "manifestSha256": pin()}))
+                seen.clear()
+                with self.assertRaisesRegex(ValueError, "Unexpected native component"):
+                    build.check_signed_seaglass(payload, manifest, release_file)
+                self.assertFalse(seen)
 
     def test_pins_cannot_be_missing_relative_or_alias_tls_roles(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -132,12 +197,33 @@ class PackageTest(unittest.TestCase):
             stage = Path(temporary).resolve()
             pins_source = stage / "ReaderPins.swift"
 
-            def capture_pins(*args):
-                compile_launcher(*args)
+            def capture_pins(*args, **kwargs):
+                compile_launcher(*args, **kwargs)
                 shutil.copyfile(args[1], pins_source)
 
+            payload = stage / "signed-fixture"
+            seal = {"files": {}, "requirements": {}}
+            for relative in (
+                "bin/ai.grogu.seaglass-reader", "lib/libpython3.13.dylib",
+                "lib/python3.13/lib-dynload/_sqlite3.so", "deps/reader_host.py",
+            ):
+                path = payload / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.suffix == ".py":
+                    path.write_bytes(b"synthetic bytes, not executed")
+                else:
+                    shutil.copyfile("/usr/bin/true", path)
+                    subprocess.run([
+                        "/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
+                        "--options", "runtime", "--identifier", f"fixture.{path.name}", path,
+                    ], check=True, capture_output=True)
+                    seal["requirements"][relative] = f'identifier "fixture.{path.name}"'
+                path.chmod(0o755 if relative.startswith("bin/") else 0o644)
+                seal["files"][relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+            for directory in (payload, *(p for p in payload.rglob("*") if p.is_dir())):
+                directory.chmod(0o755)
             with patch.object(build, "compile_launcher", side_effect=capture_pins):
-                output = build.package(stage, PINS, signing="local")
+                output = build.package(stage, PINS, signing="local", seaglass=seal)
             app = output / "Grogu Calendar Reader.app"
             for path, identifier in ((app, "ai.grogu.calendar-reader"), (output / LABEL, LABEL)):
                 signature = subprocess.run(
@@ -154,7 +240,7 @@ class PackageTest(unittest.TestCase):
                 HERE / "personal-reader-launch.swift", HERE / "personal-reader-launch-tests.swift",
                 pins_source, "-o", tests,
             ], check=True)
-            subprocess.run([tests, app], check=True)
+            subprocess.run([tests, app, payload], check=True)
             info = app / "Contents" / "Info.plist"
             plist = plistlib.loads(info.read_bytes())
             plist["CFBundleVersion"] = "2"

@@ -1,6 +1,7 @@
 """Build the signed personal-reader companion for a prepared backend release."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -22,6 +23,15 @@ APP = "Grogu Calendar Reader.app"
 ARTIFACT = "personal-reader"
 SEAGLASS_REVISION = "b56b92dc3036884e294bb6dcb608503a8557d780"
 SEAGLASS_ENTRY = "bin/ai.grogu.seaglass-reader"
+SEAGLASS_NATIVE = {
+    SEAGLASS_ENTRY, "lib/libpython3.13.dylib", "lib/python3.13/lib-dynload/_sqlite3.so",
+}
+SEAGLASS_HOST = {"deps/grogu_seaglass_reader.py", "deps/reader_host.py"}
+MACHO_MAGIC = {
+    bytes.fromhex(value) for value in (
+        "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
+    )
+}
 SHA256 = re.compile("[0-9a-f]{64}")
 CALENDAR_FILES = ("Contents/Info.plist", f"Contents/MacOS/{CALENDAR_ID}", "Contents/_CodeSignature/CodeResources")
 COMPILER = [
@@ -92,7 +102,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def check_seaglass_payload(payload, manifest, expected):
+def check_seaglass_payload(payload, manifest, expected, *, signed=False):
     """Check a prepared candidate without executing or signing any of its files."""
     with manifest.open("rb") as stream:
         data = stream.read(1024 * 1024 + 1)
@@ -123,6 +133,8 @@ def check_seaglass_payload(payload, manifest, expected):
     }
     if not required <= files.keys() or len(sqlite_extensions & files.keys()) != 1:
         raise ValueError("Seaglass payload is missing the native entry or required Python components.")
+    if signed and (version != "3.13" or not (SEAGLASS_NATIVE | SEAGLASS_HOST) <= files.keys()):
+        raise ValueError("Signed Seaglass requires the dedicated CPython 3.13 payload.")
     directories = set()
     for name, digest in files.items():
         parts = name.split("/")
@@ -166,12 +178,77 @@ def check_seaglass_payload(payload, manifest, expected):
                 raise ValueError(f"Unsafe Seaglass payload file: {name!r}.")
             if sha256(item) != files[name]:
                 raise ValueError(f"Seaglass payload digest mismatch: {name!r}.")
+            if signed and name not in SEAGLASS_NATIVE:
+                with item.open("rb") as stream:
+                    if stream.read(4) in MACHO_MAGIC or item.suffix.lower() in (".dylib", ".so"):
+                        raise ValueError("Unexpected native component in the signed Seaglass payload.")
             seen.add(name)
     if missing := files.keys() - seen:
         raise ValueError(f"Missing Seaglass payload file: {min(missing)!r}.")
+    return files
 
 
-def compile_launcher(output, generated, pins, requirement, calendar_digests):
+def check_signed_seaglass(payload, manifest, release_pins):
+    if payload.name != "payload":
+        raise ValueError("Check the signed Seaglass archive's top-level payload directory.")
+    with release_pins.open("rb") as stream:
+        data = stream.read(16 * 1024 + 1)
+    if len(data) > 16 * 1024:
+        raise ValueError("Seaglass release pins exceed 16 KiB.")
+    pins = json.loads(data, object_pairs_hook=unique_fields)
+    patterns = {
+        "manifestSha256": SHA256,
+        "team": re.compile("[A-Z0-9]{10}"),
+        "leafSha1": re.compile("[0-9a-f]{40}"),
+        "intermediateSha1": re.compile("[0-9a-f]{40}"),
+        "leafCommonName": re.compile(r'Apple Development: [^"\\\x00-\x1f\x7f]+'),
+    }
+    if not isinstance(pins, dict) or set(pins) != {*patterns, "identifiers"} or not all(
+        isinstance(pins[key], str) and pattern.fullmatch(pins[key])
+        for key, pattern in patterns.items()
+    ):
+        raise ValueError("Seaglass requires reviewed Apple Development release pins.")
+    identifiers = pins["identifiers"]
+    if (
+        not isinstance(identifiers, dict) or identifiers.keys() != SEAGLASS_NATIVE
+        or identifiers[SEAGLASS_ENTRY] != "ai.grogu.seaglass-reader"
+        or not all(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", value)
+                   for value in identifiers.values())
+        or len(set(identifiers.values())) != len(SEAGLASS_NATIVE)
+    ):
+        raise ValueError("Seaglass requires exact identifiers for all three native components.")
+    files = check_seaglass_payload(payload, manifest, pins["manifestSha256"], signed=True)
+    # Match the reviewed Apple Development leaf and WWDR chain, not Calendar's Developer ID rule.
+    requirements = {
+        name: (
+            f'identifier "{identifier}" and anchor apple generic'
+            f' and certificate leaf = H"{pins["leafSha1"]}"'
+            f' and certificate leaf[subject.OU] = "{pins["team"]}"'
+            f' and certificate leaf[subject.CN] = "{pins["leafCommonName"]}"'
+            f' and certificate 1 = H"{pins["intermediateSha1"]}"'
+            " and certificate 1[field.1.2.840.113635.100.6.2.1] exists"
+        )
+        for name, identifier in identifiers.items()
+    }
+    for name, requirement in requirements.items():
+        result = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
+             f"-R={requirement}", payload / name],
+            capture_output=True,
+        )
+        if result.returncode:
+            raise ValueError("Seaglass native signature did not match the reviewed Apple Development pins.")
+    result = subprocess.run(
+        ["/usr/bin/codesign", "--display", "--verbose=4", "--entitlements", "-", payload / SEAGLASS_ENTRY],
+        capture_output=True,
+    )
+    flags = re.search(rb"^CodeDirectory .* flags=0x([0-9a-f]+)\(", result.stderr, re.MULTILINE)
+    if result.returncode or not flags or not int(flags[1], 16) & 0x10000 or result.stdout:
+        raise ValueError("Seaglass requires hardened runtime without entitlements.")
+    return {"files": files, "requirements": requirements}
+
+
+def compile_launcher(output, generated, pins, requirement, calendar_digests, *, seaglass=None):
     generated.write_text(
         "enum ReaderPins {\n"
         + "".join(
@@ -190,14 +267,18 @@ def compile_launcher(output, generated, pins, requirement, calendar_digests):
                             for key, value in calendar_digests.items()) + "]"
             if calendar_digests else "nil"
         )
+        + "\n  static let seaglassSeal: String? = "
+        + (json.dumps(base64.b64encode(json.dumps(seaglass).encode()).decode()) if seaglass else "nil")
         + "\n}\n",
         encoding="utf-8",
     )
-    subprocess.run(
-        [*COMPILER, "-swift-version", "6", HERE / "personal-reader-launch.swift",
-         HERE / "personal-reader-entry.swift", generated, "-o", output / LABEL],
-        check=True,
-    )
+    command = [*COMPILER, "-swift-version", "6", HERE / "personal-reader-launch.swift",
+               HERE / "personal-reader-entry.swift", generated, "-o", output / LABEL]
+    if seaglass is None:
+        subprocess.run(command, check=True)
+    elif subprocess.run(command, capture_output=True).returncode:
+        # Swift diagnostics can quote the generated line containing private release pins.
+        raise ValueError("Could not compile the sealed personal reader launcher.")
 
 
 def compile_calendar(app):
@@ -232,7 +313,7 @@ def sign(path, identifier, identity, timestamp, requirement):
     )
 
 
-def package(stage, pins, identity=None, team=None, *, signing="developer-id"):
+def package(stage, pins, identity=None, team=None, *, signing="developer-id", seaglass=None):
     if sys.platform != "darwin" or os.uname().machine != "arm64" or os.getuid() == 0:
         raise ValueError("Build on arm64 macOS without sudo.")
     if signing == "local":
@@ -264,7 +345,8 @@ def package(stage, pins, identity=None, team=None, *, signing="developer-id"):
         calendar_digests = (
             {name: sha256(app / name) for name in CALENDAR_FILES} if signing == "local" else {}
         )
-        compile_launcher(output, work / "ReaderPins.swift", pins, requirement, calendar_digests)
+        compile_launcher(output, work / "ReaderPins.swift", pins, requirement, calendar_digests,
+                         seaglass=seaglass)
         sign(output / LABEL, LABEL, identity, timestamp, requirement.replace(CALENDAR_ID, LABEL))
         (output / "launch.plist").write_bytes(plistlib.dumps({
             "Label": LABEL, "ProgramArguments": [f"/Library/PrivilegedHelperTools/{LABEL}"],
@@ -286,25 +368,38 @@ def main():
         parser = argparse.ArgumentParser(description=check_seaglass_payload.__doc__)
         parser.add_argument("--payload", type=Path, required=True)
         parser.add_argument("--manifest", type=Path, required=True)
-        parser.add_argument("--manifest-sha256", required=True)
+        mode = parser.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--manifest-sha256")
+        mode.add_argument("--release-pins", type=Path)
         options = parser.parse_args(sys.argv[2:])
         try:
-            check_seaglass_payload(options.payload, options.manifest, options.manifest_sha256)
+            if options.release_pins:
+                check_signed_seaglass(options.payload, options.manifest, options.release_pins)
+            else:
+                check_seaglass_payload(options.payload, options.manifest, options.manifest_sha256)
         except (OSError, ValueError, RecursionError) as error:
             parser.exit(1, f"Seaglass payload check failed: {error}\n")
-        print("Seaglass payload matches the reviewed byte inventory. It was not executed or signed.")
+        proof = "byte inventory and Apple Development signatures" if options.release_pins else "byte inventory"
+        print(f"Seaglass payload matches the reviewed {proof}. It was not executed or signed.")
         return
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--pins", type=Path, required=True)
     parser.add_argument("--signing", choices=("developer-id", "local"), default="developer-id")
     parser.add_argument("--identity", help="Developer ID Application SHA-1 fingerprint")
     parser.add_argument("--team", help="Developer ID team ID")
+    parser.add_argument("--seaglass-payload", type=Path)
+    parser.add_argument("--seaglass-manifest", type=Path)
+    parser.add_argument("--seaglass-release-pins", type=Path)
     options = parser.parse_args()
     try:
         os.umask(0o077)
+        seaglass_inputs = (options.seaglass_payload, options.seaglass_manifest, options.seaglass_release_pins)
+        if any(seaglass_inputs) and not all(seaglass_inputs):
+            raise ValueError("Sealing Seaglass requires the payload, manifest, and reviewed release pins.")
+        seaglass = check_signed_seaglass(*seaglass_inputs) if all(seaglass_inputs) else None
         print(package(options.stage, read_pins(options.pins), options.identity, options.team,
-                      signing=options.signing))
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                      signing=options.signing, seaglass=seaglass))
+    except (OSError, ValueError, RecursionError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Personal reader packaging failed: {error}\n")
 
 

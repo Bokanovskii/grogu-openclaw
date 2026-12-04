@@ -7,12 +7,22 @@ private let root = "/private/var/db/ai.grogu.personal-reader"
 private let launcher = "/Library/PrivilegedHelperTools/ai.grogu.personal-reader"
 private let calendarApp = "/Library/PrivilegedHelperTools/Grogu Calendar Reader.app"
 private let calendar = calendarApp + "/Contents/MacOS/ai.grogu.calendar-reader"
+private let seaglassPayload = "/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload"
+let seaglassEntry = "bin/ai.grogu.seaglass-reader"
 
 enum ReaderLaunchError: Error {
   case refused
+  case seaglassTransportUnavailable
 }
 
-func readerCommand(_ data: Data, tls: [String: String], node: String, source: String) throws -> [String] {
+struct SeaglassSeal: Decodable {
+  let files: [String: String]
+  let requirements: [String: String]
+}
+
+func readerCommand(
+  _ data: Data, tls: [String: String], node: String, source: String, seaglassSeal: String?
+) throws -> [String] {
   guard let manifest = try JSONSerialization.jsonObject(with: data) as? [String: Any],
     manifest["serviceUid"] as? Int == 501,
     manifest["port"] as? Int == 18792,
@@ -20,10 +30,24 @@ func readerCommand(_ data: Data, tls: [String: String], node: String, source: St
     manifest["tls"] as? [String: String] == tls,
     let provider = manifest["provider"] as? [String: Any],
     let mode = provider["mode"] as? String,
-    ["apple-calendar", "apple-calendar-scheduled-v1"].contains(mode),
-    provider["command"] as? String == calendar,
+    let command = provider["command"] as? String,
     let environment = provider["env"] as? [String: String], environment.isEmpty
   else { throw ReaderLaunchError.refused }
+  switch mode {
+  case "apple-calendar", "apple-calendar-scheduled-v1":
+    guard command == calendar else { throw ReaderLaunchError.refused }
+  case "seaglass-messages-only":
+    guard command == seaglassPayload + "/" + seaglassEntry, let seaglassSeal,
+      let sealData = Data(base64Encoded: seaglassSeal)
+    else { throw ReaderLaunchError.refused }
+    let seal = try JSONDecoder().decode(SeaglassSeal.self, from: sealData)
+    try checkTrustedParents(seaglassPayload, noACL: true)
+    try checkSeaglassContents(seaglassPayload, seal: seal, owner: 0)
+    // The pinned entry takes one JSON request through EOF, not an MCP session.
+    throw ReaderLaunchError.seaglassTransportUnavailable
+  default:
+    throw ReaderLaunchError.refused
+  }
   return [
     node, "--import", source + "/scripts/tsx.mjs",
     source + "/grogu/protected/personal-mcp-service-main.ts", "--config", root + "/manifest.json",
@@ -41,7 +65,7 @@ private func requireNoACL(_ acl: acl_t?) throws {
   else { throw ReaderLaunchError.refused }
 }
 
-private func trustedFile(_ path: String, mode: mode_t? = nil, noACL: Bool = false) throws -> FileHandle {
+private func checkTrustedParents(_ path: String, noACL: Bool) throws {
   var parent = (path as NSString).deletingLastPathComponent
   while true {
     var info = stat()
@@ -52,11 +76,19 @@ private func trustedFile(_ path: String, mode: mode_t? = nil, noACL: Bool = fals
     if parent == "/" { break }
     parent = (parent as NSString).deletingLastPathComponent
   }
+}
+
+private func trustedFile(_ path: String, mode: mode_t? = nil, noACL: Bool = false) throws -> FileHandle {
+  try checkTrustedParents(path, noACL: noACL)
+  return try openTrustedFile(path, mode: mode, noACL: noACL, owner: 0)
+}
+
+private func openTrustedFile(_ path: String, mode: mode_t?, noACL: Bool, owner: uid_t) throws -> FileHandle {
   let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
   guard fd >= 0 else { throw ReaderLaunchError.refused }
   let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
   var info = stat()
-  guard fstat(fd, &info) == 0, info.st_uid == 0, info.st_mode & S_IFMT == S_IFREG,
+  guard fstat(fd, &info) == 0, info.st_uid == owner, info.st_mode & S_IFMT == S_IFREG,
     info.st_nlink == 1, info.st_mode & 0o7022 == 0, mode == nil || info.st_mode & 0o7777 == mode
   else { throw ReaderLaunchError.refused }
   if noACL { try requireNoACL(acl_get_fd_np(fd, ACL_TYPE_EXTENDED)) }
@@ -89,16 +121,66 @@ func checkCalendarContents(_ app: String, digests: [String: String]) throws {
 }
 
 func checkCalendarSignature(_ app: String, requirement expected: String, strict: Bool) throws {
+  let flags = kSecCSCheckAllArchitectures | (strict ? kSecCSStrictValidate : 0)
+  _ = try checkCodeSignature(app, requirement: expected, flags: flags)
+}
+
+private func checkCodeSignature(_ path: String, requirement expected: String, flags: UInt32) throws -> SecStaticCode {
   var code: SecStaticCode?
   var requirement: SecRequirement?
-  let flags = kSecCSCheckAllArchitectures | (strict ? kSecCSStrictValidate : 0)
-  guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: app) as CFURL, [], &code)
+  guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code)
       == errSecSuccess, let code,
     SecRequirementCreateWithString(expected as CFString, [], &requirement)
       == errSecSuccess, let requirement,
     SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: flags), requirement)
       == errSecSuccess
   else { throw ReaderLaunchError.refused }
+  return code
+}
+
+func checkSeaglassContents(_ payload: String, seal: SeaglassSeal, owner: uid_t) throws {
+  var inventory: [String: Set<String>] = [:]
+  for path in seal.files.keys {
+    let parts = path.split(separator: "/")
+    for index in parts.indices {
+      inventory[parts.prefix(index).joined(separator: "/"), default: []].insert(String(parts[index]))
+    }
+  }
+  func checkDirectory(_ relative: String) throws {
+    let directory = relative.isEmpty ? payload : payload + "/" + relative
+    var info = stat()
+    guard lstat(directory, &info) == 0, info.st_uid == owner,
+      info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o7777 == 0o755
+    else { throw ReaderLaunchError.refused }
+    try requireNoACL(acl_get_link_np(directory, ACL_TYPE_EXTENDED))
+    guard let expected = inventory[relative],
+      Set(try FileManager.default.contentsOfDirectory(atPath: directory)) == expected
+    else { throw ReaderLaunchError.refused }
+    for name in expected {
+      let path = relative.isEmpty ? name : relative + "/" + name
+      if let digest = seal.files[path] {
+        let mode: mode_t = path == seaglassEntry ? 0o755 : 0o644
+        try checkDigest(openTrustedFile(payload + "/" + path, mode: mode, noACL: true, owner: owner), digest)
+      } else {
+        try checkDirectory(path)
+      }
+    }
+  }
+  try checkDirectory("")
+  for (relative, requirement) in seal.requirements {
+    let flags = kSecCSCheckAllArchitectures | kSecCSStrictValidate | SecCSFlags.considerExpiration.rawValue
+    let code = try checkCodeSignature(payload + "/" + relative, requirement: requirement, flags: flags)
+    if relative == seaglassEntry {
+      var info: CFDictionary?
+      guard SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+        let fields = info as? [String: Any],
+        let flags = fields[kSecCodeInfoFlags as String] as? UInt32,
+        flags & SecCodeSignatureFlags.runtime.rawValue != 0,
+        fields[kSecCodeInfoEntitlements as String] == nil,
+        fields[kSecCodeInfoEntitlementsDict as String] == nil
+      else { throw ReaderLaunchError.refused }
+    }
+  }
 }
 
 func launchPersonalReader() throws {
@@ -111,7 +193,8 @@ func launchPersonalReader() throws {
   guard let data = try manifest.read(upToCount: 64 * 1024 + 1), data.count <= 64 * 1024
   else { throw ReaderLaunchError.refused }
   let command = try readerCommand(
-    data, tls: ReaderPins.tls, node: ReaderPins.node, source: ReaderPins.source)
+    data, tls: ReaderPins.tls, node: ReaderPins.node, source: ReaderPins.source,
+    seaglassSeal: ReaderPins.seaglassSeal)
   let local = ReaderPins.calendarDigests != nil
   for (path, digest) in [
     (command[0], ReaderPins.nodeDigest),

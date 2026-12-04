@@ -3415,8 +3415,8 @@ existing service with an empty environment. It checks the fixed admission
 directory, port `18792`, reader-side TLS path pins, and the Calendar provider
 path and signature before launch. The provider environment must be `{}`.
 The existing service owns manifest validation, mutual TLS, and retirement.
-The launcher rejects Messages until the release owner supplies and qualifies a
-separate reviewed Messages executable and its macOS Full Disk Access identity.
+The launcher still refuses Messages even when a sealed Seaglass payload passes
+verification. Calendar packaging and signature requirements are unchanged.
 
 The release lead can check a prepared Seaglass payload without running it:
 
@@ -3437,14 +3437,53 @@ Place the native entry at `bin/ai.grogu.seaglass-reader` and CPython at
 its runtime dependencies under `deps/`. No extra files or startup hooks are
 allowed.
 
-This check proves file inventory and byte identity only. It does not check
-architecture, binary linkage, code signing, or macOS privacy grants. The
-release lead still needs to pin a reviewed arm64 CPython build and its full
-native and Python dependency set. The native entry must embed that runtime and
-open SQLite in the same process. It must ignore interpreter startup settings,
-accept no interpreter flags, and expose only `recent_messages` and
-`get_conversation`. Seaglass's Messages-only mode alone does not enforce that
-tool list. This check does not add Seaglass to the Calendar release output.
+The `--manifest-sha256` check proves file inventory and byte identity only. It
+does not check architecture, binary linkage, code signing, or macOS privacy grants.
+
+For private signing qualification, point at the plain archive's extracted,
+unchanged top-level `payload/` and keep the post-sign manifest and release pins
+outside it. Run from the reviewed backend revision:
+
+```sh
+/usr/bin/python3 -I -S -B grogu/deploy/personal-reader-build.py check-seaglass-payload \
+  --payload "$G_SEAGLASS_PAYLOAD" --manifest "$G_SEAGLASS_POST_SIGN_MANIFEST" \
+  --release-pins "$G_REVIEWED_SEAGLASS_RELEASE_PINS"
+```
+
+The private release-pins JSON has `manifestSha256`, `team`, `leafSha1`,
+`intermediateSha1`, `leafCommonName`, and `identifiers`. Use independently
+reviewed values: the post-sign inventory SHA-256, 10-character Team ID,
+lowercase SHA-1 fingerprints for the exact Apple Development leaf and WWDR
+intermediate, and the complete leaf common name. `identifiers` maps these
+three native paths to exact code signing identifiers:
+
+- `bin/ai.grogu.seaglass-reader` (identifier `ai.grogu.seaglass-reader`)
+- `lib/libpython3.13.dylib`
+- `lib/python3.13/lib-dynload/_sqlite3.so`
+
+The dedicated reader requires hardened runtime and no entitlements. Do not
+re-sign the candidate during qualification or disable library validation.
+In the private receipt, record the exact backend and Seaglass source revisions,
+the archive, post-sign manifest and release-pins SHA-256 digests, the isolated
+checker result, and the independently reviewed arm64 linkage and designated
+requirements. Keep the receipt and pins out of Git and shared logs.
+
+To seal those verified files and signature requirements into the existing
+launcher, add these three arguments to the private Calendar companion build
+below; do not change its Calendar signing options:
+
+```sh
+--seaglass-payload "$G_SEAGLASS_PAYLOAD" \
+--seaglass-manifest "$G_SEAGLASS_POST_SIGN_MANIFEST" \
+--seaglass-release-pins "$G_REVIEWED_SEAGLASS_RELEASE_PINS"
+```
+
+This does not copy, sign, run, or install the Seaglass payload. Keep the
+generated launcher and companion private because they contain the pins.
+The fixed verification root is
+`/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload`. Verification
+requires root-owned `0755` directories and native entry, `0644` for every
+other file, no extended ACLs, and an exact byte inventory with no links.
 
 The [staged Seaglass dispatcher](seaglass-reader/reader.py) calls the pinned
 `imessage.source.read_recent_messages` and `imessage.conversation.fetch_conversation`
@@ -3455,16 +3494,16 @@ The dispatcher preserves the broker's reply shapes without returning message
 bodies or handles. The pinned conversation function still reads bodies and
 handles internally; it needs the attributed-body decoder for some rows.
 
-There is no `main` install or execution path for this module. Before integrating
-it, the native arm64 host must reject all launch arguments, open the fixed
-database with pinned `connect_readonly` in-process, and bind the single `read`
-callable, not choose callable names from requests. Freeze the dispatcher into
-the signed executable or load its exact verified bytes from the sealed payload.
-Initialize CPython with isolated `PyConfig`, explicit sealed module search
-paths, no environment, argv parsing, site initialization, current-directory
-imports, or bytecode writes. Pin the runtime, native extensions, and the
-decoder and its import closure; return sanitized errors without tracebacks.
-The existing offline payload check is unchanged and does not qualify this host.
+The [native host at Seaglass #6](https://github.com/Bokanovskii/seaglass/tree/672d4227e1cfc6835140a6c8a1601a82d940f121/tools/reader)
+takes no arguments. It reads one UTF-8 JSON object (`name` and `arguments`,
+at most 16,384 bytes) from stdin through EOF. Its only operations are
+`recent_messages` and `get_conversation`. Success is one JSON value followed
+by a newline on stdout and exit 0. A failed request returns a generic stderr
+diagnostic and exit 1; an unexpected argument returns exit 2. This is not an
+MCP stdio session. Leave Messages disabled until a separate one-shot transport
+integrates with the existing admission and retirement owner and the release
+lead qualifies the private artifact. The offline checks do not qualify macOS
+privacy grants.
 
 For source proof only, use a local Seaglass Git repository containing the exact
 pinned commit. The test extracts only the pinned query modules and runs their

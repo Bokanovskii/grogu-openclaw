@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 @main
@@ -11,10 +12,10 @@ struct PersonalReaderLaunchTests {
       "serviceUid": 501, "port": 18792, "admissionDir": root + "/admission",
       "provider": provider, "tls": pins,
     ]
-    func plan(_ fields: [String: Any]) throws -> [String] {
+    func plan(_ fields: [String: Any], seal: String? = nil) throws -> [String] {
       try readerCommand(
         JSONSerialization.data(withJSONObject: fields),
-        tls: pins, node: "/fixtures/node", source: "/fixtures/release")
+        tls: pins, node: "/fixtures/node", source: "/fixtures/release", seaglassSeal: seal)
     }
     let args = try plan(manifest)
     precondition(args == [
@@ -35,6 +36,14 @@ struct PersonalReaderLaunchTests {
     for fields in wrongFields {
       try expectRefused {
         _ = try plan(manifest.merging(fields) { _, new in new })
+      }
+      let messages: [String: Any] = [
+        "mode": "seaglass-messages-only",
+        "command": "/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload/bin/ai.grogu.seaglass-reader",
+        "env": [:],
+      ]
+      try expectRefused {
+        _ = try plan(manifest.merging(["provider": messages]) { _, new in new })
       }
     }
     print("personal reader launch contract passed (synthetic)")
@@ -69,6 +78,44 @@ struct PersonalReaderLaunchTests {
     try FileManager.default.removeItem(at: extra)
     try checkCalendarContents(app, digests: digests)
     print("local Calendar signature, exact bundle, and digest refusals passed")
+    try checkSeaglassFixture(CommandLine.arguments[2])
+  }
+
+  static func checkSeaglassFixture(_ payload: String) throws {
+    let seal = try JSONDecoder().decode(SeaglassSeal.self, from: Data(base64Encoded: ReaderPins.seaglassSeal!)!)
+    func check(_ input: SeaglassSeal = seal, owner: uid_t = getuid()) throws {
+      try checkSeaglassContents(payload, seal: input, owner: owner)
+    }
+    try check()
+    try expectRefused { try check(owner: getuid() + 1) }
+    let extensionPath = "lib/python3.13/lib-dynload/_sqlite3.so"
+    let code = URL(fileURLWithPath: payload + "/" + extensionPath)
+    let bytes = try Data(contentsOf: code)
+    try (bytes + Data([0])).write(to: code)
+    try expectRefused { try check() }
+    try bytes.write(to: code)
+    for requirement in [
+      #"identifier "fixture._sqlite3.so.extra""#,
+      #"identifier "fixture._sqlite3.so" and anchor apple generic and certificate leaf = H"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and certificate leaf[subject.OU] = "TESTTEAM01" and certificate leaf[subject.CN] = "Apple Development: Synthetic Reader (TESTTEAM01)" and certificate 1 = H"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" and certificate 1[field.1.2.840.113635.100.6.2.1] exists"#,
+    ] {
+      let pins = seal.requirements.merging([extensionPath: requirement]) { _, new in new }
+      try expectRefused { try check(SeaglassSeal(files: seal.files, requirements: pins)) }
+    }
+    precondition(chmod(code.path, 0o666) == 0)
+    try expectRefused { try check() }
+    precondition(chmod(code.path, 0o644) == 0)
+    let extra = URL(fileURLWithPath: payload + "/deps/extra")
+    try Data().write(to: extra)
+    try expectRefused { try check() }
+    try FileManager.default.removeItem(at: extra)
+    let saved = URL(fileURLWithPath: payload).deletingLastPathComponent().appendingPathComponent("saved")
+    try FileManager.default.moveItem(at: code, to: saved)
+    try FileManager.default.createSymbolicLink(at: code, withDestinationURL: saved)
+    try expectRefused { try check() }
+    try FileManager.default.removeItem(at: code)
+    try FileManager.default.moveItem(at: saved, to: code)
+    try check()
+    print("sealed Seaglass inventory and strict native signature refusals passed (synthetic)")
   }
 
   static func expectRefused(_ check: () throws -> Void) throws {

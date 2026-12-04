@@ -1,12 +1,8 @@
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import path from "node:path";
 import {
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
   type ProtectedOwnerGmailDisconnect,
   type ProtectedOwnerGmailSignIn,
 } from "@openclaw/gateway-protocol/protected";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
 import { createForegroundGmailSearch } from "./gmail-foreground-http.js";
@@ -14,6 +10,7 @@ import { prepareGmailForegroundRead, projectGmailSearchPreviews } from "./gmail-
 import { createGmailGoogleOAuth } from "./gmail-google-oauth.js";
 import { executeGmailMcpOperation } from "./gmail-mcp.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
+import type { OwnerGmailOperator } from "./gmail-operator.js";
 
 type Login = Readonly<{ profileId: string; sessionHash: string }>;
 const mainInboxQuery = "in:inbox newer_than:7d";
@@ -26,61 +23,6 @@ type Authority = Login &
     assertCurrent: () => void;
     revalidate: () => Promise<void>;
   }>;
-type Operator = Readonly<{
-  profileId: string;
-  googleAccountId: string;
-  clientId: string;
-  clientSecret: string;
-}>;
-
-/** Read the fixed service-held credential file, not a Gateway or member credential. */
-export async function readOwnerGmailOperator(storageKeyPath: string): Promise<Operator> {
-  try {
-    const handle = await open(
-      path.join(path.dirname(storageKeyPath), "owner-gmail-oauth.json"),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-    try {
-      const info = await handle.stat();
-      if (
-        !info.isFile() ||
-        info.nlink !== 1 ||
-        info.uid !== process.getuid?.() ||
-        (info.mode & 0o7777) !== 0o600 ||
-        info.size > 4096
-      ) {
-        throw unavailable();
-      }
-      const buffer = Buffer.alloc(4097);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      if (bytesRead !== info.size) {
-        throw unavailable();
-      }
-      const value: unknown = JSON.parse(buffer.toString("utf8", 0, bytesRead));
-      if (
-        !isRecord(value) ||
-        Object.keys(value).length !== 4 ||
-        typeof value.profileId !== "string" ||
-        !/^[a-zA-Z0-9_-]{1,128}$/u.test(value.profileId) ||
-        typeof value.googleAccountId !== "string" ||
-        !/^[a-zA-Z0-9_-]{1,255}$/u.test(value.googleAccountId) ||
-        typeof value.clientId !== "string" ||
-        !/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/u.test(value.clientId) ||
-        typeof value.clientSecret !== "string" ||
-        !/^[\x21-\x7e]{1,512}$/u.test(value.clientSecret)
-      ) {
-        throw unavailable();
-      }
-      const { profileId, googleAccountId, clientId, clientSecret } = value;
-      return Object.freeze({ profileId, googleAccountId, clientId, clientSecret });
-    } finally {
-      await handle.close();
-    }
-  } catch {
-    throw unavailable();
-  }
-}
-
 function unavailable() {
   return new Error("Owner Gmail is unavailable. Try again or start sign-in again.");
 }
@@ -91,7 +33,7 @@ export function createOwnerGmail({
   store,
 }: {
   origin: string;
-  operator: Operator;
+  operator: OwnerGmailOperator;
   store: ReturnType<typeof createProtectedGmailCredentialStore>;
 }) {
   if (origin !== "https://chat.bokanovski.com") {
@@ -101,6 +43,9 @@ export function createOwnerGmail({
   const google = createGmailGoogleOAuth({ ...operator, redirectUri });
   const custody = createGmailCredentialCustody({
     store,
+    enrollment: operator.enrollOnFirstSignIn
+      ? { expectedGoogleAddress: operator.expectedGoogleAddress }
+      : undefined,
     verifyGoogleAccount: google.verifyGoogleAccount,
     refresh: async () => null,
     revoke: google.revoke,

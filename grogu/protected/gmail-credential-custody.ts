@@ -4,8 +4,9 @@ import type { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 type AcceptCredential = Parameters<typeof createGmailOAuthAdmission>[0]["acceptCredential"];
 type Credential = Parameters<AcceptCredential>[0]["credential"];
 type SignInProof = Parameters<AcceptCredential>[0]["signInProof"];
-type Connection = Readonly<{ profileId: string; connectionId: string; googleAccountId: string }>;
-type Slot = Pick<Connection, "profileId" | "connectionId">;
+type Slot = Readonly<{ profileId: string; connectionId: string }>;
+type Connection = Slot & Readonly<{ googleAccountId?: string }>;
+type PinnedConnection = Slot & Readonly<{ googleAccountId: string }>;
 type Authority = Readonly<{
   connection: Connection;
   sessionHash: string;
@@ -64,14 +65,19 @@ function accessGrant({ accessToken, expiresAt }: Credential): Credential {
 /** Authority and Google subject verification come from protected server owners. */
 export function createGmailCredentialCustody(deps: {
   store: EncryptedStore;
+  enrollment?: { expectedGoogleAddress: string };
   verifyGoogleAccount: (
-    input: LiveOperation & { credential: Credential; signInProof?: SignInProof },
+    input: LiveOperation & {
+      credential: Credential;
+      signInProof?: SignInProof;
+      expectedGoogleAddress?: string;
+    },
   ) => Promise<string>;
   // No refresh token is accepted here. A future admitted refresh owner supplies only access grants.
-  refresh: (input: LiveOperation & { connection: Connection }) => Promise<Credential | null>;
+  refresh: (input: LiveOperation & { connection: PinnedConnection }) => Promise<Credential | null>;
   // Resolve only after provider acknowledgment; check authority just before sending.
   revoke: (
-    input: LiveOperation & { connection: Connection; credential: Credential },
+    input: LiveOperation & { connection: PinnedConnection; credential: Credential },
   ) => Promise<void>;
   execute: typeof executeGmailMcpOperation;
 }) {
@@ -79,7 +85,9 @@ export function createGmailCredentialCustody(deps: {
 
   function admit(authority: Authority) {
     const { profileId, connectionId, googleAccountId } = authority.connection;
-    const connection = Object.freeze({ profileId, connectionId, googleAccountId });
+    if (googleAccountId === undefined && !deps.enrollment) {
+      throw new Error("Gmail account enrollment is disabled.");
+    }
     const slot = Object.freeze({ profileId, connectionId });
     const { signal, assertCurrent: assertAdmission, sessionHash } = authority;
     const assertCurrent = () => {
@@ -94,7 +102,7 @@ export function createGmailCredentialCustody(deps: {
       throw new Error("Gmail connection is no longer authorized.");
     };
     assertCurrent();
-    return { connection, slot, sessionHash, signal, assertCurrent };
+    return { googleAccountId, slot, sessionHash, signal, assertCurrent };
   }
 
   async function load(admission: ReturnType<typeof admit>) {
@@ -102,7 +110,11 @@ export function createGmailCredentialCustody(deps: {
       store.read(admission.slot),
     );
     admission.assertCurrent();
-    if (snapshot && snapshot.googleAccountId !== admission.connection.googleAccountId) {
+    if (
+      snapshot &&
+      admission.googleAccountId !== undefined &&
+      snapshot.googleAccountId !== admission.googleAccountId
+    ) {
       throw new Error("Gmail connection does not match the admitted account.");
     }
     return snapshot;
@@ -120,12 +132,12 @@ export function createGmailCredentialCustody(deps: {
   async function commit(
     admission: ReturnType<typeof admit>,
     expectedVersion: string | null,
-    grant: GrantState,
+    state: State,
     assertCurrent: LiveOperation["assertCurrent"],
   ) {
     const assertWrite = () => {
       assertCurrent();
-      if (grant.credential && !isUsable(grant.credential)) {
+      if (state.credential && !isUsable(state.credential)) {
         throw new Error("Gmail access grant is invalid or expired.");
       }
       return undefined;
@@ -135,7 +147,7 @@ export function createGmailCredentialCustody(deps: {
       store.compareAndSet({
         slot: admission.slot,
         expectedVersion,
-        state: { googleAccountId: admission.connection.googleAccountId, ...grant },
+        state,
         assertCurrent: assertWrite,
       }),
     );
@@ -146,21 +158,29 @@ export function createGmailCredentialCustody(deps: {
   }
 
   async function verify(
-    admission: ReturnType<typeof admit>,
     live: LiveOperation,
     credential: Credential,
+    pinnedAccount: string | undefined,
     signInProof?: SignInProof,
   ) {
     live.assertCurrent();
     if (!isUsable(credential)) {
       throw new Error("Gmail access grant is invalid or expired.");
     }
+    const expectedGoogleAddress =
+      pinnedAccount === undefined && signInProof
+        ? deps.enrollment?.expectedGoogleAddress
+        : undefined;
+    if (pinnedAccount === undefined && expectedGoogleAddress === undefined) {
+      throw new Error("Gmail account enrollment is disabled.");
+    }
     const account = await boundary("Gmail account could not be verified.", () =>
-      deps.verifyGoogleAccount({ ...live, credential, signInProof }),
+      deps.verifyGoogleAccount({ ...live, credential, signInProof, expectedGoogleAddress }),
     );
-    if (account !== admission.connection.googleAccountId) {
+    if (pinnedAccount !== undefined && account !== pinnedAccount) {
       throw new Error("Gmail connection does not match the admitted account.");
     }
+    return account;
   }
 
   return {
@@ -215,6 +235,7 @@ export function createGmailCredentialCustody(deps: {
         throw new Error("Gmail is already connected.");
       }
       const version = snapshot?.version ?? null;
+      const pinnedAccount = admission.googleAccountId ?? snapshot?.googleAccountId;
       return async ({
         owner,
         signal: callbackSignal,
@@ -247,8 +268,18 @@ export function createGmailCredentialCustody(deps: {
         if (((await load(admission))?.version ?? null) !== version) {
           throw new Error("Gmail sign-in is no longer authorized.");
         }
-        await verify(admission, { signal, assertCurrent }, credential, signInProof);
-        const committed = await commit(admission, version, { credential }, assertCurrent);
+        const googleAccountId = await verify(
+          { signal, assertCurrent },
+          credential,
+          pinnedAccount,
+          signInProof,
+        );
+        const committed = await commit(
+          admission,
+          version,
+          { googleAccountId, credential },
+          assertCurrent,
+        );
         onCommitted?.(committed);
       };
     },
@@ -278,6 +309,7 @@ export function createGmailCredentialCustody(deps: {
         return { kind: "disconnected" };
       }
       let { version, credential } = snapshot;
+      const { googleAccountId } = snapshot;
       if (!isUsable(credential)) {
         if (pinnedVersion !== undefined) {
           throw new Error("The approved Gmail access grant has expired.");
@@ -287,7 +319,7 @@ export function createGmailCredentialCustody(deps: {
         assertCurrent();
         const next = await boundary("Gmail access could not be refreshed.", () =>
           deps.refresh({
-            connection: admission.connection,
+            connection: { ...admission.slot, googleAccountId },
             signal: admission.signal,
             assertCurrent,
           }),
@@ -297,8 +329,13 @@ export function createGmailCredentialCustody(deps: {
           return { kind: "reauthorization-required" };
         }
         credential = accessGrant(next);
-        await verify(admission, { signal: admission.signal, assertCurrent }, credential);
-        version = await commit(admission, previousVersion, { credential }, assertCurrent);
+        await verify({ signal: admission.signal, assertCurrent }, credential, googleAccountId);
+        version = await commit(
+          admission,
+          previousVersion,
+          { googleAccountId, credential },
+          assertCurrent,
+        );
       }
       const assertCurrent = () => {
         fence(admission, version);
@@ -352,6 +389,12 @@ export function createGmailCredentialCustody(deps: {
     }> {
       const admission = admit(authority);
       const snapshot = await load(admission);
+      const googleAccountId = admission.googleAccountId ?? snapshot?.googleAccountId;
+      if (googleAccountId === undefined) {
+        // The owner drains pending callbacks before disconnect. There is no pin to retire yet.
+        fence(admission, null);
+        return { kind: "disconnected", providerRevocation: "not-attempted" };
+      }
       // Repeated disconnects fence pending sign-ins without canceling this grant's revocation.
       const retiredGrantVersion = snapshot?.credential
         ? snapshot.version
@@ -359,7 +402,7 @@ export function createGmailCredentialCustody(deps: {
       await commit(
         admission,
         snapshot?.version ?? null,
-        { credential: null, retiredGrantVersion },
+        { googleAccountId, credential: null, retiredGrantVersion },
         admission.assertCurrent,
       );
       if (!snapshot?.credential) {
@@ -376,7 +419,7 @@ export function createGmailCredentialCustody(deps: {
       try {
         assertCurrent();
         await deps.revoke({
-          connection: admission.connection,
+          connection: { ...admission.slot, googleAccountId },
           credential: snapshot.credential,
           signal: admission.signal,
           assertCurrent,

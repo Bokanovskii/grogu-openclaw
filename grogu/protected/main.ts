@@ -315,9 +315,13 @@ export async function startProtectedRuntime(configPath: string | undefined) {
         if (process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY !== "1") {
           throw new ProtectedStartupError("Owner Gmail requires the installed protected release.");
         }
-        const { createOwnerGmail, readOwnerGmailOperator } = await import("./owner-gmail.js");
+        const { createOwnerGmail } = await import("./owner-gmail.js");
+        const { readOwnerGmailOperator } = await import("./gmail-operator.js");
         const { createProtectedGmailCredentialStore } = await import("./gmail-credential-store.js");
         const operator = await readOwnerGmailOperator(storageKeyPath);
+        if (!operator) {
+          throw new ProtectedStartupError("Owner Gmail operator configuration is required.");
+        }
         const owner = admissions.find(
           (entry) =>
             entry.status === "approved" &&

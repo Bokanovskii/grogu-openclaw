@@ -251,13 +251,19 @@ function createGoogleTransport(params: GoogleTransportOptions) {
 
   async function verifyGoogleAccount(live: Parameters<VerifyAccount>[0]) {
     try {
-      const { signInProof, credential } = live;
+      const { signInProof, credential, expectedGoogleAddress } = live;
       if (!signInProof?.nonce) {
         throw new Error("Invalid Google ID token.");
       }
       const { claims, subject } = await verifyIdToken(signInProof.idToken, credential, live);
       if (claims.nonce !== signInProof.nonce) {
         throw new Error("Google ID token does not match the Gmail sign-in attempt.");
+      }
+      if (
+        expectedGoogleAddress !== undefined &&
+        (claims.email_verified !== true || claims.email !== expectedGoogleAddress)
+      ) {
+        throw new Error("Google ID token does not match the expected verified address.");
       }
       return subject;
     } catch {

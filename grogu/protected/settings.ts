@@ -139,15 +139,15 @@ export function protectedOpenClawConfig(
   stateDir: string,
   serviceRoot: string,
   enableMainConnectors = false,
+  searchProvider: "duckduckgo" | "brave" = "duckduckgo",
 ): OpenClawConfig {
   const automationsChatPluginPath = fileURLToPath(new URL("./automations-chat", import.meta.url));
   const browserPluginPath = fileURLToPath(new URL("./alcove-browser", import.meta.url));
   const filesPluginPath = fileURLToPath(new URL("./files", import.meta.url));
   const researchPluginPath = fileURLToPath(new URL("../plugins/research-topics", import.meta.url));
   return {
-    // Keyless public search only; the plugin is shipped as source because it has no bundled dist.
     // The provider cache is process-wide, so a hit would reveal another member's identical query.
-    tools: { web: { search: { enabled: true, provider: "duckduckgo", cacheTtlMinutes: 0 } } },
+    tools: { web: { search: { enabled: true, provider: searchProvider, cacheTtlMinutes: 0 } } },
     agents: {
       ownership: "explicit",
       // Members cannot finish workspace onboarding; a seeded BOOTSTRAP.md would add a
@@ -169,7 +169,7 @@ export function protectedOpenClawConfig(
         "alcove-files",
         "alcove-scripts",
         "anthropic",
-        "duckduckgo",
+        searchProvider,
         "github-copilot",
         "memory-core",
         "openai",
@@ -179,7 +179,7 @@ export function protectedOpenClawConfig(
       load: {
         paths: [
           fileURLToPath(new URL("./attachment-tools", import.meta.url)),
-          path.join(serviceRoot, "extensions", "duckduckgo"),
+          path.join(serviceRoot, "extensions", searchProvider),
           automationsChatPluginPath,
           browserPluginPath,
           filesPluginPath,
@@ -198,7 +198,7 @@ export function protectedOpenClawConfig(
         "alcove-files": { enabled: true },
         "alcove-scripts": { enabled: true },
         anthropic: { enabled: true },
-        duckduckgo: { enabled: true },
+        [searchProvider]: { enabled: true },
         "github-copilot": { enabled: true },
         "memory-core": { enabled: true, config: { dreaming: { enabled: false } } },
         openai: { enabled: true },

@@ -16,10 +16,12 @@ const incompleteBuildMessage =
   "Protected worker build is incomplete. Rebuild and include the complete dist directory.";
 
 export async function prepareProtectedRuntimeDistribution(serviceRoot: string) {
-  if (!existsSync(path.join(serviceRoot, "extensions", "duckduckgo", "openclaw.plugin.json"))) {
-    throw new ProtectedWorkerBuildError(
-      "The runtime archive is missing extensions/duckduckgo, which web search needs. Repackage it.",
-    );
+  for (const provider of ["duckduckgo", "brave"]) {
+    if (!existsSync(path.join(serviceRoot, "extensions", provider, "openclaw.plugin.json"))) {
+      throw new ProtectedWorkerBuildError(
+        `The runtime archive is missing extensions/${provider}, which web search needs. Repackage it.`,
+      );
+    }
   }
   if (
     !existsSync(path.join(serviceRoot, "extensions", "memory-core", "openclaw.plugin.json")) ||

@@ -28,6 +28,7 @@ import {
 } from "./settings.js";
 import { describeStartupFailure } from "./startup-failure.js";
 import {
+  readOptionalProtectedBraveSearchKey,
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
@@ -67,6 +68,13 @@ export async function startProtectedRuntime(configPath: string | undefined) {
   const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
   const storageKeyPath = resolveProtectedStorageKeyFile();
   await prepareProtectedRuntimeDistribution(serviceRoot);
+  const braveSearchKey = await readOptionalProtectedBraveSearchKey(storageKeyPath);
+  if (braveSearchKey === undefined) {
+    delete process.env.BRAVE_API_KEY;
+  } else {
+    process.env.BRAVE_API_KEY = braveSearchKey;
+  }
+  const searchProvider = braveSearchKey === undefined ? "duckduckgo" : "brave";
   const { acquireProtectedStateOwner } = await import("./state-owner.js");
   const stateOwner = await acquireProtectedStateOwner(stateDir);
   if (!stateOwner) {
@@ -157,7 +165,12 @@ export async function startProtectedRuntime(configPath: string | undefined) {
   }
   const admissions = await admissionStore.listProtectedAdmissions(stateDir);
   const runtimeLifetime = new AbortController();
-  const baseConfig = protectedOpenClawConfig(stateRoot.rootReal, serviceRoot);
+  const baseConfig = protectedOpenClawConfig(
+    stateRoot.rootReal,
+    serviceRoot,
+    false,
+    searchProvider,
+  );
   const personalConnection = settings.localPersonalConnections
     ? await (
         await import("./installed-seaglass.js")
@@ -175,7 +188,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     );
   }
   const config = personalConnection
-    ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true)
+    ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true, searchProvider)
     : baseConfig;
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");

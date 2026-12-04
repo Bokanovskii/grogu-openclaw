@@ -10,7 +10,11 @@ import type {
   ProtectedAutomationCreationReceipt,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import type { CompletionReceipt, ResearchPublication } from "../plugins/research-topics/schema.js";
-import type { createProtectedChats, ProtectedChatAuthority } from "./chats.js";
+import {
+  isProtectedMainChat,
+  type createProtectedChats,
+  type ProtectedChatAuthority,
+} from "./chats.js";
 import { ProtectedError } from "./errors.js";
 
 type Chats = ReturnType<typeof createProtectedChats>;
@@ -43,6 +47,7 @@ export function createProtectedAutomationConversations(input: {
   assertPublicationSource(
     authority: ConversationAdmission,
     publication: ResearchPublication,
+    expectedUnboundResultId?: string,
   ): Promise<{ automationName: string } | undefined>;
   withStorage<T>(
     authority: ConversationAdmission,
@@ -119,16 +124,53 @@ export function createProtectedAutomationConversations(input: {
   const append = async (
     authority: ConversationAdmission,
     chatId: string,
-    message: Parameters<Chats["appendConversationMessage"]>[2],
+    message:
+      | Parameters<Chats["appendConversationMessage"]>[2]
+      | ((
+          authority: ConversationAdmission,
+        ) => Promise<Parameters<Chats["appendConversationMessage"]>[2]>),
   ) => {
     const assertCurrent = () => {
       authority.assertCurrent();
       input.assertIdle(authority.profileId, chatId, authority.turnRunId);
     };
     assertCurrent();
-    return input.withStorage(authority, "turn", () =>
-      input.chats.appendConversationMessage({ ...authority, assertCurrent }, chatId, message),
+    return input.withStorage(authority, "turn", async () => {
+      const admission = { ...authority, assertCurrent };
+      const prepared = typeof message === "function" ? await message(admission) : message;
+      assertCurrent();
+      return input.chats.appendConversationMessage(admission, chatId, prepared);
+    });
+  };
+  const assertResearchPublication = async (
+    authority: ConversationAdmission,
+    publication: ResearchPublication,
+    expectedUnboundResultId?: string,
+  ) => {
+    const chatId = publication.sessionId;
+    if (input.chats.scope(authority, chatId).sessionKey !== publication.sessionKey) {
+      throw new ProtectedError(403, "forbidden", "Research destination is outside this member.");
+    }
+    const destination = await input.chats.readEntry(authority, chatId);
+    if (
+      destination.protectedAutomationRunId ||
+      destination.protectedAuthoringKind ||
+      (destination.lifecycleRevision ?? null) !== publication.destinationLifecycleRevision ||
+      (publication.kind === "main" &&
+        (!isProtectedMainChat(destination) ||
+          chatId !== protectedConversationId(authority.profileId, "main")))
+    ) {
+      throw new ProtectedError(409, "delivery_pending", "Research destination is unavailable.");
+    }
+    await input.chats.assertUnmarkedPublicationChat(authority, chatId);
+    const source = await input.assertPublicationSource(
+      authority,
+      publication,
+      expectedUnboundResultId,
     );
+    await authority.revalidate();
+    authority.assertCurrent();
+    return source;
   };
   const latest = async (authority: ConversationAdmission, automationId: string, topicId?: string) =>
     (await input.chats.list(authority))
@@ -150,10 +192,9 @@ export function createProtectedAutomationConversations(input: {
     if (topicId === undefined) {
       return { result };
     }
-    const chat = await input.chats.read(
-      authority,
-      protectedConversationId(authority.profileId, "main"),
-    );
+    const mainId = protectedConversationId(authority.profileId, "main");
+    const chat = await input.chats.read(authority, mainId);
+    await input.chats.assertUnmarkedPublicationChat(authority, mainId);
     const messages = chat.messages.filter(
       (message) =>
         message.automationAlert?.automationId === automationId &&
@@ -335,13 +376,18 @@ export function createProtectedAutomationConversations(input: {
       });
     },
     main: (authority: ConversationAdmission) => serial(authority, () => main(authority)),
+    assertResearchPublication,
     anchors(authority: ConversationAdmission) {
       return current(authority, async () => {
         const chatId = protectedConversationId(authority.profileId, "main");
         if (!(await input.chats.list(authority)).some((chat) => chat.id === chatId && chat.main)) {
           return [];
         }
-        return (await input.chats.read(authority, chatId)).messages.flatMap((message) =>
+        const chat = await input.chats.read(authority, chatId);
+        if (await input.chats.isOwnerPrivate(authority, chatId)) {
+          return [];
+        }
+        return chat.messages.flatMap((message) =>
           message.automationAlert
             ? [
                 {
@@ -381,6 +427,7 @@ export function createProtectedAutomationConversations(input: {
         const receipt = await append(authority, chatId, {
           operationId: `protected-automation-alert:${result.alert.runId}`,
           text: admitted.text,
+          requireUnmarkedDestination: true,
           alert: {
             ...admitted.alert,
             runId: result.alert.runId,
@@ -404,43 +451,28 @@ export function createProtectedAutomationConversations(input: {
           );
         }
         const chatId = publication.sessionId;
-        if (input.chats.scope(authority, chatId).sessionKey !== publication.sessionKey) {
-          throw new ProtectedError(
-            403,
-            "forbidden",
-            "Research destination is outside this member.",
-          );
-        }
-        const destination = (await input.chats.list(authority)).find((chat) => chat.id === chatId);
-        if (
-          !destination ||
-          destination.automationRun ||
-          destination.authoring ||
-          (publication.kind === "main" &&
-            (!destination.main || chatId !== protectedConversationId(authority.profileId, "main")))
-        ) {
-          throw new ProtectedError(409, "delivery_pending", "Research destination is unavailable.");
-        }
-        await authority.revalidate();
-        authority.assertCurrent();
-        const source = await input.assertPublicationSource(authority, publication);
-        const receipt = await append(authority, chatId, {
-          operationId: `protected-research-publication:${publication.operationId}`,
-          text: publication.message,
-          expectedLifecycleRevision: publication.destinationLifecycleRevision,
-          ...(publication.kind === "main" && publication.automationId !== null
-            ? {
-                alert: {
-                  automationId: publication.automationId,
-                  resultId: publication.resultId,
-                  audience: "owner" as const,
-                  runId: publication.runId,
-                  ...source,
-                  ...(publication.topicId !== null ? { topicId: publication.topicId } : {}),
-                  ...(topicTitle ? { topicTitle } : {}),
-                },
-              }
-            : {}),
+        const { resultId } = publication;
+        const receipt = await append(authority, chatId, async (admission) => {
+          const source = await assertResearchPublication(admission, publication);
+          return {
+            operationId: `protected-research-publication:${publication.operationId}`,
+            text: publication.message,
+            expectedLifecycleRevision: publication.destinationLifecycleRevision,
+            requireUnmarkedDestination: true,
+            ...(publication.kind === "main" && publication.automationId !== null
+              ? {
+                  alert: {
+                    automationId: publication.automationId,
+                    resultId,
+                    audience: "owner" as const,
+                    runId: publication.runId,
+                    ...source,
+                    ...(publication.topicId !== null ? { topicId: publication.topicId } : {}),
+                    ...(topicTitle ? { topicTitle } : {}),
+                  },
+                }
+              : {}),
+          };
         });
         return {
           kind: publication.kind === "main" ? "owner_inbox" : "session_message",

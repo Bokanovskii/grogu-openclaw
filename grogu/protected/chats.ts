@@ -319,8 +319,12 @@ function sideReturnOf(message: Record<string, unknown>) {
 }
 
 /** Main is a system conversation each member gets once; it never uses a chat-budget slot. */
+export function isProtectedMainChat(entry: SessionEntry) {
+  return conversationOf(entry)?.kind === "main";
+}
+
 function chargesChatBudget(entry: SessionEntry) {
-  return conversationOf(entry)?.kind !== "main";
+  return !isProtectedMainChat(entry);
 }
 
 function summarizeChat(entry: SessionEntry, selectedAgentId: string): ProtectedChatSummary {
@@ -344,7 +348,7 @@ function summarizeChat(entry: SessionEntry, selectedAgentId: string): ProtectedC
         }
       : {}),
     ...(side ? { side } : {}),
-    ...(conversation?.kind === "main" ? { main: true as const } : {}),
+    ...(isProtectedMainChat(entry) ? { main: true as const } : {}),
     ...(Value.Check(ProtectedAutomationReplyContextSchema, conversation?.context)
       ? { automationReply: conversation!.context as ProtectedAutomationReplyContext }
       : {}),
@@ -383,6 +387,12 @@ export function createProtectedChats(options: {
       { ownerProfileId: authority.profileId, chatId },
       authority.assertCurrent,
     );
+  const assertUnmarkedPublicationChat = async (authority: ProtectedChatAuthority, id: string) => {
+    if (await isOwnerPrivate(authority, id)) {
+      throw new ProtectedError(409, "delivery_pending", "This chat is private.");
+    }
+    authority.assertCurrent();
+  };
   const ownsTransient: Parameters<typeof recoverTransientSessionEntries>[0]["owns"] = ({
     sessionKey,
     entry,
@@ -1372,6 +1382,7 @@ export function createProtectedChats(options: {
         operationId: string;
         text: string;
         expectedLifecycleRevision?: string | null;
+        requireUnmarkedDestination?: true;
         alert?: ProtectedAutomationAlert;
         creationIntent?: ProtectedAutomationStartRequest;
         creationReceipt?: ProtectedAutomationCreationReceipt;
@@ -1418,6 +1429,9 @@ export function createProtectedChats(options: {
       };
       const { alert } = input;
       let committed: { messageId: string; completedAtMs: number; text: string } | undefined;
+      if (input.requireUnmarkedDestination) {
+        await assertUnmarkedPublicationChat(authority, id);
+      }
       const saved = await appendExactAssistantMessageToSessionTranscript({
         ...scope(authority, id),
         expectedSessionId: id,
@@ -1557,7 +1571,7 @@ export function createProtectedChats(options: {
         sessionId: string;
         lifecycleRevision: string | null;
         runId: string;
-        responseId?: string;
+        boundResponseId?: string;
       },
     ) {
       if (scope(authority, source.sessionId).sessionKey !== source.sessionKey) {
@@ -1567,6 +1581,7 @@ export function createProtectedChats(options: {
       if ((entry.lifecycleRevision ?? null) !== source.lifecycleRevision) {
         throw new ProtectedError(409, "delivery_pending", "The result source was replaced.");
       }
+      await assertUnmarkedPublicationChat(authority, source.sessionId);
       const ownEvents = events.slice(entry.protectedSideForkedAt?.eventCount ?? 0);
       const responses = new Set<string>();
       for (const event of ownEvents) {
@@ -1594,14 +1609,14 @@ export function createProtectedChats(options: {
       }
       if (
         responses.size > 1 ||
-        (source.responseId !== undefined &&
+        (source.boundResponseId !== undefined &&
           responses.size === 1 &&
-          !responses.has(source.responseId))
+          !responses.has(source.boundResponseId))
       ) {
         throw new ProtectedError(409, "delivery_pending", "The result source association changed.");
       }
-      // A bound encrypted intent already records the host's exact committed response.
-      const responseId = source.responseId ?? responses.values().next().value;
+      // Only a persisted host binding can stand in for a pruned run receipt, not the reply.
+      const responseId = source.boundResponseId ?? responses.values().next().value;
       if (responseId === undefined) {
         return undefined;
       }
@@ -1871,6 +1886,7 @@ export function createProtectedChats(options: {
       return stats.sizeBytes;
     },
     isOwnerPrivate,
+    assertUnmarkedPublicationChat,
     async create(
       authority: ProtectedChatAuthority,
       title: string | undefined = undefined,

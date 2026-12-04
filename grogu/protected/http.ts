@@ -163,6 +163,7 @@ import {
   parseTopicDeliveryContext,
   type HostResultPost,
 } from "../plugins/research-topics/member-publication.schema.js";
+import type { ResearchPublication } from "../plugins/research-topics/schema.js";
 import type { createProtectedAccessInvites } from "./access-invites.js";
 import {
   editProtectedAccessRequest,
@@ -1196,6 +1197,35 @@ export function createProtectedHttp(options: {
       }
     }
   };
+  const readChatPublicationSource = async (
+    authority: ConversationAdmission,
+    publication: ResearchPublication,
+    expectedUnboundResultId?: string,
+  ) => {
+    if (!publication.sourceSessionKey || !publication.sourceSessionId) {
+      throw new ProtectedError(
+        409,
+        "delivery_pending",
+        "The result source identity is unavailable.",
+      );
+    }
+    const source = await chats.readRunSource(authority, {
+      sessionKey: publication.sourceSessionKey,
+      sessionId: publication.sourceSessionId,
+      lifecycleRevision: publication.sourceLifecycleRevision,
+      runId: publication.runId,
+      boundResponseId: publication.resultId ?? undefined,
+    });
+    await authority.revalidate();
+    authority.assertCurrent();
+    if (!source) {
+      throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
+    }
+    if (expectedUnboundResultId !== undefined && source.responseId !== expectedUnboundResultId) {
+      throw new ProtectedError(409, "delivery_pending", "The result source association changed.");
+    }
+    return source;
+  };
   const conversations = createProtectedAutomationConversations({
     chats,
     creation: {
@@ -1424,24 +1454,9 @@ export function createProtectedHttp(options: {
         alert: { automationId, resultId, audience: "follower" },
       };
     },
-    async assertPublicationSource(authority, publication) {
+    async assertPublicationSource(authority, publication, expectedUnboundResultId) {
       if (publication.automationId === null) {
-        if (
-          !publication.sourceSessionKey ||
-          !publication.sourceSessionId ||
-          !publication.resultId
-        ) {
-          throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
-        }
-        await chats.readRunSource(authority, {
-          sessionKey: publication.sourceSessionKey,
-          sessionId: publication.sourceSessionId,
-          lifecycleRevision: publication.sourceLifecycleRevision,
-          runId: publication.runId,
-          responseId: publication.resultId,
-        });
-        await authority.revalidate();
-        authority.assertCurrent();
+        await readChatPublicationSource(authority, publication, expectedUnboundResultId);
         return;
       }
       const automation = await readOwnedProtectedAutomationStorageRecord(
@@ -1457,9 +1472,6 @@ export function createProtectedHttp(options: {
           "forbidden",
           "Result delivery requires current member ownership.",
         );
-      }
-      if (!publication.resultId) {
-        throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
       }
       // A bound association already proved its committed result and recovers after
       // bounded run and result history expires, so only current ownership is rechecked.
@@ -1517,6 +1529,21 @@ export function createProtectedHttp(options: {
       }
     },
   });
+  const researchPublicationBoundary = (authority: ConversationAdmission) => ({
+    async assertReady(
+      publication: ResearchPublication,
+      assertCurrent: () => void,
+      expectedUnboundResultId?: string,
+    ) {
+      await conversations.assertResearchPublication(
+        { ...authority, assertCurrent },
+        publication,
+        expectedUnboundResultId,
+      );
+    },
+    deliver: (publication: ResearchPublication, assertCurrent: () => void, topicTitle?: string) =>
+      conversations.deliverResearch({ ...authority, assertCurrent }, publication, topicTitle),
+  });
   const reconcileResearchResult = (
     memberAuthority: ReturnType<typeof automationAuthority>,
     lane: ProtectedTopicOutcomeLane,
@@ -1534,8 +1561,7 @@ export function createProtectedHttp(options: {
       authority,
       lane,
       result,
-      (publication, assertCurrent, topicTitle) =>
-        conversations.deliverResearch({ ...authority, assertCurrent }, publication, topicTitle),
+      researchPublicationBoundary(authority),
       bindUncommitted,
     );
   };
@@ -1560,44 +1586,28 @@ export function createProtectedHttp(options: {
         if (publication.automationId !== null || reconciled.has(publication.runId)) {
           continue;
         }
-        if (!publication.sourceSessionKey || !publication.sourceSessionId) {
-          throw new Error("Chat result publication has no native source identity.");
-        }
-        if (runs.has(publication.sourceSessionId)) {
+        if (publication.sourceSessionId && runs.has(publication.sourceSessionId)) {
           continue;
         }
-        let responseId = publication.resultId;
-        if (responseId === null) {
-          try {
-            const source = await chats.readRunSource(authority, {
-              sessionKey: publication.sourceSessionKey,
-              sessionId: publication.sourceSessionId,
-              lifecycleRevision: publication.sourceLifecycleRevision,
-              runId: publication.runId,
-            });
-            responseId = source?.responseId ?? null;
-          } catch (error) {
-            if (
-              !(error instanceof ProtectedError) ||
-              !["not_found", "delivery_pending", "forbidden"].includes(error.code)
-            ) {
-              throw error;
-            }
-            process.stderr.write(`Protected result source remains pending (${error.code}).\n`);
-            continue;
+        let responseId: string;
+        try {
+          ({ responseId } = await readChatPublicationSource(authority, publication));
+        } catch (error) {
+          if (
+            !(error instanceof ProtectedError) ||
+            !["not_found", "delivery_pending", "forbidden"].includes(error.code)
+          ) {
+            throw error;
           }
-          if (responseId === null) {
-            process.stderr.write("Protected result intent is awaiting its native source commit.\n");
-            continue;
-          }
+          process.stderr.write(`Protected result source remains pending (${error.code}).\n`);
+          continue;
         }
         reconciled.add(publication.runId);
         await researchStorage.reconcileResult(
           authority,
           lane,
           { automationId: null, runId: publication.runId, resultId: responseId },
-          (current, assertCurrent) =>
-            conversations.deliverResearch({ ...authority, assertCurrent }, current),
+          researchPublicationBoundary(authority),
         );
       }
     }
@@ -5121,6 +5131,7 @@ export function createProtectedHttp(options: {
             if (!entry?.main) {
               continue;
             }
+            const { chatId } = entry.main;
             const { notifyProtectedAutomationAlert } = await loadProtectedPush();
             await notifyProtectedAutomationAlert({
               stateDir: options.stateDir,
@@ -5134,7 +5145,10 @@ export function createProtectedHttp(options: {
                 automationId,
                 runId,
                 ...(quietHours ? { quietHours } : {}),
-                revalidate: grant.revalidate,
+                revalidate: async () => {
+                  await grant.revalidate();
+                  await chats.assertUnmarkedPublicationChat(grant.authority, chatId);
+                },
               },
             });
           } catch (error) {

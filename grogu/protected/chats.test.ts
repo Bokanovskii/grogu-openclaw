@@ -1046,6 +1046,14 @@ void test("chat publication recovers only its committed native run, excluding in
   assert.ok(response);
   const sideSource = { ...source, runId: "side-run" };
   assert.equal(await chats.readRunSource(authority, sideSource), undefined);
+  assert.deepEqual(
+    await chats.readRunSource(authority, { ...sideSource, boundResponseId: response.id }),
+    { responseId: response.id },
+  );
+  await assert.rejects(
+    chats.readRunSource(authority, { ...sideSource, boundResponseId: parentResponse.id }),
+    /reply is unavailable/,
+  );
   await chats.saveRunUsage(authority, side.id, {
     runId: sideSource.runId,
     responseId: response.id,
@@ -1061,7 +1069,7 @@ void test("chat publication recovers only its committed native run, excluding in
   });
   assert.deepEqual(await chats.readRunSource(authority, sideSource), { responseId: response.id });
   await assert.rejects(
-    chats.readRunSource(authority, { ...sideSource, responseId: parentResponse.id }),
+    chats.readRunSource(authority, { ...sideSource, boundResponseId: parentResponse.id }),
     /association changed/,
   );
   await assert.rejects(

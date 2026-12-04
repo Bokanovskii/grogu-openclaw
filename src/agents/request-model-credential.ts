@@ -24,6 +24,7 @@ type Credential = {
     requestUrl: string;
     authorization: string;
     revalidate: () => Promise<void>;
+    turnOnlyToolResults?: readonly string[];
   };
 };
 const credentials = new WeakMap<RequestModelCredential, Credential & { sentinel: string }>();
@@ -76,6 +77,10 @@ export function assertRequestModelDestination(model: {
   }
   destination?.assertCurrent();
   return destination;
+}
+
+export function getRequestModelTurnOnlyToolResults(): readonly string[] | undefined {
+  return requestDestination.getStore()?.turnOnlyToolResults;
 }
 
 /** Host-only capability. Neither the token nor renewal material is serialized in run parameters. */

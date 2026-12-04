@@ -11,11 +11,14 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
-import {
-  isProtectedAdmissionCurrent,
-  type ProtectedAdmissionIdentity,
-} from "./protected-admission-current.js";
+import { isProtectedAdmissionCurrent } from "./protected-admission-current.js";
 import type { ProtectedStoredDataEntry } from "./protected-feedback.js";
+import {
+  readMainMessagesConsentGeneration,
+  writeMainMessagesConsent,
+  type MainMessagesNativeChat,
+  type MainMessagesOwnerChat,
+} from "./protected-main-messages-consent.js";
 
 type SharingDatabase = {
   user_profiles: { id: string; display_name: string | null };
@@ -156,7 +159,7 @@ export function reserveProtectedOwnerPrivateChat(
 
 export function markExistingProtectedChatPrivate(
   database: OpenClawStateDatabase,
-  input: ChatRef & { owner: ProtectedAdmissionIdentity; lifecycleRevision: string },
+  input: MainMessagesNativeChat & { enableMainMessages?: true },
 ): "marked" | "shared" | "owner_changed" {
   const admit = (stage: "transaction" | "commit") =>
     requestSqliteWorkerOperationAdmission({ stage, facts: input });
@@ -167,18 +170,7 @@ export function markExistingProtectedChatPrivate(
       if (!isSqliteStorageValueEncryptionStrict(db)) {
         throw new Error("Chat privacy requires strict protected storage.");
       }
-      if (
-        input.owner.profileId !== input.ownerProfileId ||
-        !input.lifecycleRevision ||
-        !isProtectedAdmissionCurrent(current, input.owner) ||
-        executeSqliteQuerySync(
-          db,
-          queries(db)
-            .selectFrom("user_profile_access_denials")
-            .select("profile_id")
-            .where("profile_id", "=", input.ownerProfileId),
-        ).rows[0]
-      ) {
+      if (!input.lifecycleRevision || !isChatOwnerCurrent(current, input)) {
         return "owner_changed";
       }
       if (hasRawChatDisclosure(db, input)) {
@@ -191,11 +183,68 @@ export function markExistingProtectedChatPrivate(
           .values({ owner_profile_id: input.ownerProfileId, chat_id: input.chatId })
           .onConflict((conflict) => conflict.columns(["owner_profile_id", "chat_id"]).doNothing()),
       );
+      if (input.enableMainMessages) {
+        writeMainMessagesConsent(db, input, input.lifecycleRevision);
+      }
       admit("commit");
       return "marked";
     },
     { path: database.path },
     { operationLabel: "protected.sharing.markExistingChatPrivate" },
+  );
+}
+
+function isChatOwnerCurrent(current: OpenClawStateDatabase, input: MainMessagesOwnerChat): boolean {
+  const { db } = current;
+  return (
+    input.owner.profileId === input.ownerProfileId &&
+    isProtectedAdmissionCurrent(current, input.owner) &&
+    !executeSqliteQuerySync(
+      db,
+      queries(db)
+        .selectFrom("user_profile_access_denials")
+        .select("profile_id")
+        .where("profile_id", "=", input.ownerProfileId),
+    ).rows[0]
+  );
+}
+
+export function readProtectedMainMessagesConsent(
+  current: OpenClawStateDatabase,
+  input: MainMessagesNativeChat,
+): string | undefined {
+  const { db } = current;
+  if (
+    !isChatOwnerCurrent(current, input) ||
+    !isProtectedChatOwnerPrivate(db, {
+      ...input,
+      requireUnshared: true,
+    })
+  ) {
+    return undefined;
+  }
+  return readMainMessagesConsentGeneration(db, input);
+}
+
+export function disableProtectedMainMessagesConsent(
+  database: OpenClawStateDatabase,
+  input: MainMessagesOwnerChat,
+): "disabled" | "owner_changed" {
+  const admit = (stage: "transaction" | "commit") =>
+    requestSqliteWorkerOperationAdmission({ stage, facts: input });
+  admit("transaction");
+  return runOpenClawStateWriteTransaction(
+    (current) => {
+      const { db } = current;
+      if (!isSqliteStorageValueEncryptionStrict(db) || !isChatOwnerCurrent(current, input)) {
+        return "owner_changed";
+      }
+      writeMainMessagesConsent(db, input);
+      admit("commit");
+      return "disabled";
+    },
+    { path: database.path },
+    { operationLabel: "protected.sharing.disableMainMessagesConsent" },
   );
 }
 

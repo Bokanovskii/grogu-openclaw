@@ -163,8 +163,15 @@ function bindMainForegroundRead(
     revoked.throwIfAborted();
     assertRun(authority);
   };
+  const revalidate = async (signal: AbortSignal) => {
+    if (!(await status.observe(signal))) {
+      throw unavailable();
+    }
+    assertCurrent();
+  };
   return {
     assertCurrent,
+    revalidate: () => revalidate(authority.signal),
     async read(invocation?: AbortSignal) {
       assertCurrent();
       const signal = invocation
@@ -177,11 +184,7 @@ function bindMainForegroundRead(
         {
           signal,
           assertCurrent,
-          async revalidate() {
-            if (!(await status.observe(signal))) {
-              throw unavailable();
-            }
-          },
+          revalidate: () => revalidate(signal),
           release(text) {
             if (text === null) {
               throw unavailable();

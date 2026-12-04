@@ -180,12 +180,11 @@ export async function startProtectedRuntime(configPath: string | undefined) {
         stateOwner.assertCurrent,
         runtimeLifetime.signal,
         baseConfig.models?.providers?.[sparky.provider]?.baseUrl,
+        settings.privateConnectorCopilotOrigin,
       )
     : undefined;
   if (settings.localPersonalConnections && !personalConnection) {
-    process.stderr.write(
-      "Seaglass pins are staged. Main reads require the loopback model guard.\n",
-    );
+    process.stderr.write("Seaglass pins are staged. Main reads require a qualified model route.\n");
   }
   const config = personalConnection
     ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true, searchProvider)

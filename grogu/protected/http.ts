@@ -415,6 +415,7 @@ import type { OnProtectedResponseSettled } from "./server.js";
 import { protectedTurnTimeoutMs, subjectPattern } from "./settings.js";
 import {
   authorizeProtectedChatRead,
+  createMainMessagesConsent,
   projectProtectedChatShare,
   runProtectedSharing,
 } from "./sharing-store.js";
@@ -793,6 +794,7 @@ export function createProtectedHttp(options: {
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
   const chatDisclosures = createProtectedChatDisclosures();
+  const mainMessagesConsent = createMainMessagesConsent(options.stateDir);
   const chats = createProtectedChats({ ...options, agentCatalog, chatDisclosures });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
@@ -2179,7 +2181,7 @@ export function createProtectedHttp(options: {
     privateConnectorCopilotPilot?: PrivateConnectorCopilotPilot;
     ordinaryConnectorTarget?: LocalMainConnectorHost["ordinary"];
     mainCalendar?: { model: string; sessionHash: string };
-    mainMessages?: { model: string; sessionHash: string };
+    mainMessages?: { model: string; sessionHash: string; requiresConsent?: true };
     mainGmail?: { model: string; sessionHash: string; expiresAt: number };
     closeScheduledPersonalRead?: () => void;
     sessionHash?: string;
@@ -3858,12 +3860,22 @@ export function createProtectedHttp(options: {
                     await serverAccount?.revalidateOwnSelection();
                     assertCurrent();
                   };
+                  let releasedMessages: Awaited<ReturnType<typeof mainMessagesConsent.bind>>;
                   if (pilot) {
                     await revalidateConnector();
                     privateReplayDestination = {
                       baseUrl: pilot.baseUrl,
-                      assertCurrent,
-                      revalidate: revalidateConnector,
+                      ...(mainMessages?.requiresConsent && {
+                        turnOnlyToolResults: ["recent_messages"],
+                      }),
+                      assertCurrent() {
+                        assertCurrent();
+                        releasedMessages?.assertCurrent();
+                      },
+                      async revalidate() {
+                        await revalidateConnector();
+                        await releasedMessages?.revalidate();
+                      },
                     };
                   }
                   const operations =
@@ -3888,6 +3900,36 @@ export function createProtectedHttp(options: {
                       signal: mainConnectorSignal,
                       revalidate: revalidateConnector,
                     };
+                    const consent =
+                      mainMessages?.requiresConsent && foregroundAuthority
+                        ? await mainMessagesConsent.bind(
+                            {
+                              ownerProfileId: profile.id,
+                              chatId: id,
+                              owner: connectorOwner,
+                              lifecycleRevision: parentLifecycleRevision,
+                            },
+                            assertCurrent,
+                          )
+                        : undefined;
+                    const messages =
+                      mainMessages &&
+                      foregroundAuthority &&
+                      (!mainMessages.requiresConsent || consent)
+                        ? await foregroundMessages?.prepareMainRead(
+                            consent
+                              ? {
+                                  ...foregroundAuthority,
+                                  assertCurrent: consent.assertCurrent,
+                                  async revalidate() {
+                                    await revalidateConnector();
+                                    await consent.revalidate();
+                                  },
+                                }
+                              : foregroundAuthority,
+                            mainMessages.sessionHash,
+                          )
+                        : undefined;
                     const { sessionKey, storePath } = chats.scope(runAuthority, id);
                     mainConnectorGrant = createMainConnectorGrant(
                       {
@@ -3910,12 +3952,22 @@ export function createProtectedHttp(options: {
                             mainCalendar.sessionHash,
                           )
                         : undefined,
-                      mainMessages && foregroundAuthority
-                        ? await foregroundMessages?.prepareMainRead(
-                            foregroundAuthority,
-                            mainMessages.sessionHash,
-                          )
-                        : undefined,
+                      messages && consent
+                        ? {
+                            ...messages,
+                            assertCurrent() {
+                              messages.assertCurrent();
+                              // Guard provider transport too, if the tool result entered its context.
+                              releasedMessages = {
+                                assertCurrent: messages.assertCurrent,
+                                async revalidate() {
+                                  await consent.revalidate();
+                                  await messages.revalidate();
+                                },
+                              };
+                            },
+                          }
+                        : messages,
                     );
                   }
                 }
@@ -10806,8 +10858,15 @@ export function createProtectedHttp(options: {
         const calendarHost = foregroundCalendar?.available(profile.id, session.sessionHash)
           ? forChat(localForegroundCalendarList?.main)
           : undefined;
+        const messagesMain = localForegroundMessagesReader?.main;
         const messagesHost = foregroundMessages?.available(profile.id, session.sessionHash)
-          ? forChat(localForegroundMessagesReader?.main)
+          ? installedReplay
+            ? localForegroundMessagesReader?.mainOnly &&
+              messagesMain?.model === PRIVATE_CONNECTOR_COPILOT_MODEL &&
+              !messagesMain.ordinary
+              ? messagesMain
+              : undefined
+            : forChat(messagesMain)
           : undefined;
         const syntheticHost = forChat(options.syntheticMainConnectors);
         const configuredHost = gmailHost ?? calendarHost ?? messagesHost ?? syntheticHost;
@@ -10850,7 +10909,13 @@ export function createProtectedHttp(options: {
             ? { mainCalendar: { model: calendarHost.model, sessionHash: session.sessionHash } }
             : {}),
           ...(messagesHost && matchesConnectorOwner(messagesHost)
-            ? { mainMessages: { model: messagesHost.model, sessionHash: session.sessionHash } }
+            ? {
+                mainMessages: {
+                  model: messagesHost.model,
+                  sessionHash: session.sessionHash,
+                  ...(installedReplay ? { requiresConsent: true as const } : {}),
+                },
+              }
             : {}),
           ...(connectorOwner
             ? {
@@ -12369,50 +12434,68 @@ export function createProtectedHttp(options: {
         : response,
     );
   };
-  return {
+  const mainPrivacyAuthority = (
+    authority: ExistingChatPrivacyAuthority,
+    lifetime: AbortSignal,
+    register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+  ) => {
+    const { id, profileId, issuer, subject, revision } = authority;
+    const owner = { id, profileId, issuer, subject, revision };
+    const signal = AbortSignal.any([lifetime, shutdown.signal]);
+    const ownerRequired = () =>
+      new ProtectedError(403, "owner_required", "The current configured owner is required.");
+    const assertOwner = () => {
+      signal.throwIfAborted();
+      if (
+        !assertStorageHostCurrent ||
+        options.proxyDisclosures !== register ||
+        releaseMaintenance.active
+      ) {
+        unavailable("Chat privacy requires the current state owner and live public entry.");
+      }
+      authority.assertCurrent();
+      assertStorageHostCurrent();
+      if (
+        !id ||
+        !profileId ||
+        !Number.isSafeInteger(revision) ||
+        revision < 1 ||
+        !subject ||
+        subject !== options.ownerSubject ||
+        issuer !== options.accessIssuer ||
+        issuer !== options.directory.issuer ||
+        !options.directory.allowedSubjects.includes(subject) ||
+        deniedProfiles.has(profileId) ||
+        retiringProfiles.has(profileId)
+      ) {
+        throw ownerRequired();
+      }
+    };
+    return { owner, signal, ownerRequired, assertOwner };
+  };
+  const privacy = {
     markExistingChatPrivate(
       authority: ExistingChatPrivacyAuthority,
-      selection: ExistingChatPrivacySelection,
+      selection: ExistingChatPrivacySelection &
+        (
+          | { kind: "main"; enableMainMessages?: true }
+          | { kind: "ordinary"; enableMainMessages?: never }
+        ),
       lifetime: AbortSignal,
       withClosedAdmission: WithClosedProtectedChatAdmission,
       register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
     ) {
-      const { id, profileId, issuer, subject, revision } = authority;
-      const owner = { id, profileId, issuer, subject, revision };
+      const { enableMainMessages } = selection;
+      const { owner, signal, ownerRequired, assertOwner } = mainPrivacyAuthority(
+        authority,
+        lifetime,
+        register,
+      );
+      const { profileId } = owner;
       const target = {
         ownerProfileId: profileId,
         chatId:
           selection.kind === "main" ? protectedConversationId(profileId, "main") : selection.chatId,
-      };
-      const signal = AbortSignal.any([lifetime, shutdown.signal]);
-      const ownerRequired = () =>
-        new ProtectedError(403, "owner_required", "The current configured owner is required.");
-      const assertOwner = () => {
-        signal.throwIfAborted();
-        if (
-          !assertStorageHostCurrent ||
-          options.proxyDisclosures !== register ||
-          releaseMaintenance.active
-        ) {
-          unavailable("Chat privacy requires the current state owner and live public entry.");
-        }
-        authority.assertCurrent();
-        assertStorageHostCurrent();
-        if (
-          !id ||
-          !profileId ||
-          !Number.isSafeInteger(revision) ||
-          revision < 1 ||
-          !subject ||
-          subject !== options.ownerSubject ||
-          issuer !== options.accessIssuer ||
-          issuer !== options.directory.issuer ||
-          !options.directory.allowedSubjects.includes(subject) ||
-          deniedProfiles.has(profileId) ||
-          retiringProfiles.has(profileId)
-        ) {
-          throw ownerRequired();
-        }
       };
       return track(
         (async () => {
@@ -12459,7 +12542,12 @@ export function createProtectedHttp(options: {
                     return await runProtectedSharing(
                       options.stateDir,
                       "protectedSharing.markExistingChatPrivate",
-                      { ...target, owner, lifecycleRevision },
+                      {
+                        ...target,
+                        owner,
+                        lifecycleRevision,
+                        ...(enableMainMessages && { enableMainMessages }),
+                      },
                       () => {
                         assertCurrent();
                         assertNativeCurrent();
@@ -12489,6 +12577,53 @@ export function createProtectedHttp(options: {
             release();
           }
         })(),
+      );
+    },
+  };
+  return {
+    ...privacy,
+    setMainMessagesConsent(
+      authority: ExistingChatPrivacyAuthority,
+      enabled: boolean,
+      lifetime: AbortSignal,
+      withClosedAdmission: WithClosedProtectedChatAdmission,
+      register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+    ) {
+      const { owner, ownerRequired, assertOwner } = mainPrivacyAuthority(
+        authority,
+        lifetime,
+        register,
+      );
+      assertOwner();
+      return track(
+        mainMessagesConsent.change(owner.profileId, async () => {
+          if (enabled) {
+            await privacy.markExistingChatPrivate(
+              authority,
+              { kind: "main", enableMainMessages: true },
+              lifetime,
+              withClosedAdmission,
+              register,
+            );
+            return;
+          }
+          const release = releaseMaintenance.trackUser();
+          try {
+            await authority.revalidate();
+            assertOwner();
+            const result = await runProtectedSharing(
+              options.stateDir,
+              "protectedSharing.disableMainMessagesConsent",
+              { ...mainInboxTarget(owner.profileId), owner },
+              assertOwner,
+            );
+            if (result !== "disabled") {
+              throw ownerRequired();
+            }
+          } finally {
+            release();
+          }
+        }),
       );
     },
     chatDisclosures: {

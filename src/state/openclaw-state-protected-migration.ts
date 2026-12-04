@@ -23,6 +23,7 @@ import {
 import {
   createProtectedSharedStateKeyCheck,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
@@ -32,6 +33,7 @@ import {
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
 import {
+  PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
   PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
   widenProtectedAutomationRunFailuresInDatabase,
@@ -107,7 +109,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_USAGE_RETENTION_SCHEMA_VERSION
     | typeof PROTECTED_RUN_FAILURE_SCHEMA_VERSION
     | typeof PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION
-    | typeof PROTECTED_INBOX_READ_SCHEMA_VERSION,
+    | typeof PROTECTED_INBOX_READ_SCHEMA_VERSION
+    | typeof PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -116,7 +119,7 @@ export function migrateExistingProtectedSharedStateInTransaction(
     readProtectedSharedStateMarker(db).cleanupPending ||
     readStateSchemaPublicationBlocker(db)
   ) {
-    throw new Error("Protected shared-state migration requires settled v21 through v25 state.");
+    throw new Error("Protected shared-state migration requires settled v21 through v26 state.");
   }
   publishProtectedSharedStateSchema(db, previous);
 }
@@ -142,6 +145,15 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     db,
     "Protected owner-private chats",
     PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
+  );
+  if (tableExists(db, "protected_main_messages_consent")) {
+    throw new Error("Protected Main Messages consent already exists before schema publication.");
+  }
+  db.exec(PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA);
+  assertSqliteSchemaContains(
+    db,
+    "Protected Main Messages consent",
+    PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
   );
   ensureFirstUseStateColumns(db, [
     "protected_automation_owner_inbox",

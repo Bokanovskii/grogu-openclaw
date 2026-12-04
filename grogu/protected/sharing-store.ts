@@ -35,7 +35,8 @@ export async function runProtectedSharing<Key extends keyof Operations>(
         assertCurrent();
       },
       ...(type === "protectedSharing.reserveOwnerPrivateChat" ||
-      type === "protectedSharing.markExistingChatPrivate"
+      type === "protectedSharing.markExistingChatPrivate" ||
+      type === "protectedSharing.disableMainMessagesConsent"
         ? {
             createAdmission: () => ({
               nativeLocations: [context.admission.databasePath],
@@ -59,6 +60,69 @@ export async function runProtectedSharing<Key extends keyof Operations>(
   );
   assertCurrent();
   return result;
+}
+
+export function createMainMessagesConsent(stateDir: string) {
+  const transitions = new Map<string, { pending: boolean; blocked: boolean }>();
+  const unavailable = () => new Error("Main Messages consent is no longer current.");
+  return {
+    async change(profileId: string, write: () => Promise<void>) {
+      if (transitions.get(profileId)?.pending) {
+        throw new ProtectedError(
+          409,
+          "consent_busy",
+          "A Main Messages consent change is in progress.",
+        );
+      }
+      // Retire local releases before SQLite can commit. An uncertain write stays fenced.
+      const transition = { pending: true, blocked: true };
+      transitions.set(profileId, transition);
+      try {
+        await write();
+        transition.blocked = false;
+      } finally {
+        transition.pending = false;
+      }
+    },
+    async bind(
+      input: Operations["protectedSharing.readMainMessagesConsent"]["input"],
+      assertAuthority: () => void,
+    ) {
+      const current = transitions.get(input.ownerProfileId);
+      const isCurrent = () =>
+        transitions.get(input.ownerProfileId) === current && !current?.blocked;
+      if (!isCurrent()) {
+        return undefined;
+      }
+      const assertCurrent = () => {
+        assertAuthority();
+        if (!isCurrent()) {
+          throw unavailable();
+        }
+      };
+      const read = () =>
+        runProtectedSharing(
+          stateDir,
+          "protectedSharing.readMainMessagesConsent",
+          input,
+          assertAuthority,
+        );
+      const generation = await read();
+      if (!generation || !isCurrent()) {
+        return undefined;
+      }
+      return {
+        assertCurrent,
+        async revalidate() {
+          assertCurrent();
+          if ((await read()) !== generation) {
+            throw unavailable();
+          }
+          assertCurrent();
+        },
+      };
+    },
+  };
 }
 
 export function projectProtectedChatShare(share: ProtectedChatShareRecord): ProtectedChatShare {

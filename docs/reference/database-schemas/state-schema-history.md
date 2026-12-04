@@ -46,6 +46,7 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 24      | Grogu protected only: permanent owner-private chat reservations                                                                                                                                                                                                                                                                 | `Unreleased`        |
 | 25      | Grogu protected only: device-independent read receipts for automation inbox entries                                                                                                                                                                                                                                             | `Unreleased`        |
 | 26      | Grogu protected only: native automation provenance on Main feedback reports                                                                                                                                                                                                                                                     | `Unreleased`        |
+| 27      | Grogu protected only: owner consent for Messages reads in Main                                                                                                                                                                                                                                                                  | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
@@ -80,6 +81,24 @@ Protected startup adds nullable automation and automation run IDs to feedback
 reports. Existing reports are not rewritten. Main alert reports can link
 telemetry only for the same member's exact run. The ordinary Gateway schema
 is unchanged. Use a compatible protected build for forward recovery.
+
+### Grogu protected state schema 27
+
+Protected startup creates an empty `protected_main_messages_consent` table and
+publishes all version markers in one transaction. The ordinary Gateway schema
+is unchanged. Existing privacy markers stay in place and do not grant consent.
+
+The sharing worker owns one row per owner profile and exact native Main. The
+row stores an enabled flag, a grant generation, and the admission and native
+lifecycle revisions. The worker checks raw share links and grants before
+committing consent and the sticky privacy marker together. Turning consent off
+replaces the grant generation and preserves both the marker and private replay.
+The row contains no Messages data, and repeated changes do not add history rows.
+
+Schema 26 and older builds refuse schema 27. Use a compatible build for forward
+recovery. Reinstalling an older build does not roll back this migration. The
+[accepted design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7422687708)
+does not authorize live migration or backup creation.
 
 ### Grogu protected state schema 21
 

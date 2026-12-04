@@ -78,6 +78,7 @@ import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import * as fetchGuard from "../../src/infra/net/fetch-guard.js";
 import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import { flushLogger, setLoggerOverride } from "../../src/logging/logger.js";
+import { bindGithubCopilotToken } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { getBoundLegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
 import type { PluginInstanceHandle } from "../../src/plugins/plugin-instance-scope.js";
 import { collectRegistryInvocationInstances } from "../../src/plugins/plugin-invocation-scope.js";
@@ -91,6 +92,7 @@ import { createDeferredCore } from "../../src/shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
+import { connectUserModelAccountAsync } from "../../src/state/user-model-account-operations.js";
 import { captureEnv } from "../../src/test-utils/env.js";
 import researchPlugin from "../plugins/research-topics/index.js";
 import { parseRequest, type ResearchPublication } from "../plugins/research-topics/schema.js";
@@ -173,6 +175,7 @@ import { acquireProtectedStateOwner } from "./state-owner.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
+import { installFixtureFetch } from "./test-fetch-guard.js";
 import type { ProtectedTurn } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
@@ -7055,8 +7058,14 @@ async function proveExistingChatPrivacy(
   if (mode === "messages-reader" || installedSeaglass) {
     const { sendMessages, proveMessages, proveMessagesRevocation, proveInstalledSeaglass } =
       await prepareCalendar();
-    const restart = async () => {
-      await fixture.restart(calendarOptions);
+    const restart = async (privateConnectorCopilotOrigin?: string) => {
+      await fixture.restart({
+        ...calendarOptions,
+        ...(privateConnectorCopilotOrigin && {
+          syntheticPrivateReplay: undefined,
+          privateConnectorCopilotOrigin,
+        }),
+      });
       bound = transport.bind(fixture.app, t.signal);
     };
     if (installedSeaglass) {
@@ -7841,7 +7850,13 @@ async function proveExistingChatPrivacy(
       );
     const sendMessages = (login = sessionId, member: Member = "admin", destination = chatId) =>
       send(messagesPrompt, login, member, destination);
-    async function proveInstalledSeaglass(restart: () => Promise<void>) {
+    async function proveInstalledSeaglass(
+      restart: (privateCopilotOrigin?: string) => Promise<void>,
+    ) {
+      const baseUrl = "https://api.individual.githubcopilot.com";
+      const model = "gpt-6-luna";
+      const qualifiedAnswer = "Synthetic reply from the qualified Messages preview.";
+      const previewPlaceholder = "This tool result was available only in the original turn.";
       const readPin = "/private/etc/ai.grogu.personal-reader-runtime.json";
       const paths = {
         ca: "/private/etc/fixture-runtime-ca",
@@ -7901,6 +7916,7 @@ async function proveExistingChatPrivacy(
         enabledFlag?: boolean,
         installed = true,
         modelBaseUrl = canonical.modelBaseUrl,
+        privateCopilotOrigin?: string,
       ) => {
         const env = captureEnv(["OPENCLAW_PROTECTED_RELEASE_ENTRY"]);
         try {
@@ -7916,6 +7932,7 @@ async function proveExistingChatPrivacy(
             assertStateCurrent,
             t.signal,
             modelBaseUrl,
+            privateCopilotOrigin,
           );
         } finally {
           env.restore();
@@ -7950,36 +7967,258 @@ async function proveExistingChatPrivacy(
       await rm(pin);
       await writePin();
       assert.equal(await stage(true, true, "https://model.example/v1"), undefined);
-      calendarOptions = await stage(true);
+      calendarOptions = await stage(true, true, "https://model.example/v1", baseUrl);
       assert.ok(calendarOptions?.localForegroundMessagesReader);
-      await restart();
-
-      const assertNoMessagesEffect = () => assert.deepEqual(messagesActions, []);
-      const proveUnmarkedMessages = async () => {
-        await expectTurn(await sendMessages());
-        assertNoConnectorTools();
-        assertNoMessagesEffect();
+      const token = "synthetic-seaglass-copilot";
+      await connectUserModelAccountAsync(
+        {
+          ownerProfileId: owner.profileId,
+          credential: {
+            type: "token",
+            provider: "github-copilot",
+            token: bindGithubCopilotToken(token, "github.com"),
+          },
+          assertCurrent: owner.assertCurrent,
+          requireProtectedStorage: true,
+        },
+        { context: captureProtectedStateWorkerContext(stateDir) },
+      );
+      const requests: string[] = [];
+      let callId: string;
+      let offeredThisTurn = false;
+      let messagesOffered = false;
+      let lastToolOutput = "";
+      const realFetch = globalThis.fetch;
+      let completed = false;
+      installFixtureFetch(
+        t,
+        async (input, init) => {
+          const request = new Request(input, init);
+          if ([entryUrl, runtimeUrl].includes(new URL(request.url).origin)) {
+            return realFetch(request);
+          }
+          assert.equal(request.headers.get("authorization"), `Bearer ${token}`);
+          if (request.url === "https://api.github.com/copilot_internal/user") {
+            return Response.json({ endpoints: { api: baseUrl } });
+          }
+          if (request.url === `${baseUrl}/models`) {
+            return Response.json({
+              data: [
+                {
+                  id: model,
+                  name: model,
+                  model_picker_enabled: true,
+                  vendor: "OpenAI",
+                  supported_endpoints: ["/responses"],
+                  capabilities: { type: "chat", limits: { max_context_window_tokens: 32_000 } },
+                },
+              ],
+            });
+          }
+          assert.equal(request.url, `${baseUrl}/responses`);
+          const body = await request.text();
+          requests.push(body);
+          const payload = JSON.parse(body);
+          assert.equal(payload.model, model);
+          const names = (payload.tools ?? []).map(({ name }: { name: string }) => name);
+          messagesOffered = names.includes(messagesTool);
+          lastToolOutput = JSON.stringify(
+            payload.input.findLast((item: { type: string }) => item.type === "function_call_output")
+              ?.output ?? "",
+          );
+          assert.deepEqual(
+            names.filter((name: string) => connectorNames.has(name)),
+            messagesOffered ? [messagesTool] : [],
+          );
+          const invoke = messagesOffered && !offeredThisTurn;
+          if (invoke) {
+            offeredThisTurn = true;
+          }
+          const part = {
+            type: "output_text",
+            text:
+              messagesOffered && lastToolOutput.includes("isFromMe")
+                ? qualifiedAnswer
+                : "Synthetic Main answer.",
+            annotations: [],
+          };
+          const item = invoke
+            ? {
+                type: "function_call",
+                id: "fc_seaglass",
+                call_id: callId,
+                name: messagesTool,
+                arguments: "{}",
+              }
+            : { type: "message", id: "msg_seaglass", role: "assistant", content: [part] };
+          const streamEvents = [
+            {
+              type: "response.output_item.added",
+              output_index: 0,
+              item: invoke ? { ...item, arguments: "" } : { ...item, content: [] },
+            },
+            ...(invoke
+              ? [
+                  {
+                    type: "response.function_call_arguments.delta",
+                    output_index: 0,
+                    item_id: item.id,
+                    delta: "{}",
+                  },
+                ]
+              : [
+                  {
+                    type: "response.content_part.added",
+                    output_index: 0,
+                    content_index: 0,
+                    part: { ...part, text: "" },
+                  },
+                  {
+                    type: "response.output_text.delta",
+                    output_index: 0,
+                    content_index: 0,
+                    delta: part.text,
+                  },
+                ]),
+            { type: "response.output_item.done", output_index: 0, item },
+            {
+              type: "response.completed",
+              response: { id: "resp_seaglass", status: "completed", output: [item] },
+            },
+          ];
+          return new Response(
+            streamEvents.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        },
+        async () => {},
+        () => completed,
+      );
+      const held = Promise.withResolvers<string>();
+      const deliver = Promise.withResolvers<void>();
+      const releaseAttempted = Promise.withResolvers<boolean>();
+      t.after(() => deliver.resolve());
+      let holdResult = false;
+      fixture.useCanonicalTurns({
+        ...canonical.turns,
+        async run(turn) {
+          const grant = turn.mainConnectorGrant;
+          if (!holdResult || !grant) {
+            return canonical.turns.run(turn);
+          }
+          return canonical.turns.run({
+            ...turn,
+            mainConnectorGrant: {
+              async forTurn(candidate) {
+                const binding = await grant.forTurn(candidate);
+                assert.ok(binding);
+                return {
+                  ...binding,
+                  assertReleaseCurrent(name) {
+                    try {
+                      binding.assertReleaseCurrent(name);
+                      releaseAttempted.resolve(true);
+                    } catch (error) {
+                      releaseAttempted.resolve(false);
+                      throw error;
+                    }
+                  },
+                  async read(...args) {
+                    const result = await binding.read(...args);
+                    held.resolve(result);
+                    await deliver.promise;
+                    return result;
+                  },
+                };
+              },
+            },
+          });
+        },
+      });
+      await restart(baseUrl);
+      const sendLuna = (login = sessionId) => {
+        callId = `synthetic_${randomUUID().replaceAll("-", "")}`;
+        offeredThisTurn = false;
+        return remote(
+          `/chats/${chatId}/turns`,
+          undefined,
+          {
+            text: messagesPrompt,
+            provider: "github-copilot",
+            model,
+            account: "server",
+            requestId: randomUUID(),
+          },
+          "admin",
+          login,
+          {
+            method: "POST",
+            headers: {
+              "x-alcove-capabilities": `${capabilities},model-accounts-server-v1`,
+            },
+          },
+        );
       };
-      await proveUnmarkedMessages();
-      await proveMainTransition(sendMessages, assertNoMessagesEffect, proveUnmarkedMessages);
-      await expectTurn(await sendMessages("b".repeat(64)));
-      assertNoConnectorTools();
-      const { chatId: otherMembersMain } = await ok(
-        await call("owner", "/conversations/main", {}, capabilities),
+      const setConsent = (allow: boolean, authority = owner) =>
+        fixture.app.setMainMessagesConsent(
+          authority,
+          allow,
+          t.signal,
+          bound.withClosedAdmission,
+          transport.register,
+        );
+      const { id: admissionId, profileId, issuer, subject, revision } = owner;
+      const readConsent = (lifecycleRevision = mainLifecycleRevision) =>
+        runProtectedSharing(
+          stateDir,
+          "protectedSharing.readMainMessagesConsent",
+          {
+            ...target,
+            owner: { id: admissionId, profileId, issuer, subject, revision },
+            lifecycleRevision,
+          },
+          owner.assertCurrent,
+        );
+      assert.equal(await marker(), false);
+      assert.equal(await readConsent(), undefined);
+      await assert.rejects(setConsent(true, { ...owner, revision: owner.revision + 1 }), {
+        status: 403,
+      });
+      assert.equal(await marker(), false);
+      const firstWrite = holdNextNativeReply(
+        t,
+        (operation) =>
+          operation.type === "protectedSharing.markExistingChatPrivate" &&
+          isRecord(operation.input) &&
+          operation.input.enableMainMessages === true,
       );
-      assert.equal((await sendMessages(sessionId, "owner", otherMembersMain)).status, 401);
-      const { chat: ordinaryChat } = await ok(
-        await remote("/chats", undefined, { title: "Not Main" }),
-      );
-      const { lifecycleRevision } = await chats.readEntry(owner, ordinaryChat.id);
-      assert.ok(lifecycleRevision);
-      await bound.markExistingOrdinaryChatPrivate(
-        owner,
-        { chatId: ordinaryChat.id, lifecycleRevision },
-        t.signal,
-      );
-      await expectTurn(await sendMessages(sessionId, "admin", ordinaryChat.id));
-      assertNoConnectorTools();
+      const enabling = setConsent(true);
+      const resumeEnable = await Promise.race([
+        firstWrite,
+        enabling.then(() => assert.fail("The first consent commit receipt was not held.")),
+      ]);
+      try {
+        fixtureSql((db) => {
+          assert.equal(
+            db
+              .prepare(`SELECT consent.enabled FROM protected_main_messages_consent AS consent
+                        JOIN protected_owner_private_chats AS marker USING (owner_profile_id, chat_id)
+                        WHERE consent.owner_profile_id = ? AND consent.chat_id = ?`)
+              .get(owner.profileId, chatId)?.enabled,
+            1,
+          );
+        });
+      } finally {
+        resumeEnable();
+        await enabling;
+      }
+      const originalGeneration = await readConsent();
+      assert.ok(originalGeneration);
+      assert.equal(await marker(), true);
+      assert.equal(await readConsent(randomUUID()), undefined);
+      await expectTurn(await sendLuna("b".repeat(64)));
+      assert.equal(messagesOffered, false);
+      assert.deepEqual(messagesActions, []);
       assert.equal(
         (
           await remote("/personal-connections/status", undefined, undefined, "admin", sessionId, {
@@ -8003,23 +8242,101 @@ async function proveExistingChatPrivacy(
       assert.deepEqual(messagesActions, []);
 
       messagesState = "stale";
-      await expectTurn(await sendMessages());
-      assertNoConnectorTools();
+      await expectTurn(await sendLuna());
+      assert.equal(messagesOffered, false);
       assert.deepEqual(messagesActions, ["status"]);
       messagesState = "ready";
-      await expectTurn(await send(ordinaryPrompt));
-      assert.deepEqual(offered.at(-1), [messagesTool]);
-      assert.equal(launches, 0);
-      await expectTurn(await sendMessages());
-      assert.match(toolResults.at(-1)!, /isFromMe/u);
-      assert.doesNotMatch(toolResults.at(-1)!, /sender|message_id|chat_id|has_attachment/u);
-      assert.deepEqual([launches, retirements], [1, 1]);
-      assert.equal(await readFile(path.join(messagesDir, "provider-starts"), "utf8"), "start\n");
+      holdResult = true;
+      const beforeHeld = requests.length;
+      const heldTurn = expectTurn(await sendLuna());
+      try {
+        const result = await Promise.race([
+          held.promise,
+          heldTurn.then(() => assert.fail("The tool result was not held before delivery.")),
+        ]);
+        assert.match(result, /isFromMe/u);
+        assert.deepEqual([launches, retirements], [1, 1]);
+        const replyHeld = holdNextNativeReply(
+          t,
+          (operation) => operation.type === "protectedSharing.disableMainMessagesConsent",
+        );
+        const disabling = setConsent(false);
+        const resumeReply = await Promise.race([
+          replyHeld,
+          disabling.then(() => assert.fail("The Off commit receipt was not held.")),
+        ]);
+        try {
+          fixtureSql((db) => {
+            assert.equal(
+              db.prepare("SELECT enabled FROM protected_main_messages_consent").get()?.enabled,
+              0,
+            );
+          });
+          assert.equal(requests.length, beforeHeld + 1);
+          deliver.resolve();
+          assert.equal(
+            await Promise.race([
+              releaseAttempted.promise,
+              heldTurn.then(() => assert.fail("The tool did not reach its final release check.")),
+            ]),
+            false,
+          );
+        } finally {
+          resumeReply();
+          await disabling;
+        }
+        await heldTurn;
+        assert.equal(requests.length, beforeHeld + 2);
+        assert.doesNotMatch(requests.at(-1)!, /isFromMe/u);
+        assert.equal(await readConsent(), undefined);
+        assert.equal(await marker(), true);
+      } finally {
+        deliver.resolve();
+      }
+      holdResult = false;
+      await restart(baseUrl);
+      const beforeOffReplay = messagesActions.length;
+      await expectTurn(await sendLuna());
+      assert.equal(messagesOffered, false);
+      assert.doesNotMatch(requests.at(-1)!, /isFromMe/u);
+      assert.equal(messagesActions.length, beforeOffReplay);
+      await setConsent(true);
+      const replacementGeneration = await readConsent();
+      assert.ok(replacementGeneration);
+      assert.notEqual(replacementGeneration, originalGeneration);
+      await expectTurn(await sendLuna());
+      assert.match(lastToolOutput, /isFromMe/u);
+      assert.doesNotMatch(lastToolOutput, /sender|message_id|chat_id|has_attachment/u);
+      assert.deepEqual([launches, retirements], [2, 2]);
+      assert.equal(
+        await readFile(path.join(messagesDir, "provider-starts"), "utf8"),
+        "start\nstart\n",
+      );
+      const saved = JSON.stringify(
+        await loadTranscriptEvents({ ...chats.scope(owner, chatId), sessionId: chatId }),
+      );
+      assert.ok(saved.includes(previewPlaceholder), "Native history must retain the placeholder.");
+      assert.ok(saved.includes(qualifiedAnswer), "Native history must retain the qualified reply.");
+      assert.doesNotMatch(saved, /isFromMe/u);
+
+      await setConsent(false);
+      await restart(baseUrl);
+      const assertSafeReplay = () => {
+        const replay = requests.at(-1)!;
+        assert.equal(messagesOffered, false);
+        assert.ok(replay.includes(previewPlaceholder));
+        assert.ok(replay.includes(qualifiedAnswer));
+        assert.doesNotMatch(replay, /isFromMe/u);
+      };
+      await expectTurn(await sendLuna());
+      assertSafeReplay();
+
       await writePin({ registrationGeneration: "rotated" });
-      const actions = messagesActions.length;
-      await expectTurn(await sendMessages());
-      assertNoConnectorTools();
-      assert.equal(messagesActions.length, actions);
+      await setConsent(true);
+      await expectTurn(await sendLuna());
+      assert.deepEqual([launches, retirements], [2, 2]);
+      assertSafeReplay();
+      completed = true;
     }
     const proveCalendar = async (connect: () => Promise<void>) => {
       assert.equal(await marker(), true);

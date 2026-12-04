@@ -4,7 +4,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedAdmission } from "../../src/state/protected-admission.js";
 import { isProtectedAdmissionCurrent } from "./admission-store.js";
+import { PRIVATE_CONNECTOR_COPILOT_MODEL } from "./main-connector-grant.js";
 import { isMainConnectorLoopback } from "./main-connector-tools/contract.js";
+import { isPublicCopilotAccountEndpoint } from "./models.js";
 import { composeProtectedPersonalConnectionHost } from "./personal-mcp-host.js";
 import { sparky, type parseRuntimeSettings } from "./settings.js";
 
@@ -117,6 +119,7 @@ export async function loadInstalledSeaglass(
   assertStateCurrent: () => void,
   shutdown: AbortSignal,
   modelBaseUrl: string | undefined,
+  privateCopilotOrigin?: string,
 ) {
   if (!settings.localPersonalConnections) {
     return undefined;
@@ -175,7 +178,9 @@ export async function loadInstalledSeaglass(
       readRootFile(tls.key, tlsLimit, 0o640, gid),
     ]);
     await assertEnabled(binding, lifetime);
-    if (!isMainConnectorLoopback(modelBaseUrl)) {
+    const qualifiedCopilot =
+      privateCopilotOrigin !== undefined && isPublicCopilotAccountEndpoint(privateCopilotOrigin);
+    if (!qualifiedCopilot && !isMainConnectorLoopback(modelBaseUrl)) {
       return undefined;
     }
     return composeProtectedPersonalConnectionHost(settings, {
@@ -188,7 +193,7 @@ export async function loadInstalledSeaglass(
         generation: binding.registrationGeneration,
         tls: { ca, cert, key },
         revoked: lifetime,
-        main: { admission, model: sparky.id },
+        main: { admission, model: qualifiedCopilot ? PRIVATE_CONNECTOR_COPILOT_MODEL : sparky.id },
         mainOnly: true,
         assertEnabled,
       },

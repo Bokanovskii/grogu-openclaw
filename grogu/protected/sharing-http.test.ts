@@ -7989,25 +7989,13 @@ async function proveExistingChatPrivacy(
       calendarOptions = await stage(true, true, "https://model.example/v1", baseUrl);
       assert.ok(calendarOptions?.localForegroundMessagesReader);
       const token = "synthetic-seaglass-copilot";
-      await connectUserModelAccountAsync(
-        {
-          ownerProfileId: owner.profileId,
-          credential: {
-            type: "token",
-            provider: "github-copilot",
-            token: bindGithubCopilotToken(token, "github.com"),
-          },
-          assertCurrent: owner.assertCurrent,
-          requireProtectedStorage: true,
-        },
-        { context: captureProtectedStateWorkerContext(stateDir) },
-      );
       const requests: string[] = [];
       let callId: string;
       let offeredThisTurn = false;
       let messagesOffered = false;
       let lastToolOutput = "";
       let qualifiedEndpoint: string | undefined = baseUrl;
+      let accountReads = 0;
       let catalogReads = 0;
       let beforeCatalog: (() => Promise<void>) | undefined;
       const realFetch = globalThis.fetch;
@@ -8024,6 +8012,7 @@ async function proveExistingChatPrivacy(
           }
           assert.equal(request.headers.get("authorization"), `Bearer ${token}`);
           if (request.url === "https://api.github.com/copilot_internal/user") {
+            accountReads++;
             return Response.json({ endpoints: { api: qualifiedEndpoint } });
           }
           if (request.url === `${baseUrl}/models`) {
@@ -8171,7 +8160,23 @@ async function proveExistingChatPrivacy(
           });
         },
       });
+      assert.equal(await fixture.app.qualifyOwnerCopilot(t.signal), "unavailable");
       await restart(baseUrl);
+      assert.equal(await fixture.app.qualifyOwnerCopilot(t.signal), "unavailable");
+      assert.equal(accountReads, 0, "A missing owner account must not contact the provider.");
+      await connectUserModelAccountAsync(
+        {
+          ownerProfileId: owner.profileId,
+          credential: {
+            type: "token",
+            provider: "github-copilot",
+            token: bindGithubCopilotToken(token, "github.com"),
+          },
+          assertCurrent: owner.assertCurrent,
+          requireProtectedStorage: true,
+        },
+        { context: captureProtectedStateWorkerContext(stateDir) },
+      );
       const sendLuna = (login = sessionId) => {
         callId = `synthetic_${randomUUID().replaceAll("-", "")}`;
         offeredThisTurn = false;
@@ -8287,6 +8292,54 @@ async function proveExistingChatPrivacy(
         "unavailable",
       );
       await expectSettingsError(await setConsent(true), 409, "main_privacy_confirmation_required");
+
+      const qualify = () => fixture.app.qualifyOwnerCopilot(t.signal);
+      const beforeQualification = { accountReads, catalogReads, pinOpens };
+      for (const name of ["HTTPS_PROXY", "OPENCLAW_DEBUG_PROXY_ENABLED"]) {
+        const env = captureEnv([name]);
+        try {
+          process.env[name] = name === "HTTPS_PROXY" ? "https://proxy.invalid" : "1";
+          assert.equal(await qualify(), "unavailable");
+          assert.deepEqual({ accountReads, catalogReads, pinOpens }, beforeQualification);
+        } finally {
+          env.restore();
+        }
+      }
+      qualifiedEndpoint = "https://api.business.githubcopilot.com";
+      assert.equal(await qualify(), "unavailable");
+      assert.equal(catalogReads, beforeQualification.catalogReads);
+      qualifiedEndpoint = baseUrl;
+      messagesState = "stale";
+      try {
+        assert.equal(await qualify(), "qualified");
+      } finally {
+        messagesState = "ready";
+      }
+      const setAdmissionRevision = (value: number) =>
+        fixtureSql((db) => {
+          db.prepare("UPDATE protected_admissions SET revision = ? WHERE id = ?").run(
+            value,
+            admissionId,
+          );
+        });
+      beforeCatalog = async () => setAdmissionRevision(revision + 1);
+      try {
+        assert.equal(await qualify(), "unavailable");
+      } finally {
+        beforeCatalog = undefined;
+        setAdmissionRevision(revision);
+      }
+      assert.deepEqual(
+        [accountReads, catalogReads, pinOpens],
+        [
+          beforeQualification.accountReads + 3,
+          beforeQualification.catalogReads + 2,
+          beforeQualification.pinOpens,
+        ],
+      );
+      assert.deepEqual([launches, requests.length], [0, 0]);
+      assert.equal(await marker(), false);
+      assert.equal(await readConsent(), undefined);
 
       const writing = expectTurn(
         await remote(`/chats/${chatId}/turns`, undefined, {

@@ -24,6 +24,7 @@ import type { createProtectedReleaseEntry } from "./release-entry.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 
 const acceptanceAction = "member-worker-acceptance";
+export const ownerCopilotQualificationAction = "qualify-owner-copilot";
 const disclosureHoldAction = "hold-disclosure";
 const disclosureStatusAction = "disclosure-status";
 const disclosureFenceAction = "fence-disclosure";
@@ -85,7 +86,7 @@ type DisclosureRuntime = {
   ) => Promise<void>;
 };
 const actionsByTarget = {
-  runtime: ["drain", acceptanceAction],
+  runtime: ["drain", acceptanceAction, ownerCopilotQualificationAction],
   entry: ["begin", "ready", "status", "probe"],
 };
 type DeploymentControlTarget = keyof typeof actionsByTarget;

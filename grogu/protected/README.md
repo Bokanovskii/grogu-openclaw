@@ -466,8 +466,8 @@ The runtime has a private, mode 0600 deployment socket in its configuration
 directory. It exposes no drain operation on the public HTTP listener.
 
 The entry uses its own private socket for empty `begin`, `ready`, and `status`
-requests. Runtime control accepts only empty `drain` and
-`member-worker-acceptance` requests. Trusted startup code selects each socket
+requests. Runtime control accepts only empty `drain`, `member-worker-acceptance`,
+and `qualify-owner-copilot` requests. Trusted startup code selects each socket
 target once. Request paths, headers, and bodies cannot change that target.
 
 ### Restricted worker acceptance
@@ -2359,6 +2359,21 @@ human owner's current, explicitly selected own server account and qualifies it
 fresh. The account response must provide the exact pinned `endpoints.api`;
 missing or different values are refused. Restart does not remove the stored chat
 marker or account selection, and replay does not grant connector reads.
+
+On an installed release with the origin pinned, the existing maintenance helper
+can test account and catalog qualification without a live browser session:
+
+```sh
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run qualify-owner-copilot
+```
+
+The command takes no arguments. It prints `{"status":"qualified"}` on success
+or `{"status":"unavailable"}` with exit status 1 if qualification is refused.
+If the runtime cannot run the check, the helper reports a fixed error and exits
+with status 1. The check uses the configured owner's current approved profile
+and selected own account. It does not update consent, create or mark Main, read
+a connector, or send an inference request. It does not grant access to Settings
+or to chat turns.
 
 The pilot can read already admitted documents but does not offer scripts or
 specialist tasks. The separate loopback proof still exercises the networkless

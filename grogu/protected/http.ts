@@ -292,6 +292,7 @@ import {
   firstTurnChatId,
   hasMemberFacingMainAlert,
   isExactProtectedMainChat,
+  isProtectedMainChat,
   protectedConversationId,
   readAuthoringDraft,
   tracksProtectedChatAdmission,
@@ -1634,13 +1635,33 @@ export function createProtectedHttp(options: {
         if (publication.sourceSessionId && runs.has(publication.sourceSessionId)) {
           continue;
         }
+        let awaitingAdmission = false;
         try {
-          await conversations.withMainSource(
+          const sourceId = publication.sourceSessionId;
+          if (
+            !sourceId ||
+            chats.scope(authority, sourceId).sessionKey !== publication.sourceSessionKey
+          ) {
+            throw new ProtectedError(
+              409,
+              "delivery_pending",
+              "The result source identity is unavailable.",
+            );
+          }
+          const source = await chats.readEntry(authority, sourceId);
+          if ((source.lifecycleRevision ?? null) !== publication.sourceLifecycleRevision) {
+            throw new ProtectedError(409, "delivery_pending", "The result source was replaced.");
+          }
+          awaitingAdmission = true;
+          await chats.withTrackedChatWrite(
             authority,
-            publication.sourceSessionId ?? undefined,
-            async (admitted) => {
+            source,
+            async (sourceWrite) => {
+              awaitingAdmission = false;
+              const admitted = { ...authority, chatWrite: sourceWrite };
               const { responseId } = await readChatPublicationSource(admitted, publication);
               reconciled.add(publication.runId);
+              // Keep the source hold through the Research writer and recipient settlement.
               await researchStorage.reconcileResult(
                 authority,
                 lane,
@@ -1648,6 +1669,7 @@ export function createProtectedHttp(options: {
                 researchPublicationBoundary(admitted),
               );
             },
+            authority.chatWrite,
           );
         } catch (error) {
           if (
@@ -1656,7 +1678,8 @@ export function createProtectedHttp(options: {
             (!["not_found", "delivery_pending", "forbidden"].includes(error.code) &&
               !(
                 error.code === "unavailable" &&
-                publication.sourceSessionId === protectedConversationId(profileId, "main")
+                (awaitingAdmission ||
+                  publication.sourceSessionId === protectedConversationId(profileId, "main"))
               )) ||
             reconciled.has(publication.runId)
           ) {
@@ -11566,7 +11589,7 @@ export function createProtectedHttp(options: {
         notFound();
       }
       if (!rest && method === "DELETE") {
-        if ((await chats.read(authority, id)).main) {
+        if (isProtectedMainChat(chatEntry)) {
           throw new ProtectedError(
             409,
             "main_required",
@@ -11598,49 +11621,51 @@ export function createProtectedHttp(options: {
         if (runs.has(id) || mutations.has(id)) {
           throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
         }
-        // Locking the parent first stops a concurrent side chat creation from missing the cascade.
-        const locked = [id];
-        mutations.add(id);
-        try {
-          const sideChats = await chats.sideChatsOf(authority, id);
-          for (const sideChat of sideChats) {
-            if (runs.has(sideChat.id) || mutations.has(sideChat.id)) {
-              throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
+        return await chats.withTrackedChatWrite(authority, chatEntry, async () => {
+          // Locking the parent first stops a concurrent side chat creation from missing the cascade.
+          const locked = [id];
+          mutations.add(id);
+          try {
+            const sideChats = await chats.sideChatsOf(authority, id);
+            for (const sideChat of sideChats) {
+              if (runs.has(sideChat.id) || mutations.has(sideChat.id)) {
+                throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
+              }
+              mutations.add(sideChat.id);
+              locked.push(sideChat.id);
             }
-            mutations.add(sideChat.id);
-            locked.push(sideChat.id);
+            const retirement = await deleteChat(
+              id,
+              version,
+              sideChats.map((side) => side.id),
+              {
+                chats: [
+                  { id, version },
+                  ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
+                ],
+                retention: deleteInput.artifactRetention,
+                expectedPreviewVersion: deleteInput.expectedPreviewVersion,
+              },
+            );
+            const deletedSideChats = sideChats.map((chat) => chat.id);
+            if (retentionCapability) {
+              return json({
+                deletedChatIds: [id, ...deletedSideChats],
+                artifactRetention: deleteInput.artifactRetention,
+                ...retirement,
+              });
+            }
+            if (!supportsSideChats(request)) {
+              return noContent();
+            }
+            const response: ProtectedDeleteChatResponse = { deletedSideChats };
+            return json(response);
+          } finally {
+            for (const chatId of locked) {
+              mutations.delete(chatId);
+            }
           }
-          const retirement = await deleteChat(
-            id,
-            version,
-            sideChats.map((side) => side.id),
-            {
-              chats: [
-                { id, version },
-                ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
-              ],
-              retention: deleteInput.artifactRetention,
-              expectedPreviewVersion: deleteInput.expectedPreviewVersion,
-            },
-          );
-          const deletedSideChats = sideChats.map((chat) => chat.id);
-          if (retentionCapability) {
-            return json({
-              deletedChatIds: [id, ...deletedSideChats],
-              artifactRetention: deleteInput.artifactRetention,
-              ...retirement,
-            });
-          }
-          if (!supportsSideChats(request)) {
-            return noContent();
-          }
-          const response: ProtectedDeleteChatResponse = { deletedSideChats };
-          return json(response);
-        } finally {
-          for (const chatId of locked) {
-            mutations.delete(chatId);
-          }
-        }
+        });
       }
       if (rest === "delete-preview" && method === "GET") {
         requireProfile();

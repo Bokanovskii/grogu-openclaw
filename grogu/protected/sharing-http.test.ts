@@ -9,6 +9,8 @@ import { DatabaseSync } from "node:sqlite";
 import { Writable } from "node:stream";
 import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { deserialize } from "node:v8";
+import { Worker } from "node:worker_threads";
 import {
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
   PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
@@ -1422,9 +1424,45 @@ void test("a detached automation reply holds its Main source and a marked source
   assert.equal((await failedSetup.json()).error.message, "The chat update was not confirmed.");
 });
 
-void test("chat publications stay held when their exact source or Main destination is marked private", async (t) => {
+function pauseNextNativeCommand(t: TestContext, matches: (command: unknown) => boolean) {
+  const entered = createDeferredCore<void>();
+  const postMessage = Worker.prototype.postMessage;
+  let forward: (() => void) | undefined;
+  const mock = t.mock.method(
+    Worker.prototype,
+    "postMessage",
+    function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
+      const request: unknown = args[0];
+      if (
+        !forward &&
+        isRecord(request) &&
+        request.type === "execute" &&
+        request.input instanceof Uint8Array &&
+        matches(deserialize(request.input))
+      ) {
+        forward = () => postMessage.apply(this, args);
+        entered.resolve();
+        return;
+      }
+      postMessage.apply(this, args);
+    },
+  );
+  return {
+    entered: entered.promise,
+    release() {
+      mock.mock.restore();
+      forward?.();
+    },
+  };
+}
+
+void test("chat publications drain exact ordinary recovery and refuse marked sources and destinations", async (t) => {
   const mainEntered = createDeferredCore<void>();
   const releaseMain = createDeferredCore<void>();
+  const afterTurnDrain =
+    createDeferredCore<
+      ReturnType<ReturnType<typeof createProtectedChatDisclosures>["closeTrackedAdmission"]>
+    >();
   const { app, call, ok, id, restart, databasePath, chats, stateDir } = await createSharingFixture(
     t,
     async (turn) => {
@@ -1443,6 +1481,14 @@ void test("chat publications stay held when their exact source or Main destinati
       });
       if (turn.input.text === "unbound private source") {
         markPrivate(turn.id);
+      }
+      if (turn.input.text === "ordinary recovery") {
+        afterTurnDrain.resolve(
+          app.chatDisclosures.closeTrackedAdmission(
+            { ownerProfileId: authority.profileId, chatId: turn.id },
+            t.signal,
+          ),
+        );
       }
     },
   );
@@ -1515,6 +1561,7 @@ void test("chat publications stay held when their exact source or Main destinati
   const busyMain = await send(main, "Hold Main");
   let bound: string;
   let unbound: string;
+  let ordinary: string;
   try {
     await mainEntered.promise;
     bound = await postFromChat("bound private source");
@@ -1524,20 +1571,70 @@ void test("chat publications stay held when their exact source or Main destinati
     await pruneRunReceipt(bound);
     markPrivate(bound);
     unbound = await postFromChat("unbound private source");
-    const ordinary = await postFromChat("ordinary recovery");
-    await ok(await invoke("/automations/inbox"));
+    ordinary = await postFromChat("ordinary recovery");
+    // The turn may bind its own source even after new admissions close.
+    const closed = await afterTurnDrain.promise;
+    assert.equal(closed.status, "closed");
     assert.equal(await hasBoundPendingResult(ordinary), true);
     await pruneRunReceipt(ordinary);
   } finally {
     releaseMain.resolve();
     await busyMain.text();
   }
-  await restart();
-  await ok(await invoke("/automations/inbox"));
   const findings = async () =>
     (await chats.read(authority, main)).messages
       .map((message) => message.text)
       .filter((text) => text.startsWith("Synthetic finding:"));
+  const target = { ownerProfileId: authority.profileId, chatId: ordinary };
+  const closed = await afterTurnDrain.promise;
+  assert.equal(closed.status, "closed");
+  try {
+    await ok(await invoke("/automations/inbox"));
+    assert.deepEqual(await findings(), []);
+    assert.equal(await hasBoundPendingResult(ordinary), true);
+  } finally {
+    closed.reopen();
+  }
+
+  const confirmation = pauseNextNativeCommand(
+    t,
+    (command) =>
+      isRecord(command) &&
+      command.type === "memberPrepare" &&
+      isRecord(command.input) &&
+      command.input.type === "hostConfirmPublication",
+  );
+  const recovering = invoke("/automations/inbox");
+  let drained = false;
+  let draining: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission> | undefined;
+  try {
+    await Promise.race([
+      confirmation.entered,
+      recovering.then(() => assert.fail("Recovery skipped native confirmation.")),
+    ]);
+    assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
+    draining = app.chatDisclosures.closeTrackedAdmission(target, t.signal).then((closure) => {
+      drained = true;
+      return closure;
+    });
+    const unrelated = await app.chatDisclosures.closeTrackedAdmission(
+      { ...target, chatId: bound },
+      t.signal,
+    );
+    assert.equal(unrelated.status, "closed");
+    unrelated.reopen();
+    assert.equal(drained, false, "The recipient write alone does not settle publication.");
+  } finally {
+    confirmation.release();
+    await ok(await recovering);
+    const closure = await draining;
+    if (closure) {
+      assert.equal(closure.status, "closed");
+      closure.reopen();
+    }
+  }
+  await restart();
+  await ok(await invoke("/automations/inbox"));
   assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
   assert.equal(await hasBoundPendingResult(bound), true);
   assert.equal(await hasBoundPendingResult(unbound), false);
@@ -1569,6 +1666,103 @@ void test("chat publications stay held when their exact source or Main destinati
   await ok(await invoke("/automations/inbox"));
   await restart();
   assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
+});
+
+void test("ordinary chat deletion drains through native share and side cascade cleanup", async (t) => {
+  const { app, call, ok, id, databasePath } = await createSharingFixture(t);
+  const capabilities = "profile-v1,sharing-v1,side-chats-v1";
+  const invoke = (route: string, init?: Parameters<typeof call>[2]) =>
+    call("owner", route, init, capabilities);
+  const create = async () => (await ok(await invoke("/chats", { method: "POST", body: {} }))).chat;
+  const parent = await create();
+  const turn = await invoke(`/chats/${parent.id}/turns`, {
+    method: "POST",
+    body: { text: "Synthetic parent reply", provider: "sparky", model: "synthetic" },
+  });
+  assert.equal(turn.status, 200);
+  assert.match(await turn.text(), /"type":"done"/u);
+  const { chat: side } = await ok(
+    await invoke(`/chats/${parent.id}/side`, {
+      method: "POST",
+      body: { requestId: randomUUID() },
+    }),
+    201,
+  );
+  const privateChat = await create();
+  const ownerProfileId = id("owner");
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.prepare(
+      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+    ).run(ownerProfileId, privateChat.id);
+  } finally {
+    db.close();
+  }
+  const parentRoute = `/chats/${parent.id}`;
+  const { chat } = await ok(await invoke(parentRoute));
+  const { share } = await ok(await invoke(`${parentRoute}/share`, { method: "POST" }));
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const sharedRoute = `/shared/chats/${ownerProfileId}/${parent.id}`;
+  const removeParent = () =>
+    invoke(parentRoute, { method: "DELETE", headers: { "if-match": chat.version } });
+  const target = { ownerProfileId, chatId: parent.id };
+  const closed = await app.chatDisclosures.closeTrackedAdmission(target, t.signal);
+  assert.equal(closed.status, "closed");
+  try {
+    assert.equal((await removeParent()).status, 503);
+    await ok(await invoke(parentRoute));
+    await ok(await invoke(`/chats/${side.id}`));
+  } finally {
+    closed.reopen();
+  }
+  await ok(await call("recipient", sharedRoute));
+
+  const cleanup = pauseNextNativeCommand(
+    t,
+    (command) =>
+      isRecord(command) &&
+      command.type === "protectedSharing.delete" &&
+      isRecord(command.input) &&
+      command.input.chatId === parent.id,
+  );
+  const deleting = removeParent();
+  let drained = false;
+  let draining: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission> | undefined;
+  try {
+    await Promise.race([
+      cleanup.entered,
+      deleting.then(() => assert.fail("Deletion skipped native share cleanup.")),
+    ]);
+    draining = app.chatDisclosures.closeTrackedAdmission(target, t.signal).then((closure) => {
+      drained = true;
+      return closure;
+    });
+    const unrelated = await app.chatDisclosures.closeTrackedAdmission(
+      { ownerProfileId, chatId: privateChat.id },
+      t.signal,
+    );
+    assert.equal(unrelated.status, "closed");
+    unrelated.reopen();
+    assert.equal(drained, false);
+  } finally {
+    cleanup.release();
+    assert.deepEqual(await ok(await deleting), { deletedSideChats: [side.id] });
+    const closure = await draining;
+    if (closure) {
+      assert.equal(closure.status, "closed");
+      closure.reopen();
+    }
+  }
+  assert.equal((await invoke(parentRoute)).status, 404);
+  assert.equal((await invoke(`/chats/${side.id}`)).status, 404);
+  assert.equal((await call("recipient", sharedRoute)).status, 404);
+  await ok(
+    await invoke(`/chats/${privateChat.id}`, {
+      method: "DELETE",
+      headers: { "if-match": privateChat.version },
+    }),
+  );
+  assert.equal((await invoke(`/chats/${privateChat.id}`)).status, 404);
 });
 
 void test("protected topics and result posts bind ordinary and side turns to their native conversation", async (t) => {

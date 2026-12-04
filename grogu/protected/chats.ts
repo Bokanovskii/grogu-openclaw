@@ -61,6 +61,7 @@ import {
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
 import {
   readSessionEntrySummariesInWorker,
+  withSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../../src/config/sessions/session-entry-read-runtime.js";
 import { readTranscriptStatsAsync } from "../../src/config/sessions/session-transcript-stats.js";
@@ -1275,6 +1276,38 @@ export function createProtectedChats(options: {
     storePath,
     scope,
     readEntry,
+    withExistingMain<T>(
+      authority: ProtectedChatAuthority,
+      chatId: string,
+      signal: AbortSignal,
+      use: (lifecycleRevision: string, assertNativeCurrent: () => void) => Promise<T>,
+    ) {
+      const { sessionKey } = scope(authority, chatId);
+      return runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [chatId, sessionKey],
+        signal,
+        run: () =>
+          withSessionEntriesFromStoreInWorker(
+            { agentId, env, storePath, projection: "exact", sessionKeys: [sessionKey] },
+            async ({ result, assertCurrent }) => {
+              const entry = check(
+                authority,
+                chatId,
+                result.entries.find((candidate) => candidate.sessionKey === sessionKey)?.entry,
+              );
+              if (
+                !isExactProtectedMainChat(entry, authority.profileId) ||
+                entry.archivedAt !== undefined ||
+                !entry.lifecycleRevision
+              ) {
+                return missing();
+              }
+              return await use(entry.lifecycleRevision, assertCurrent);
+            },
+          ),
+      });
+    },
     prepareNewEntry,
     async admitFirstMessage(
       authority: ProtectedChatAuthority,

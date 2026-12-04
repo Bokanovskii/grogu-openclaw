@@ -297,7 +297,11 @@ import {
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
-import type { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
+import type {
+  createProtectedProxyDisclosureRegistrar,
+  ExistingMainPrivacyAuthority,
+  WithClosedProtectedChatAdmission,
+} from "./deployment-control.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
 import {
   findProtectedFeedbackSubmission,
@@ -11888,6 +11892,108 @@ export function createProtectedHttp(options: {
     }
   };
   return {
+    markExistingMainPrivate(
+      authority: ExistingMainPrivacyAuthority,
+      lifetime: AbortSignal,
+      withClosedAdmission: WithClosedProtectedChatAdmission,
+      register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+    ) {
+      const { id, profileId, issuer, subject, revision } = authority;
+      const owner = { id, profileId, issuer, subject, revision };
+      const target = {
+        ownerProfileId: profileId,
+        chatId: protectedConversationId(profileId, "main"),
+      };
+      const signal = AbortSignal.any([lifetime, shutdown.signal]);
+      const assertOwner = () => {
+        signal.throwIfAborted();
+        if (
+          !assertStorageHostCurrent ||
+          options.proxyDisclosures !== register ||
+          releaseMaintenance.active
+        ) {
+          unavailable("Main privacy requires the current state owner and live public entry.");
+        }
+        authority.assertCurrent();
+        assertStorageHostCurrent();
+        if (
+          !subject ||
+          subject !== options.ownerSubject ||
+          issuer !== options.accessIssuer ||
+          issuer !== options.directory.issuer ||
+          !options.directory.allowedSubjects.includes(subject) ||
+          deniedProfiles.has(profileId) ||
+          retiringProfiles.has(profileId)
+        ) {
+          throw new ProtectedError(
+            403,
+            "owner_required",
+            "The current configured owner is required.",
+          );
+        }
+      };
+      return track(
+        (async () => {
+          assertOwner();
+          const release = releaseMaintenance.trackUser();
+          try {
+            const result = await withClosedAdmission(target, signal, async (fence) => {
+              const assertCurrent = () => {
+                assertOwner();
+                fence.assertCurrent(target);
+              };
+              const revalidate = async () => {
+                assertCurrent();
+                await authority.revalidate();
+                assertCurrent();
+              };
+              const scope = { profileId, assertCurrent, revalidate };
+              await revalidate();
+              return await chats.withExistingMain(
+                scope,
+                target.chatId,
+                fence.signal,
+                (lifecycleRevision, assertNativeCurrent) =>
+                  memberArtifacts.withMainPrivacyCustody(scope, target.chatId, () =>
+                    runProtectedSharing(
+                      options.stateDir,
+                      "protectedSharing.markExistingMainPrivate",
+                      { ...target, owner, lifecycleRevision },
+                      () => {
+                        assertCurrent();
+                        assertNativeCurrent();
+                      },
+                    ),
+                  ),
+              );
+            });
+            if (
+              result.status === "exporting" ||
+              (result.status === "completed" && result.value === "shared")
+            ) {
+              throw new ProtectedError(
+                409,
+                "chat_shared",
+                "This chat is shared. Stop sharing to use Gmail, Calendar or Messages here.",
+              );
+            }
+            if (result.status !== "completed") {
+              unavailable("Main privacy admission is already closed.");
+            }
+            if (result.value !== "marked") {
+              throw new ProtectedError(
+                403,
+                "owner_required",
+                "The current configured owner is required.",
+              );
+            }
+            assertOwner();
+          } finally {
+            release();
+          }
+        })(),
+      );
+    },
     chatDisclosures: {
       hasActive: chatDisclosures.hasActive,
       closeTrackedAdmission: (target: ProtectedChatTarget, signal: AbortSignal) =>

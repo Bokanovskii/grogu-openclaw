@@ -3838,9 +3838,9 @@ and do not trust grants from older writers or restored state without independent
 revocation continuity. Release qualification is separate from this source change.
 
 Protected schema 24 reserves a new ordinary chat as permanently owner-private
-before the native chat exists. The reservation cannot convert existing chats,
-Main, side chats, or automation run chats. An unknown reservation outcome does
-not create a native chat. Older protected builds refuse schema 24; use a
+before the native chat exists. This reservation does not convert an existing
+chat. An unknown reservation outcome does not create a native chat.
+Older protected builds refuse schema 24; use a
 compatible build for forward recovery. Personal/global schema 20 is unchanged.
 
 The protected runtime tracks active chat disclosures by owner and chat.
@@ -3883,20 +3883,23 @@ reconciliation does not fence the destination. Main has the additional
 [holds described above](#main-alerts-and-reply-destinations). Automation run and
 authoring chats, and side chats are outside the ordinary foreground fence.
 
-Neither fence makes an existing chat private. A future transition must keep
-both fences live, fence profile workers and derived output, and check the live
-link and grants in the same sharing transaction that writes the marker. The
-socket alone cannot make that database write atomic with entry-process failure.
-After the final lease check, the local owner must still exclude new exact
-reads and writes until native commit settles. An entry that dies cannot send
-more bytes. A new or mixed runtime generation cannot grant access using the
-old lease.
-Missing or uncertain authority must refuse. An active share or export
-must refuse first use: “This chat is shared. Stop sharing to use Gmail, Calendar
-or Messages here.” Do not revoke access as part of the transition.
+The internal Main transition marks only the configured owner's existing Main.
+It closes both admissions and waits for active work before taking the native
+session lock and the profile artifact queue. It rejects unresolved journals
+or mixed file custody. It does not repair or remove artifact records.
+
+The strict shared-state writer verifies the exact owner admission revision and
+checks the live link and grants in the same transaction that writes the marker.
+It does not create unused sharing or artifact tables.
+It checks the lease again before commit. The socket alone does not make the
+write atomic with entry failure. The runtime keeps local admission and artifact
+custody closed until the native writer settles.
+
+An active share or export refuses first use: “This chat is shared. Stop sharing
+to use Gmail, Calendar or Messages here.” The transition does not revoke access.
 The stable entry needs its [separate native upgrade](#upgrade-the-installed-entry).
-Standalone and legacy reads keep their current behavior. No public routes,
-permissions, or access rules change. Automation follower delivery is separate.
+No production path calls the transition. Routes, permissions, and ordinary
+sharing rules stay unchanged. Automation follower delivery is separate.
 
 The owner can read a reserved chat normally. The chat cannot be shared,
 exported, forked into a side chat, or submitted as feedback evidence. This

@@ -5346,6 +5346,7 @@ export function createProtectedHttp(options: {
       let mainText = anchor?.text;
       if (
         !main &&
+        !isManagedResearchAutomation(authority.profileId, entry.automationId) &&
         !stagedMainRuns.has(JSON.stringify([entry.automationId, entry.runId])) &&
         (!selected ||
           (entry.automationId === selected.automationId && entry.runId === selected.runId))
@@ -5797,7 +5798,8 @@ export function createProtectedHttp(options: {
                 turn.notify &&
                 (turn.completed !== undefined ||
                   turn.mainPostStaged ||
-                  hasMemberFacingMainAlert(reply.text)),
+                  (!isManagedResearchAutomation(member.profileId, automation.id) &&
+                    hasMemberFacingMainAlert(reply.text))),
               ...(turn.mainPostStaged ? { mainPostStaged: true as const } : {}),
               transcript: {
                 sessionKey: chats.scope(runAuthority.authority, chatId).sessionKey,

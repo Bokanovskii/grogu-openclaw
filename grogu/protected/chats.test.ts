@@ -591,9 +591,13 @@ test("automation conversations use private native Main anchors and replay-bound 
         text: [
           "Synthetic automation finding",
           "",
-          "- The event moved to Tuesday; a 20-minute recheck was proposed.",
+          "- The event moved to Tuesday, but no post was delivered.",
           "- Main delivery was blocked because no authorized destination was available; a **20-minute** recheck was proposed.",
           "- I logged the uncertainty; no source provider was budgeted, and the Main post couldn’t be staged without a host-authorized session reference.",
+          "- No research providers were available in `source_list`, so I made no fresh web checks.",
+          "- Consolidation was blocked by missing retirement authorization.",
+          "- No post was delivered.",
+          "- Proposed the next check in 20 minutes.",
         ].join("\n"),
         alert: {
           automationId,

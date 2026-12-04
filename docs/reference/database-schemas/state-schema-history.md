@@ -45,6 +45,7 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 21      | Grogu protected only: shared-state encryption and Cron scratch ciphertext bound                                                                                                                                                                                                                                                 | `Unreleased`        |
 | 24      | Grogu protected only: permanent owner-private chat reservations                                                                                                                                                                                                                                                                 | `Unreleased`        |
 | 25      | Grogu protected only: device-independent read receipts for automation inbox entries                                                                                                                                                                                                                                             | `Unreleased`        |
+| 26      | Grogu protected only: native automation provenance on Main feedback reports                                                                                                                                                                                                                                                     | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
@@ -72,6 +73,13 @@ rows and publishes the version in the same transaction. Existing alerts start
 unread. The read timestamp is scoped to the recipient and retires with its
 inbox row. The personal shared-state schema remains at 20. Use a compatible
 protected build for forward recovery; older builds refuse schema 25.
+
+### Grogu protected state schema 26
+
+Protected startup adds nullable automation and automation run IDs to feedback
+reports. Existing reports are not rewritten. Main alert reports can link
+telemetry only for the same member's exact run. The ordinary Gateway schema
+is unchanged. Use a compatible protected build for forward recovery.
 
 ### Grogu protected state schema 21
 

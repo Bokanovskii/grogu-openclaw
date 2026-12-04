@@ -13,6 +13,8 @@ const lazyColumns = [
   ["user_profile_identities", "authorization_basis_json", "TEXT"],
   ["protected_automations", "pacing_min_ms", "INTEGER", true],
   ["protected_feedback_runs", "origin", "TEXT", true],
+  ["protected_feedback_reports", "automation_id", "TEXT", true],
+  ["protected_feedback_reports", "automation_run_id", "TEXT", true],
   ["protected_automations", "pacing_max_ms", "INTEGER", true],
   ["protected_automation_run_chats", "pacing_revision", "INTEGER", true],
   ["protected_automation_run_chats", "pacing_next_at_ms", "INTEGER", true],

@@ -103,6 +103,7 @@ import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 import type { ProtectedTurn } from "./turns.js";
+import { recordProtectedUsage } from "./usage-store.js";
 
 function seedLegacyPublication(databasePath: string, automationId: string, followerId: string) {
   const db = new DatabaseSync(databasePath);
@@ -4945,4 +4946,91 @@ void test("the revocable reports grant reads only redacted reports through the a
   );
   await restart({ reportReader: reportReader() });
   assert.equal((await call("development", path, { headers })).status, 404);
+});
+void test("Main reports bind the alert provenance rather than an unrelated chat prompt", async (t) => {
+  const { call, ok, stateDir, id, chats } = await createSharingFixture(t);
+  const profileId = id("owner");
+  const capabilities = "feedback-v1, report-chat-v1, automation-conversations-v1";
+  const main = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  const automationId = randomUUID();
+  const runId = randomUUID();
+  const now = Date.now();
+  const recordRun = (runId: string, origin: "automation" | "chat") =>
+    recordProtectedUsage(stateDir, {
+      profileId,
+      runId,
+      model: "sparky/synthetic",
+      messages: 1,
+      tokens: 1,
+      failed: false,
+      now,
+      telemetry: {
+        id: runId,
+        profileId,
+        memberLabel: "Synthetic member",
+        createdAt: now,
+        origin,
+        agentId: "grogu",
+        status: "complete",
+        chatId: randomUUID(),
+        responseId: randomUUID(),
+        errorCode: null,
+        reasoningSummaryChars: null,
+        admissionMs: null,
+        providerStartMs: null,
+        firstOutputMs: null,
+        firstVisibleMs: null,
+        completionMs: 1,
+        files: [],
+        requests: [],
+        storageOverheadBytes: 1024,
+      },
+    });
+  const chatRunId = randomUUID();
+  await recordRun(runId, "automation");
+  await recordRun(chatRunId, "chat");
+  const reportAlert = async (alertRunId: string) => {
+    const source = { automationId, runId: alertRunId };
+    const receipt = await chats.appendConversationMessage(
+      { profileId, assertCurrent() {} },
+      main.chatId,
+      {
+        operationId: `synthetic-main-report:${alertRunId}`,
+        text: "A synthetic Research finding.",
+        alert: { ...source, resultId: randomUUID(), audience: "owner" },
+      },
+    );
+    const response = await ok(
+      await call(
+        "owner",
+        `/chats/${main.chatId}/responses/${receipt.messageId}/reports`,
+        {
+          method: "POST",
+          body: {
+            submissionId: randomUUID(),
+            category: "other",
+            description: "Explain the finding.",
+            includeEvidence: true,
+            includeChat: true,
+          },
+        },
+        capabilities,
+      ),
+      201,
+    );
+    const route = `/admin/reports/${response.report.id}`;
+    const detail = await ok(await call("admin", route, {}, capabilities));
+    assert.deepEqual(detail.report.automation, source);
+    return { route, detail };
+  };
+  const { route, detail } = await reportAlert(runId);
+  assert.equal(detail.report.metrics.id, runId);
+  assert.equal(detail.report.evidence.prompt, "");
+  assert.equal(detail.report.evidence.response, "A synthetic Research finding.");
+  assert.deepEqual((await ok(await call("admin", `${route}/chat`, {}, capabilities))).chat, {
+    state: "unavailable",
+    reason: "not_included",
+  });
+  const unrelated = await reportAlert(chatRunId);
+  assert.equal(unrelated.detail.report.metrics, null);
 });

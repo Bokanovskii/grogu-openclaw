@@ -5976,6 +5976,9 @@ export function createProtectedHttp(options: {
             report: {
               ...feedbackReportSummary(report),
               description: redactFeedbackText(report.description).slice(0, 2000),
+              ...(report.automation && report.evidence !== "member_removed"
+                ? { automation: report.automation }
+                : {}),
             },
           });
         } catch (error) {
@@ -6480,6 +6483,7 @@ export function createProtectedHttp(options: {
             }
           | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
+        let automation = report.automation;
         if (report.evidence === "available") {
           await holdChatDisclosure(report.member.personId, report.chatId);
           try {
@@ -6512,17 +6516,21 @@ export function createProtectedHttp(options: {
                 message.status === "complete",
             );
             const response = chat.messages[responseIndex];
+            const alert = chat.main ? response?.automationAlert : undefined;
+            if (!automation && alert) {
+              automation = { automationId: alert.automationId, runId: alert.runId };
+            }
             const prompt = chat.messages
               .slice(0, responseIndex)
               .toReversed()
               .find((message) => message.role === "user");
-            if (!response || !prompt) {
+            if (!response || (!prompt && !alert)) {
               evidenceState = "deleted";
               evidence = { state: "deleted" };
             } else {
               evidence = {
                 state: "available",
-                prompt: redactFeedbackText(prompt.text),
+                prompt: alert ? "" : redactFeedbackText(prompt?.text ?? ""),
                 response: redactFeedbackText(response.text),
                 sources: (response.sources ?? []).map((source) => ({
                   title: redactFeedbackText(source.title),
@@ -6556,6 +6564,7 @@ export function createProtectedHttp(options: {
           report: {
             ...summary,
             description: redactFeedbackText(report.description).slice(0, 2000),
+            ...(automation && evidenceState !== "member_removed" ? { automation } : {}),
             chatId: ownerUsage && evidenceState !== "available" ? null : report.chatId,
             responseId: ownerUsage && evidenceState !== "available" ? null : report.responseId,
             metrics:
@@ -10833,7 +10842,7 @@ export function createProtectedHttp(options: {
           }
           return replayFeedbackReport(responseId, priorSubmission);
         }
-        const { chat } = await readChat(id);
+        const chat = await chats.read(authority, id);
         const responseIndex = chat.messages.findIndex(
           (message) =>
             message.id === responseId &&
@@ -10841,11 +10850,12 @@ export function createProtectedHttp(options: {
             message.status === "complete",
         );
         const response = chat.messages[responseIndex];
+        const alert = chat.main ? response?.automationAlert : undefined;
         const prompt = chat.messages
           .slice(0, responseIndex)
           .toReversed()
           .find((message) => message.role === "user");
-        if (!response || !prompt) {
+        if (!response || (!prompt && !alert)) {
           return notFound();
         }
         await revalidate();
@@ -10860,7 +10870,7 @@ export function createProtectedHttp(options: {
           return json({ error: "already_reported" }, 409);
         }
         let chatReference: Parameters<typeof submitProtectedFeedbackReport>[1]["chatReference"];
-        if (input.includeChat) {
+        if (input.includeChat && !alert) {
           const artifacts = await files((owned) =>
             listChatArtifactFiles(owned, id, options.maxFileBytes),
           );
@@ -10899,6 +10909,9 @@ export function createProtectedHttp(options: {
             description: input.description,
             now: Date.now(),
             storageOverheadBytes: storageEntryOverheadBytes,
+            ...(alert
+              ? { automation: { automationId: alert.automationId, runId: alert.runId } }
+              : {}),
             ...(chatReference ? { chatReference } : {}),
           });
           if (result.kind === "owner_private_chat") {

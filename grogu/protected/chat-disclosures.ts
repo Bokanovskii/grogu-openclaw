@@ -5,6 +5,12 @@ import { unavailable } from "./errors.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 
 export type ProtectedChatTarget = { ownerProfileId: string; chatId: string };
+export type ProtectedChatWriteAdmission = {
+  owns: (target: ProtectedChatTarget) => boolean;
+  observe: (settlement: Promise<unknown>) => void;
+  recordFailure: (error: unknown) => void;
+  release: () => void;
+};
 export type ProtectedChatDisclosureKind = "disclosure" | "export";
 export type ProtectedEntryDisclosureStatus = "active" | "unconfirmed" | "idle";
 
@@ -48,6 +54,36 @@ export function createProtectedChatDisclosures() {
       unavailable("The service could not confirm an earlier chat write.");
     }
   };
+  const admitTranscriptWrite = (target: ProtectedChatTarget): ProtectedChatWriteAdmission => {
+    const id = key(target);
+    if (closed.has(id)) {
+      unavailable("The service could not save this chat update. Try again shortly.");
+    }
+    const release = hold(id, false);
+    let released = false;
+    const recordFailure = (error: unknown) => {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        unconfirmedWrites.add(id);
+      }
+    };
+    return {
+      owns: (candidate) => !released && key(candidate) === id,
+      recordFailure,
+      observe(settlement) {
+        const releaseWork = hold(id, false);
+        void settlement.then(releaseWork, (error: unknown) => {
+          recordFailure(error);
+          releaseWork();
+        });
+      },
+      release() {
+        if (!released) {
+          released = true;
+          release();
+        }
+      },
+    };
+  };
   const beginCloseTrackedAdmission = (target: ProtectedChatTarget) => {
     const id = key(target);
     if (closed.has(id)) {
@@ -72,6 +108,7 @@ export function createProtectedChatDisclosures() {
     } as const;
   };
   return {
+    admitTranscriptWrite,
     beginCloseTrackedAdmission,
     tryHold(
       target: ProtectedChatTarget,
@@ -85,22 +122,25 @@ export function createProtectedChatDisclosures() {
       onSettled?.(hold(id, kind === "export"));
       return true;
     },
-    async withTranscriptWrite<T>(target: ProtectedChatTarget, write: () => Promise<T>): Promise<T> {
-      const id = key(target);
-      if (closed.has(id)) {
-        unavailable("The service could not save this chat update. Try again shortly.");
+    async withTranscriptWrite<T>(
+      target: ProtectedChatTarget,
+      write: () => Promise<T>,
+      admittedTurn?: ProtectedChatWriteAdmission,
+    ): Promise<T> {
+      if (admittedTurn?.owns(target)) {
+        const work = write();
+        admittedTurn.observe(work);
+        return await work;
       }
-      const release = hold(id, false);
+      const admission = admitTranscriptWrite(target);
       try {
         // The exact append joins retained native settlement, not just its commit grant.
         return await write();
       } catch (error) {
-        if (hasSqliteWorkerOutcomeUnknown(error)) {
-          unconfirmedWrites.add(id);
-        }
+        admission.recordFailure(error);
         throw error;
       } finally {
-        release();
+        admission.release();
       }
     },
     // This closes only this registry's tracked admissions. It is not authority to write a marker.

@@ -268,6 +268,7 @@ import {
   createProtectedChatDisclosures,
   type ProtectedChatDisclosureKind,
   type ProtectedChatTarget,
+  type ProtectedChatWriteAdmission,
 } from "./chat-disclosures.js";
 import {
   chatArtifactsDirectory,
@@ -285,6 +286,7 @@ import {
   chatTitleFromFirstInput,
   createProtectedChats,
   firstTurnChatId,
+  isOrdinaryProtectedChat,
   draftMismatch,
   readAuthoringDraft,
   type ProtectedChatAuthority,
@@ -472,6 +474,7 @@ type Run = {
   sessionHash?: string;
   controller: AbortController;
   steering: Map<string, AbortController>;
+  chatWrite?: ProtectedChatWriteAdmission;
   privatePersonalRead?: PrivatePersonalRead;
   releaseUserDrain: () => void;
 };
@@ -2466,6 +2469,7 @@ export function createProtectedHttp(options: {
     }
     // Reserve the chat while its persisted selection and turn storage are admitted.
     mutations.add(id);
+    let chatWrite: ProtectedChatWriteAdmission | undefined;
     const admission = await (async () => {
       let storage: Awaited<ReturnType<NonNullable<typeof admitStorage>>> | undefined;
       let firstAbsent = true;
@@ -2624,6 +2628,12 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }
         const runId = context.first ? randomUUID() : (data.requestId ?? randomUUID());
+        if (!context.automationId && isOrdinaryProtectedChat(currentEntry)) {
+          chatWrite = chatDisclosures.admitTranscriptWrite({
+            ownerProfileId: profile.id,
+            chatId: id,
+          });
+        }
         let firstRecorder: ProtectedTurn["userTurnTranscriptRecorder"];
         if (context.first) {
           const assertAdmission = () => {
@@ -2682,6 +2692,7 @@ export function createProtectedHttp(options: {
             assertGrant();
             profileAuthority.assertCurrent();
           } catch (error) {
+            chatWrite?.recordFailure(error);
             if (!firstAbsent && !firstRecorder) {
               let saved = true;
               try {
@@ -2711,6 +2722,7 @@ export function createProtectedHttp(options: {
           ...(sessionHash === undefined ? {} : { sessionHash }),
           controller: new AbortController(),
           steering: new Map(),
+          chatWrite,
           releaseUserDrain: context.automationId ? () => {} : releaseMaintenance.trackUser(),
         };
         runs.set(id, run);
@@ -2731,10 +2743,15 @@ export function createProtectedHttp(options: {
           parentSessionId: currentEntry.sessionId,
         };
       } catch (error) {
-        if (context.first && firstAbsent) {
-          storage?.rollbackFirstTurn();
+        chatWrite?.recordFailure(error);
+        try {
+          if (context.first && firstAbsent) {
+            storage?.rollbackFirstTurn();
+          }
+          storage?.release();
+        } finally {
+          chatWrite?.release();
         }
-        storage?.release();
         throw error;
       } finally {
         mutations.delete(id);
@@ -3014,10 +3031,15 @@ export function createProtectedHttp(options: {
     const saveChildResult: ProtectedTurn["saveChildResult"] = async (result) => {
       await checkRun();
       const save = () =>
-        chats.saveChildResult(runAuthority, id, {
-          ...result,
-          parentLifecycleRevision,
-        });
+        chats.saveChildResult(
+          runAuthority,
+          id,
+          {
+            ...result,
+            parentLifecycleRevision,
+          },
+          chatWrite,
+        );
       await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
       pendingChildResults.delete(result.runId);
       await checkRun();
@@ -3042,6 +3064,9 @@ export function createProtectedHttp(options: {
     let chatPublicationRequested = false;
     const sessionAccess = {
       creatorProfileId: profile.id,
+      ...(chatWrite
+        ? { transcriptWriteSettlement: { sessionId: id, observe: chatWrite.observe } }
+        : {}),
       ...(context.automationContextAccess === "isolated" && !researchPass
         ? { isolatedAutomationRunReads: true as const }
         : {}),
@@ -3885,6 +3910,7 @@ export function createProtectedHttp(options: {
             });
             outcome = "complete";
           } catch (error) {
+            chatWrite?.recordFailure(error);
             outcome = signal.aborted ? "interrupted" : "failed";
             let failure = error;
             try {
@@ -3942,11 +3968,13 @@ export function createProtectedHttp(options: {
                       widgets: child.widgets,
                       files: child.files,
                     },
+                    chatWrite,
                   );
                 await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
                 pendingChildResults.delete(childRunId);
               }
             } catch (saveError) {
+              chatWrite?.recordFailure(saveError);
               failure = saveError;
               process.stderr.write(
                 `Protected specialist failure could not be saved (${publicError(saveError).code}).\n`,
@@ -3969,6 +3997,7 @@ export function createProtectedHttp(options: {
               try {
                 await persistTask(task, true);
               } catch (error) {
+                chatWrite?.recordFailure(error);
                 process.stderr.write(
                   `Protected specialist settlement failed (${publicError(error).code}).\n`,
                 );
@@ -4126,17 +4155,26 @@ export function createProtectedHttp(options: {
         };
         completion = track(complete());
         void track(
-          completion.then(async () => {
-            if (chatPublicationRequested) {
-              try {
-                await reconcileChatResults(profile.id, run.id);
-              } catch (error) {
-                process.stderr.write(
-                  `Protected result publication remains pending (${publicError(error).code}).\n`,
-                );
-              }
-            }
-          }),
+          completion
+            .then(
+              async () => {
+                if (chatPublicationRequested) {
+                  try {
+                    await reconcileChatResults(profile.id, run.id);
+                  } catch (error) {
+                    chatWrite?.recordFailure(error);
+                    process.stderr.write(
+                      `Protected result publication remains pending (${publicError(error).code}).\n`,
+                    );
+                  }
+                }
+              },
+              (error: unknown) => {
+                chatWrite?.recordFailure(error);
+                throw error;
+              },
+            )
+            .finally(() => chatWrite?.release()),
         );
       },
       cancel() {
@@ -11524,20 +11562,30 @@ export function createProtectedHttp(options: {
         const queued = new AbortController();
         run.steering.set(steeringId, queued);
         const isCurrent = () => runs.get(id) === run && !run.controller.signal.aborted;
-        const result = await options.turns.steer({
-          id,
-          steeringId,
-          text: message,
-          signal: AbortSignal.any([queued.signal, run.controller.signal]),
-          assertCurrent: () => {
-            assertGrant();
-            if (!isCurrent()) {
-              notFound();
-            }
-          },
-          onSettled: () => run.steering.delete(steeringId),
-          isCurrent,
-        });
+        const steer = () =>
+          options.turns.steer({
+            id,
+            steeringId,
+            text: message,
+            signal: AbortSignal.any([queued.signal, run.controller.signal]),
+            assertCurrent: () => {
+              assertGrant();
+              if (!isCurrent()) {
+                notFound();
+              }
+            },
+            onSettled: () => run.steering.delete(steeringId),
+            isCurrent,
+          });
+        let result;
+        try {
+          result = await (run.chatWrite
+            ? chatDisclosures.withTranscriptWrite({ ownerProfileId: profile.id, chatId: id }, steer)
+            : steer());
+        } catch (error) {
+          run.steering.delete(steeringId);
+          throw error;
+        }
         if (!result.queued) {
           run.steering.delete(steeringId);
           throw new ProtectedError(

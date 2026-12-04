@@ -38,6 +38,7 @@ SCHEDULED = (
 )
 RUN = ("generation", "runId")
 MODES = ("apple-calendar", "seaglass-messages-only")
+SEAGLASS_NATIVE_MODE = "seaglass-native-one-shot-v1"
 SCHEDULED_CALENDAR_MODE = "apple-calendar-scheduled-v1"
 
 
@@ -381,6 +382,13 @@ def load_config(directory):
     if len(connectors) == 2 and connectors[0]["connectionId"] == connectors[1]["connectionId"]:
         raise Refused
     for connector, mode in zip(connectors, MODES):
+        if mode == MODES[1] and isinstance(connector["provider"], dict) and (
+            connector["provider"].get("mode") == SEAGLASS_NATIVE_MODE
+        ):
+            provider = exact(connector["provider"], "mode", "stateDir")
+            if not isinstance(provider["stateDir"], str) or not Path(provider["stateDir"]).is_absolute():
+                raise Refused
+            continue
         scope = "selectedCalendarIds" if mode == MODES[0] else "chatDbSource"
         provider = exact(connector["provider"], "mode", "command", "stateDir", "env", scope)
         if provider["mode"] != mode:

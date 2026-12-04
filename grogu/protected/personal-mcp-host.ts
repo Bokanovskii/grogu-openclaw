@@ -7,7 +7,7 @@ import type {
   LocalForegroundCalendarList,
   LocalForegroundMessagesConversation,
 } from "./personal-mcp.js";
-import { createPersonalReaderCalendarOperator } from "./personal-reader-control.js";
+import { createPersonalReaderForegroundOperator } from "./personal-reader-control.js";
 import type { parseRuntimeSettings } from "./settings.js";
 
 type Connector = Readonly<{
@@ -25,9 +25,11 @@ type MainRegistration = Readonly<{
 
 type RecentMessages = Connector & { main?: MainRegistration };
 
-type CalendarReader = Omit<Connector, "operator"> &
-  Pick<LocalForegroundCalendarList, "selectedCalendars"> &
-  Parameters<typeof createPersonalReaderCalendarOperator>[0] & {
+type FixedReader = Omit<Connector, "operator"> &
+  Parameters<typeof createPersonalReaderForegroundOperator>[0];
+
+type CalendarReader = FixedReader &
+  Pick<LocalForegroundCalendarList, "selectedCalendars"> & {
     main?: MainRegistration;
   };
 
@@ -46,7 +48,7 @@ export type ProtectedPersonalConnectionHost = Readonly<{
     | { calendarReader: CalendarReader }
     | { recentMessages: RecentMessages; calendarReader?: CalendarReader }
     | {
-        messagesReader: Connector &
+        messagesReader: FixedReader &
           Pick<LocalForegroundMessagesConversation, "reviewedConversation">;
         calendarReader?: CalendarReader;
       }
@@ -67,7 +69,7 @@ export function composeProtectedPersonalConnectionHost(
   const messagesReader = host && "messagesReader" in host ? host.messagesReader : undefined;
   const nativeIds = [
     ...(calendarReader ? [calendarReader.id, calendarReader.generation] : []),
-    ...(messagesReader ? [messagesReader.id, messagesReader.operator.generation] : []),
+    ...(messagesReader ? [messagesReader.id, messagesReader.generation] : []),
     ...(recentMessages ? [recentMessages.id, recentMessages.operator.generation] : []),
   ];
   const validId = (id: string) => /^[\w-]{1,256}$/u.test(id);
@@ -137,7 +139,7 @@ export function composeProtectedPersonalConnectionHost(
       localForegroundCalendarList: {
         ...bind({
           ...calendarReader,
-          operator: createPersonalReaderCalendarOperator(calendarReader),
+          operator: createPersonalReaderForegroundOperator(calendarReader),
         }),
         selectedCalendars: calendarReader.selectedCalendars,
         ...(calendarReader.main && { main: bindMain(calendarReader.main) }),
@@ -145,7 +147,10 @@ export function composeProtectedPersonalConnectionHost(
     }),
     ...(messagesReader && {
       localForegroundMessagesReader: {
-        ...bind(messagesReader),
+        ...bind({
+          ...messagesReader,
+          operator: createPersonalReaderForegroundOperator(messagesReader),
+        }),
         reviewedConversation: messagesReader.reviewedConversation,
       },
     }),

@@ -11,6 +11,7 @@ import {
   snapshotPersonalMcpReadTools,
   type PersonalMcpReadTool,
 } from "./personal-mcp.js";
+import type { createSeaglassReaderConnector } from "./personal-reader-seaglass.js";
 
 type RunAuthority = Parameters<ReturnType<typeof createPersonalMcpBroker>["bindRun"]>[0];
 
@@ -81,7 +82,10 @@ export function createLocalPersonalMcpRpcDispatch(
     revoked: AbortSignal;
     readTools: readonly PersonalMcpReadTool[];
     unavailableTools?: ReadonlyMap<string, string>;
-    connector: Pick<ReturnType<typeof createLocalPersonalMcpConnector>, "call">;
+    connector: Pick<
+      ReturnType<typeof createLocalPersonalMcpConnector | typeof createSeaglassReaderConnector>,
+      "call"
+    >;
   },
 ): RpcHandler {
   assertBinding(binding, authority);

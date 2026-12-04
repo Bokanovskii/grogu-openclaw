@@ -37,10 +37,7 @@ import {
 } from "./personal-mcp-host.js";
 import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { bindLocalPersonalMcpRun, createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
-import {
-  seaglassMessagesOnlyPolicy,
-  seaglassRecentMessagesTool,
-} from "./personal-mcp-seaglass-policy.js";
+import { seaglassRecentMessagesTool } from "./personal-mcp-seaglass-policy.js";
 import { runPersonalMcpService } from "./personal-mcp-service.js";
 import {
   createForegroundCalendarList,
@@ -48,6 +45,12 @@ import {
   type LocalForegroundRecentMessages,
 } from "./personal-mcp.js";
 import { createPersonalReaderScheduledCalendarHost } from "./personal-reader-control.js";
+import {
+  sealedSeaglassCommand,
+  sealedSeaglassMode,
+  sealedSeaglassReadTools,
+} from "./personal-reader-seaglass.js";
+import { writeSyntheticSeaglassReader } from "./personal-reader-seaglass.test-support.js";
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
@@ -228,9 +231,13 @@ async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = 
         ProtectedPersonalConnectionHost,
         { calendarReader: unknown }
       >["calendarReader"],
-      reviewedConversation?: { chatId: number; label: string },
+      messagesReader?: Extract<
+        ProtectedPersonalConnectionHost,
+        { messagesReader: unknown }
+      >["messagesReader"],
     ) {
       const calendar = "selectedCalendars" in source;
+      const reviewedConversation = messagesReader?.reviewedConversation;
       const settings = { accessIssuer: issuer, ownerSubject: owner };
       const observeStatus = source.operator.observeStatus;
       const registration = observeStatus && {
@@ -248,17 +255,17 @@ async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = 
             { ...registration, calendarReader },
           );
         }
+        if (messagesReader) {
+          return composeProtectedPersonalConnectionHost(
+            { ...settings, localPersonalConnections: hostMode !== "off" },
+            { ...registration, messagesReader },
+          );
+        }
         const connector = {
           id: source.id,
           revoked: source.revoked,
           operator: { ...source.operator, observeStatus },
         };
-        if (reviewedConversation) {
-          return composeProtectedPersonalConnectionHost(
-            { ...settings, localPersonalConnections: hostMode !== "off" },
-            { ...registration, messagesReader: { ...connector, reviewedConversation } },
-          );
-        }
         const sibling: Extract<
           ProtectedPersonalConnectionHost,
           { recentMessages: unknown }
@@ -468,10 +475,12 @@ const fixedCalendarCases = [
 const messagesReaderCases = [
   "HTTP relay flag off",
   "HTTP relay owner allow",
+  "HTTP relay cancel during admission",
   "HTTP relay wrong receiver run",
   "HTTP relay wrong mTLS peer",
   "HTTP relay status changes before release",
   "HTTP relay revoked before release",
+  "HTTP relay wrong retirement receipt",
 ] as const;
 
 test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", (t) =>
@@ -607,7 +616,7 @@ async function proveForegroundReads(
   )[],
 ) {
   await withTestDir({ prefix: "foreground-calendar-rpc-" }, async (dir) => {
-    if (cases.some((mode) => mode.startsWith("HTTP fixed "))) {
+    if (cases.some((mode) => /^HTTP (fixed|relay) /u.test(mode))) {
       const reservation = createTcpServer();
       const listening = once(reservation, "listening");
       reservation.listen(18792, HOST);
@@ -653,8 +662,8 @@ async function proveForegroundReads(
     };
     for (const mode of cases) {
       const overHttp = mode.startsWith("HTTP ");
-      const fixed = mode.startsWith("HTTP fixed ");
       const relay = mode.startsWith("HTTP relay ");
+      const fixed = relay || mode.startsWith("HTTP fixed ");
       const messages =
         relay || mode.startsWith("HTTP Messages ") || mode === "HTTP host Messages owner allow";
       const cancelHttp = overHttp && mode.endsWith("cancel during admission");
@@ -676,6 +685,16 @@ async function proveForegroundReads(
       await t.test(mode, { skip }, async (subtest) => {
         const stateDir = join(dir, mode);
         await mkdir(stateDir);
+        const nativeCommand = relay
+          ? await writeSyntheticSeaglassReader(stateDir, {
+              ...conversationReply,
+              messages: conversationReply.messages.map((row) => ({
+                ...row,
+                sender: null,
+                text: null,
+              })),
+            })
+          : undefined;
         const http = overHttp
           ? await foregroundReadHttp(subtest, stateDir, fixed || relay)
           : undefined;
@@ -725,43 +744,44 @@ async function proveForegroundReads(
               },
               expiresAtMs: Date.now() + 30_000,
               rpc: { ...tls.server, port },
-              provider: {
-                command: process.execPath,
-                args: ["-e", serviceFixture],
-                env: {
-                  FIXTURE_TOOL: relay
-                    ? seaglassMessagesOnlyPolicy.catalog.join(",")
-                    : messages
-                      ? "recent_messages"
-                      : "calendar_list_events",
-                  FIXTURE_CAPTURE: "1",
-                  FIXTURE_REPLY: JSON.stringify(
-                    relay
-                      ? conversationReply
-                      : messages
-                        ? {
-                            source: "live_chat_db",
-                            observed_at_ts: messagesInput.beforeTs + 60,
-                            newest_source_ts: nativeMessage.ts,
-                            since_ts: messagesInput.sinceTs,
-                            before_ts: messagesInput.beforeTs,
-                            limit: messagesInput.limit,
-                            offset: 0,
-                            has_more: true,
-                            next_offset: 1,
-                            messages: [nativeMessage],
-                          }
-                        : {
-                            events: [{ ...event, calendarId, id: "fixture-native-event" }],
-                            truncated: false,
-                          },
-                  ),
-                },
-                stateDir,
-                ...(relay && { catalog: seaglassMessagesOnlyPolicy.catalog }),
-              },
+              provider: nativeCommand
+                ? {
+                    command: nativeCommand,
+                    args: [],
+                    env: {},
+                    stateDir,
+                    transport: sealedSeaglassMode,
+                  }
+                : {
+                    command: process.execPath,
+                    args: ["-e", serviceFixture],
+                    env: {
+                      FIXTURE_TOOL: messages ? "recent_messages" : "calendar_list_events",
+                      FIXTURE_CAPTURE: "1",
+                      FIXTURE_REPLY: JSON.stringify(
+                        messages
+                          ? {
+                              source: "live_chat_db",
+                              observed_at_ts: messagesInput.beforeTs + 60,
+                              newest_source_ts: nativeMessage.ts,
+                              since_ts: messagesInput.sinceTs,
+                              before_ts: messagesInput.beforeTs,
+                              limit: messagesInput.limit,
+                              offset: 0,
+                              has_more: true,
+                              next_offset: 1,
+                              messages: [nativeMessage],
+                            }
+                          : {
+                              events: [{ ...event, calendarId, id: "fixture-native-event" }],
+                              truncated: false,
+                            },
+                      ),
+                    },
+                    stateDir,
+                  },
               ...(relay
-                ? seaglassMessagesOnlyPolicy
+                ? { readTools: sealedSeaglassReadTools }
                 : { readTools: messages ? [seaglassRecentMessagesTool] : readTools }),
             },
             shutdown.signal,
@@ -959,7 +979,7 @@ async function proveForegroundReads(
                 assert.ok(existsSync(join(stateDir, "provider-stopped")));
               },
               hostMode,
-              fixed
+              fixed && !relay
                 ? {
                     id: calendarSource.id,
                     revoked: calendarSource.revoked,
@@ -973,7 +993,20 @@ async function proveForegroundReads(
                     },
                   }
                 : undefined,
-              relay ? reviewedConversation : undefined,
+              relay
+                ? {
+                    id: source.id,
+                    revoked: source.revoked,
+                    reviewedConversation,
+                    generation: "reviewed-generation",
+                    tls: mode.endsWith("wrong mTLS peer") ? tls.wrongClient : tls.client,
+                    async assertEnabled(binding) {
+                      if (binding.registrationGeneration !== enabledGeneration) {
+                        throw new Error("Owner changed the Messages enablement generation.");
+                      }
+                    },
+                  }
+                : undefined,
             );
             const rejected = async (response: Response, status: number) => {
               assert.equal(response.status, status);
@@ -1122,7 +1155,10 @@ async function proveForegroundReads(
               assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
               assert.match(capabilities, /"foregroundRecentMessages":true/u);
               assert.equal(admissions.length, 0);
-              assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+              assert.equal(
+                existsSync(join(stateDir, relay ? "provider-starts" : "calendar-argv")),
+                false,
+              );
             }
             const input = await requestInput();
             if (relay) {
@@ -1168,7 +1204,10 @@ async function proveForegroundReads(
               await rejected(await answer("primary", randomUUID()), 403);
             }
             assert.equal(admissions.length, 0);
-            assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+            assert.equal(
+              existsSync(join(stateDir, relay ? "provider-starts" : "calendar-argv")),
+              false,
+            );
             if (mode === "HTTP host Calendar revoked before approval") {
               revoked.abort();
               await rejected(await answer(), 404);
@@ -1225,7 +1264,10 @@ async function proveForegroundReads(
                 confirmRetirement.resolve();
               }
               await retired.promise;
-              assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+              assert.equal(
+                existsSync(join(stateDir, relay ? "provider-starts" : "calendar-argv")),
+                false,
+              );
             } else {
               await Promise.race([
                 retirementStarted.promise,
@@ -1265,6 +1307,7 @@ async function proveForegroundReads(
                 await rejected(response, 403);
                 assert.equal(retirementConfirmed, true);
                 assert.equal(existsSync(join(stateDir, "calendar-calls")), false);
+                assert.equal(existsSync(join(stateDir, "provider-starts")), false);
                 assert.deepEqual(retirements, admissions);
                 return;
               }
@@ -1274,6 +1317,12 @@ async function proveForegroundReads(
                 assert.ok(existsSync(join(stateDir, "calendar-calls")));
                 await rejected(await send("", "POST", await requestInput()), 403);
                 assert.equal(admissions.length, 1);
+                if (relay) {
+                  assert.equal(
+                    await readFile(join(stateDir, "provider-starts"), "utf8"),
+                    "start\n",
+                  );
+                }
                 return;
               }
               if (staleRelease) {
@@ -1283,6 +1332,13 @@ async function proveForegroundReads(
                 assert.ok(existsSync(join(stateDir, "provider-stopped")));
                 assert.deepEqual(retirements, admissions);
                 await rejected(await answer(), 404);
+                if (relay) {
+                  assert.equal(admissions.length, 1);
+                  assert.equal(
+                    await readFile(join(stateDir, "provider-starts"), "utf8"),
+                    "start\n",
+                  );
+                }
                 return;
               }
               assert.equal(response.status, 200);
@@ -1348,6 +1404,9 @@ async function proveForegroundReads(
               assert.notEqual(admissions[0]?.generation, admissions[1]?.generation);
             }
             assert.deepEqual(retirements, admissions);
+            if (relay && !cancelHttp) {
+              assert.equal(await readFile(join(stateDir, "provider-starts"), "utf8"), "start\n");
+            }
           } finally {
             confirmRetirement.resolve();
             allowPendingLaunch.resolve();
@@ -1495,6 +1554,7 @@ test("the personal MCP CLI rejects unsupported flags and untrusted configuration
   const loader = fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url));
   for (const [arguments_, status, message] of [
     [["--port", "1"], 64, /^Usage:/],
+    [["--config", "private-operator-path.json", `--${sealedSeaglassMode}`], 64, /^Usage:/],
     [
       ["--config", "private-operator-path.json"],
       78,
@@ -1540,7 +1600,7 @@ test("the personal MCP CLI bounds Calendar and Messages reads and consumes each 
     const port = await bind(reservation);
     await reservation[Symbol.asyncDispose]();
     const command = await realpath(process.execPath);
-    const calendarCommand = join(dir, "calendar-fixture");
+    const calendarCommand = join(dir, "calendar-executable.cjs");
     const calendarScript = join(dir, "calendar-fixture.cjs");
     await writeFile(calendarCommand, '#!/bin/sh\nexec "$FIXTURE_NODE" "$FIXTURE_SCRIPT" "$@"\n', {
       mode: 0o700,
@@ -1610,7 +1670,7 @@ const uid = ${uid};
 process.getuid = process.geteuid = () => uid;
 function owner(file, stat) {
   const relative = file.startsWith(root + "/") ? file.slice(root.length + 1) : "";
-  stat.uid = relative && !relative.startsWith("operator-") && relative !== "calendar-fixture" ? uid : 0;
+  stat.uid = relative && !relative.startsWith("operator-") && relative !== "calendar-executable.cjs" ? uid : 0;
   if (!relative) stat.mode &= ~0o022;
   return stat;
 }
@@ -1693,6 +1753,9 @@ syncBuiltinESMExports();
         );
       }
       for (const provider of [
+        { mode: sealedSeaglassMode, stateDir },
+        { ...messages, command: sealedSeaglassCommand },
+        { ...base.provider, command: sealedSeaglassCommand },
         { ...calendar, mode: "calendar" },
         { ...calendar, selectedCalendarIds: [] },
         { ...calendar, args: selectedCalendarIds },

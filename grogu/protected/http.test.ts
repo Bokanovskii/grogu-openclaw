@@ -127,6 +127,7 @@ import { closeProtectedServer } from "./server-close.js";
 import { createProtectedServer } from "./server.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import { createSharingFixture } from "./sharing-fixture.test-support.js";
+import { runProtectedSharing } from "./sharing-store.js";
 import { travelFixtureAgent } from "./specialist-agent.test-support.js";
 import {
   captureProtectedStateWorkerContext,
@@ -3024,7 +3025,7 @@ void test("marked private connector turns and replay use only the qualified owne
   let redirectQualificationUrl: string | undefined;
   const qualificationEnv = captureEnv(["HTTPS_PROXY", "OPENCLAW_DEBUG_PROXY_ENABLED"]);
   t.after(() => qualificationEnv.restore());
-  let endpoint = baseUrl;
+  let endpoint: string | undefined = baseUrl;
   let mode: "read" | "replay" | "redirect" | "revoke" = "read";
   let fixtureCompleted = false;
   let connectorCalls = 0;
@@ -3269,8 +3270,12 @@ void test("marked private connector turns and replay use only the qualified owne
   ]) {
     assert.equal(response.status, 403, await response.text());
   }
-  endpoint = "https://api.business.githubcopilot.com";
-  assert.equal((await turn()).status, 403);
+  for (const observed of [undefined, `${baseUrl}/`, "https://api.business.githubcopilot.com"]) {
+    endpoint = observed;
+    const start = qualificationRequests.length;
+    assert.equal((await turn()).status, 403);
+    assert.deepEqual(qualificationRequests.slice(start), [accountUrl]);
+  }
   endpoint = baseUrl;
   for (const [url, expected] of [
     [accountUrl, [accountUrl]],
@@ -3361,6 +3366,66 @@ void test("marked private connector turns and replay use only the qualified owne
     403,
   );
   assert.equal(requests.length, beforeRedirect + 2);
+
+  const { chatId: mainId } = await ok(
+    await call("admin", "/conversations/main", {}, "automation-conversations-v1"),
+  );
+  const main = await chats.readEntry(authority, mainId);
+  assert.ok(main.lifecycleRevision);
+  // Seed the durable state this replay route consumes; marking at the entry is covered separately.
+  assert.equal(
+    await runProtectedSharing(
+      stateDir,
+      "protectedSharing.markExistingChatPrivate",
+      {
+        ownerProfileId: owner.profileId,
+        chatId: mainId,
+        owner,
+        lifecycleRevision: main.lifecycleRevision,
+      },
+      authority.assertCurrent,
+    ),
+    "marked",
+  );
+  const beforeMain = qualificationRequests.length;
+  assert.equal((await turn({}, login, mainId)).status, 403, "The origin is off by default.");
+  assert.equal(qualificationRequests.length, beforeMain);
+  mode = "replay";
+  fixture.useSyntheticMainConnectors({
+    owner,
+    model,
+    operationsForRequest() {
+      assert.fail("Installed replay must not acquire connector authority.");
+    },
+  });
+  const replayOptions = {
+    syntheticPrivateReplay: undefined,
+    privateConnectorCopilotOrigin: baseUrl,
+  };
+  await fixture.restart(replayOptions);
+  const firstMain = await turn({ text: canary }, login, mainId);
+  assert.equal(firstMain.status, 200);
+  assert.match(await firstMain.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
+  assert.deepEqual(qualificationRequests.slice(beforeMain), [accountUrl, catalogUrl]);
+  await fixture.restart(replayOptions);
+  const afterRestart = await turn({}, "fresh-owner-login", mainId);
+  assert.equal(afterRestart.status, 200);
+  assert.match(await afterRestart.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
+  assert.match(requests.at(-1)!, /SYNTHETIC_PILOT_PRIVATE_EVENT/u);
+  assert.doesNotMatch(
+    requests.at(-1)!,
+    /gmail_search_threads|calendar_list_events|recent_messages/u,
+  );
+  assert.deepEqual(qualificationRequests.slice(beforeMain), [
+    accountUrl,
+    catalogUrl,
+    accountUrl,
+    catalogUrl,
+  ]);
+  await ok(await call("admin", "/model-accounts/github-copilot", { method: "DELETE" }, caps), 204);
+  assert.equal((await turn({}, login, mainId)).status, 403);
+  assert.equal(qualificationRequests.length, beforeMain + 4);
+
   await waitForDiagnosticEventsDrained();
   assert.ok(diagnostics.length > 0, "Unmarked work should still produce diagnostics.");
   assert.doesNotMatch(diagnostics.join("\n"), /SYNTHETIC_PILOT_(PRIVATE|WITHHELD)_EVENT/u);

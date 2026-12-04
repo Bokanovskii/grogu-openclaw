@@ -2350,6 +2350,16 @@ releasing each connector result, and refuses alternate credentials, delegates,
 fallbacks, redirects, and proxies. Marked replay without a current qualified
 destination is blocked, even if a turn requests no connector.
 
+For installed Main replay, the optional operator setting `privateConnectorCopilotOrigin`
+pins one exact public Copilot origin: `https://api.individual.githubcopilot.com`,
+`https://api.business.githubcopilot.com`, or `https://api.enterprise.githubcopilot.com`.
+Leave it absent until release qualification. It does not mark Main, enable a
+reader, or depend on `localPersonalConnections`. Each replay uses the configured
+human owner's current, explicitly selected own server account and qualifies it
+fresh. The account response must provide the exact pinned `endpoints.api`;
+missing or different values are refused. Restart does not remove the stored chat
+marker or account selection, and replay does not grant connector reads.
+
 The pilot can read already admitted documents but does not offer scripts or
 specialist tasks. The separate loopback proof still exercises the networkless
 temporary script tools when the native worker confirms isolation. Bash, Python, and Node run

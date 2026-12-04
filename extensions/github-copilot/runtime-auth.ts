@@ -63,7 +63,7 @@ function isTrustedCopilotApiHost(host: string, domain: string): boolean {
   );
 }
 
-function parseCopilotApiBaseUrl(value: unknown, domain: string): string {
+function parseCopilotApiBaseUrl(value: unknown, domain: string) {
   if (!value || typeof value !== "object") {
     throw new Error("Unexpected response from GitHub Copilot user endpoint");
   }
@@ -71,7 +71,7 @@ function parseCopilotApiBaseUrl(value: unknown, domain: string): string {
   const api =
     endpoints && typeof endpoints === "object" ? (endpoints as { api?: unknown }).api : undefined;
   if (api === undefined || api === null || api === "") {
-    return copilotApiBaseFallback(domain);
+    return { baseUrl: copilotApiBaseFallback(domain), explicitEndpoint: api };
   }
   if (typeof api !== "string" || !api.trim()) {
     throw new Error("GitHub Copilot user response has an invalid endpoints.api URL");
@@ -91,7 +91,7 @@ function parseCopilotApiBaseUrl(value: unknown, domain: string): string {
   ) {
     throw new Error("GitHub Copilot user response has an untrusted endpoints.api URL");
   }
-  return url.href.replace(/\/+$/, "");
+  return { baseUrl: url.href.replace(/\/+$/, ""), explicitEndpoint: api };
 }
 
 export async function resolveCopilotRuntimeAuth(params: {
@@ -109,7 +109,7 @@ export async function resolveCopilotRuntimeAuth(params: {
    */
   reuseValidatedMs?: number;
   /** Issued after a fresh validation; the caller must supply its pinned transport. */
-  onQualified?: (scope: QualifiedCopilotRuntimeAuth) => void;
+  onQualified?: (scope: QualifiedCopilotRuntimeAuth, explicitEndpoint: unknown) => void;
 }): Promise<{
   apiKey: string;
   source: string;
@@ -177,7 +177,7 @@ export async function resolveCopilotRuntimeAuth(params: {
       }
       throw new CopilotRuntimeAuthError({ reason: "http_error", status: response.status });
     }
-    const baseUrl = parseCopilotApiBaseUrl(
+    const { baseUrl, explicitEndpoint } = parseCopilotApiBaseUrl(
       await readProviderJsonResponse(response, "github-copilot.user"),
       domain,
     );
@@ -193,7 +193,7 @@ export async function resolveCopilotRuntimeAuth(params: {
         } finally {
           active = false;
         }
-      });
+      }, explicitEndpoint);
     } else {
       rememberValidatedRoute(routeKey, baseUrl);
     }

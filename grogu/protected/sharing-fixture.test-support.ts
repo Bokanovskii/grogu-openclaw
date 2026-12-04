@@ -285,6 +285,7 @@ export async function createSharingFixture(
         | "localForegroundCalendarList"
         | "localForegroundRecentMessages"
         | "syntheticPrivateReplay"
+        | "privateConnectorCopilotOrigin"
         | "privateConnectorCopilotPilot"
       >,
     ) => {

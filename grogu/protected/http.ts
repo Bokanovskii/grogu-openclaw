@@ -758,7 +758,8 @@ export function createProtectedHttp(options: {
   syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
   syntheticMainConnectors?: SyntheticMainConnectorHost;
   syntheticPrivateReplay?: true;
-  // Source composition only. No installed host qualifies this destination by default.
+  privateConnectorCopilotOrigin?: string;
+  // Trusted source fixtures can bind an exact ordinary or Main target.
   privateConnectorCopilotPilot?: PrivateConnectorCopilotPilot;
   // Source composition only. The installed runtime does not admit this host.
   localMainGmail?: LocalMainConnectorHost;
@@ -2411,7 +2412,7 @@ export function createProtectedHttp(options: {
         entry.lifecycleRevision !== pilot.target.lifecycleRevision ||
         entry.archivedAt !== undefined ||
         !matchesPrivateConnectorChat(entry, profile.id, pilotOrdinary) ||
-        !(await chats.isOwnerPrivate(authority, id, pilotOrdinary && true)) ||
+        !(await chats.isOwnerPrivate(authority, id, true)) ||
         !(await isProtectedAdmissionCurrent(options.stateDir, pilot.owner))
       ) {
         throw privateRouteUnavailable();
@@ -3822,7 +3823,9 @@ export function createProtectedHttp(options: {
                       connectorOwner.issuer !== options.accessIssuer ||
                       connectorOwner.issuer !== options.directory.issuer ||
                       (pilot &&
-                        (options.privateConnectorCopilotPilot !== pilot ||
+                        ((options.privateConnectorCopilotPilot
+                          ? options.privateConnectorCopilotPilot !== pilot
+                          : options.privateConnectorCopilotOrigin !== pilot.baseUrl) ||
                           run.sessionHash !== pilot.sessionHash)) ||
                       (!pilot &&
                         context.ordinaryConnectorTarget &&
@@ -3843,7 +3846,11 @@ export function createProtectedHttp(options: {
                       !matchesPrivateConnectorChat(entry, profile.id, ordinary) ||
                       entry.archivedAt !== undefined ||
                       entry.lifecycleRevision !== parentLifecycleRevision ||
-                      !(await chats.isOwnerPrivate(connectorAuthority, id, ordinary && true)) ||
+                      !(await chats.isOwnerPrivate(
+                        connectorAuthority,
+                        id,
+                        pilot || ordinary ? true : undefined,
+                      )) ||
                       !(await isProtectedAdmissionCurrent(options.stateDir, connectorOwner))
                     ) {
                       unauthorized();
@@ -10726,7 +10733,7 @@ export function createProtectedHttp(options: {
           owner.issuer === identity.issuer &&
           owner.subject === identity.subject;
         const pilot = options.privateConnectorCopilotPilot;
-        const privateConnectorCopilotPilot =
+        const fixturePilot =
           !first &&
           pilot &&
           matchesOwner(pilot.owner) &&
@@ -10735,8 +10742,58 @@ export function createProtectedHttp(options: {
           (pilot.target.kind === "main") === existingMain
             ? pilot
             : undefined;
+        const replayOrigin = options.privateConnectorCopilotOrigin;
+        let installedReplay: PrivateConnectorCopilotPilot | undefined;
+        if (
+          !pilot &&
+          !first &&
+          existingMain &&
+          isOwner &&
+          identity.kind === "human" &&
+          replayOrigin &&
+          assertStorageHostCurrent &&
+          (await chats.isOwnerPrivate(authority, id, true))
+        ) {
+          assertStorageHostCurrent();
+          const entry = await chats.readEntry(authority, id);
+          const owner = (await listProtectedAdmissions(options.stateDir)).find(
+            (member) =>
+              member.status === "approved" &&
+              member.issuer === identity.issuer &&
+              member.subject === identity.subject &&
+              member.profileId === profile.id,
+          );
+          if (
+            owner &&
+            entry.lifecycleRevision &&
+            entry.archivedAt === undefined &&
+            matchesPrivateConnectorChat(entry, profile.id, undefined)
+          ) {
+            const authProfileId = await modelAccounts.selectedAccountId({
+              ...authority,
+              revalidate,
+            });
+            if (authProfileId) {
+              installedReplay = {
+                owner: {
+                  id: owner.id,
+                  profileId: profile.id,
+                  issuer: identity.issuer,
+                  subject: identity.subject,
+                  revision: owner.revision,
+                },
+                target: { kind: "main", chatId: id, lifecycleRevision: entry.lifecycleRevision },
+                sessionHash: session.sessionHash,
+                authProfileId,
+                baseUrl: replayOrigin,
+              };
+            }
+          }
+        }
+        const privateConnectorCopilotPilot = fixturePilot ?? installedReplay;
         const forChat = <Host extends LocalMainConnectorHost>(host: Host | undefined) =>
           !first &&
+          !installedReplay &&
           host &&
           (host.ordinary
             ? !existingMain &&

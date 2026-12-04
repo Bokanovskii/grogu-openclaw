@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { deserialize } from "node:v8";
+import { Worker } from "node:worker_threads";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { createInitialSubagentSession } from "../../src/agents/subagents/spawn/subagent-spawn-session-patch.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
@@ -24,6 +28,7 @@ import {
 import type { SessionTranscriptAssistantMessage } from "../../src/config/sessions/transcript.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
+import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import {
   isTranscriptOnlyOpenClawAssistantMessage,
   OPENCLAW_DELIVERY_MIRROR_MODEL,
@@ -32,6 +37,7 @@ import {
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
+import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatTitleFromFirstInput, createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
@@ -58,11 +64,127 @@ async function createChats(t: TestContext) {
     agentCatalog: createProtectedAgentCatalog([protectedResearchAgent]),
     usersRoot: await root(usersDir),
     maxFileBytes: 64_000,
+    chatDisclosures: createProtectedChatDisclosures(),
   };
   return Object.assign(createProtectedChats(options), {
+    disclosures: options.chatDisclosures,
     reopen: () => createProtectedChats(options),
   });
 }
+
+void test("the exact chat fence waits for a specialist reply's native writer settlement", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "reply-owner", assertCurrent() {} };
+  const chat = await chats.create(authority);
+  const other = await chats.create(authority);
+  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
+  const entry = await chats.readEntry(authority, chat.id);
+  const otherEntry = await chats.readEntry(authority, other.id);
+  const result = {
+    runId: randomUUID(),
+    agentId: "research",
+    text: "Synthetic specialist reply.",
+    timestamp: Date.now(),
+    parentLifecycleRevision: entry.lifecycleRevision ?? null,
+  };
+  const heldReply = Promise.withResolvers<() => void>();
+  const posted = t.mock.method(Worker.prototype, "postMessage");
+  let intercepted = false;
+  t.mock.method(
+    Worker.prototype,
+    "emit",
+    function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      const reply = args[0];
+      if (!intercepted && event === "message" && isRecord(reply) && reply.ok === true) {
+        const request: unknown = posted.mock.calls.findLast(
+          ({ this: worker, arguments: [candidate] }) =>
+            worker === this && isRecord(candidate) && candidate.id === reply.id,
+        )?.arguments[0];
+        if (
+          isRecord(request) &&
+          request.type === "execute" &&
+          request.input instanceof Uint8Array
+        ) {
+          const command: unknown = deserialize(request.input);
+          if (
+            isRecord(command) &&
+            command.type === "session.turn.commit" &&
+            isRecord(command.input) &&
+            isRecord(command.input.options) &&
+            command.input.options.expectedSessionId === chat.id
+          ) {
+            intercepted = true;
+            // The grant and write are real. Hold only delivery of the native reply.
+            heldReply.resolve(() => EventEmitter.prototype.emit.call(this, event, ...args));
+            return true;
+          }
+        }
+      }
+      return EventEmitter.prototype.emit.call(this, event, ...args);
+    },
+  );
+  const saved = chats.saveChildResult(authority, chat.id, result);
+  const releaseReply = await Promise.race([
+    heldReply.promise,
+    saved.then(() => assert.fail("Expected the real native commit reply")),
+  ]);
+  const signal = new AbortController().signal;
+  let drained = false;
+  const closing = chats.disclosures.closeTrackedAdmission(target, signal).then((closure) => {
+    drained = true;
+    return closure;
+  });
+  try {
+    const otherClosed = await chats.disclosures.closeTrackedAdmission(
+      { ...target, chatId: other.id },
+      signal,
+    );
+    assert.equal(otherClosed.status, "closed");
+    otherClosed.reopen();
+    assert.equal(drained, false);
+  } finally {
+    releaseReply();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    await saved;
+    assert.deepEqual(
+      (await chats.read(authority, chat.id)).messages.map(({ text }) => text),
+      [result.text],
+    );
+    await assert.rejects(
+      chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() }),
+      { status: 503, code: "unavailable" },
+    );
+    await chats.saveChildResult(authority, other.id, {
+      ...result,
+      runId: randomUUID(),
+      parentLifecycleRevision: otherEntry.lifecycleRevision ?? null,
+    });
+  } finally {
+    closed.reopen();
+  }
+  await chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() });
+});
+
+void test("an unconfirmed transcript write refuses an already waiting exact chat fence", async () => {
+  const disclosures = createProtectedChatDisclosures();
+  const target = { ownerProfileId: "reply-owner", chatId: "reply-chat" };
+  const otherTarget = { ...target, chatId: "other-chat" };
+  const signal = new AbortController().signal;
+  const native = Promise.withResolvers<void>();
+  const write = disclosures.withTranscriptWrite(target, () => native.promise);
+  const closing = disclosures.closeTrackedAdmission(target, signal);
+  const failure = new SqliteWorkerError("Synthetic lost native outcome", "outcome-unknown");
+  native.reject(failure);
+  await assert.rejects(write, (error) => error === failure);
+  await assert.rejects(closing, { status: 503, code: "unavailable" });
+  await assert.rejects(disclosures.closeTrackedAdmission(target, signal), { status: 503 });
+  const otherClosed = await disclosures.closeTrackedAdmission(otherTarget, signal);
+  assert.equal(otherClosed.status, "closed");
+  otherClosed.reopen();
+});
 
 void test("the first input names an unnamed chat without disturbing a manual name", async (t) => {
   const chats = await createChats(t);

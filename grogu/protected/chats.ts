@@ -100,6 +100,7 @@ import {
   type PreparedAttachment,
 } from "./attachments.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
+import type { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { removeChatFilesDirectory } from "./chat-files.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { runProtectedSharing } from "./sharing-store.js";
@@ -305,6 +306,7 @@ export function createProtectedChats(options: {
   agentCatalog: ProtectedAgentCatalog;
   usersRoot: Parameters<typeof createAuthorizedUserFiles>[0]["usersRoot"];
   maxFileBytes: number | null;
+  chatDisclosures?: Pick<ReturnType<typeof createProtectedChatDisclosures>, "withTranscriptWrite">;
 }) {
   if (!path.isAbsolute(options.stateDir) || options.maxChatsPerUser < 1) {
     throw new TypeError("Protected chats require an isolated absolute state directory and budget.");
@@ -1634,7 +1636,7 @@ export function createProtectedChats(options: {
         usage?: SessionTranscriptUsageSnapshot;
       },
     ) {
-      await readEntry(authority, id);
+      const entry = await readEntry(authority, id);
       if (
         !options.agentCatalog.get(result.agentId) ||
         (!result.text.trim() && !result.widgets?.length)
@@ -1678,14 +1680,26 @@ export function createProtectedChats(options: {
         protectedChildActivityDurations?: Record<string, number>;
         protectedChildUsage?: SessionTranscriptUsageSnapshot;
       };
-      const saved = await appendExactAssistantMessageToSessionTranscript({
-        ...scope(authority, id),
-        expectedSessionId: id,
-        expectedLifecycleRevision: result.parentLifecycleRevision,
-        idempotencyKey: `protected-child:${result.runId}`,
-        message,
-        assertCurrent: authority.assertCurrent,
-      });
+      const append = () =>
+        appendExactAssistantMessageToSessionTranscript({
+          ...scope(authority, id),
+          expectedSessionId: id,
+          expectedLifecycleRevision: result.parentLifecycleRevision,
+          idempotencyKey: `protected-child:${result.runId}`,
+          message,
+          assertCurrent: authority.assertCurrent,
+        });
+      const saved =
+        options.chatDisclosures &&
+        !entry.protectedSideParentId &&
+        !entry.protectedAutomationRunId &&
+        !entry.protectedAuthoringKind &&
+        !conversationOf(entry)
+          ? await options.chatDisclosures.withTranscriptWrite(
+              { ownerProfileId: authority.profileId, chatId: id },
+              append,
+            )
+          : await append();
       authority.assertCurrent();
       if (!saved.ok) {
         throw new ProtectedError(500, "save_failed", "The agent result could not be saved.");

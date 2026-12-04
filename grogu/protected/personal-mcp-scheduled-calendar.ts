@@ -11,6 +11,8 @@ import type { createLocalConnectionRpcClient } from "./local-connection-rpc.js";
 import {
   appleCalendarEventListTool,
   createAppleCalendarReadPolicy,
+  projectScheduledCalendarEvents,
+  type ScheduledCalendarEvents,
 } from "./personal-mcp-calendar-policy.js";
 import { createBoundLocalPersonalMcpClient } from "./personal-mcp-rpc-client.js";
 import { createPersonalMcpBroker } from "./personal-mcp.js";
@@ -38,6 +40,12 @@ export type ScheduledCalendarRead = Readonly<{
   revoked: AbortSignal;
   // Independent of the protected DB, including on rollback/restore. Missing means off.
   continuity?: AbortSignal;
+  // This trusted, synchronous effect receives data, not prompt text or a transport.
+  // There is no runtime consumer or configuration for it.
+  consumePrivateEvents?: (
+    occurrence: Readonly<Pick<Launch, "runId" | "scheduledAtMs">>,
+    data: ScheduledCalendarEvents,
+  ) => undefined;
   host: Readonly<{
     observeStatus(binding: Registration, signal: AbortSignal): Promise<Registration | undefined>;
     // The host owns the cross-restart run fence and returns only once the exact
@@ -61,10 +69,11 @@ export function createScheduledCalendarRead(
     arguments: args,
     revoked,
     continuity,
+    consumePrivateEvents,
     host,
   }: ScheduledCalendarRead,
 ) {
-  if (!continuity || continuity.aborted) {
+  if (!continuity || continuity.aborted || !consumePrivateEvents) {
     return undefined;
   }
   const expected = Object.freeze({ ...registration });
@@ -75,7 +84,8 @@ export function createScheduledCalendarRead(
     tool: appleCalendarEventListTool,
     arguments: Object.freeze({ ...args }),
   });
-  const tools = createAppleCalendarReadPolicy(selectedCalendarIds).filter(
+  const selectedIds = Object.freeze([...selectedCalendarIds]);
+  const tools = createAppleCalendarReadPolicy(selectedIds).filter(
     ({ name }) => name === operation.tool,
   );
   const tool = tools[0];
@@ -176,7 +186,7 @@ export function createScheduledCalendarRead(
         });
         occupied = true;
         let attempted = false;
-        let read = false;
+        let data: ScheduledCalendarEvents | undefined;
         try {
           const status = await racePromiseWithAbortSignal(
             () => host.observeStatus(expected, signal),
@@ -203,13 +213,12 @@ export function createScheduledCalendarRead(
               client: createBoundLocalPersonalMcpClient(binding, receipt.call),
             },
           ]);
-          // There is no result consumer in this source-only lane.
-          await broker.readForRun(
+          data = await broker.readForRun(
             { profileId, signal, assertCurrent, revalidate: verify },
             operation,
-            () => undefined,
+            (text) => projectScheduledCalendarEvents(text, operation.arguments, selectedIds),
+            { singleText: true },
           );
-          read = true;
         } catch {
           // Classify only after exact retirement and rechecking the running occurrence.
         }
@@ -224,7 +233,18 @@ export function createScheduledCalendarRead(
           return failure("personal_read_needs_review");
         }
         assertCurrent();
-        return read ? undefined : failure("personal_read_connection_unavailable");
+        if (!data) {
+          return failure("personal_read_connection_unavailable");
+        }
+        try {
+          consumePrivateEvents(
+            Object.freeze({ runId: binding.runId, scheduledAtMs: binding.scheduledAtMs }),
+            data,
+          );
+        } catch {
+          throw new Error("The private scheduled Calendar consumer failed.");
+        }
+        return "private-consumed" as const;
       };
     },
   };

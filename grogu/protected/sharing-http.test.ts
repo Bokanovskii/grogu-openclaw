@@ -375,6 +375,14 @@ void test("a settled scheduled personal read failure is visible only in its owne
   assert.equal(calendarGrant.status, "grant_recorded");
   const continuity = new AbortController();
   const readerSteps: string[] = [];
+  let loseContinuity = false;
+  const event = {
+    title: "Synthetic appointment",
+    start: "2026-03-01T10:00:00Z",
+    end: "2026-03-01T11:00:00Z",
+    isAllDay: false,
+  };
+  let consumedRunId: string | undefined;
   await restart({
     localScheduledCalendarRead: {
       registration: {
@@ -393,6 +401,12 @@ void test("a settled scheduled personal read failure is visible only in its owne
       },
       revoked: new AbortController().signal,
       continuity: continuity.signal,
+      consumePrivateEvents(occurrence, data) {
+        consumedRunId = occurrence.runId;
+        assert.deepEqual(data, { events: [event], truncated: false });
+        readerSteps.push("consume");
+        return undefined;
+      },
       host: {
         async observeStatus(requested) {
           readerSteps.push("status");
@@ -401,12 +415,24 @@ void test("a settled scheduled personal read failure is visible only in its owne
         async admit(launch, _signal, verify) {
           await verify();
           readerSteps.push("admit");
-          continuity.abort();
+          if (loseContinuity) {
+            continuity.abort();
+          }
           return {
             binding: launch,
             async call() {
               readerSteps.push("read");
-              return { content: [{ type: "text", text: "not released" }] };
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      events: [{ ...event, calendarId: "test-calendar" }],
+                      truncated: false,
+                    }),
+                  },
+                ],
+              };
             },
           };
         },
@@ -417,6 +443,32 @@ void test("a settled scheduled personal read failure is visible only in its owne
       },
     },
   });
+  const consumed = await runScheduled();
+  assert.equal(consumed.errorCode, "turn_failed", "no private publication means no success");
+  assert.equal(consumedRunId, consumed.id);
+  assert.deepEqual(readerSteps.splice(0), ["status", "admit", "read", "retire", "consume"]);
+  const privateChat = await ok(
+    await call("admin", `/chats/${consumed.runChatId}`, {}, capabilities),
+  );
+  assert.deepEqual(privateChat.chat.messages, []);
+  assert.equal((await call("owner", `/chats/${consumed.runChatId}`, {}, capabilities)).status, 404);
+  assert.deepEqual((await ok(await call("admin", `${item}/runs`, {}, capabilities))).runs, []);
+  assert.deepEqual(
+    (await ok(await call("owner", `/automations/public/${automation.id}/runs`, {}, capabilities)))
+      .runs,
+    [],
+  );
+  assert.deepEqual(
+    (await ok(await call("admin", "/automations/inbox", {}, capabilities))).entries,
+    [],
+  );
+  assert.deepEqual(
+    (await ok(await call("owner", "/automations/inbox", {}, capabilities))).entries,
+    [],
+  );
+  assert.equal(modelTurns, 1, "private consumption cannot start the ordinary model");
+
+  loseContinuity = true;
   assert.equal((await runScheduled()).errorCode, "turn_failed");
   assert.deepEqual(readerSteps, ["status", "admit", "retire"]);
   assert.equal(modelTurns, 1, "lost Calendar continuity must not fall through to a model turn");

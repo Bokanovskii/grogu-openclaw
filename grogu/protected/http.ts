@@ -5187,6 +5187,8 @@ export function createProtectedHttp(options: {
                       const active = activeAutomations.get(automation.id);
                       const turn = runs.get(chatId);
                       if (
+                        (localScheduledCalendarRead &&
+                          !isDeepStrictEqual(automationOperator, member)) ||
                         active?.profileId !== member.profileId ||
                         active.runId !== runId ||
                         active.version !== admission.definitionRevision ||
@@ -5269,13 +5271,16 @@ export function createProtectedHttp(options: {
               protectedAutomationAgentId,
             );
           }
-          if ("inspectScheduledReadFailure" in start && start.inspectScheduledReadFailure) {
+          if ("runScheduledRead" in start && start.runScheduledRead) {
             if (isDeepStrictEqual(automationOperator, member)) {
-              const failure = await start.inspectScheduledReadFailure();
-              if (failure) {
+              const outcome = await start.runScheduledRead();
+              if (outcome === "private-consumed") {
+                throw new Error("Private scheduled Calendar publication is not available.");
+              }
+              if (outcome) {
                 await runAuthority.revalidate();
-                failure.assertCurrent();
-                scheduledReadFailure = failure;
+                outcome.assertCurrent();
+                scheduledReadFailure = outcome;
                 throw new Error("The scheduled personal read could not run.");
               }
             } else if (localScheduledCalendarRead) {

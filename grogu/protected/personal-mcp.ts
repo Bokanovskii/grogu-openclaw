@@ -562,6 +562,7 @@ export function createPersonalMcpBroker(
     authority: RunAuthority,
     operation: Omit<ProtectedPersonalConnectionRead, "arguments"> & { arguments: unknown },
     release: (text: string) => T,
+    options?: { singleText: true },
   ): Promise<T> {
     assertRun(authority);
     const connection = members.get(authority.profileId)?.get(operation.connectionId);
@@ -572,7 +573,8 @@ export function createPersonalMcpBroker(
     return withinRun(
       authority,
       [connection.revoked],
-      (check, signal, deadline) => readText(connection.client, call, signal, deadline, check),
+      (check, signal, deadline) =>
+        readText(connection.client, call, signal, deadline, check, options),
       release,
     );
   }
@@ -704,7 +706,9 @@ export function createPersonalMcpBroker(
               }
               const { connection } = approval;
               const read = (client: PersonalMcpConnector["client"]) =>
-                readText(client, approval.call, signal, deadline, check, approval.projectText);
+                readText(client, approval.call, signal, deadline, check, {
+                  projectText: approval.projectText,
+                });
               return "admission" in connection
                 ? connection.admission.run(approval.id, signal, verify, read)
                 : read(connection.client);
@@ -788,7 +792,7 @@ async function readText(
   signal: AbortSignal,
   deadline: number,
   check: () => void,
-  projectText?: (text: string) => string,
+  { projectText, singleText }: { projectText?: (text: string) => string; singleText?: true } = {},
 ) {
   check();
   let reply: Awaited<ReturnType<Client["callTool"]>>;
@@ -806,7 +810,7 @@ async function readText(
     throw new Error("The personal connection read failed.");
   }
   // Projected reads use one JSON text item and never release its structured copy.
-  if (projectText && reply.content.length !== 1) {
+  if ((projectText || singleText) && reply.content.length !== 1) {
     throw new Error("The personal connection returned unsupported content.");
   }
   const parts: string[] = [];

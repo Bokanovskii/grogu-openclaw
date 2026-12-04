@@ -229,6 +229,29 @@ export async function startProtectedRuntime(
     { config, agentId: "protected", agentDir, workspaceDir },
     warmupModels,
   );
+  const ownerProfileId = admissions.find(
+    ({ status, issuer, subject, profileId }) =>
+      status === "approved" &&
+      issuer === accessIssuer &&
+      subject === settings.ownerSubject &&
+      subject !== undefined &&
+      profileId,
+  )?.profileId;
+  if (ownerProfileId) {
+    try {
+      const { warmProtectedOwnerAliasReader } = await import("./state-worker-context.js");
+      await warmProtectedOwnerAliasReader(
+        stateRoot.rootReal,
+        ownerProfileId,
+        stateOwner.assertCurrent,
+      );
+    } catch (error) {
+      stateOwner.assertCurrent();
+      process.stderr.write(
+        `Protected owner alias warm-up unavailable (${publicError(error).code}).\n`,
+      );
+    }
+  }
   const memberMemory = createProtectedMemberMemory();
   const browser = settings.browser === "fresh" ? createProtectedBrowserBroker() : undefined;
   const scripts = createProtectedScriptBroker({

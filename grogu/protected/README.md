@@ -2258,16 +2258,25 @@ private. The automation result commit and inbox writer still handle ordinary
 run data. They need separate source proof before any private automation result
 can use them, including proof for existing follower access.
 
-The owner-private Main connector proof uses the existing turn route with an
-injected synthetic host and model. The real entry and worker must finish marking
-the existing Main before that route can admit a connector grant. The host
-selects bounded operations for one request; the model cannot change the
-arguments. The canonical runner exposes only the granted `calendar_list_events`,
-`gmail_search_threads`, and `recent_messages` tools on that turn. It rechecks
-the configured owner's admission revision, exact Main lifecycle, active run,
-privacy marker, and connection authority before the read and before releasing
-the result to the model. A grant authorizes only those fixed reads on that turn
-and never passes to a specialist.
+The real entry and worker must finish marking the existing Main before a
+connector grant can open. The canonical runner offers only fixed reads for the
+exact turn. Calendar and Messages still use synthetic sources in the proof.
+Gmail uses the same foreground read broker, credential custody, and Gmail MCP
+adapter as Settings. The approved input contains one query (at most 256
+characters) and a limit of 1 to 10 threads. The model cannot supply arguments.
+The model receives only bounded subjects and message counts, not IDs, message
+bodies, or pagination tokens.
+
+The internal `fetchApprovedMainGmailTurn` entry requires approval for the exact
+configured owner admission, login, Main lifecycle, request, and model. The
+runtime checks committed privacy before granting the tool. It checks the owner,
+run, privacy, and same Gmail credential again before dispatch and release.
+The online store does not record the OAuth client. Main therefore requires a
+credential verified by the current Gmail owner instance during online sign-in.
+After a runtime restart, a stored credential alone does not grant Main access.
+Settings retains its existing behavior. If Google requests more approval, Main
+refuses the read because it has no owner-bound prompt. No grant passes to a
+specialist or automation.
 
 The durable marker also limits tool execution on every later Main turn and on
 request-owned specialists started from Main, including retries. Without a grant,
@@ -2284,13 +2293,17 @@ later turns without a connector grant, including transcript compaction. Replies
 and summaries still save in the private transcript. Ordinary turns keep their
 normal diagnostics.
 
-The installed service does not call the marker operation, supply this host, or
-load the connector tool plugin. This proof uses no account, credentials, or
-live connector data. Live use still needs an approved operation-selection and
-provider/credential owner. This restriction does not grant permanent connector
-permission or promise browser or script parity in private Main. Other chats,
-stored run chats, scheduled grants, automation runs (including isolated runs),
-and browser/profile access are not enabled by this proof.
+The installed service does not call the marker operation, load the connector
+tool plugin, or invoke the internal Gmail entry. The public turn request has no
+contract for selecting and approving a Gmail operation. An authenticated
+operation owner must capture the owner's explicit query and limit separately
+from the chat prompt and pass that approval to the internal entry.
+An ordinary turn cannot enable a read through its text, request ID, or tool
+arguments. The runner still requires a loopback model for connector proof.
+The local fixture uses fake Google and a fake model. This does not grant
+permanent connector permission or promise browser or script parity in private
+Main. Other chats, stored run chats, scheduled grants, automation runs
+(including isolated runs), and browser/profile access are not enabled.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads
@@ -4892,9 +4905,10 @@ PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
 ```
 
 The launcher denies non-loopback network traffic for the entire test process,
-including work that outlives a test. Direct and unsupported invocations fail
-before the fixture runs. It also checks the built protocol's required runtime
-exports before creating state. If that check reports stale artifacts, regenerate
+including work that outlives a test. Native disclosure control uses Unix sockets
+in a private, launcher-owned directory. Direct and unsupported invocations fail
+before the fixture runs. The launcher checks the built protocol's required
+runtime exports before creating state. If that check reports stale artifacts, regenerate
 them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
 
 Storage-limited `/me` admission creates each member's private Main conversation.

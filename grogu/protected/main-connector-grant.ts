@@ -1,17 +1,16 @@
 import {
-  isProtectedForegroundGmailSearchInput,
   isProtectedForegroundRecentMessagesInput,
+  type ProtectedForegroundGmailSearchInput,
   type ProtectedForegroundRecentMessagesInput,
 } from "@openclaw/gateway-protocol/protected";
-import { Type } from "typebox";
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import { isExactProtectedMainChat } from "./chats.js";
-import { projectGmailResult } from "./gmail-mcp.js";
 import {
   MAIN_CONNECTOR_TOOL_NAMES,
   type MainConnectorBindings,
   type MainConnectorToolName,
 } from "./main-connector-tools/contract.js";
+import type { createOwnerGmail } from "./owner-gmail.js";
 import {
   appleCalendarEventListTool,
   createAppleCalendarReadPolicy,
@@ -28,7 +27,6 @@ type SyntheticReader = Pick<PersonalMcpConnector, "client" | "revoked">;
 type CalendarOperation = Parameters<typeof projectAppleCalendarEvents>[1];
 type SyntheticOperations = Readonly<{
   calendar?: SyntheticReader & { selectedIds: readonly string[]; operation: CalendarOperation };
-  gmail?: SyntheticReader & { query: string; pageSize: number };
   messages?: SyntheticReader & { operation: ProtectedForegroundRecentMessagesInput };
 }>;
 export type SyntheticMainConnectorHost = Readonly<{
@@ -36,6 +34,20 @@ export type SyntheticMainConnectorHost = Readonly<{
   model: string;
   operationsForRequest: (requestId: string) => SyntheticOperations | undefined;
 }>;
+
+/** A server-owned approval for one bounded search, not a turn request field. */
+export type ApprovedMainGmailSearch = Readonly<{
+  owner: ProtectedAdmissionIdentity;
+  sessionHash: string;
+  chatId: string;
+  lifecycleRevision: string;
+  requestId: string;
+  model: string;
+  search: ProtectedForegroundGmailSearchInput;
+  signal: AbortSignal;
+}>;
+
+type GmailRead = Awaited<ReturnType<ReturnType<typeof createOwnerGmail>["prepareMainSearch"]>>;
 
 type Scope = Readonly<{
   profileId: string;
@@ -58,7 +70,8 @@ export type MainConnectorGrant = Readonly<{
 
 export function createMainConnectorGrant(
   scope: Scope,
-  operations: SyntheticOperations,
+  operations: SyntheticOperations | undefined,
+  gmail?: GmailRead,
 ): MainConnectorGrant | undefined {
   const reads = new Map<MainConnectorToolName, (signal?: AbortSignal) => Promise<string>>();
   const add = (
@@ -84,7 +97,7 @@ export function createMainConnectorGrant(
       ),
     );
   };
-  if (operations.calendar) {
+  if (operations?.calendar) {
     const selected = [...operations.calendar.selectedIds];
     const operation = { ...operations.calendar.operation };
     add(
@@ -96,36 +109,10 @@ export function createMainConnectorGrant(
       (text) => projectAppleCalendarEvents(text, operation, selected),
     );
   }
-  if (operations.gmail) {
-    const { query, pageSize } = operations.gmail;
-    if (!isProtectedForegroundGmailSearchInput({ query, limit: pageSize })) {
-      throw new Error("Invalid synthetic Gmail search operation.");
-    }
-    const tool = "search_threads";
-    add(
-      "gmail_search_threads",
-      operations.gmail,
-      [
-        {
-          name: tool,
-          arguments: Type.Object(
-            { query: Type.Literal(query), pageSize: Type.Literal(pageSize) },
-            { additionalProperties: false },
-          ),
-        },
-      ],
-      tool,
-      { query, pageSize },
-      (text) => {
-        const result = projectGmailResult({ tool, query, pageSize }, JSON.parse(text));
-        if (result.kind !== "search_page" || result.threads.length > pageSize) {
-          throw notReleased();
-        }
-        return JSON.stringify(result);
-      },
-    );
+  if (gmail) {
+    reads.set("gmail_search_threads", gmail.read);
   }
-  if (operations.messages) {
+  if (operations?.messages) {
     const operation = { ...operations.messages.operation };
     if (!isProtectedForegroundRecentMessagesInput(operation)) {
       throw new Error("Invalid synthetic recent Messages operation.");
@@ -154,6 +141,7 @@ export function createMainConnectorGrant(
         turn.automationDraft ||
         turn.mentionedAgents.length ||
         turn.specialistRetry ||
+        !turn.privateMain ||
         !turn.sessionEntry ||
         !isExactProtectedMainChat(turn.sessionEntry, turn.profileId) ||
         turn.profileId !== scope.profileId ||
@@ -168,9 +156,19 @@ export function createMainConnectorGrant(
       ) {
         return undefined;
       }
-      await scope.revalidate();
+      if (gmail) {
+        await gmail.revalidate();
+      } else {
+        await scope.revalidate();
+      }
       return {
         names,
+        assertReleaseCurrent(name) {
+          scope.assertCurrent();
+          if (name === "gmail_search_threads") {
+            gmail?.assertCurrent();
+          }
+        },
         async read(name, signal) {
           const read = reads.get(name);
           if (!read || used.has(name)) {

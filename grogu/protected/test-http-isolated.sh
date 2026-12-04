@@ -143,6 +143,10 @@ mkdir -p .artifacts
 proof="$(mktemp -d "$PWD/.artifacts/protected-proof-XXXXXXXX")"
 trap 'rm -rf "$proof"' EXIT
 mkdir -m 700 "$proof/home" "$proof/state"
+# The native disclosure control uses Unix sockets with a short path limit.
+socket_dir="$(mktemp -d /tmp/gmp-XXXXXXXX)"
+trap 'rm -rf "$proof"; rmdir "$socket_dir"' EXIT
+socket_dir="$(cd "$socket_dir" && pwd -P)"
 
 exec_command=(
   env -i
@@ -152,6 +156,7 @@ exec_command=(
   OPENCLAW_STATE_DIR="$proof/state"
   OPENCLAW_CONFIG_PATH="$proof/state/openclaw.json"
   OPENCLAW_PROTECTED_ISOLATED_TEST=1
+  OPENCLAW_PROTECTED_ISOLATED_SOCKET_DIR="$socket_dir"
   OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR="${OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR:-}"
   OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR="${OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR:-}"
   OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE="${OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE:-}"
@@ -164,4 +169,6 @@ exec_command=(
   ${node_args[@]+"${node_args[@]}"}
   "${run_files[@]}"
 )
-/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))' "${exec_command[@]}"
+/usr/bin/sandbox-exec -D "PROTECTED_TEST_SOCKET_DIR=$socket_dir" \
+  -p '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*")) (allow network-outbound (remote unix-socket (subpath (param "PROTECTED_TEST_SOCKET_DIR"))))' \
+  "${exec_command[@]}"

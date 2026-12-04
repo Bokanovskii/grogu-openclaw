@@ -8,6 +8,16 @@ type Binding = Readonly<Connection & { sessionHash: string; runId: string }>;
 type Result = Parameters<NonNullable<Parameters<Execute>[2]>["release"]>[0];
 type ApproveForm = Extract<AdmittedGmailMcpOperation, { mode: "foreground" }>["approveForm"];
 
+export function projectGmailSearchPreviews(result: Result, limit: number) {
+  if (result.kind !== "search_page" || result.threads.length > limit) {
+    throw new Error("Gmail returned an invalid search page.");
+  }
+  return result.threads.map((thread) => ({
+    subject: thread.messagePreview[0]?.subject?.slice(0, 256) ?? null,
+    messageCount: thread.messageCount ?? null,
+  }));
+}
+
 /** Only a protected owner can supply a deliberate action and live authority. */
 export function prepareGmailForegroundRead({
   custody,
@@ -16,6 +26,7 @@ export function prepareGmailForegroundRead({
   revalidate,
   presentApproval,
   releasePrivateResult,
+  pinnedVersion,
 }: {
   custody: Pick<ReturnType<typeof createGmailCredentialCustody>, "execute">;
   action: Readonly<{
@@ -25,6 +36,7 @@ export function prepareGmailForegroundRead({
   }>;
   assertCurrent: (binding: Binding) => undefined;
   revalidate: (assertCurrent: () => undefined) => Promise<void>;
+  pinnedVersion?: string;
   presentApproval: (prompt: {
     form: Parameters<ApproveForm>[0];
     // Resolve the binding from the protected owner, never from the form or client body.
@@ -85,6 +97,7 @@ export function prepareGmailForegroundRead({
       { connection: binding, sessionHash, signal, assertCurrent: assertAction },
       { mode: "foreground", request, approveForm },
       {
+        pinnedVersion,
         revalidate: () => revalidate(assertAction),
         release: (result) => releasePrivateResult(result, approval),
       },

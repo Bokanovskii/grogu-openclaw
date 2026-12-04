@@ -13,7 +13,7 @@ import { createProtectedGmailCredentialStore } from "./gmail-credential-store.js
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
-export async function openTestGmailCredentialStore(t: TestContext) {
+export async function openTestGmailCredentialStore(t: Pick<TestContext, "after">) {
   const dirs = createTempDirTracker();
   const home = dirs.make("protected-gmail-");
   const stateDir = path.join(home, "state");

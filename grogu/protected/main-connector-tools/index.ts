@@ -28,11 +28,13 @@ export default definePluginEntry({
             !("names" in binding) ||
             !Array.isArray(binding.names) ||
             !("read" in binding) ||
-            typeof binding.read !== "function"
+            typeof binding.read !== "function" ||
+            !("assertReleaseCurrent" in binding) ||
+            typeof binding.assertReleaseCurrent !== "function"
           ) {
             return null;
           }
-          const { names, read } = binding;
+          const { names, read, assertReleaseCurrent } = binding;
           return MAIN_CONNECTOR_TOOL_NAMES.filter((name) => names.includes(name)).map((name) => ({
             name,
             label: name,
@@ -46,6 +48,8 @@ export default definePluginEntry({
               let result: unknown;
               try {
                 result = await read(name, signal);
+                signal?.throwIfAborted();
+                assertReleaseCurrent(name);
               } catch {
                 throw new Error("The private connection read was not released.");
               }

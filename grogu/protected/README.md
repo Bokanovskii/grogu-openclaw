@@ -4553,11 +4553,22 @@ clean exit. A new run ID does not renew either one.
 The installed protected release leaves Gmail off unless `ownerGmail: true` is
 set in `protected.json`. It requires an approved admission for the configured
 Access owner and the exact canonical profile. Provision a separate reviewed
-Google AI-agent client, the owner's exact Google `sub`, and a settled recovery
-witness before enabling it. The release reads `secrets/owner-gmail-oauth.json`
-next to its storage key: a regular, service-owned `0600` file with exactly
-`profileId`, `googleAccountId` (the pinned `sub`), `clientId`, and `clientSecret`.
-Do not use the Gateway client or an email address as the account ID.
+Google AI-agent client and a settled recovery witness before enabling it. The
+release reads `secrets/owner-gmail-oauth.json` next to its storage key: a regular,
+service-owned `0600` file. The default, pre-pinned form has exactly `profileId`,
+`googleAccountId` (the pinned `sub`), `clientId`, and `clientSecret`. Do not use
+the personal Gateway's client or an email address as the account ID.
+
+The explicit first-sign-in enrollment form instead has exactly `profileId`,
+`clientId`, `clientSecret`, `enrollOnFirstSignIn: true`, and
+`expectedGoogleAddress`. It does not contain `googleAccountId`. Use the
+release operator's reviewed no-echo staging helper: it obtains the profile
+and client ID from the reviewed pins, prompts the owner only for the exact
+Google address and separate client secret, and creates the file without
+overwriting an existing one. Never derive the Google address from the Alcove
+login. The existing `provision-gmail-witness` command does not create this
+file. Enrollment needs the adapted staging helper and exact-release
+qualification before activation.
 
 The exact Google redirect URI is
 `https://chat.bokanovski.com/api/protected/v1/personal-connections/gmail/callback`.
@@ -4601,7 +4612,10 @@ Custody checks Google's signature, issuer, client ID, expiry, and one-use
 nonce. It requires the signed `at_hash` to match the exact access token.
 Google [documents `at_hash`](https://developers.google.com/identity/openid-connect/openid-connect#obtainuserinfo)
 for an ID token issued with an access token in this server flow.
-Custody uses the verified `sub`, Google's stable account ID, never the email.
+For first enrollment only, the signed claims must have the exact expected
+address and `email_verified: true`. Custody atomically stores the verified
+`sub`, Google's stable account ID, with the first encrypted grant in the
+existing versioned slot. Later sign-ins match that subject, not the email.
 The ID token and nonce stay in the sign-in attempt. Do not log callback URLs,
 authorization codes, verifiers, or tokens. Cancellation cannot undo a write
 that already took place.
@@ -4640,6 +4654,10 @@ canceling the original revocation. If revocation cannot be confirmed, local acce
 stays disconnected and the caller must surface that Google may still have the
 grant. A subsequent disconnect
 with no retained credential does not retry or attest to earlier revocation.
+Before first enrollment, disconnect drains the pending callback but writes
+no tombstone because no account is pinned yet. After enrollment the
+token-free tombstone keeps the pin across disconnect and restart. Neither the
+credential format nor the database schema changes.
 
 The binding uses private member/connection records in the existing
 encrypted `secret_store_entries` table. It rejects unencrypted shared state.
@@ -4715,6 +4733,14 @@ publisher can replace state and settles only after verifying the published
 database with the worker. Records from earlier generations cannot authorize
 access; members must sign in again. Ordinary restart, deployment, and
 compatible code-only rollback leave the generation alone.
+
+With first-sign-in enrollment provisioned, the recovery entry refuses to
+replace state: a restored copy could predate the immutable pin. Do not remove
+or replace the operator file, restore raw copies, or roll back an enrolled
+installation to a predecessor that cannot read the enrollment configuration.
+That predecessor accepts the old pre-pinned form only. Qualify a
+pin-preserving recovery and rollback procedure before allowing either
+operation for an enrolled installation.
 
 For the first owner Gmail installation only, the release operator runs this once
 from the installed release during its maintenance window, with the protected

@@ -263,6 +263,15 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   assert.equal(contenders.filter((version) => version === null).length, 1);
   const version = contenders.find((value) => value !== null);
   assert.ok(version);
+  await assert.rejects(
+    store.compareAndSet({
+      slot: first,
+      expectedVersion: version,
+      state: { ...grant, googleAccountId: "different-google-subject" },
+      assertCurrent,
+    }),
+    /credential replacement is invalid/u,
+  );
   fixture.assertOwnerCurrent();
   const checkpointer = new DatabaseSync(database);
   try {

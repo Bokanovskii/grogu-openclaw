@@ -7,6 +7,7 @@ import {
   publishProtectedGmailAuthority,
   readProtectedGmailAuthority,
 } from "../../src/state/protected-gmail-recovery-authority.js";
+import { readOwnerGmailOperator } from "./gmail-operator.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import {
   captureProtectedStateWorkerContext,
@@ -26,9 +27,18 @@ export async function recoverProtectedGmailCredentials(
     const { environment, admission } = captureProtectedStateWorkerContext(stateDir);
     const databasePath = admission.databasePath;
     const filename = protectedGmailAuthorityPath(environment);
-    const generation = randomUUID();
+    const storageKeyPath = environment.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+    if (!storageKeyPath) {
+      throw new Error("Protected Gmail recovery requires a private storage key location.");
+    }
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    if ((await readOwnerGmailOperator(storageKeyPath))?.enrollOnFirstSignIn) {
+      throw new Error(
+        "Owner Gmail enrollment requires pin-preserving recovery before replacing state.",
+      );
+    }
     owner.assertCurrent();
+    const generation = randomUUID();
     publishProtectedGmailAuthority(filename, { state: "recovering", generation });
 
     await publishVerifiedState(owner.assertCurrent);

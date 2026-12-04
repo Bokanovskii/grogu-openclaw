@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import {
   isProtectedPersonalConnectionsStatusV2,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
@@ -17,13 +17,39 @@ import { Value } from "typebox/value";
 import { root } from "../../src/infra/fs-safe.js";
 import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { createDeferredCore, type Deferred } from "../../src/shared/deferred.js";
+import { recoverProtectedGmailCredentials } from "./gmail-credential-recovery.js";
 import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
+import { readOwnerGmailOperator } from "./gmail-operator.js";
 import { createProtectedHttp } from "./http.js";
 import type { VerifiedProtectedIdentity } from "./identity.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
 
+type FetchGuard = typeof import("../../src/infra/net/fetch-guard.js").fetchWithSsrFGuard;
 void test("installed owner Gmail composition signs in, privately searches, expires and disconnects", async (t) => {
+  let fetchGuard: FetchGuard = async () => assert.fail("Gmail test transport is not configured.");
+  t.mock.module("../../src/infra/net/fetch-guard.js", {
+    exports: {
+      fetchWithSsrFGuard: (options: GuardedFetchOptions) => fetchGuard(options),
+    },
+  });
+  const setFetchGuard = (next: FetchGuard) => {
+    fetchGuard = next;
+  };
+  await t.test("pre-pinned Google account", (scenario) =>
+    exerciseOwnerGmail(scenario, false, setFetchGuard),
+  );
+  await t.test(
+    "owner-only first sign-in enrollment keeps its pin after disconnect and restart",
+    (scenario) => exerciseOwnerGmail(scenario, true, setFetchGuard),
+  );
+});
+
+async function exerciseOwnerGmail(
+  t: TestContext,
+  enrollment: boolean,
+  setFetchGuard: (guard: FetchGuard) => void,
+) {
   const fixture = await openTestGmailCredentialStore(t);
   const ownerSubject = randomUUID();
   const otherSubject = randomUUID();
@@ -34,20 +60,37 @@ void test("installed owner Gmail composition signs in, privately searches, expir
   await mkdir(usersDir, { mode: 0o700 });
   const origin = "https://chat.bokanovski.com";
   const callbackUrl = `${origin}${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}`;
+  const pinnedSub = "synthetic-pinned-sub";
+  const expectedGoogleAddress = "synthetic-owner@example.test";
   const operator = {
     profileId,
-    googleAccountId: "synthetic-pinned-sub",
     clientId: "synthetic.apps.googleusercontent.com",
     clientSecret: "synthetic-private-client-secret",
+    ...(enrollment
+      ? { enrollOnFirstSignIn: true, expectedGoogleAddress }
+      : { googleAccountId: pinnedSub }),
   };
-  await writeFile(path.join(fixture.home, "owner-gmail-oauth.json"), JSON.stringify(operator), {
-    mode: 0o600,
-  });
+  const operatorFile = path.join(fixture.home, "owner-gmail-oauth.json");
+  if (enrollment) {
+    for (const invalid of [
+      { ...operator, enrollOnFirstSignIn: false },
+      { ...operator, googleAccountId: pinnedSub },
+    ]) {
+      await writeFile(operatorFile, JSON.stringify(invalid), { mode: 0o600 });
+      await assert.rejects(
+        readOwnerGmailOperator(fixture.keyPath),
+        /configuration is unavailable/u,
+      );
+    }
+  }
+  await writeFile(operatorFile, JSON.stringify(operator), { mode: 0o600 });
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "synthetic-key" };
   const bearer = "synthetic-private-bearer";
   const scopes = "openid email https://www.googleapis.com/auth/gmail.messages.readonly";
-  let googleSub = operator.googleAccountId;
+  let googleSub = pinnedSub;
+  let email = expectedGoogleAddress;
+  let emailVerified: unknown = true;
   let tokenHash = createHash("sha256")
     .update(bearer)
     .digest()
@@ -86,6 +129,7 @@ void test("installed owner Gmail composition signs in, privately searches, expir
         aud: operator.clientId,
         exp: Math.floor(Date.now() / 1000) + 3600,
         sub: googleSub,
+        ...(enrollment ? { email, email_verified: emailVerified } : {}),
         nonce: authorization.searchParams.get("nonce"),
         at_hash: tokenHash,
       })}`;
@@ -107,49 +151,47 @@ void test("installed owner Gmail composition signs in, privately searches, expir
     return new Response(null);
   });
   let oversized = false;
-  t.mock.module("../../src/infra/net/fetch-guard.js", {
-    exports: {
-      fetchWithSsrFGuard: async (options: GuardedFetchOptions) => {
-        options.beforeRequest?.();
-        calls.push(options.url);
-        assert.equal(options.url, "https://gmailmcp.googleapis.com/mcp/v1");
-        assert.equal(new Headers(options.init?.headers).get("authorization"), `Bearer ${bearer}`);
-        const requestBody = options.init?.body;
-        assert.ok(typeof requestBody === "string");
-        const { id, params } = JSON.parse(requestBody);
-        assert.equal(params.name, "search_threads");
-        assert.deepEqual(params.arguments, {
-          query: "is:unread",
-          pageSize: 1,
-          view: "THREAD_VIEW_MINIMAL",
-        });
-        const thread = {
-          id: "synthetic-private-thread-id",
-          messageCount: 1,
-          messages: [
-            {
-              id: "synthetic-private-message-id",
-              subject: "Example subject",
-              snippet: "not released",
-            },
-          ],
-        };
-        return {
-          response: Response.json({
-            jsonrpc: "2.0",
-            id,
-            result: {
-              resultType: "complete",
-              structuredContent: { threads: oversized ? [thread, thread] : [thread] },
-            },
-          }),
-          release: async () => {},
-        };
-      },
-    },
+  setFetchGuard(async (options) => {
+    options.beforeRequest?.();
+    calls.push(options.url);
+    assert.equal(options.url, "https://gmailmcp.googleapis.com/mcp/v1");
+    assert.equal(new Headers(options.init?.headers).get("authorization"), `Bearer ${bearer}`);
+    const requestBody = options.init?.body;
+    assert.ok(typeof requestBody === "string");
+    const { id, params } = JSON.parse(requestBody);
+    assert.equal(params.name, "search_threads");
+    assert.deepEqual(params.arguments, {
+      query: "is:unread",
+      pageSize: 1,
+      view: "THREAD_VIEW_MINIMAL",
+    });
+    const thread = {
+      id: "synthetic-private-thread-id",
+      messageCount: 1,
+      messages: [
+        {
+          id: "synthetic-private-message-id",
+          subject: "Example subject",
+          snippet: "not released",
+        },
+      ],
+    };
+    return {
+      response: Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          resultType: "complete",
+          structuredContent: { threads: oversized ? [thread, thread] : [thread] },
+        },
+      }),
+      finalUrl: options.url,
+      release: async () => {},
+    };
   });
-  const { createOwnerGmail, readOwnerGmailOperator } = await import("./owner-gmail.js");
+  const { createOwnerGmail } = await import("./owner-gmail.js");
   const provisioned = await readOwnerGmailOperator(fixture.keyPath);
+  assert.ok(provisioned);
   const sessionExpiresAt = Date.now() + 900_000;
   const options = {
     origin,
@@ -244,7 +286,10 @@ void test("installed owner Gmail composition signs in, privately searches, expir
     assert.equal(response.status, expected, name);
     assert.equal(response.headers.get("cache-control"), "no-store");
     const raw = await response.text();
-    assert.doesNotMatch(raw, /synthetic-(?:private|pinned)|not released/);
+    assert.doesNotMatch(
+      raw,
+      /synthetic-(?:private|pinned|owner)|different-google-account|another-account@example\.test|renamed-owner@example\.test|not released/,
+    );
     const body: unknown =
       raw && response.headers.get("content-type")?.startsWith("application/json")
         ? JSON.parse(raw)
@@ -355,6 +400,32 @@ void test("installed owner Gmail composition signs in, privately searches, expir
     400,
   );
   await status("disconnected");
+  if (enrollment) {
+    email = "another-account@example.test";
+    await start();
+    await finish("callback-wrong-verified-email", callback(), "failed");
+    email = expectedGoogleAddress;
+    emailVerified = "true";
+    await start();
+    await finish("callback-unverified-email", callback(), "failed");
+    emailVerified = true;
+    await status("disconnected");
+
+    await start();
+    held = createDeferredCore();
+    const pending = finish("callback-first-enrollment-disconnect-race", callback(), "failed");
+    await entered.promise;
+    const stop = send(route, "DELETE");
+    await aborted.promise;
+    held.resolve();
+    await pending;
+    assert.equal((await stop).status, 200);
+    held = undefined;
+    entered = Promise.withResolvers<void>();
+    aborted = Promise.withResolvers<void>();
+    assert.equal(await fixture.store.read({ profileId, connectionId: "owner-gmail" }), undefined);
+    calls.length = 0;
+  }
   await start();
   await record(
     "callback-ambiguous",
@@ -412,7 +483,7 @@ void test("installed owner Gmail composition signs in, privately searches, expir
   await finish("callback-wrong-google-account", callback(), "failed");
   await status("reauthorization_required");
   await start();
-  googleSub = operator.googleAccountId;
+  googleSub = pinnedSub;
   const originalHash = tokenHash;
   tokenHash = "mismatched-hash";
   await finish("callback-wrong-token-binding", callback(), "failed");
@@ -421,6 +492,30 @@ void test("installed owner Gmail composition signs in, privately searches, expir
   assert.ok(Value.Check(ProtectedOwnerGmailDisconnectSchema, disconnect));
   assert.equal(disconnect.providerRevocation, "confirmed");
   await status("disconnected");
+  if (enrollment) {
+    await app.shutdown();
+    await fixture.stop();
+    await assert.rejects(
+      recoverProtectedGmailCredentials(stateDir, async () => {
+        assert.fail("Recovery must not reach a publisher that could erase the enrollment pin.");
+      }),
+      /pin-preserving recovery/u,
+    );
+    await fixture.start();
+    replaceApp();
+    await status("disconnected");
+    await start();
+    googleSub = "different-google-account";
+    await finish("callback-pinned-sub-mismatch-after-restart", callback(), "failed");
+    await status("disconnected");
+    await start();
+    googleSub = pinnedSub;
+    // A changed Google address is not authority once the immutable subject is pinned.
+    email = "renamed-owner@example.test";
+    await finish("callback-original-sub-after-restart", callback(), "connected");
+    await status("connected");
+    assert.equal((await send(route, "DELETE")).status, 200);
+  }
   await start();
   held = createDeferredCore();
   const pending = finish("callback-disconnect-race", callback(), "failed");
@@ -451,9 +546,9 @@ void test("installed owner Gmail composition signs in, privately searches, expir
   });
   await record("callback-runtime-maintenance", runtimeMaintenance, 503);
   const captureFile = process.env.OPENCLAW_OWNER_GMAIL_CAPTURE_FILE;
-  if (captureFile) {
+  if (captureFile && !enrollment) {
     await writeFile(captureFile, `${JSON.stringify({ callbackUrl, capture }, null, 2)}\n`, {
       mode: 0o600,
     });
   }
-});
+}

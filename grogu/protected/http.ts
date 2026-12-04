@@ -32,6 +32,7 @@ import {
   isProtectedPersonalConnectionRead,
   isProtectedPersonalConnectionReadAnswer,
   isProtectedPersonalConnectionsStatus,
+  isProtectedPersonalConnectionsSettingsUpdate,
   isProtectedPersonalConnectionsStatusV2,
   PROTECTED_FILES_CAPABILITY,
   PROTECTED_ACCESS_INVITES_CAPABILITY,
@@ -45,6 +46,7 @@ import {
   PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_MEMBER_PUSH_CAPABILITY,
@@ -69,6 +71,7 @@ import {
   type ProtectedModel,
   type ProtectedModelAccountGrant,
   type ProtectedPersonalConnectionsStatusV2,
+  type ProtectedPersonalConnectionsSettings,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
   type ProtectedSpecialistRetryRequest,
@@ -269,6 +272,9 @@ import {
 } from "./capacity.js";
 import {
   createProtectedChatDisclosures,
+  kindDisclosureHeader,
+  personalConnectionsSettingsPath,
+  settingsFenceDisclosureKind,
   type ProtectedChatDisclosureKind,
   type ProtectedChatTarget,
   type ProtectedChatWriteAdmission,
@@ -500,11 +506,26 @@ type Run = {
   privatePersonalRead?: PrivatePersonalRead;
   releaseUserDrain: () => void;
 };
+const isQualifiedPrivateCopilotModel = (model: ProtectedCopilotModel | undefined, origin: string) =>
+  model?.baseUrl === origin &&
+  model.definition.id === PRIVATE_CONNECTOR_COPILOT_MODEL &&
+  model.definition.api === "openai-responses" &&
+  Boolean(model.qualifiedRuntimeAuth);
 type ProtectedTurnCompletion = {
   runId: string;
   outcome: "complete" | "failed" | "interrupted";
   errorCode: string | null;
   responseId: string | null;
+};
+const settingsUnavailable = () =>
+  unavailable("Personal Connections are unavailable for this Main chat.");
+type MainMessagesSettingsEnable = {
+  confirmMainPrivate: boolean;
+  qualify(
+    owner: LocalMainConnectorHost["owner"],
+    scope: ProtectedChatAuthority & { revalidate(): Promise<void> },
+    signal: AbortSignal,
+  ): Promise<() => void>;
 };
 
 function json(data: unknown, status = 200) {
@@ -961,6 +982,7 @@ export function createProtectedHttp(options: {
     request: Request,
     account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
     presentation?: Parameters<typeof fetchProtectedCopilotModels>[2],
+    settingsSignal?: AbortSignal,
   ) => {
     const pinned = presentation?.freshPublicAccountEndpoint !== undefined;
     try {
@@ -968,10 +990,10 @@ export function createProtectedHttp(options: {
         account.credential,
         {
           profileId: account.requestProfileId,
-          signal: request.signal,
+          signal: settingsSignal ?? request.signal,
           revalidate: pinned ? account.revalidateOwnSelection : account.revalidate,
           ...(pinned ? { assertCurrent: account.assertCurrent } : {}),
-          invalidate: account.invalidate,
+          ...(settingsSignal ? {} : { invalidate: account.invalidate }),
         },
         presentation,
       );
@@ -1185,6 +1207,91 @@ export function createProtectedHttp(options: {
   const foregroundConversation =
     conversationSource && createForegroundMessagesConversation(conversationSource);
   const conversationReadStatus = localForegroundMessagesReader && foregroundMessages?.status;
+  const installedMainMessagesReader = (
+    owner: LocalMainConnectorHost["owner"],
+    sessionHash: string,
+  ) => {
+    const main = localForegroundMessagesReader?.main;
+    return localForegroundMessagesReader?.mainOnly &&
+      main?.model === PRIVATE_CONNECTOR_COPILOT_MODEL &&
+      !main.ordinary &&
+      main.owner.id === owner.id &&
+      main.owner.revision === owner.revision &&
+      main.owner.profileId === owner.profileId &&
+      main.owner.issuer === owner.issuer &&
+      main.owner.subject === owner.subject &&
+      foregroundMessages?.available(owner.profileId, sessionHash)
+      ? main
+      : undefined;
+  };
+  const qualifiedMessagesHost = (owner: LocalMainConnectorHost["owner"], sessionHash: string) => {
+    const origin = options.privateConnectorCopilotOrigin;
+    return origin &&
+      isPublicCopilotAccountEndpoint(origin) &&
+      installedMainMessagesReader(owner, sessionHash) &&
+      conversationReadStatus
+      ? { origin, status: conversationReadStatus }
+      : undefined;
+  };
+  const qualifyMainMessagesSettings = async (
+    request: Request,
+    sessionHash: string,
+    owner: LocalMainConnectorHost["owner"],
+    scope: ProtectedChatAuthority & { revalidate(): Promise<void> },
+    signal: AbortSignal,
+  ) => {
+    const host = qualifiedMessagesHost(owner, sessionHash);
+    if (!host) {
+      return settingsUnavailable();
+    }
+    const check = () => {
+      scope.assertCurrent();
+      if (!qualifiedMessagesHost(owner, sessionHash)) {
+        return settingsUnavailable();
+      }
+    };
+    // Qualification cannot change Model accounts or surface their details through Settings.
+    const unavailableAccount = (error: unknown): never => {
+      scope.assertCurrent();
+      if (error instanceof ProtectedError) {
+        return settingsUnavailable();
+      }
+      throw error;
+    };
+    try {
+      const account = await modelAccounts.prepare(scope, {
+        modelId: PRIVATE_CONNECTOR_COPILOT_MODEL,
+      });
+      if (account.grant || account.requestProfileId !== owner.profileId) {
+        return settingsUnavailable();
+      }
+      const models = await fetchServerCopilotModels(
+        request,
+        account,
+        { freshPublicAccountEndpoint: host.origin },
+        signal,
+      );
+      if (
+        !models.some((model) => isQualifiedPrivateCopilotModel(model, host.origin)) ||
+        !(await host.status.observe(signal))
+      ) {
+        return settingsUnavailable();
+      }
+      await account.revalidateOwnSelection();
+      const assertQualified = () => {
+        check();
+        try {
+          account.assertCurrent();
+        } catch (error) {
+          unavailableAccount(error);
+        }
+      };
+      assertQualified();
+      return assertQualified;
+    } catch (error) {
+      return unavailableAccount(error);
+    }
+  };
   // One slot per standalone read bounds both pending and in-flight work.
   const foregroundReadActions = new Map<
     "calendar" | "messages" | "messages-conversation",
@@ -2489,13 +2596,7 @@ export function createProtectedHttp(options: {
       const requested = data.model ?? fixedModel?.id;
       copilotModel = models.find(({ model }) => model.id === requested);
     }
-    if (
-      pilot &&
-      (copilotModel?.baseUrl !== pilot.baseUrl ||
-        copilotModel.definition.id !== PRIVATE_CONNECTOR_COPILOT_MODEL ||
-        copilotModel.definition.api !== "openai-responses" ||
-        !copilotModel.qualifiedRuntimeAuth)
-    ) {
+    if (pilot && !isQualifiedPrivateCopilotModel(copilotModel, pilot.baseUrl)) {
       throw privateRouteUnavailable();
     }
     const model =
@@ -6177,7 +6278,10 @@ export function createProtectedHttp(options: {
   const handle = async (
     request: Request,
     onSettled?: OnProtectedResponseSettled,
+    withClosedAdmission?: WithClosedProtectedChatAdmission,
   ): Promise<Response> => {
+    const settingsFenceReady =
+      request.headers.get(kindDisclosureHeader) === settingsFenceDisclosureKind;
     const holdAtEntry = options.proxyDisclosures?.(request);
     let automationCatalog = catalogFor(request);
     const timing = createProtectedTurnTiming(performance.now());
@@ -6445,6 +6549,10 @@ export function createProtectedHttp(options: {
       if (method === "GET") {
         admitStorage?.prepareIdleMeasurement(profile.id);
       }
+      const personalConnectionsSettingsNegotiated =
+        isOwner &&
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY);
       const connection =
         /^\/providers\/(github-copilot|openai)\/connect(?:\/([a-f0-9-]{36})(\/poll)?)?$/u.exec(
           pathname,
@@ -7574,6 +7682,80 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(403, "profile_mismatch", message);
         }
       };
+      const privacyRegister = options.proxyDisclosures;
+      const canAccessPersonalConnectionsSettings =
+        personalConnectionsSettingsNegotiated &&
+        Boolean(withClosedAdmission && holdAtEntry && privacyRegister && assertStorageHostCurrent);
+      const settingsOwner = async (): Promise<ExistingChatPrivacyAuthority | undefined> => {
+        const owner = (await listProtectedAdmissions(options.stateDir)).find(
+          (member) =>
+            member.status === "approved" &&
+            member.issuer === identity.issuer &&
+            member.subject === identity.subject &&
+            member.profileId === profile.id,
+        );
+        await revalidate();
+        return (
+          owner && {
+            id: owner.id,
+            profileId: profile.id,
+            issuer: identity.issuer,
+            subject: identity.subject,
+            revision: owner.revision,
+            assertCurrent,
+            revalidate,
+          }
+        );
+      };
+      if (pathname === personalConnectionsSettingsPath && method === "PUT") {
+        if (!personalConnectionsSettingsNegotiated) {
+          return notFound();
+        }
+        requireProfile("Reload Settings before changing Personal Connections.");
+        if (!canAccessPersonalConnectionsSettings || !privacyRegister || !withClosedAdmission) {
+          return settingsUnavailable();
+        }
+        const update = await body(request);
+        if (!isProtectedPersonalConnectionsSettingsUpdate(update)) {
+          return invalid();
+        }
+        if (update.enabled && !settingsFenceReady) {
+          return settingsUnavailable();
+        }
+        const owner = await settingsOwner();
+        if (!owner) {
+          return settingsUnavailable();
+        }
+        const settings = await setMainMessagesConsent(
+          owner,
+          request.signal,
+          withClosedAdmission,
+          privacyRegister,
+          update.enabled
+            ? {
+                confirmMainPrivate: "confirmMainPrivate" in update,
+                qualify: (currentOwner, scope, signal) =>
+                  qualifyMainMessagesSettings(
+                    request,
+                    session.sessionHash,
+                    currentOwner,
+                    scope,
+                    signal,
+                  ),
+              }
+            : undefined,
+        ).catch((error: unknown) => {
+          if (
+            hasSqliteWorkerOutcomeUnknown(error) ||
+            (error instanceof ProtectedError &&
+              (error.status === 404 || error.code === "owner_required"))
+          ) {
+            return settingsUnavailable();
+          }
+          throw error;
+        });
+        return json(settings);
+      }
       const negotiatedForegroundGmail = () =>
         isOwner &&
         identity.kind === "human" &&
@@ -8417,6 +8599,50 @@ export function createProtectedHttp(options: {
         return { id: profile.id, displayName: name.slice(0, 40), setupRequired: !name, icon };
       };
       if (pathname === "/me" && method === "GET") {
+        let personalConnectionsSettings: ProtectedPersonalConnectionsSettings | undefined;
+        let settingsMainExists = false;
+        if (canAccessPersonalConnectionsSettings && privacyRegister) {
+          const owner = await settingsOwner();
+          if (owner) {
+            const current = mainPrivacyAuthority(owner, request.signal, privacyRegister);
+            current.assertOwner();
+            const target = mainInboxTarget(profile.id);
+            const entry = await chats.readEntry(owner, target.chatId).catch((error: unknown) => {
+              if (error instanceof ProtectedError && error.status === 404) {
+                return undefined;
+              }
+              throw error;
+            });
+            const lifecycleRevision =
+              entry &&
+              entry.archivedAt === undefined &&
+              matchesPrivateConnectorChat(entry, profile.id, undefined)
+                ? entry.lifecycleRevision
+                : undefined;
+            settingsMainExists = lifecycleRevision !== undefined;
+            const state = await runProtectedSharing(
+              options.stateDir,
+              "protectedSharing.readMainMessagesSettings",
+              { ...target, owner: current.owner, lifecycleRevision },
+              current.assertOwner,
+            );
+            const host =
+              settingsFenceReady && !state?.enabled && lifecycleRevision
+                ? qualifiedMessagesHost(owner, session.sessionHash)
+                : undefined;
+            if (
+              state &&
+              (state.enabled ||
+                (host &&
+                  (await modelAccounts.status(owner)).status === "ready" &&
+                  (await host.status.observe(current.signal))))
+            ) {
+              await owner.revalidate();
+              current.assertOwner();
+              personalConnectionsSettings = state;
+            }
+          }
+        }
         const calendar = negotiatedForegroundCalendar();
         const recentMessages = negotiatedRecentMessages();
         const messagesConversation = negotiatedMessagesConversation();
@@ -8444,8 +8670,14 @@ export function createProtectedHttp(options: {
               process.stderr.write(`Protected ${step} setup waits for storage (${code}).\n`);
             }
           };
-          await deferWhenFull("Main", () => conversations.main({ ...authority, revalidate }));
-          if (managedResearch && automationSchedulerStarted) {
+          if (!personalConnectionsSettingsNegotiated) {
+            await deferWhenFull("Main", () => conversations.main({ ...authority, revalidate }));
+          }
+          if (
+            managedResearch &&
+            automationSchedulerStarted &&
+            (!personalConnectionsSettingsNegotiated || settingsMainExists)
+          ) {
             await deferWhenFull("Research", () => reconcileManagedResearchSetup(profile.id));
             await revalidate();
           }
@@ -8529,6 +8761,7 @@ export function createProtectedHttp(options: {
                 : { personalConnectionsStatus: true }
               : {}),
             ...(personalConnectionReadApproval ? { personalConnectionReadApproval: true } : {}),
+            ...(personalConnectionsSettings && { personalConnectionsSettings }),
             ...(calendar &&
             (!calendar.status || (calendarStatus && !calendarStatus.revoked?.aborted))
               ? { foregroundCalendarList: true }
@@ -10861,11 +11094,7 @@ export function createProtectedHttp(options: {
         const messagesMain = localForegroundMessagesReader?.main;
         const messagesHost = foregroundMessages?.available(profile.id, session.sessionHash)
           ? installedReplay
-            ? localForegroundMessagesReader?.mainOnly &&
-              messagesMain?.model === PRIVATE_CONNECTOR_COPILOT_MODEL &&
-              !messagesMain.ordinary
-              ? messagesMain
-              : undefined
+            ? installedMainMessagesReader(installedReplay.owner, session.sessionHash)
             : forChat(messagesMain)
           : undefined;
         const syntheticHost = forChat(options.syntheticMainConnectors);
@@ -12418,13 +12647,17 @@ export function createProtectedHttp(options: {
       finishMutation?.(mutationProfile);
     }
   };
-  const fetchProtected = (request: Request, onSettled?: OnProtectedResponseSettled) => {
+  const fetchProtected = (
+    request: Request,
+    onSettled?: OnProtectedResponseSettled,
+    withClosedAdmission?: WithClosedProtectedChatAdmission,
+  ) => {
     const pathname = new URL(request.url).pathname;
     const release =
       !releaseMaintenance.active && isProtectedUserMutation(request, pathname)
         ? releaseMaintenance.trackUser()
         : () => {};
-    const response = handle(request, onSettled).finally(release);
+    const response = handle(request, onSettled, withClosedAdmission).finally(release);
     return track(
       pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH
         ? response.then((value) => {
@@ -12476,16 +12709,12 @@ export function createProtectedHttp(options: {
   const privacy = {
     markExistingChatPrivate(
       authority: ExistingChatPrivacyAuthority,
-      selection: ExistingChatPrivacySelection &
-        (
-          | { kind: "main"; enableMainMessages?: true }
-          | { kind: "ordinary"; enableMainMessages?: never }
-        ),
+      selection: ExistingChatPrivacySelection,
       lifetime: AbortSignal,
       withClosedAdmission: WithClosedProtectedChatAdmission,
       register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+      settings?: MainMessagesSettingsEnable,
     ) {
-      const { enableMainMessages } = selection;
       const { owner, signal, ownerRequired, assertOwner } = mainPrivacyAuthority(
         authority,
         lifetime,
@@ -12510,52 +12739,68 @@ export function createProtectedHttp(options: {
               }
               assertOwner();
             }
-            const result = await withClosedAdmission(target, signal, async (fence) => {
-              const assertCurrent = () => {
-                assertOwner();
-                fence.assertCurrent(target);
-              };
-              const revalidate = async () => {
-                assertCurrent();
-                await authority.revalidate();
-                assertCurrent();
-              };
-              const scope = { profileId, assertCurrent, revalidate };
-              await revalidate();
-              return await chats.withExistingPrivacyTarget(
-                scope,
-                target.chatId,
-                selection,
-                fence.signal,
-                (lifecycleRevision, assertNativeCurrent) =>
-                  memberArtifacts.withChatPrivacyCustody(scope, target.chatId, async () => {
-                    if (
-                      selection.kind === "ordinary" &&
-                      (await hasPendingFirstTurnFiles(options.usersRoot, profileId, target.chatId))
-                    ) {
-                      throw new ProtectedError(
-                        409,
-                        "artifact_custody_unconfirmed",
-                        "This chat has an unsettled first upload. No privacy change was made.",
+            const result = await withClosedAdmission(
+              target,
+              signal,
+              async (fence) => {
+                const assertCurrent = () => {
+                  assertOwner();
+                  fence.assertCurrent(target);
+                };
+                const revalidate = async () => {
+                  assertCurrent();
+                  await authority.revalidate();
+                  assertCurrent();
+                };
+                const scope = { profileId, assertCurrent, revalidate };
+                await revalidate();
+                return await chats.withExistingPrivacyTarget(
+                  scope,
+                  target.chatId,
+                  selection,
+                  fence.signal,
+                  (lifecycleRevision, assertNativeCurrent) =>
+                    memberArtifacts.withChatPrivacyCustody(scope, target.chatId, async () => {
+                      if (
+                        selection.kind === "ordinary" &&
+                        (await hasPendingFirstTurnFiles(
+                          options.usersRoot,
+                          profileId,
+                          target.chatId,
+                        ))
+                      ) {
+                        throw new ProtectedError(
+                          409,
+                          "artifact_custody_unconfirmed",
+                          "This chat has an unsettled first upload. No privacy change was made.",
+                        );
+                      }
+                      const assertQualified = settings
+                        ? await settings.qualify(owner, scope, fence.signal)
+                        : undefined;
+                      assertNativeCurrent();
+                      const native = { ...target, owner, lifecycleRevision };
+                      return await runProtectedSharing(
+                        options.stateDir,
+                        "protectedSharing.markExistingChatPrivate",
+                        settings
+                          ? {
+                              ...native,
+                              enableMainMessages: true,
+                              confirmMainPrivate: settings.confirmMainPrivate,
+                            }
+                          : native,
+                        () => {
+                          assertCurrent();
+                          assertNativeCurrent();
+                          assertQualified?.();
+                        },
                       );
-                    }
-                    return await runProtectedSharing(
-                      options.stateDir,
-                      "protectedSharing.markExistingChatPrivate",
-                      {
-                        ...target,
-                        owner,
-                        lifecycleRevision,
-                        ...(enableMainMessages && { enableMainMessages }),
-                      },
-                      () => {
-                        assertCurrent();
-                        assertNativeCurrent();
-                      },
-                    );
-                  }),
-              );
-            });
+                    }),
+                );
+              },
+              settings ? "refuse_active_writes" : undefined,
+            );
             if (
               result.status === "exporting" ||
               (result.status === "completed" && result.value === "shared")
@@ -12563,11 +12808,23 @@ export function createProtectedHttp(options: {
               throw new ProtectedError(
                 409,
                 "chat_shared",
-                "This chat is shared. Stop sharing to use Gmail, Calendar or Messages here.",
+                settings
+                  ? "Main is shared. Stop sharing before turning on Personal Connections for Messages."
+                  : "This chat is shared. Stop sharing to use Gmail, Calendar or Messages here.",
               );
+            }
+            if (settings && (result.status === "busy" || result.status === "already_closed")) {
+              throw new ProtectedError(409, "busy", "Main is busy. Try again after it finishes.");
             }
             if (result.status !== "completed") {
               unavailable("Chat privacy admission is already closed.");
+            }
+            if (result.value === "confirmation_required") {
+              throw new ProtectedError(
+                409,
+                "main_privacy_confirmation_required",
+                "Confirm that Main will stay private before turning on Personal Connections for Messages.",
+              );
             }
             if (result.value !== "marked") {
               throw ownerRequired();
@@ -12580,59 +12837,74 @@ export function createProtectedHttp(options: {
       );
     },
   };
+  function setMainMessagesConsent(
+    authority: ExistingChatPrivacyAuthority,
+    lifetime: AbortSignal,
+    withClosedAdmission: WithClosedProtectedChatAdmission,
+    register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+    settings?: MainMessagesSettingsEnable,
+  ): Promise<ProtectedPersonalConnectionsSettings> {
+    const { owner, ownerRequired, assertOwner } = mainPrivacyAuthority(
+      authority,
+      lifetime,
+      register,
+    );
+    assertOwner();
+    return track(
+      mainMessagesConsent.change(owner.profileId, settings !== undefined, async () => {
+        if (settings) {
+          await privacy.markExistingChatPrivate(
+            authority,
+            { kind: "main" },
+            lifetime,
+            withClosedAdmission,
+            register,
+            settings,
+          );
+          return { enabled: true, mainPrivacyConfirmationRequired: false };
+        }
+        const release = releaseMaintenance.trackUser();
+        try {
+          await authority.revalidate();
+          assertOwner();
+          const result = await runProtectedSharing(
+            options.stateDir,
+            "protectedSharing.disableMainMessagesConsent",
+            { ...mainInboxTarget(owner.profileId), owner },
+            assertOwner,
+          );
+          if (result === "owner_changed") {
+            throw ownerRequired();
+          }
+          return result;
+        } finally {
+          release();
+        }
+      }),
+    );
+  }
   return {
     ...privacy,
-    setMainMessagesConsent(
-      authority: ExistingChatPrivacyAuthority,
-      enabled: boolean,
-      lifetime: AbortSignal,
-      withClosedAdmission: WithClosedProtectedChatAdmission,
-      register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
-    ) {
-      const { owner, ownerRequired, assertOwner } = mainPrivacyAuthority(
-        authority,
-        lifetime,
-        register,
-      );
-      assertOwner();
-      return track(
-        mainMessagesConsent.change(owner.profileId, async () => {
-          if (enabled) {
-            await privacy.markExistingChatPrivate(
-              authority,
-              { kind: "main", enableMainMessages: true },
-              lifetime,
-              withClosedAdmission,
-              register,
-            );
-            return;
-          }
-          const release = releaseMaintenance.trackUser();
-          try {
-            await authority.revalidate();
-            assertOwner();
-            const result = await runProtectedSharing(
-              options.stateDir,
-              "protectedSharing.disableMainMessagesConsent",
-              { ...mainInboxTarget(owner.profileId), owner },
-              assertOwner,
-            );
-            if (result !== "disabled") {
-              throw ownerRequired();
-            }
-          } finally {
-            release();
-          }
-        }),
-      );
-    },
     chatDisclosures: {
       hasActive: chatDisclosures.hasActive,
-      closeTrackedAdmission: (target: ProtectedChatTarget, signal: AbortSignal) =>
-        chatDisclosures.closeTrackedAdmission(target, AbortSignal.any([signal, shutdown.signal])),
+      closeTrackedAdmission: (
+        target: ProtectedChatTarget,
+        signal: AbortSignal,
+        mode?: Parameters<typeof chatDisclosures.closeTrackedAdmission>[2],
+      ) =>
+        chatDisclosures.closeTrackedAdmission(
+          target,
+          AbortSignal.any([signal, shutdown.signal]),
+          mode,
+        ),
     },
-    fetch(this: void, request: Request, onSettled?: OnProtectedResponseSettled) {
-      return fetchProtected(request, onSettled);
+    fetch(
+      this: void,
+      request: Request,
+      onSettled?: OnProtectedResponseSettled,
+      withClosedAdmission?: WithClosedProtectedChatAdmission,
+    ) {
+      return fetchProtected(request, onSettled, withClosedAdmission);
     },
     async drainUserRequests(signal?: AbortSignal) {
       releaseMaintenance.begin();

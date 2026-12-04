@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedChatShare } from "@openclaw/gateway-protocol/protected-sharing";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type { ProtectedAutomationReadAccess } from "../../src/state/protected-automation-sharing.js";
@@ -63,34 +64,38 @@ export async function runProtectedSharing<Key extends keyof Operations>(
 }
 
 export function createMainMessagesConsent(stateDir: string) {
-  const transitions = new Map<string, { pending: boolean; blocked: boolean }>();
+  const pending = new Set<string>();
+  const epochs = new Map<string, { blocked: boolean }>();
   const unavailable = () => new Error("Main Messages consent is no longer current.");
   return {
-    async change(profileId: string, write: () => Promise<void>) {
-      if (transitions.get(profileId)?.pending) {
-        throw new ProtectedError(
-          409,
-          "consent_busy",
-          "A Main Messages consent change is in progress.",
-        );
+    async change<T>(profileId: string, enable: boolean, write: () => Promise<T>): Promise<T> {
+      if (pending.has(profileId)) {
+        throw new ProtectedError(409, "busy", "A Main Messages consent change is in progress.");
       }
-      // Retire local releases before SQLite can commit. An uncertain write stays fenced.
-      const transition = { pending: true, blocked: true };
-      transitions.set(profileId, transition);
+      pending.add(profileId);
+      // Only Off retires releases before writing. A refused On must not disturb a live turn.
+      if (!enable) {
+        epochs.set(profileId, { blocked: true });
+      }
       try {
-        await write();
-        transition.blocked = false;
+        const result = await write();
+        epochs.set(profileId, { blocked: false });
+        return result;
+      } catch (error) {
+        if (hasSqliteWorkerOutcomeUnknown(error)) {
+          epochs.set(profileId, { blocked: true });
+        }
+        throw error;
       } finally {
-        transition.pending = false;
+        pending.delete(profileId);
       }
     },
     async bind(
       input: Operations["protectedSharing.readMainMessagesConsent"]["input"],
       assertAuthority: () => void,
     ) {
-      const current = transitions.get(input.ownerProfileId);
-      const isCurrent = () =>
-        transitions.get(input.ownerProfileId) === current && !current?.blocked;
+      const current = epochs.get(input.ownerProfileId);
+      const isCurrent = () => epochs.get(input.ownerProfileId) === current && !current?.blocked;
       if (!isCurrent()) {
         return undefined;
       }

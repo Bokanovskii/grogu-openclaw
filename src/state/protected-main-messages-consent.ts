@@ -62,8 +62,11 @@ export function writeMainMessagesConsent(
 
 export function readMainMessagesConsentGeneration(
   db: DatabaseSync,
-  input: MainMessagesNativeChat,
+  input: MainMessagesOwnerChat & { lifecycleRevision?: string },
 ): string | undefined {
+  if (input.lifecycleRevision === undefined) {
+    return undefined;
+  }
   return executeSqliteQuerySync(
     db,
     queries(db)

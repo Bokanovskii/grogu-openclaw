@@ -11,7 +11,7 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
-import { isProtectedAdmissionCurrent } from "./protected-admission-current.js";
+import { isProtectedAdmissionActive } from "./protected-admission-current.js";
 import type { ProtectedStoredDataEntry } from "./protected-feedback.js";
 import {
   readMainMessagesConsentGeneration,
@@ -159,8 +159,12 @@ export function reserveProtectedOwnerPrivateChat(
 
 export function markExistingProtectedChatPrivate(
   database: OpenClawStateDatabase,
-  input: MainMessagesNativeChat & { enableMainMessages?: true },
-): "marked" | "shared" | "owner_changed" {
+  input: MainMessagesNativeChat &
+    (
+      | { enableMainMessages?: never; confirmMainPrivate?: never }
+      | { enableMainMessages: true; confirmMainPrivate: boolean }
+    ),
+): "marked" | "shared" | "owner_changed" | "confirmation_required" {
   const admit = (stage: "transaction" | "commit") =>
     requestSqliteWorkerOperationAdmission({ stage, facts: input });
   admit("transaction");
@@ -175,6 +179,13 @@ export function markExistingProtectedChatPrivate(
       }
       if (hasRawChatDisclosure(db, input)) {
         return "shared";
+      }
+      if (
+        input.enableMainMessages &&
+        input.confirmMainPrivate !== true &&
+        !isProtectedChatOwnerPrivate(db, input)
+      ) {
+        return "confirmation_required";
       }
       executeSqliteQuerySync(
         db,
@@ -195,17 +206,9 @@ export function markExistingProtectedChatPrivate(
 }
 
 function isChatOwnerCurrent(current: OpenClawStateDatabase, input: MainMessagesOwnerChat): boolean {
-  const { db } = current;
   return (
     input.owner.profileId === input.ownerProfileId &&
-    isProtectedAdmissionCurrent(current, input.owner) &&
-    !executeSqliteQuerySync(
-      db,
-      queries(db)
-        .selectFrom("user_profile_access_denials")
-        .select("profile_id")
-        .where("profile_id", "=", input.ownerProfileId),
-    ).rows[0]
+    isProtectedAdmissionActive(current, input.owner)
   );
 }
 
@@ -226,10 +229,25 @@ export function readProtectedMainMessagesConsent(
   return readMainMessagesConsentGeneration(db, input);
 }
 
+export function readProtectedMainMessagesSettings(
+  current: OpenClawStateDatabase,
+  input: MainMessagesOwnerChat & { lifecycleRevision?: string },
+) {
+  const { db } = current;
+  if (!isSqliteStorageValueEncryptionStrict(db) || !isChatOwnerCurrent(current, input)) {
+    return undefined;
+  }
+  const marked = isProtectedChatOwnerPrivate(db, input);
+  return {
+    enabled: marked && Boolean(readMainMessagesConsentGeneration(db, input)),
+    mainPrivacyConfirmationRequired: !marked,
+  };
+}
+
 export function disableProtectedMainMessagesConsent(
   database: OpenClawStateDatabase,
   input: MainMessagesOwnerChat,
-): "disabled" | "owner_changed" {
+) {
   const admit = (stage: "transaction" | "commit") =>
     requestSqliteWorkerOperationAdmission({ stage, facts: input });
   admit("transaction");
@@ -240,8 +258,9 @@ export function disableProtectedMainMessagesConsent(
         return "owner_changed";
       }
       writeMainMessagesConsent(db, input);
+      const mainPrivacyConfirmationRequired = !isProtectedChatOwnerPrivate(db, input);
       admit("commit");
-      return "disabled";
+      return { enabled: false as const, mainPrivacyConfirmationRequired };
     },
     { path: database.path },
     { operationLabel: "protected.sharing.disableMainMessagesConsent" },

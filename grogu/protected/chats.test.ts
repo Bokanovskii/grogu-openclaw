@@ -82,7 +82,14 @@ function holdNextNativeAppendReply(t: TestContext, chatId: string) {
   );
 }
 
-void test("Main metadata PATCH holds the native write through settlement", async (t) => {
+for (const kind of ["Main", "ordinary"] as const) {
+  void test(`${kind} metadata PATCH holds the native write through settlement`, (t) =>
+    proveMetadataCustody(t, kind));
+  void test(`${kind} file actions drain under the lifecycle lock and reuse the admitted turn`, (t) =>
+    proveFileCustody(t, kind));
+}
+
+async function proveMetadataCustody(t: TestContext, kind: "Main" | "ordinary") {
   const chats = await createChats(t);
   const authority = { profileId: "metadata-owner", assertCurrent() {} };
   const otherAuthority = { ...authority, profileId: "other-metadata-owner" };
@@ -91,7 +98,7 @@ void test("Main metadata PATCH holds the native write through settlement", async
       chatId: protectedConversationId(owner.profileId, "main"),
       kind: "main",
     });
-  const chat = await main(authority);
+  const chat = kind === "Main" ? await main(authority) : await chats.create(authority);
   const other = await main(otherAuthority);
   const ordinary = await chats.create(authority, "Ordinary");
   const heldReply = holdNextNativeReply(
@@ -101,7 +108,7 @@ void test("Main metadata PATCH holds the native write through settlement", async
       isRecord(command.input) &&
       command.input.sessionKey === chats.scope(authority, chat.id).sessionKey,
   );
-  const rename = chats.rename(authority, chat.id, chat.version, "Renamed Main");
+  const rename = chats.rename(authority, chat.id, chat.version, "Renamed chat");
   const releaseReply = await Promise.race([
     heldReply,
     rename.then(() => assert.fail("Expected the real native metadata write")),
@@ -130,7 +137,7 @@ void test("Main metadata PATCH holds the native write through settlement", async
   ]);
   assert.equal(closed.status, "closed");
   try {
-    assert.equal((await chats.read(authority, chat.id)).title, "Renamed Main");
+    assert.equal((await chats.read(authority, chat.id)).title, "Renamed chat");
     await assert.rejects(chats.rename(authority, chat.id, renamed.version, "Refused"), {
       status: 503,
     });
@@ -149,16 +156,19 @@ void test("Main metadata PATCH holds the native write through settlement", async
   } finally {
     closed.reopen();
   }
-});
+}
 
-void test("Main file actions drain under the lifecycle lock and reuse the admitted turn", async (t) => {
+async function proveFileCustody(t: TestContext, kind: "Main" | "ordinary") {
   const chats = await createChats(t);
   const authority = { profileId: "file-owner", assertCurrent() {} };
-  const main = await chats.create(authority, "Main", "grogu", undefined, undefined, {
-    chatId: protectedConversationId(authority.profileId, "main"),
-    kind: "main",
-  });
-  const ordinary = await chats.create(authority, "Ordinary");
+  const chat =
+    kind === "Main"
+      ? await chats.create(authority, "Main", "grogu", undefined, undefined, {
+          chatId: protectedConversationId(authority.profileId, "main"),
+          kind: "main",
+        })
+      : await chats.create(authority);
+  const other = await chats.create(authority);
   const files = await createAuthorizedUserFiles({
     usersRoot: chats.usersRoot,
     profileId: authority.profileId,
@@ -166,11 +176,11 @@ void test("Main file actions drain under the lifecycle lock and reuse the admitt
     maxBytes: 64_000,
   });
   t.after(() => files.dispose());
-  const target = { ownerProfileId: authority.profileId, chatId: main.id };
-  const location = `chats/${main.id}/report.txt`;
+  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
+  const location = `chats/${chat.id}/report.txt`;
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const running = chats.withFileAction(authority, main.id, async () => {
+  const running = chats.withFileAction(authority, chat.id, async () => {
     entered.resolve();
     await release.promise;
     await files.create(location, "Synthetic report");
@@ -187,7 +197,7 @@ void test("Main file actions drain under the lifecycle lock and reuse the admitt
       return closure;
     });
   try {
-    assert.equal(await chats.withFileAction(authority, ordinary.id, async () => "open"), "open");
+    assert.equal(await chats.withFileAction(authority, other.id, async () => "open"), "open");
     assert.equal(drained, false);
   } finally {
     release.resolve();
@@ -198,7 +208,7 @@ void test("Main file actions drain under the lifecycle lock and reuse the admitt
   try {
     assert.equal((await files.read(location)).toString(), "Synthetic report");
     await assert.rejects(
-      chats.withFileAction(authority, main.id, async () => assert.fail("No new file action")),
+      chats.withFileAction(authority, chat.id, async () => assert.fail("No new file action")),
       { status: 503 },
     );
   } finally {
@@ -214,7 +224,7 @@ void test("Main file actions drain under the lifecycle lock and reuse the admitt
   const unknown = new SqliteWorkerError("Synthetic lost file write outcome", "outcome-unknown");
   const nested = chats.withFileAction(
     authority,
-    main.id,
+    chat.id,
     async () => {
       turn.release();
       throw unknown;
@@ -233,7 +243,7 @@ void test("Main file actions drain under the lifecycle lock and reuse the admitt
       status: 503,
     },
   );
-});
+}
 
 void test("the exact Main fence waits for a specialist reply's native writer settlement", async (t) => {
   const chats = await createChats(t);
@@ -1782,6 +1792,49 @@ async function seedSideReturn(t: TestContext) {
   );
   return { ...seeded, side, replies, widgetId };
 }
+
+void test("ordinary parent close drains a native side return and refuses new side transfers", async (t) => {
+  const { chats, authority, parent, side, replies } = await seedSideReturn(t);
+  const heldReply = holdNextNativeAppendReply(t, parent.id);
+  const input = { requestId: randomUUID(), messageIds: [replies[0]!.id] };
+  const returning = chats.returnSide(authority, side.id, input);
+  const releaseReply = await Promise.race([
+    heldReply,
+    returning.then(() => assert.fail("Expected the real native side return")),
+  ]);
+  const target = { ownerProfileId: authority.profileId, chatId: parent.id };
+  let drained = false;
+  const closing = chats.disclosures.closeTrackedAdmission(target, t.signal).then((closure) => {
+    drained = true;
+    return closure;
+  });
+  try {
+    const unrelated = await chats.disclosures.closeTrackedAdmission(
+      { ...target, chatId: side.id },
+      t.signal,
+    );
+    assert.equal(unrelated.status, "closed");
+    unrelated.reopen();
+    assert.equal(drained, false);
+  } finally {
+    releaseReply();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    assert.equal((await returning).message.text, "First side reply");
+    await assert.rejects(chats.createSide(authority, parent.id, { requestId: randomUUID() }), {
+      status: 503,
+    });
+    await assert.rejects(chats.returnSide(authority, side.id, input), { status: 503 });
+    assert.equal(
+      (await chats.read(authority, parent.id)).messages.at(-1)?.text,
+      "First side reply",
+    );
+  } finally {
+    closed.reopen();
+  }
+});
 
 void test("sending side replies adds one cited message to the parent without a model call", async (t) => {
   const { chats, authority, parent, side, replies, rawEvents, widgetId } = await seedSideReturn(t);

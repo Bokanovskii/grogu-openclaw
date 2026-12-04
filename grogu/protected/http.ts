@@ -294,7 +294,7 @@ import {
   isExactProtectedMainChat,
   protectedConversationId,
   readAuthoringDraft,
-  tracksProtectedChatTurnWrites,
+  tracksProtectedChatAdmission,
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
@@ -2726,7 +2726,7 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }
         const runId = context.first ? randomUUID() : (data.requestId ?? randomUUID());
-        if (!context.automationId && tracksProtectedChatTurnWrites(currentEntry, profile.id)) {
+        if (!context.automationId && tracksProtectedChatAdmission(currentEntry, profile.id)) {
           const target = { ownerProfileId: profile.id, chatId: id };
           chatWrite = replySource.admission?.owns(target)
             ? replySource.admission
@@ -2874,7 +2874,7 @@ export function createProtectedHttp(options: {
       parentLifecycleRevision,
       parentSessionId,
     } = admission;
-    const privateReplay = ownerPrivate && tracksProtectedChatTurnWrites(sessionEntry, profile.id);
+    const privateReplay = ownerPrivate && tracksProtectedChatAdmission(sessionEntry, profile.id);
     if (ownerPrivate) {
       timing.suppressLog();
     }
@@ -3181,23 +3181,23 @@ export function createProtectedHttp(options: {
       await checkRun();
     };
     let chatPublicationRequested = false;
-    let releaseMainToolAccess: (() => void) | undefined;
+    const toolAccessReleases = new Map<string, () => void>();
+    const pendingSourceWrites = new Set<Promise<unknown>>();
     const sessionAccess = {
       creatorProfileId: profile.id,
       ...(ownerPrivate ? { memoryDisabled: true as const } : {}),
-      ...(chatWrite || replySource.admission
-        ? {
-            transcriptWriteSettlement: {
-              sessionId: id,
-              observe(settlement: Promise<unknown>) {
-                chatWrite?.observe(settlement);
-                if (replySource.admission !== chatWrite) {
-                  replySource.admission?.observe(settlement);
-                }
-              },
-            },
+      transcriptWriteSettlement: {
+        sessionId: id,
+        observe(settlement: Promise<unknown>) {
+          chatWrite?.observe(settlement);
+          if (replySource.admission !== chatWrite) {
+            replySource.admission?.observe(settlement);
           }
-        : {}),
+          pendingSourceWrites.add(settlement);
+          const settled = () => pendingSourceWrites.delete(settlement);
+          void settlement.then(settled, settled);
+        },
+      },
       ...(context.automationContextAccess === "isolated" && !researchPass
         ? { isolatedAutomationRunReads: true as const }
         : {}),
@@ -3389,8 +3389,9 @@ export function createProtectedHttp(options: {
         let release: (() => void) | undefined;
         try {
           const entry = await chats.readEntry(runAuthority, targetId);
-          const crossChatMain = targetId !== id && isExactProtectedMainChat(entry, profile.id);
-          if (crossChatMain) {
+          const trackedCrossChat =
+            targetId !== id && tracksProtectedChatAdmission(entry, profile.id);
+          if (trackedCrossChat) {
             release = chatDisclosures.tryAcquireDisclosure({
               ownerProfileId: profile.id,
               chatId: targetId,
@@ -3401,16 +3402,16 @@ export function createProtectedHttp(options: {
           }
           if (
             targetId !== id &&
-            (crossChatMain || !ownerPrivate) &&
+            (trackedCrossChat || !ownerPrivate) &&
             (await chats.isOwnerPrivate(runAuthority, targetId))
           ) {
             return undefined;
           }
           await checkRun();
           // A tool's grant outlives this resolver and its result can feed the rest of the turn.
-          if (release && !releaseMainToolAccess) {
+          if (release && !toolAccessReleases.has(targetId)) {
             assertRun();
-            releaseMainToolAccess = release;
+            toolAccessReleases.set(targetId, release);
             release = undefined;
           }
           return {
@@ -4456,10 +4457,16 @@ export function createProtectedHttp(options: {
                 throw error;
               },
             )
-            .finally(() => {
+            .finally(async () => {
               chatWrite?.release();
               replySource.admission?.release();
-              releaseMainToolAccess?.();
+              if (toolAccessReleases.size && pendingSourceWrites.size) {
+                // Native source writes can finish after the runner has unwound on stop.
+                await Promise.allSettled(pendingSourceWrites);
+              }
+              for (const release of toolAccessReleases.values()) {
+                release();
+              }
             }),
         );
       },

@@ -34,6 +34,22 @@ try {
   const file = path.join(scratch, "synthetic.json");
   await writeFile(file, JSON.stringify({ value: 6 * 7 }));
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { value: 42 });
+  const { CopilotClient, RuntimeConnection } = await import("@microsoft/copilot-sdk");
+  const client = new CopilotClient({
+    mode: "empty",
+    runtime: RuntimeConnection.forInProcess({ baseDirectory: scratch }),
+    github: { useLoggedInUser: false },
+  });
+  try {
+    const sdkSession = await client.createSession({
+      workingDirectory: scratch,
+      github: { capi: { enabled: false }, telemetryEnabled: false },
+      tools: { availableTools: [] },
+    });
+    await sdkSession.disconnect();
+  } finally {
+    await client.stop();
+  }
   process.stdout.write(
     execFileSync("python3", ["/opt/member-runtime/smoke.py"], {
       encoding: "utf8",
@@ -80,6 +96,7 @@ try {
       ok: true,
       mcp: mcpVersion,
       playwright: require("playwright/package.json").version,
+      copilotSdkStarted: true,
       chromium: version.product,
       browserProcess,
       userAgent,

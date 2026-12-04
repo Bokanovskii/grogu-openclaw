@@ -834,6 +834,15 @@ build stops startup. If `dist/` is absent, source-only development continues to
 use TypeScript workers. Never combine workers and source from different builds.
 The installed launcher does not need to change.
 
+To prepare compiled startup plugin artifacts from the reviewed build, run
+`node grogu/protected/build-startup-plugins.mjs <full-source-commit>` after
+the main build. This emits five JavaScript plugin entries and a manifest
+under `dist/protected-startup-plugins/`. It records the content hashes of
+the build inputs and outputs. The bundles leave SDK imports with the host.
+The release archive digest must cover the manifest and artifacts. A stamp
+from the service account does not authenticate a build. This preparation
+does not change how the runtime loads plugins.
+
 The fixed macOS maintenance helper runs pinned pnpm 12.15.0 through its
 `bin/pnpm.mjs` Node fallback. Its install scripts are disabled, so do not assume
 that the package's top-level native launcher was installed or use the older

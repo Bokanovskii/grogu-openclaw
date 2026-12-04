@@ -36,7 +36,6 @@ import { protectedAutomationStorageLeases } from "./automation-storage-leases.js
 import { storageEntryOverheadBytes, type StorageAdmission } from "./capacity.js";
 import { protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
-import { managedResearchWebSourceIds } from "./managed-research.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataEntry } from "./storage-entry-quota.js";
 import {
@@ -52,7 +51,7 @@ type ReplyTopicReference = {
   topicId: string;
   mainMessageId?: string;
 };
-type Slot = { ledger: ResearchLedger; retired: boolean; webSourcesReady?: true };
+type Slot = { ledger: ResearchLedger; retired: boolean };
 type Projection = {
   facts: MemberCommittedBytes;
   settled: boolean;
@@ -588,9 +587,7 @@ export function createProtectedResearchStorage(input: {
       const eligible: ProtectedTopicOutcomeLane[] = [];
       for (const lane of ["member", "isolated"] as const) {
         const now = Date.now();
-        authority.assertCurrent();
-        const selected = slot(authority.profileId, lane);
-        const { ledger } = selected;
+        const ledger = owner.ledger(authority, lane);
         await authority.revalidate();
         authority.assertCurrent();
         const due = await ledger.run(
@@ -643,51 +640,6 @@ export function createProtectedResearchStorage(input: {
           );
         }
         if (actionable) {
-          if (!selected.webSourcesReady) {
-            await owner.mutate(authority, lane, (assertAdmission, admission) =>
-              ledger.run(
-                async (scope) => {
-                  const missing = new Set<string>(managedResearchWebSourceIds);
-                  let after: string | undefined;
-                  do {
-                    const page = await scope.execute({
-                      type: "request",
-                      input: {
-                        request: { action: "source_list", limit: 50, ...(after ? { after } : {}) },
-                        now,
-                      },
-                    });
-                    if (
-                      !isRecord(page) ||
-                      !Array.isArray(page.sources) ||
-                      (page.nextCursor !== null && typeof page.nextCursor !== "string")
-                    ) {
-                      throw new Error("The native Research source list returned an invalid page.");
-                    }
-                    for (const source of page.sources) {
-                      if (isRecord(source) && typeof source.id === "string") {
-                        missing.delete(source.id);
-                      }
-                    }
-                    after = page.nextCursor ?? undefined;
-                  } while (after && missing.size);
-                  for (const id of missing) {
-                    await scope.execute({
-                      type: "request",
-                      input: {
-                        request: { action: "source_set", id, minimumIntervalMinutes: 1 },
-                        now,
-                      },
-                    });
-                  }
-                },
-                assertAdmission,
-                true,
-                admission,
-              ),
-            );
-            selected.webSourcesReady = true;
-          }
           eligible.push(lane);
         }
       }

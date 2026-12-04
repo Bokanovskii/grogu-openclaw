@@ -2976,10 +2976,9 @@ unsafe or malformed, startup stops. If Brave rejects a search, the runtime
 reports the search failure instead of switching providers. Alcove does not
 inherit search credentials from personal Grogu.
 
-Managed Research registers separate `web-search` and `web-fetch` source budgets
-the first time an eligible lane runs. The budgets use the same public web tools
-as chats and retain their cooldown history across restarts. Other Research
-sources and existing budget settings are unchanged.
+Research uses the same public web tools as other Grogu turns. It does not
+register or require separate budgets for public search and fetch. Existing
+topic links and explicitly configured source budgets are unchanged.
 
 `GET /api/protected/v1/me` lists the fixed models and their supported reasoning
 levels. A signed-in profile can send its Copilot access token to

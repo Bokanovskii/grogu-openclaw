@@ -1,174 +1,50 @@
 import assert from "node:assert/strict";
-import { after, beforeEach, mock, test } from "node:test";
+import { after, mock, test } from "node:test";
+import { getPreparedModelRuntimePluginGeneration } from "../../src/agents/prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimeInput } from "../../src/agents/prepared-model-runtime.types.js";
-import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
-import {
-  automationModelDefaultPreference,
-  chatModelDefaultPreference,
-} from "./model-default-preferences.js";
 
-type Lease = { input: PreparedModelRuntimeInput; options: unknown; released: boolean };
-
-// The real owner builds plugins for seconds, so the subject runs over a stand-in that records each
-// lease and its release. The mock goes in before the subject loads, which only imports it lazily.
-const leases: Lease[] = [];
-let failingProvider: string | undefined;
+const requested: PreparedModelRuntimeInput[] = [];
+const generation = { remoteCatalog: null };
+let released = 0;
 const mocked = mock.module("../../src/agents/prepared-model-runtime.js", {
   exports: {
-    acquireAgentRunPreparedModelRuntime: async (
-      input: PreparedModelRuntimeInput,
-      options: unknown,
-    ) => {
-      if (input.runtimePluginSelections?.[0]?.provider === failingProvider) {
-        throw new Error("sk-live-secret from the provider");
-      }
-      const lease: Lease = { input, options, released: false };
-      leases.push(lease);
+    async acquireAgentRunPreparedModelRuntime(input: PreparedModelRuntimeInput) {
+      requested.push(input);
       return {
+        pluginGeneration: generation,
         [Symbol.asyncDispose]: async () => {
-          lease.released = true;
+          released++;
         },
       };
     },
   },
 });
 after(() => mocked.restore());
-const { readProtectedWarmupModels, warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
 
-const config: OpenClawConfig = {};
-const scope = {
-  config,
-  agentId: "protected",
-  agentDir: "/state/agents/protected/agent",
-  workspaceDir: "/state/workspace",
-};
+const { createProtectedSharedTurnRuntime } = await import("./turn-runtime.js");
 
-beforeEach(() => {
-  leases.length = 0;
-  failingProvider = undefined;
-});
-
-test("warming requests the runtime a protected turn requests, once per model, and releases it", async (t) => {
-  t.mock.method(console, "info", () => {});
-  const result = await warmProtectedTurnRuntimes(scope, [
-    { provider: "sparky", id: "qwen" },
-    { provider: "github-copilot", id: "gpt" },
-  ]);
-  assert.deepEqual(result, { warmed: 2, failed: 0, skipped: 0 });
-  assert.deepEqual(
-    leases.map(({ input }) => input),
-    [
-      {
-        ...scope,
-        allowGatewaySubagentBinding: false,
-        runtimePluginSelections: [{ provider: "sparky", modelId: "qwen", runtime: "openclaw" }],
-      },
-      {
-        ...scope,
-        allowGatewaySubagentBinding: false,
-        runtimePluginSelections: [
-          { provider: "github-copilot", modelId: "gpt", runtime: "openclaw" },
-        ],
-      },
-    ],
+test("startup and supported turns use the same confined provider set and close their leases", async () => {
+  const runtime = createProtectedSharedTurnRuntime(
+    { config: {}, workspaceDir: "/isolated/workspace", agentDir: "/isolated/agent" },
+    [{ provider: "github-copilot" }, { provider: "sparky" }, { provider: "github-copilot" }],
   );
-  assert.deepEqual(
-    leases.map(({ options }) => options),
-    [{ catalogMode: "static" }, { catalogMode: "static" }],
-  );
-  assert.deepEqual(
-    leases.map(({ released }) => released),
-    [true, true],
-  );
-});
-
-test("a model that fails to warm never stops the rest or leaks its error", async (t) => {
-  t.mock.method(console, "info", () => {});
-  const written: string[] = [];
-  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
-    written.push(String(chunk));
-    return true;
+  await runtime.warm("protected");
+  const { signal } = new AbortController();
+  for (const provider of ["github-copilot", "sparky"]) {
+    await runtime.run("protected", provider, signal, async () => {
+      assert.equal(getPreparedModelRuntimePluginGeneration(), generation);
+    });
+  }
+  await runtime.run("protected", "other", signal, async () => {
+    assert.equal(getPreparedModelRuntimePluginGeneration(), undefined);
   });
-  failingProvider = "github-copilot";
-  const result = await warmProtectedTurnRuntimes(scope, [
-    { provider: "sparky", id: "qwen" },
-    { provider: "github-copilot", id: "gpt" },
-    { provider: "openai", id: "luna" },
-  ]);
-  assert.deepEqual(result, { warmed: 2, failed: 1, skipped: 0 });
+  assert.equal(requested.length, 3);
+  assert.equal(released, 3);
+  assert.deepEqual(requested[0], requested[1]);
+  assert.deepEqual(requested[1], requested[2]);
+  assert.equal(requested[0]?.allowGatewaySubagentBinding, false);
   assert.deepEqual(
-    leases.map(({ input }) => input.runtimePluginSelections?.[0]?.provider),
-    ["sparky", "openai"],
-  );
-  assert.equal(
-    written.join("").includes("sk-live-secret"),
-    false,
-    "the provider's error text must stay out of stderr",
-  );
-  assert.deepEqual(
-    written.filter((line) => line.startsWith("Protected runtime warm-up")),
-    [
-      "Protected runtime warm-up failed for github-copilot (Error); its first request will build it.\n",
-    ],
-  );
-});
-
-test("no new build starts once the warm-up budget is spent", async (t) => {
-  t.mock.method(console, "info", () => {});
-  let clock = 0;
-  const result = await warmProtectedTurnRuntimes(
-    scope,
-    [
-      { provider: "sparky", id: "qwen" },
-      { provider: "github-copilot", id: "gpt" },
-      { provider: "openai", id: "luna" },
-    ],
-    { budgetMs: 60_000, now: () => (clock += 40_000) },
-  );
-  assert.deepEqual(result, { warmed: 1, failed: 0, skipped: 2 });
-  assert.deepEqual(
-    leases.map(({ input }) => input.runtimePluginSelections?.[0]?.provider),
-    ["sparky"],
-  );
-});
-
-test("saved member defaults warm before configured fallbacks without duplicate builds", async (t) => {
-  t.mock.method(console, "info", () => {});
-  const saved = new Map([
-    [
-      chatModelDefaultPreference,
-      new Map<string, unknown>([
-        ["owner", { provider: "github-copilot", id: "gpt-6-luna", accountGrantId: "grant" }],
-        ["member", { provider: "github-copilot", id: "gpt-6-luna" }],
-      ]),
-    ],
-    [
-      automationModelDefaultPreference,
-      new Map<string, unknown>([["member", { provider: "sparky", id: "automation-default" }]]),
-    ],
-  ]);
-  t.mock.module("../../src/state/user-preferences.js", {
-    exports: {
-      getUserPreferenceValues: async (_profileIds: readonly string[], key: string) => ({
-        values: saved.get(key),
-        isCurrent: () => true,
-      }),
-    },
-  });
-  const models = await readProtectedWarmupModels(
-    ["owner", "member"],
-    [
-      { provider: "sparky", id: "qwen" },
-      { provider: "github-copilot", id: "gpt-6-luna" },
-    ],
-  );
-  assert.deepEqual(await warmProtectedTurnRuntimes(scope, models), {
-    warmed: 3,
-    failed: 0,
-    skipped: 0,
-  });
-  assert.deepEqual(
-    leases.map(({ input }) => input.runtimePluginSelections?.[0]?.modelId),
-    ["gpt-6-luna", "automation-default", "qwen"],
+    requested[0]?.runtimePluginSelections?.map(({ provider }) => provider),
+    ["github-copilot", "sparky"],
   );
 });

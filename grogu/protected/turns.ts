@@ -159,7 +159,10 @@ import {
   withActivityFile,
 } from "./tool-events.js";
 import { createTurnProgress } from "./turn-progress.js";
-import { protectedTurnRuntimeInput } from "./turn-runtime.js";
+import {
+  protectedTurnRuntimeInput,
+  type createProtectedSharedTurnRuntime,
+} from "./turn-runtime.js";
 import type { ProtectedTurnMark } from "./turn-timing.js";
 
 export type { ProtectedModel };
@@ -1158,6 +1161,7 @@ export function createCanonicalProtectedTurns(options: {
   workspaceDir: string;
   agentDir: string;
   models: readonly ProtectedModel[];
+  sharedTurnRuntime?: ReturnType<typeof createProtectedSharedTurnRuntime>;
   resolveSparkyKey: () => Promise<string>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   browser?: ProtectedBrowserBroker;
@@ -1989,16 +1993,21 @@ export function createCanonicalProtectedTurns(options: {
             ),
           );
         };
-        const runCandidate: typeof runProtectedCandidate = (...args) =>
-          withRequestModelDestination(requestCredential.handle, () =>
-            qualifiedRuntimeAuth
-              ? qualifiedRuntimeAuth(() => runProtectedCandidate(...args))
-              : turn.scriptEvidence && !pilot
-                ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
-                    runProtectedCandidate(...args),
-                  )
-                : runProtectedCandidate(...args),
-          );
+        const runCandidate: typeof runProtectedCandidate = (...args) => {
+          const execute = () =>
+            withRequestModelDestination(requestCredential.handle, () =>
+              qualifiedRuntimeAuth
+                ? qualifiedRuntimeAuth(() => runProtectedCandidate(...args))
+                : turn.scriptEvidence && !pilot
+                  ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
+                      runProtectedCandidate(...args),
+                    )
+                  : runProtectedCandidate(...args),
+            );
+          return !turn.privateReplay && options.sharedTurnRuntime
+            ? options.sharedTurnRuntime.run(turn.target.agentId, args[0], turn.signal, execute)
+            : execute();
+        };
         const routed = turn.input.fallback
           ? await runEmbeddedAgentEntry({
               preparedRunAdmission: admission,

@@ -169,7 +169,7 @@ function transcriptText(content: unknown): string {
       : "";
 }
 
-function memberFacingAlertText(text: string): string {
+function memberFacingAlertText(text: string, allowRoutine = false): string {
   const internalCopy =
     /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|no research (?:sources|providers) were available|source_list|I made no fresh web checks|(?:recheck|next check) was proposed|proposed the next check|I logged the uncertainty|(?:missing|no) retirement (?:authorization|admission)|no (?:Main )?post was (?:delivered|staged|sent))\b/iu;
   const body = text
@@ -192,7 +192,7 @@ function memberFacingAlertText(text: string): string {
     .split(/\n|(?<=[.!?;])\s+/u)
     .some((line) => {
       const subject = line.replace(/^[^\p{L}\p{N}]+/u, "").trim();
-      return subject && !routine.test(subject);
+      return subject && (allowRoutine || !routine.test(subject));
     })
     ? body
     : "";
@@ -202,8 +202,12 @@ export function hasMemberFacingMainAlert(text: string): boolean {
   return Boolean(memberFacingAlertText(text));
 }
 
-function mainAlertText(text: string, alert: ProtectedAutomationAlert): string {
-  const body = memberFacingAlertText(text);
+function mainAlertText(
+  text: string,
+  alert: ProtectedAutomationAlert,
+  allowRoutine: boolean,
+): string {
+  const body = memberFacingAlertText(text, allowRoutine);
   const literal = (text: string) => escapeMarkdownText(text.trim().replace(/\s+/gu, " "));
   const name = alert.automationName && literal(alert.automationName);
   const topic = alert.topicTitle && literal(alert.topicTitle);
@@ -1528,6 +1532,7 @@ export function createProtectedChats(options: {
         text: string;
         expectedLifecycleRevision?: string | null;
         requireUnmarkedDestination?: true;
+        allowRoutineAlert?: true;
         alert?: ProtectedAutomationAlert;
         creationIntent?: ProtectedAutomationStartRequest;
         creationReceipt?: ProtectedAutomationCreationReceipt;
@@ -1588,7 +1593,11 @@ export function createProtectedChats(options: {
                 if (message.role !== "assistant") {
                   return null;
                 }
-                const text = mainAlertText(transcriptText(message.content), alert);
+                const text = mainAlertText(
+                  transcriptText(message.content),
+                  alert,
+                  input.allowRoutineAlert === true,
+                );
                 if (!text) {
                   throw new ProtectedError(
                     409,

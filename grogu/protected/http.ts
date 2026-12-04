@@ -4614,6 +4614,10 @@ export function createProtectedHttp(options: {
   ) => {
     const definition = automation.definition;
     const managed = isManagedResearchAutomation(member.profileId, automation.id);
+    const alertByDefault = trigger === "scheduled" && !managed;
+    const notificationsDisabled = /^(?:never(?: notify)?|do not notify)[.!]?$/iu.test(
+      definition.whenToNotify.trim(),
+    );
     const authority = automationAuthority(member, {
       automationId: automation.id,
       runId,
@@ -4633,7 +4637,10 @@ export function createProtectedHttp(options: {
       `Automation: ${definition.name}`,
       managed ? managedResearchInstructions : definition.instructions,
       `Notification intent: ${definition.whenToNotify}`,
-      "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main. Decide before calling sessions_send mode=post to Main.",
+      alertByDefault
+        ? "A successful scheduled report alerts by default, even with no change. Call notification_decision with notify:false only if this member's explicit notification intent says not to alert on this result. Never suppress a report simply because it is routine. The host enforces quiet hours."
+        : "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main.",
+      "Record a positive decision before calling sessions_send mode=post to Main.",
       'Write any Main post or alert as short, self-contained Markdown. Lead with the specific subject and what happened, so it makes sense without previous chats. State why it matters to the member. Use a short paragraph, and use bullets only for distinct supporting facts. Explain unfamiliar names or acronyms on first use and distinguish confirmed facts from reported claims. Add a useful source or next action when available. The host labels the automation and Research topic; don\'t repeat that label. Omit internal budgets, retry schedules, access rules, staging, and delivery failures. Never use a generic heading like "Result ready".',
       ...(definition.doneWhen
         ? [
@@ -4697,7 +4704,7 @@ export function createProtectedHttp(options: {
         notify = decision;
       },
       authorizeAutomationMainPost: (text) => {
-        if (notify !== true && completedReason === undefined) {
+        if ((notificationsDisabled || notify !== true) && completedReason === undefined) {
           throw new ProtectedError(
             409,
             "notification_not_requested",
@@ -4729,14 +4736,15 @@ export function createProtectedHttp(options: {
     releaseChatCreation?.();
     await turn.response.body?.cancel();
     const result = await turn.completion;
-    if (result.outcome === "complete" && notify === undefined) {
+    if (result.outcome === "complete" && notify === undefined && !alertByDefault) {
       process.stderr.write(
         "Protected automation completed without a notification decision; no alert sent.\n",
       );
     }
     return {
       // A completed watch always tells the member that it paused.
-      notify: completedReason !== undefined || (notify ?? false),
+      notify:
+        completedReason !== undefined || (!notificationsDisabled && (notify ?? alertByDefault)),
       mainPostStaged,
       ...result,
       proposedDelayMs: result.outcome === "complete" ? proposedDelayMs : undefined,
@@ -5799,7 +5807,7 @@ export function createProtectedHttp(options: {
                 (turn.completed !== undefined ||
                   turn.mainPostStaged ||
                   (!isManagedResearchAutomation(member.profileId, automation.id) &&
-                    hasMemberFacingMainAlert(reply.text))),
+                    (trigger === "scheduled" || hasMemberFacingMainAlert(reply.text)))),
               ...(turn.mainPostStaged ? { mainPostStaged: true as const } : {}),
               transcript: {
                 sessionKey: chats.scope(runAuthority.authority, chatId).sessionKey,

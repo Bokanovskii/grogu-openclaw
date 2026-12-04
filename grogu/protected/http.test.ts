@@ -1268,7 +1268,7 @@ void test(
         const isolatedDraft: ProtectedAutomationDraft = {
           name: "Synthetic isolated automation",
           instructions: "Isolated saved-file proof: save the requested final text report.",
-          whenToNotify: "After each briefing.",
+          whenToNotify: "Never notify.",
           agentId: "grogu",
           model: { provider: "sparky", id: "synthetic" },
           thinking: "low",
@@ -1452,12 +1452,22 @@ void test(
         const isolatedDelivery = waitForDelivery("scheduled", [], isolatedId);
         const automationRequestStart = requests.length;
         const browsersBeforeAutomation = browserSessions.opened;
+        // A scheduled report can finish without a model notification decision.
+        notifyAutomation = undefined;
         t.mock.timers.tick(60_000);
         const [scheduledRun, isolatedRun] = await Promise.all([
           scheduledDelivery,
           isolatedDelivery,
         ]);
+        notifyAutomation = true;
         assert.equal(isolatedRun.status, "succeeded");
+        assert.equal(
+          (await (await automationCall("/automations/inbox")).json()).entries.some(
+            (row: { runId: string }) => row.runId === isolatedRun.id,
+          ),
+          false,
+          "an explicit Never notify rule stays quiet even if the model omits a decision",
+        );
         const isolatedFileRequests = requests
           .slice(automationRequestStart)
           .filter((request) =>

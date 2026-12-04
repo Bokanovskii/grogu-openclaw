@@ -3912,8 +3912,9 @@ admitted, immutable Google account ID. The exchange supplies the ID token,
 but only the verifier establishes identity. The read adapter receives a bearer
 token only for the admitted operation;
 the custody result contains the read result or an explicit disconnected or
-reauthorization-required outcome. Refresh is injected and can return a new
-verified access grant or require sign-in; custody never accepts a refresh token.
+reauthorization-required outcome. The installed online custody accepts only
+access grants. Its OAuth request remains `access_type=online` and its exchange
+rejects refresh tokens.
 
 The store must encrypt the grant in the existing protected storage owner,
 compare and replace by version in the writer transaction, and invalidate older
@@ -3934,6 +3935,32 @@ the new version from the commit receipt. A missing receipt leaves the affected
 authority closed pending reconciliation. Member removal replaces each grant
 with a new token-free fence in the same transaction. Re-admission does not
 restore the grant; ordinary restarts and deployments retain valid grants.
+
+The [source-only offline storage contract](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7395880502)
+adds an optional `offline` object with `clientId` and `refreshToken` alongside
+the access grant inside the same encrypted, versioned owner Gmail slot. No
+table, migration, or backfill is needed. The installed runtime does not bind
+the offline writer. The private writer requires an explicit owner profile,
+Google subject, OAuth client, continuity assertion, and live operation
+authority. An existing online grant cannot be converted: offline sign-in must
+start from an empty or retired slot. Rotation or disconnect must name the exact
+offline version published under the same writer binding. A new binding cannot
+resume an existing offline record, and a managed recovery generation cannot
+reuse it.
+
+Online reads and writes reject offline records without returning the credential;
+native member retirement still replaces them with token-free tombstones even
+when the offline writer is not bound. The immediate predecessor's strict
+online record decoder also refuses this shape, including during member removal.
+That is a denial, not rollback compatibility: do not downgrade to an older
+release against offline records, even with Gmail disabled.
+Before any activation, qualify the exact release and live continuity, including
+restore and downgrade. A later provider integration must prove explicit offline
+consent and Google's exact account, client, and scopes (`openid`, `email`, and
+`gmail.messages.readonly`), and handle provider refresh, revocation and
+reauthorization without treating a consent challenge as unattended approval.
+This storage slice neither requests an offline grant nor gives a reader access
+to its refresh material.
 
 The [accepted recovery design](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7299187755)
 keeps a private authority next to the protected storage key, outside shared

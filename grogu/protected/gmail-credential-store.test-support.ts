@@ -51,11 +51,11 @@ export async function openTestGmailCredentialStore(t: TestContext) {
       dirs.cleanup();
     }
   });
-  async function start() {
+  async function start(offline?: Parameters<typeof createProtectedGmailCredentialStore>[2]) {
     owner = await acquireProtectedStateOwner(stateDir);
     assert.ok(owner);
     await prepareProtectedSharedState(stateDir, owner.assertCurrent);
-    store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent);
+    store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent, offline);
   }
   owner = await acquireProtectedStateOwner(stateDir);
   assert.ok(owner);

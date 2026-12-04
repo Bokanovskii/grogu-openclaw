@@ -2266,7 +2266,17 @@ arguments. The canonical runner exposes only the granted `calendar_list_events`,
 `gmail_search_threads`, and `recent_messages` tools on that turn. It rechecks
 the configured owner's admission revision, exact Main lifecycle, active run,
 privacy marker, and connection authority before the read and before releasing
-the result to the model. Ungranted turns keep their existing tools and prompt.
+the result to the model. A grant authorizes only those fixed reads on that turn
+and never passes to a specialist.
+
+The durable marker also limits tool execution on every later Main turn and on
+request-owned specialists started from Main, including retries. Without a grant,
+the only tool available is reading documents already admitted to that chat,
+when present. Replies and compaction still use the private transcript. The
+model cannot route or spawn more agents, call other sessions, publish files or
+widgets, or use web search, fetch, browser navigation, or scripts from this
+scope. Even a read-only search or URL can send private text to another service.
+Unmarked chats keep their ordinary tools.
 
 Exact owner-private Main turns are excluded from runtime log and diagnostic
 capture, even with payload debugging enabled. The committed chat marker applies to
@@ -2277,10 +2287,10 @@ normal diagnostics.
 The installed service does not call the marker operation, supply this host, or
 load the connector tool plugin. This proof uses no account, credentials, or
 live connector data. Live use still needs an approved operation-selection and
-provider/credential owner, and a separate guard for script and browser actions
-that could redistribute connector-derived content on later turns. Other chats, stored run chats,
-scheduled grants, specialist turns, automation runs (including isolated runs),
-and browser/profile access are separate and are not enabled by this proof.
+provider/credential owner. This restriction does not grant permanent connector
+permission or promise browser or script parity in private Main. Other chats,
+stored run chats, scheduled grants, automation runs (including isolated runs),
+and browser/profile access are not enabled by this proof.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads

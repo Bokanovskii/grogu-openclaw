@@ -167,6 +167,23 @@ function transcriptText(content: unknown): string {
       : "";
 }
 
+function mainAlertText(text: string): string {
+  const internalCopy =
+    /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|(?:recheck|next check) was proposed|I logged the uncertainty)\b/iu;
+  return text
+    .split(/\r?\n/u)
+    .map((line) => {
+      if (!internalCopy.test(line)) {
+        return line;
+      }
+      const retained = line.split(/;\s+|(?<=[.!?])\s+/u).filter((part) => !internalCopy.test(part));
+      const text = retained.join("; ").trim();
+      return text && !/[.!?]$/u.test(text) ? `${text}.` : text;
+    })
+    .join("\n")
+    .trim();
+}
+
 export function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft | undefined {
   const value = entry.pluginExtensions?.[AUTOMATIONS_CHAT_PLUGIN_ID]?.draft;
   if (value === undefined) {
@@ -1384,6 +1401,24 @@ export function createProtectedChats(options: {
         idempotencyKey: input.operationId,
         assertCurrent: authority.assertCurrent,
         message,
+        ...(input.alert
+          ? {
+              beforeMessageWrite: ({ message }) => {
+                if (message.role !== "assistant") {
+                  return null;
+                }
+                const text = mainAlertText(transcriptText(message.content));
+                if (!text) {
+                  throw new ProtectedError(
+                    409,
+                    "delivery_pending",
+                    "There is no member-facing Main update.",
+                  );
+                }
+                return { ...message, content: [{ type: "text", text }] };
+              },
+            }
+          : {}),
         onMessageCommitted: (receipt) => {
           if (
             !isRecord(receipt.message) ||

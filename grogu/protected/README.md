@@ -2911,6 +2911,11 @@ The listener does not shorten a provider's wait hint to fit the window. It does
 not replay an accepted stream. If Sparky stays busy, Alcove asks the member to
 wait a moment and try again.
 
+The private runtime log records one `sparky-refusal` event per non-OK Sparky
+response. It contains the HTTP status, parsed retry delay, boolean retry hint,
+and allowlisted error code and type. Unknown descriptors appear as `other`.
+It does not include error messages, raw headers, or request identifiers.
+
 Sparky's context window is 262,144 tokens, the limit its server enforces. The
 model picker and the runtime use the same value, so compaction starts near the
 full window. Each reply is still limited to 8,192 tokens. A long prompt that is

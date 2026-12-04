@@ -1,7 +1,40 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { APIError } from "openai";
 import { getAiTransportHost } from "../host.js";
 import { parseRetryAfterErrorSeconds } from "../internal/retry-after.js";
+
+const sparkyRefusalDescriptors = new Set([
+  "concurrency_limit_exceeded",
+  "insufficient_quota",
+  "invalid_request_error",
+  "overloaded_error",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "server_error",
+  "upstream_error",
+]);
+
+function logProtectedSparkyRefusal(error: unknown, nowMs: number): void {
+  if (!(error instanceof APIError) || error.status === undefined || error.status < 300) {
+    return;
+  }
+  const retryAfter = parseRetryAfterErrorSeconds(error, nowMs);
+  const shouldRetry = error.headers?.get("x-should-retry");
+  const descriptor = (value: string | null | undefined) =>
+    value == null ? null : sparkyRefusalDescriptors.has(value) ? value : "other";
+  getAiTransportHost().logInfo(
+    "sparky-refusal",
+    JSON.stringify({
+      status: error.status,
+      retryAfterSeconds: retryAfter === Infinity ? "overflow" : (retryAfter ?? null),
+      shouldRetry:
+        shouldRetry === "true" || shouldRetry === "false" ? shouldRetry === "true" : null,
+      errorCode: descriptor(error.code),
+      errorType: descriptor(error.type),
+    }),
+  );
+}
 
 function admissionAbortReason(signal?: AbortSignal): Error {
   return signal?.reason == null
@@ -88,6 +121,9 @@ export async function retrySparkyAdmission<T>(
     try {
       return await open();
     } catch (error) {
+      if (protectedRuntime) {
+        logProtectedSparkyRefusal(error, now());
+      }
       if (!admissionRejected(error) || attempt >= maxRetries) {
         throw error;
       }

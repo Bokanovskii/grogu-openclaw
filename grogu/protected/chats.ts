@@ -85,6 +85,7 @@ import {
   runExclusiveSessionLifecycleMutation,
 } from "../../src/sessions/session-lifecycle-admission.js";
 import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
+import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
 import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
 import {
   isTranscriptOnlyOpenClawAssistantMessage,
@@ -167,10 +168,10 @@ function transcriptText(content: unknown): string {
       : "";
 }
 
-function mainAlertText(text: string): string {
+function mainAlertText(text: string, alert: ProtectedAutomationAlert): string {
   const internalCopy =
     /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|(?:recheck|next check) was proposed|I logged the uncertainty)\b/iu;
-  return text
+  const body = text
     .split(/\r?\n/u)
     .map((line) => {
       if (!internalCopy.test(line)) {
@@ -182,6 +183,10 @@ function mainAlertText(text: string): string {
     })
     .join("\n")
     .trim();
+  const literal = (text: string) => escapeMarkdownText(text.trim().replace(/\s+/gu, " "));
+  const name = alert.automationName && literal(alert.automationName);
+  const topic = alert.topicTitle && literal(alert.topicTitle);
+  return body && name ? `**From ${name}${topic ? `: ${topic}` : ""}**\n\n${body}` : body;
 }
 
 export function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft | undefined {
@@ -1393,6 +1398,7 @@ export function createProtectedChats(options: {
         ...(input.creationReceipt ? { protectedAutomationCreated: input.creationReceipt } : {}),
         ...(input.binding ? { protectedReplyBinding: input.binding } : {}),
       };
+      const { alert } = input;
       let committed: { messageId: string; completedAtMs: number; text: string } | undefined;
       const saved = await appendExactAssistantMessageToSessionTranscript({
         ...scope(authority, id),
@@ -1401,13 +1407,13 @@ export function createProtectedChats(options: {
         idempotencyKey: input.operationId,
         assertCurrent: authority.assertCurrent,
         message,
-        ...(input.alert
+        ...(alert
           ? {
               beforeMessageWrite: ({ message }) => {
                 if (message.role !== "assistant") {
                   return null;
                 }
-                const text = mainAlertText(transcriptText(message.content));
+                const text = mainAlertText(transcriptText(message.content), alert);
                 if (!text) {
                   throw new ProtectedError(
                     409,

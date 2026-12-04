@@ -3569,7 +3569,7 @@ void test("quiet decisions retain results without owner or follower notification
       ownerSubject: r.f.ownerSubject,
       main: { chatId: "synthetic-main", messageId: "synthetic-message" },
       automationName: "Rain watch",
-      text: "🌧️ **Rain threshold** met now\n- Expect **12 mm** by noon",
+      text: "**From Rain watch**\n\n🌧️ **Rain threshold** met now\n- Expect **12 mm** by noon",
       automation: {
         profileId: r.f.ownerId,
         automationId: r.f.automationId,

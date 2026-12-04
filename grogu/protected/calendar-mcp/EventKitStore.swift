@@ -1,9 +1,42 @@
+import Darwin
 import EventKit
 import Foundation
+
+func calendarAuthorizationProbeChannel() -> FileHandle? {
+  let fd = STDIN_FILENO
+  var uid: uid_t = 0
+  var gid: gid_t = 0
+  guard getuid() == 501, geteuid() == 501, getpeereid(fd, &uid, &gid) == 0, uid == 0
+  else { return nil }
+  var peer = sockaddr_un()
+  var length = socklen_t(MemoryLayout<sockaddr_un>.size)
+  let connected = withUnsafeMutablePointer(to: &peer) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &length) }
+  }
+  guard connected == 0, peer.sun_family == sa_family_t(AF_UNIX),
+    withUnsafeBytes(of: peer.sun_path, { bytes in
+      bytes.prefix(while: { $0 != 0 }).elementsEqual(
+        "/private/var/db/ai.grogu.calendar-status/result".utf8
+      )
+    })
+  else { return nil }
+  return .standardInput
+}
 
 @available(macOS 14.0, *)
 struct EventKitStore: CalendarStore {
   private let store = EKEventStore()
+
+  static func authorizationProbeByte() -> UInt8 {
+    switch EKEventStore.authorizationStatus(for: .event) {
+    case .notDetermined: return 0
+    case .denied: return 1
+    case .fullAccess: return 2
+    case .restricted: return 3
+    case .writeOnly: return 4
+    @unknown default: return 255
+    }
+  }
 
   static func authorization() -> CalendarState {
     switch EKEventStore.authorizationStatus(for: .event) {

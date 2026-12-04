@@ -158,6 +158,28 @@ trap 'retain_lock=1; echo "Release interrupted. Inspect active preparation befor
   exit 73
 }
 case "${1-}" in
+  calendar-authorization-status)
+    [ "$#" -eq 1 ] || exit 64
+    controller="$HELPERS/ai.grogu.personal-reader-control"
+    [ -f "$controller" ] && [ ! -L "$controller" ] &&
+      [ "$(stat -f '%u:%g:%Lp:%l' "$controller")" = 0:0:755:1 ] || exit 77
+    for path in / /Library "$HELPERS"; do
+      [ -d "$path" ] && [ ! -L "$path" ] &&
+        [ "$(stat -f '%u:%Lp' "$path")" = 0:755 ] || exit 77
+    done
+    for path in / /Library "$HELPERS" "$controller"; do
+      metadata="$(/bin/ls -lde "$path")" || exit 77
+      case "$metadata" in *'
+'*) exit 77 ;; esac
+    done
+    retain_lock=1
+    status=0
+    /usr/bin/env -i PATH="$PATH" /usr/bin/python3 -I -S -B "$controller" \
+      --release-calendar-authorization-status </dev/null || status=$?
+    probe=/private/var/db/ai.grogu.calendar-status
+    if [ ! -e "$probe" ] && [ ! -L "$probe" ]; then retain_lock=0; fi
+    exit "$status"
+    ;;
   seaglass-dry)
     [ "$#" -eq 1 ] || exit 64
     dry="$HELPERS/ai.grogu.seaglass-dry.py"
@@ -368,6 +390,7 @@ try:
                 "e8607386dbc7baeeb16bd569d12fce1a88bafaed9092fef71bdf77e3b0410696",
                 "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c",
                 "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902",
+                "88a9b6562a37799a5a158d7dc66a5a6439c3f8e29945def3f01e3c617864560d",
             }
         ):
             raise ValueError("Installed entry helpers differ from reviewed predecessors.")

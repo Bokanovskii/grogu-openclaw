@@ -2,6 +2,7 @@
 """Root-side control for the fixed Grogu personal reader. Not installed by this tree."""
 
 from contextlib import closing, contextmanager
+import ctypes
 import fcntl
 import json
 import os
@@ -24,6 +25,15 @@ LABEL = "ai.grogu.personal-reader"
 DOMAIN = "gui/501"
 TARGET = f"{DOMAIN}/{LABEL}"
 LAUNCHER = f"/Library/PrivilegedHelperTools/{LABEL}"
+CALENDAR_APP = "/Library/PrivilegedHelperTools/Grogu Calendar Reader.app"
+CALENDAR_BINARY = f"{CALENDAR_APP}/Contents/MacOS/ai.grogu.calendar-reader"
+CALENDAR_STATUS_LABEL = "ai.grogu.calendar-status"
+CALENDAR_STATUS_ROOT = Path(f"/private/var/db/{CALENDAR_STATUS_LABEL}")
+CALENDAR_STATUS_TARGET = f"{DOMAIN}/{CALENDAR_STATUS_LABEL}"
+CALENDAR_STATUS = {
+    b"\x00": "notDetermined", b"\x01": "denied", b"\x02": "fullAccess",
+    b"\x03": "restricted", b"\x04": "writeOnly",
+}
 PORT = ("127.0.0.1", 18792)
 LEASE_MS = 60_000
 INTERVAL_MS = 1_000
@@ -184,6 +194,125 @@ class MacReader:
 
     def stop(self):
         return (self.absent() or self.launchctl("bootout", TARGET) == 0) and self.clear()
+
+
+def status_launchctl(*args):
+    return subprocess.run(
+        ("/bin/launchctl", *args), timeout=5, check=False,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cwd="/", env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+    )
+
+
+def verify_status_peer(connection, pid):
+    if connection.getsockopt(0, 2) != pid:  # Darwin SOL_LOCAL, LOCAL_PEERPID
+        raise Refused
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    uid, gid = ctypes.c_uint(), ctypes.c_uint()
+    if libc.getpeereid(connection.fileno(), ctypes.byref(uid), ctypes.byref(gid)) != 0 or uid.value != 501:
+        raise Refused
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    path = ctypes.create_string_buffer(4096)
+    if libproc.proc_pidpath(pid, path, len(path)) <= 0 or path.value != os.fsencode(CALENDAR_BINARY):
+        raise Refused
+
+
+def status_job(plist):
+    job = status_launchctl("print", CALENDAR_STATUS_TARGET)
+    if job.returncode == 113:
+        return None
+    if job.returncode != 0 or re.findall(rb"^\s*path = ([^\n]+)$", job.stdout, re.MULTILINE) != [
+        os.fsencode(plist),
+    ]:
+        raise Refused
+    return job.stdout
+
+
+def status_job_pids(job):
+    return re.findall(rb"^\s*pid = ([1-9][0-9]*)\s*$", job, re.MULTILINE)
+
+
+def retire_calendar_status(plist, pid):
+    job = status_job(plist)
+    if job is not None:
+        if status_job_pids(job) not in ([], [str(pid).encode("ascii")]):
+            raise Refused
+        if status_launchctl("bootout", CALENDAR_STATUS_TARGET).returncode:
+            raise Refused
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if status_job(plist) is None:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+        time.sleep(0.05)
+    raise Refused
+
+
+def check_status_ancestry(directory):
+    for parent in directory.parents:
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise Refused
+
+
+def calendar_authorization_status(directory, current_login):
+    if not current_login() or status_launchctl("print", CALENDAR_STATUS_TARGET).returncode != 113:
+        raise Refused
+    # A lost launch receipt or unconfirmed retirement leaves the namespace fenced.
+    directory.mkdir(mode=0o700)
+    plist = directory / "launch.plist"
+    result = directory / "result"
+    receipt = directory / "pid"
+    settled = True
+    try:
+        plist.write_bytes(plistlib.dumps({
+            "Label": CALENDAR_STATUS_LABEL,
+            "ProgramArguments": [LAUNCHER, "--calendar-authorization-status"],
+        }))
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(result))
+            result.chmod(0o622)
+            listener.listen(1)
+            listener.settimeout(10)
+            directory.chmod(0o711)
+            if not current_login():
+                raise Refused
+            settled = False
+            if status_launchctl("bootstrap", DOMAIN, str(plist)).returncode != 0:
+                raise Refused
+            started = status_launchctl("kickstart", "-p", CALENDAR_STATUS_TARGET)
+            if started.returncode != 0 or not re.fullmatch(rb"[1-9][0-9]{0,8}", started.stdout.strip()):
+                raise Refused
+            pid = int(started.stdout)
+            if pid <= 1:
+                raise Refused
+            connection = None
+            try:
+                receipt.write_text(f"{pid}\n", encoding="ascii")
+                connection, _ = listener.accept()
+                connection.settimeout(5)
+                output = connection.recv(2)
+                verify_status_peer(connection, pid)
+                job = status_job(plist)
+                if not job or status_job_pids(job) != [str(pid).encode("ascii")] or (
+                    output not in CALENDAR_STATUS or not current_login()
+                ):
+                    raise Refused
+            finally:
+                try:
+                    retire_calendar_status(plist, pid)
+                    settled = True
+                finally:
+                    if connection is not None:
+                        connection.close()
+    finally:
+        if settled:
+            for path in (result, plist, receipt):
+                path.unlink(missing_ok=True)
+            directory.rmdir()
+    return CALENDAR_STATUS[output]
 
 
 def registered(config, binding):
@@ -415,7 +544,25 @@ def load_config(directory):
 
 
 def main():
-    if len(sys.argv) != 1 or sys.platform != "darwin" or os.geteuid() != 0:
+    if sys.platform != "darwin" or os.getuid() != 0 or os.geteuid() != 0:
+        return 64
+    if sys.argv[1:] == ["--release-calendar-authorization-status"]:
+        # The release helper authenticates the operator and holds this directory.
+        # The ordinary no-arguments sudo rule cannot reach this branch.
+        lock = Path("/private/var/run/ai.grogu.protected.release")
+        try:
+            lock_info = lock.lstat()
+            if not stat.S_ISDIR(lock_info.st_mode) or lock_info.st_uid != 0 or stat.S_IMODE(lock_info.st_mode) != 0o700:
+                raise Refused
+            check_status_ancestry(CALENDAR_STATUS_ROOT)
+            os.umask(0o077)
+            status = calendar_authorization_status(CALENDAR_STATUS_ROOT, MacReader(ROOT).current_login)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            print("Calendar authorization status refused.", file=sys.stderr)
+            return 74
+        print(status)
+        return 0
+    if len(sys.argv) != 1:
         return 64
     try:
         for directory in (ROOT, *ROOT.parents):

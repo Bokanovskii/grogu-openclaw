@@ -50,6 +50,51 @@ def write_payload(payload):
 
 
 class PackageTest(unittest.TestCase):
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS app bundle")
+    def test_signed_app_probe_never_opens_store_or_requests_access(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / "Grogu Calendar Reader.app"
+            contents = app / "Contents"
+            (contents / "MacOS").mkdir(parents=True)
+            shutil.copyfile(build.CALENDAR / "Info.plist", contents / "Info.plist")
+            executable = contents / "MacOS/ai.grogu.calendar-reader"
+            doubles = root / "ProbeFixture.swift"
+            doubles.write_text("""
+                func calendarAuthorizationProbeChannel() -> FileHandle? { .standardOutput }
+                struct EventKitStore: CalendarStore {
+                  init() { fatalError("opened EventKit") }
+                  static func authorizationProbeByte() -> UInt8 { 2 }
+                  static func authorization() -> CalendarState { fatalError("entered read mode") }
+                  func calendar(id: String) -> CalendarEntry? { fatalError("read calendar") }
+                  func enumerateEvents(calendarId: String, window: DateInterval,
+                    includeScheduledFields: Bool, visit: (CalendarEvent) -> Bool
+                  ) throws { fatalError("read events") }
+                }
+                @MainActor enum CalendarPermission {
+                  static func run() { fatalError("requested permission") }
+                }
+                import Foundation
+            """, encoding="utf-8")
+            subprocess.run(
+                [*build.COMPILER, "-swift-version", "5", doubles, *(build.CALENDAR / path for path in (
+                    "CalendarReader.swift", "CalendarMCP.swift", "main.swift",
+                )), "-o", executable], check=True,
+            )
+            build.sign(app, "ai.grogu.calendar-reader", "-", "--timestamp=none",
+                       'identifier "ai.grogu.calendar-reader"')
+            probe = subprocess.run(
+                [executable, "--authorization-status"], stdin=subprocess.DEVNULL,
+                capture_output=True, check=True, timeout=5,
+            )
+            self.assertEqual(probe.stdout, b"\x02")
+            self.assertEqual(probe.stderr, b"")
+            invalid = subprocess.run(
+                [executable, "--authorization-status", "synthetic-calendar"], stdin=subprocess.DEVNULL,
+                capture_output=True, check=False, timeout=5,
+            )
+            self.assertEqual((invalid.returncode, invalid.stdout, invalid.stderr), (1, b"", b""))
+
     def test_seaglass_payload_preflight_checks_the_reviewed_inventory_without_running_it(self):
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary).resolve()
@@ -349,6 +394,11 @@ class PackageTest(unittest.TestCase):
             with patch.object(build, "compile_launcher", side_effect=capture_pins):
                 output = build.package(stage, PINS, signing="local", seaglass=seal)
             app = output / "Grogu Calendar Reader.app"
+            direct = subprocess.run(
+                [app / "Contents/MacOS/ai.grogu.calendar-reader", "--authorization-status"],
+                stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=5,
+            )
+            self.assertEqual((direct.returncode, direct.stdout, direct.stderr), (1, b"", b""))
             for path, identifier in ((app, "ai.grogu.calendar-reader"), (output / LABEL, LABEL)):
                 signature = subprocess.run(
                     ["/usr/bin/codesign", "-dv", path], capture_output=True, check=True,

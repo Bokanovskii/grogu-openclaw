@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { ProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -7,6 +8,7 @@ import {
 } from "../../src/infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../src/infra/sqlite-worker-operation-settlement.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
+import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import type {
   ProtectedAutomationLifecycleAuthority,
   ProtectedAutomationLifecycleCommand,
@@ -20,7 +22,6 @@ import {
   protectedAutomationStorageLeases,
 } from "./automation-storage-leases.js";
 import { storageEntryOverheadBytes } from "./capacity.js";
-import type { SyntheticScheduledPersonalReadOwner } from "./personal-mcp-scheduled-grant.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 export type {
@@ -32,14 +33,24 @@ export type {
   ProtectedAutomationOwnerInboxEntry,
 } from "../../src/state/protected-automation-lifecycle.types.js";
 
+type ScheduledOccurrenceAuthority = {
+  member: ProtectedAdmissionIdentity;
+  signal: AbortSignal;
+  assertCurrent(): void;
+};
+export type ScheduledReadStartOwner = {
+  start(
+    start: FreshScheduledStart,
+    live: ScheduledOccurrenceAuthority,
+  ):
+    | (() => Promise<
+        { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void } | undefined
+      >)
+    | undefined;
+};
 type LifecycleOptions = {
   beforeRemove?(): Promise<void>;
-  scheduledRead?: {
-    owner: SyntheticScheduledPersonalReadOwner;
-    member: Parameters<SyntheticScheduledPersonalReadOwner["start"]>[1]["member"];
-    signal: AbortSignal;
-    assertCurrent(): void;
-  };
+  scheduledRead?: ScheduledOccurrenceAuthority & { owner: ScheduledReadStartOwner };
 };
 
 const freshScheduledStart: unique symbol = Symbol("fresh scheduled automation start");
@@ -47,6 +58,36 @@ export type FreshScheduledStart = {
   [freshScheduledStart]: true;
   occurrence: NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
 };
+
+export function bindFreshScheduledOccurrence(
+  stateDir: string,
+  start: FreshScheduledStart,
+  live: ScheduledOccurrenceAuthority,
+) {
+  if (start[freshScheduledStart] !== true) {
+    throw new Error("A settled fresh scheduled start is required.");
+  }
+  const occurrence = Object.freeze({ ...start.occurrence });
+  const member = structuredClone(live.member);
+  const context = captureProtectedStateWorkerContext(stateDir);
+  return {
+    occurrence,
+    async isCurrent() {
+      live.assertCurrent();
+      const allowed = await runOpenClawStateWorkerOperation(
+        context,
+        (worker) =>
+          worker.execute({
+            type: "protectedAutomationLifecycle.scheduledOccurrenceCurrent",
+            input: { occurrence, member },
+          }),
+        { assertCurrent: live.assertCurrent, signal: live.signal },
+      );
+      live.assertCurrent();
+      return allowed;
+    },
+  };
+}
 
 /** Caller owns current member authority, admission closure and uncertain native-write recovery. */
 export async function writeProtectedAutomationLifecycle(

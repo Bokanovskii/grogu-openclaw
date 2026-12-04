@@ -79,6 +79,10 @@ import {
 import { personalAutomationMirrors } from "./personal-automation-mirrors.fixture.js";
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import {
+  createScheduledCalendarRead,
+  type ScheduledCalendarRead,
+} from "./personal-mcp-scheduled-calendar.js";
+import {
   createSyntheticScheduledPersonalRead,
   type SyntheticScheduledPersonalRead,
 } from "./personal-mcp-scheduled-grant.js";
@@ -1148,6 +1152,266 @@ void test("scheduled personal reads dispatch and release only for a live worker 
     db.close();
   }
   assert.equal(await lastScope.check(operation), false);
+});
+
+void test("scheduled Calendar uses the durable owner grant only for an exact fresh run", async (t) => {
+  const f = await fixture(t, { contextAccess: "isolated" });
+  const admissions = await listProtectedAdmissions(f.stateDir);
+  const identity = (profileId: string, subject: string) => {
+    const admission = admissions.find((entry) => entry.profileId === profileId);
+    assert.ok(admission);
+    return { id: admission.id, revision: admission.revision, issuer, subject, profileId };
+  };
+  const human = identity(f.ownerId, f.ownerSubject);
+  const other = identity(f.otherId, f.operatorSubject);
+  const configuredOwner = { issuer, subject: human.subject };
+  const context = captureProtectedStateWorkerContext(f.stateDir);
+  const assertCurrent = () => {};
+  const scope = {
+    automationId: f.automationId,
+    definitionRevision: f.revision,
+    kind: "calendar",
+  } as const;
+  const binding = {
+    connectionId: "test-calendar",
+    connectionGeneration: "generation-1",
+    policyId: "bounded-calendar-list-v1",
+  };
+  const args = {
+    calendarId: "test-calendar-id",
+    start: "2026-03-01T00:00:00Z",
+    end: "2026-03-02T00:00:00Z",
+    limit: 3,
+  };
+  const grant = (command: ProtectedAutomationPersonalReadGrantCommand) =>
+    runProtectedAutomationPersonalReadGrantForOwner(context, command, {
+      human,
+      configuredOwner,
+      assertCurrent,
+    });
+  const approve = async () => {
+    const reviewed = await grant({ ...scope, action: "prepare", binding });
+    assert.equal(reviewed.status, "review_prepared");
+    const approved = await grant({ ...scope, action: "approve", epoch: reviewed.epoch });
+    assert.equal(approved.status, "grant_recorded");
+    return approved.epoch;
+  };
+  let registration = {
+    ...scope,
+    kind: "scheduled-calendar",
+    ...binding,
+    profileId: human.profileId,
+    epoch: randomUUID(),
+  } as const;
+  const revoked = new AbortController();
+  const continuity = new AbortController();
+  const steps: string[] = [];
+  type Launch = Parameters<ScheduledCalendarRead["host"]["admit"]>[0];
+  const launches: Launch[] = [];
+  let mode = "ready";
+  const host: ScheduledCalendarRead["host"] = {
+    async observeStatus(requested) {
+      assert.deepEqual(requested, registration);
+      steps.push("status");
+      return mode === "offline" ? undefined : requested;
+    },
+    async admit(launch, _signal, verify) {
+      await verify();
+      steps.push("admit");
+      launches.push(launch);
+      if (mode === "retired-during-admit") {
+        revoked.abort();
+      }
+      return {
+        binding: mode === "wrong-launch" ? { ...launch, runId: randomUUID() } : launch,
+        async call(payload) {
+          steps.push("read");
+          assert.deepEqual(payload, {
+            connectionId: binding.connectionId,
+            generation: launch.generation,
+            runId: launch.runId,
+            tool: "calendar_list_events",
+            arguments: args,
+          });
+          if (mode === "revoke-during-read") {
+            assert.equal(
+              (await grant({ ...scope, action: "revoke", epoch: launch.epoch })).status,
+              "revoked",
+            );
+          }
+          return { content: [{ type: "text", text: "synthetic event never delivered" }] };
+        },
+      };
+    },
+    async retire(launch) {
+      steps.push("retire");
+      assert.deepEqual(launch, launches.at(-1));
+      return mode === "wrong-retire" ? { ...launch, generation: randomUUID() } : launch;
+    },
+  };
+  const source = {
+    selectedCalendarIds: [args.calendarId],
+    arguments: args,
+    revoked: revoked.signal,
+    continuity: continuity.signal,
+    host,
+  };
+  const make = (overrides: Partial<ScheduledCalendarRead> = {}) =>
+    createScheduledCalendarRead(f.stateDir, configuredOwner, {
+      ...source,
+      registration,
+      ...overrides,
+    });
+  assert.equal(make({ continuity: undefined }), undefined, "a DB grant is not restore continuity");
+  const owner = make();
+  assert.ok(owner);
+  const authorityForRun = { ...authority(f.ownerId).admission, retireDefinition() {} };
+  let member = human;
+  let scheduledRead = owner;
+  const signal = new AbortController().signal;
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      authorityForRun,
+      { scheduledRead: { owner: scheduledRead, member, signal, assertCurrent } },
+    );
+  assert.equal((await write({ kind: "provision" })).status, "committed");
+  let time = 10;
+  const chatId = randomUUID();
+  const start = async (trigger: "scheduled" | "manual" = "scheduled") => {
+    const runId = randomUUID();
+    const scheduledAtMs = time++;
+    const before = steps.length;
+    assert.equal(
+      (
+        await write({
+          kind: "queue",
+          runId,
+          trigger,
+          definitionRevision: f.revision,
+          contextAccess: "isolated",
+          scheduledAtMs,
+          now: scheduledAtMs,
+        })
+      ).status,
+      "committed",
+    );
+    assert.equal(steps.length, before, "queue cannot observe status or launch");
+    const startCommand = { kind: "start", runId, chatId, now: time++ } as const;
+    const result = await write(startCommand);
+    assert.equal(result.status, "committed");
+    assert.equal(steps.length, before, "settlement does not launch before inspection");
+    return {
+      runId,
+      scheduledAtMs,
+      result,
+      replay: () => write(startCommand),
+      finish: () =>
+        write({
+          kind: "finish",
+          runId,
+          now: time++,
+          outcome: { status: "failed", errorCode: "turn_failed" },
+        }),
+    };
+  };
+  const inspect = async (result: Awaited<ReturnType<typeof write>>) => {
+    assert.ok("inspectScheduledReadFailure" in result && result.inspectScheduledReadFailure);
+    return (await result.inspectScheduledReadFailure())?.code;
+  };
+  const manual = await start("manual");
+  assert.ok(!("inspectScheduledReadFailure" in manual.result));
+  await manual.finish();
+  member = other;
+  const foreign = await start();
+  assert.ok(!("inspectScheduledReadFailure" in foreign.result));
+  await foreign.finish();
+  member = human;
+  assert.deepEqual(steps, []);
+
+  const absent = await start();
+  assert.equal(await inspect(absent.result), "personal_read_needs_review");
+  assert.deepEqual(steps, []);
+  await absent.finish();
+  registration = { ...registration, epoch: await approve() };
+  const approvedOwner = make() ?? assert.fail("missing reader");
+
+  member = { ...human, revision: human.revision + 1 };
+  scheduledRead = approvedOwner;
+  const staleAdmission = await start();
+  await assert.rejects(inspect(staleAdmission.result), /Calendar read was interrupted/u);
+  assert.deepEqual(steps, []);
+  await staleAdmission.finish();
+  member = human;
+
+  const changed = make({ registration: { ...registration, connectionGeneration: "replaced" } });
+  assert.ok(changed);
+  scheduledRead = changed;
+  const changedRun = await start();
+  assert.equal(await inspect(changedRun.result), "personal_read_needs_review");
+  await changedRun.finish();
+  assert.deepEqual(steps, []);
+  scheduledRead = approvedOwner;
+
+  const valid = await start();
+  assert.equal(await inspect(valid.result), undefined);
+  await assert.rejects(inspect(valid.result), /Calendar read was interrupted/u);
+  assert.ok(!("inspectScheduledReadFailure" in (await valid.replay())));
+  assert.deepEqual(steps.splice(0), ["status", "admit", "read", "retire"]);
+  const [launch] = launches;
+  assert.ok(launch);
+  assert.deepEqual(launch, {
+    ...registration,
+    runId: valid.runId,
+    scheduledAtMs: valid.scheduledAtMs,
+    generation: launch.generation,
+  });
+  await valid.finish();
+
+  for (const [scenario, expected] of [
+    ["offline", ["status"]],
+    ["wrong-launch", ["status", "admit", "retire"]],
+  ] as const) {
+    mode = scenario;
+    const run = await start();
+    assert.equal(await inspect(run.result), "personal_read_connection_unavailable");
+    assert.deepEqual(steps.splice(0), expected);
+    await run.finish();
+  }
+  const finished = await start();
+  await finished.finish();
+  await assert.rejects(inspect(finished.result), /Calendar read was interrupted/u);
+  assert.deepEqual(steps, []);
+
+  mode = "retired-during-admit";
+  const retired = await start();
+  await assert.rejects(inspect(retired.result), /Calendar read was interrupted/u);
+  assert.deepEqual(steps.splice(0), ["status", "admit", "retire"]);
+  await retired.finish();
+
+  scheduledRead = make({ revoked: new AbortController().signal }) ?? assert.fail("missing reader");
+  mode = "revoke-during-read";
+  const revokedInFlight = await start();
+  assert.equal(await inspect(revokedInFlight.result), "personal_read_needs_review");
+  assert.deepEqual(steps.splice(0), ["status", "admit", "read", "retire"]);
+  await revokedInFlight.finish();
+  const missing = await start();
+  assert.equal(await inspect(missing.result), "personal_read_needs_review");
+  assert.deepEqual(steps, []);
+  await missing.finish();
+
+  registration = { ...registration, epoch: await approve() };
+  scheduledRead = make({ revoked: new AbortController().signal }) ?? assert.fail("missing reader");
+  mode = "wrong-retire";
+  const unsettled = await start();
+  await assert.rejects(inspect(unsettled.result), /retirement was not confirmed/u);
+  assert.deepEqual(steps.splice(0), ["status", "admit", "read", "retire"]);
+  await unsettled.finish();
+  const fenced = await start();
+  assert.equal(await inspect(fenced.result), "personal_read_connection_unavailable");
+  assert.deepEqual(steps, []);
+  await fenced.finish();
 });
 
 void test("scheduled personal read grants install on review and retire with the automation", async (t) => {

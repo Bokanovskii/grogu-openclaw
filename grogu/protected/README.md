@@ -2277,7 +2277,7 @@ pagination tokens.
 
 The source-only `localMainGmail` host binding is not installed or enabled by
 default. It requires the exact configured human owner admission, current
-login, existing marked native Main, and pinned loopback model. The grant binds
+login, existing marked native Main, and a qualified model destination. The grant binds
 that Main revision and run, and checks current authority, privacy, and the same
 Gmail credential again at dispatch and release. A stored credential alone does
 not grant Main access after a restart: the current Gmail owner must have
@@ -2287,8 +2287,8 @@ owner-bound prompt. No grant passes to a specialist or automation.
 
 Calendar is a separate source-only opt-in on the existing native foreground
 Calendar registration (`calendarReader.main`). It binds the exact configured
-human owner admission and revision, profile, registered login, and loopback
-Sparky model to a normal turn in the already-marked existing Main. It can be
+human owner admission and revision, profile, registered login, and qualified
+model to a normal turn in the already-marked existing Main. It can be
 offered alongside Gmail. The model decides whether to call the argument-free
 tool. It reads once from the first calendar in the host's reviewed selection,
 from invocation time through the next seven days, with at most 10 events.
@@ -2335,11 +2335,24 @@ if marked private, get no connector tools from that binding. Neither a turn
 request nor a model can select a target or change the operation. This source
 support does not register a host or deploy a privacy-transition caller.
 
-The durable marker also limits tool execution on later turns in Main and in
-ordinary chats already reserved as owner-private, including their request-owned
-specialists and retries. The runner can read already admitted documents and use
-the usual temporary script tools when the native worker confirms networkless
-execution. Bash, Python, and Node run
+The durable marker also limits model routing and tools on later turns in Main
+and in ordinary chats reserved as owner-private. The
+[pilot destination decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7414208067)
+permits only `github-copilot/gpt-6-luna` through the configured human owner's own
+connected server account. The source host binds one exact native chat, current
+owner admission and login, expected server account ID, and exact public Copilot
+account endpoint. The server verifies the current account and its Responses
+catalog entry over direct HTTPS without redirects or capture. The Copilot
+runtime uses that turn's in-memory account receipt, not its shared account
+cache. A missing or expired receipt cannot authorize another account lookup.
+The server rechecks durable authority before sending each model request and
+releasing each connector result, and refuses alternate credentials, delegates,
+fallbacks, redirects, and proxies. Marked replay without a current qualified
+destination is blocked, even if a turn requests no connector.
+
+The pilot can read already admitted documents but does not offer scripts or
+specialist tasks. The separate loopback proof still exercises the networkless
+temporary script tools when the native worker confirms isolation. Bash, Python, and Node run
 in the existing isolated guest container without a network adapter or broker
 socket, and may stage only exact input bytes admitted to the current turn.
 Browser-language jobs, downloads, package installs, external credentials,
@@ -2347,7 +2360,9 @@ and script publication are unavailable. Specialists use separate scratch
 and never inherit connector grants. An older or unconfirmed worker does not
 offer script tools in these marked chats and never falls back to ordinary execution.
 
-Replies and compaction still use the private transcript. The model cannot
+Replies and compaction still use the private transcript. The pilot only
+permits the pinned Responses endpoint; a different compaction endpoint cannot
+receive the transcript. The model cannot
 route or spawn more agents, call other sessions, publish files or widgets, or
 use web search, fetch, or browser navigation from this scope. Even a read-only
 search or URL can send private text to another service. Unmarked chats keep
@@ -2360,9 +2375,14 @@ compaction. Replies and summaries still save in the private transcript.
 Unmarked chats keep their normal diagnostics. This does not mark existing
 ordinary chats or grant them connector access.
 
-The installed service does not call the marker operation. It can supply only
+The installed service does not call the marker operation or qualify a Copilot
+pilot destination. It can supply only
 the [Seaglass Main binding](#stage-the-installed-seaglass-registration), which
-is off by default. No public turn field selects or approves a provider operation.
+is off by default. Before enabling the pilot, verify the exact installed
+server account, admission and login, Copilot Responses request path and
+diagnostic suppression, native reader settlement, and privacy/disclosure fence
+for the chosen existing chat. The synthetic Copilot fixture proves the source
+request path, not installed qualification. No public turn field selects or approves a provider operation.
 Text, request IDs, and tool arguments cannot grant access. The local fixtures
 use a loopback model, fake Google, and fake Calendar and Seaglass readers.
 They grant no access in other chats, stored run chats, specialists, or automations.

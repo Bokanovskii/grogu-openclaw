@@ -209,7 +209,7 @@ export function createProtectedModelAccounts(
           "Connect and permit your server GitHub Copilot account in Model accounts.",
         );
       }
-      const expiresAt = account.credential.expires;
+      const { token, expires: expiresAt } = account.credential;
       const assertCurrent = () => {
         authority.assertCurrent();
         assertMemberCurrent(accountProfileId);
@@ -231,6 +231,24 @@ export function createProtectedModelAccounts(
             401,
             "model_account_reconnect_required",
             "Your server account permission changed. Reconnect or choose another model.",
+          );
+        }
+      };
+      const revalidateOwnSelection = async () => {
+        assertCurrent();
+        const current = await selected(authority);
+        assertCurrent();
+        if (
+          grantId ||
+          current?.id !== account.id ||
+          current.credential.type !== "token" ||
+          current.credential.token !== token ||
+          current.credential.expires !== expiresAt
+        ) {
+          throw new ProtectedError(
+            401,
+            "model_account_reconnect_required",
+            "Your server account changed. Reconnect or choose another model.",
           );
         }
       };
@@ -269,6 +287,7 @@ export function createProtectedModelAccounts(
             : { expiresAt: account.credential.expires }),
         },
         assertCurrent,
+        revalidateOwnSelection,
         async invalidate() {
           await revalidate();
           await expireSelectedUserModelAccountAsync(

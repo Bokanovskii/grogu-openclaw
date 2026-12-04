@@ -1,13 +1,15 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 // GitHub Copilot source-token validation and account endpoint resolution.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
+import { resolveGlobalMap, resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { PUBLIC_GITHUB_COPILOT_DOMAIN, resolveGithubCopilotDomain } from "./domain.js";
 import { CopilotRuntimeAuthError } from "./runtime-auth-error.js";
 
 export const DEFAULT_COPILOT_API_BASE_URL = "https://api.individual.githubcopilot.com";
 const COPILOT_RUNTIME_AUTH_TIMEOUT_MS = 30_000;
+const QUALIFIED_REQUEST_ROUTE_TTL_MS = 2 * 60_000;
 const VALIDATED_ROUTES_MAX = 64;
 // Digest of endpoint and token -> account API base and when GitHub last confirmed it. Shared
 // process-wide because the runtime plugin and the host that admits a turn can load this module
@@ -15,6 +17,19 @@ const VALIDATED_ROUTES_MAX = 64;
 const validatedRoutes = resolveGlobalMap<string, { baseUrl: string; at: number }>(
   Symbol.for("openclaw.githubCopilot.validatedRoutes"),
   "close-and-restart",
+);
+
+export type QualifiedCopilotRuntimeAuth = <T>(run: () => Promise<T>) => Promise<T>;
+
+const qualifiedRoute = resolveGlobalSingleton(
+  Symbol.for("openclaw.githubCopilot.qualifiedRequestRoute"),
+  () =>
+    new AsyncLocalStorage<{
+      routeKey: string;
+      baseUrl: string;
+      expiresAt: number;
+      isActive: () => boolean;
+    }>(),
 );
 
 function validatedRouteKey(userUrl: string, githubToken: string): string {
@@ -93,6 +108,8 @@ export async function resolveCopilotRuntimeAuth(params: {
    * revocation before they act (such as admission) omit this.
    */
   reuseValidatedMs?: number;
+  /** Issued after a fresh validation; the caller must supply its pinned transport. */
+  onQualified?: (scope: QualifiedCopilotRuntimeAuth) => void;
 }): Promise<{
   apiKey: string;
   source: string;
@@ -107,8 +124,28 @@ export async function resolveCopilotRuntimeAuth(params: {
   });
   const userUrl = copilotUserUrl(domain);
   const routeKey = validatedRouteKey(userUrl, params.githubToken);
+  const qualification = qualifiedRoute.getStore();
+  if (qualification) {
+    params.signal?.throwIfAborted();
+    if (
+      qualification.routeKey !== routeKey ||
+      !qualification.isActive() ||
+      Date.now() >= qualification.expiresAt
+    ) {
+      throw new Error("The qualified Copilot account route is no longer available.");
+    }
+    return {
+      apiKey: params.githubToken,
+      source: `validated:${userUrl}`,
+      baseUrl: qualification.baseUrl,
+    };
+  }
+  if (params.onQualified && !params.fetchImpl) {
+    throw new Error("Copilot account qualification requires a request-owned transport.");
+  }
   const validated = validatedRoutes.get(routeKey);
   if (
+    !params.onQualified &&
     validated &&
     params.reuseValidatedMs !== undefined &&
     Date.now() - validated.at <= params.reuseValidatedMs
@@ -144,7 +181,22 @@ export async function resolveCopilotRuntimeAuth(params: {
       await readProviderJsonResponse(response, "github-copilot.user"),
       domain,
     );
-    rememberValidatedRoute(routeKey, baseUrl);
+    if (params.onQualified) {
+      const expiresAt = Date.now() + QUALIFIED_REQUEST_ROUTE_TTL_MS;
+      params.onQualified(async (run) => {
+        let active = true;
+        try {
+          return await qualifiedRoute.run(
+            { routeKey, baseUrl, expiresAt, isActive: () => active },
+            run,
+          );
+        } finally {
+          active = false;
+        }
+      });
+    } else {
+      rememberValidatedRoute(routeKey, baseUrl);
+    }
     // The current Copilot CLI/SDK resolves account metadata through `/user`,
     // then sends this original GitHub token to CAPI. The retired `/v2/token`
     // exchange rejects supported fine-grained PATs before inference.

@@ -34,10 +34,20 @@ export type LocalMainConnectorHost = Readonly<{
   ordinary?: ExistingOrdinaryChatPrivacyTarget & Readonly<{ sessionHash: string }>;
 }>;
 
-export type SyntheticMainConnectorHost = Pick<LocalMainConnectorHost, "owner" | "model"> &
+export type SyntheticMainConnectorHost = LocalMainConnectorHost &
   Readonly<{
     operationsForRequest: (requestId: string) => SyntheticOperations | undefined;
   }>;
+
+export const PRIVATE_CONNECTOR_COPILOT_MODEL = "gpt-6-luna";
+
+export type PrivateConnectorCopilotPilot = Readonly<{
+  owner: ProtectedAdmissionIdentity;
+  target: ExistingOrdinaryChatPrivacyTarget & { kind: "main" | "ordinary" };
+  sessionHash: string;
+  authProfileId: string;
+  baseUrl: string;
+}>;
 
 export function matchesPrivateConnectorChat(
   entry: NonNullable<ProtectedTurn["sessionEntry"]>,
@@ -193,7 +203,9 @@ export function createMainConnectorGrant(
             throw notReleased();
           }
           used.add(name);
-          return await read(signal);
+          const result = await read(signal);
+          await scope.revalidate();
+          return result;
         },
       };
     },

@@ -7,5 +7,5 @@ export {
   getCopilotCatalogVendor,
   isCopilotCatalogModelVisible,
 } from "./models.js";
-export { resolveCopilotRuntimeAuth } from "./runtime-auth.js";
+export { resolveCopilotRuntimeAuth, type QualifiedCopilotRuntimeAuth } from "./runtime-auth.js";
 export { CopilotRuntimeAuthError } from "./runtime-auth-error.js";

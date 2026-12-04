@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { holdSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { createRequestSecretSentinel } from "../secrets/sentinel.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 
 const brand = Symbol("requestModelCredential");
@@ -16,8 +18,65 @@ type Credential = {
   accessToken: string;
   expiresAt?: number;
   assertCurrent: () => void;
+  destination?: {
+    api: ModelDefinitionConfig["api"];
+    baseUrl: string;
+    requestUrl: string;
+    authorization: string;
+    revalidate: () => Promise<void>;
+  };
 };
 const credentials = new WeakMap<RequestModelCredential, Credential & { sentinel: string }>();
+type RequestDestination = NonNullable<Credential["destination"]> & {
+  provider: string;
+  model: string;
+  assertCurrent: () => void;
+};
+const requestDestination = resolveGlobalSingleton(
+  Symbol.for("openclaw.requestModelDestination"),
+  () => new AsyncLocalStorage<RequestDestination>(),
+);
+
+export function withRequestModelDestination<T>(handle: RequestModelCredential, run: () => T): T {
+  const credential = credentials.get(handle);
+  if (!credential) {
+    throw new Error("Request credential is closed.");
+  }
+  const { provider, model, destination } = credential;
+  return destination
+    ? requestDestination.run(
+        {
+          ...destination,
+          provider,
+          model,
+          assertCurrent: () => {
+            readCurrentCredential(handle, provider, model);
+          },
+        },
+        run,
+      )
+    : run();
+}
+
+export function assertRequestModelDestination(model: {
+  provider: string;
+  id: string;
+  api?: string;
+  baseUrl?: string;
+}) {
+  const destination = requestDestination.getStore();
+  if (
+    destination &&
+    (destination.provider !== model.provider ||
+      destination.model !== model.id ||
+      destination.api !== model.api ||
+      destination.baseUrl !== model.baseUrl)
+  ) {
+    throw new Error("The private model route is unavailable.");
+  }
+  destination?.assertCurrent();
+  return destination;
+}
 
 /** Host-only capability. Neither the token nor renewal material is serialized in run parameters. */
 export function createRequestModelCredential(input: Credential) {

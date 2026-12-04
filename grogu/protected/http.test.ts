@@ -65,7 +65,9 @@ import {
 import {
   areDiagnosticsEnabledForProcess,
   onInternalDiagnosticEvent,
+  onTrustedInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
 } from "../../src/infra/diagnostic-events.js";
 import { root, walkDirectory } from "../../src/infra/fs-safe.js";
 import { bindGithubCopilotToken } from "../../src/plugin-sdk/github-copilot-domain.js";
@@ -73,6 +75,7 @@ import { getCommandLaneSnapshot } from "../../src/process/command-queue.js";
 import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "../../src/state/openclaw-agent-db-lease.js";
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
 import { createProtectedAutomationWithAdmission } from "../../src/state/protected-automation-operations.js";
+import { connectUserModelAccountAsync } from "../../src/state/user-model-account-operations.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
@@ -86,9 +89,11 @@ import {
   createStorageValueEncryption,
   isStorageValueEncrypted,
 } from "../../src/storage/encryption.js";
+import { captureEnv } from "../../src/test-utils/env.js";
 import {
   addProtectedSubject,
   bindProtectedProfile,
+  listProtectedAdmissions,
   migrateProtectedSubjects,
 } from "./admission-store.js";
 import {
@@ -106,6 +111,7 @@ import {
 import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
 import type { ProtectedBrowserBroker } from "./browser/broker.js";
+import { canonicalProtectedTurns } from "./canonical-turns.test-support.js";
 import { createProtectedChats } from "./chats.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
@@ -120,12 +126,14 @@ import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { closeProtectedServer } from "./server-close.js";
 import { createProtectedServer } from "./server.js";
 import { protectedOpenClawConfig } from "./settings.js";
+import { createSharingFixture } from "./sharing-fixture.test-support.js";
 import { travelFixtureAgent } from "./specialist-agent.test-support.js";
 import {
   captureProtectedStateWorkerContext,
   prepareProtectedSharedState,
 } from "./state-worker-context.js";
 import { createProtectedStaticClient } from "./static-client.js";
+import { useTestStorageKey } from "./storage-key.test-support.js";
 import { installFixtureFetch } from "./test-fetch-guard.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
@@ -2975,6 +2983,379 @@ function responsesReply(
     },
   ]);
 }
+
+void test("marked private connector turns and replay use only the qualified owner's Copilot route", async (t) => {
+  const stateDir = path.resolve(".artifacts", `private-copilot-pilot-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await useTestStorageKey(t, stateDir);
+  const model = "gpt-6-luna";
+  const baseUrl = "https://api.individual.githubcopilot.com";
+  const token = "synthetic-pilot-token";
+  const login = "synthetic-qualified-login";
+  const canary = "SYNTHETIC_PILOT_PRIVATE_EVENT";
+  const withheldCanary = "SYNTHETIC_PILOT_WITHHELD_EVENT";
+  const diagnostics: string[] = [];
+  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  t.after(() => setDiagnosticsEnabledForProcess(diagnosticsEnabled));
+  t.after(
+    onTrustedInternalDiagnosticEvent(
+      (event, _metadata, privateData) => diagnostics.push(JSON.stringify({ event, privateData })),
+      undefined,
+      { includePrivateData: true },
+    ),
+  );
+  const caps = "model-accounts-server-v1,model-account-delegation-v1";
+  const requests: string[] = [];
+  const unexpectedDestinations: string[] = [];
+  const accountUrl = "https://api.github.com/copilot_internal/user";
+  const catalogUrl = `${baseUrl}/models`;
+  const qualificationRequests: string[] = [];
+  let redirectQualificationUrl: string | undefined;
+  const qualificationEnv = captureEnv(["HTTPS_PROXY", "OPENCLAW_DEBUG_PROXY_ENABLED"]);
+  t.after(() => qualificationEnv.restore());
+  let endpoint = baseUrl;
+  let mode: "read" | "replay" | "redirect" | "revoke" = "read";
+  let fixtureCompleted = false;
+  let connectorCalls = 0;
+  const offer = (name: string) => {
+    const item = {
+      type: "function_call",
+      id: `fc_${mode}`,
+      call_id: `call_${mode}`,
+      name,
+      arguments: "{}",
+    };
+    return providerSse([
+      { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+      {
+        type: "response.function_call_arguments.delta",
+        output_index: 0,
+        item_id: item.id,
+        delta: "{}",
+      },
+      { type: "response.output_item.done", output_index: 0, item },
+      {
+        type: "response.completed",
+        response: { id: `resp_${mode}`, status: "completed", output: [item] },
+      },
+    ]);
+  };
+  installFixtureFetch(
+    t,
+    async (input, init) => {
+      const request = new Request(input, init);
+      if (
+        (request.url === accountUrl || request.url === catalogUrl) &&
+        request.headers.get("authorization") === `Bearer ${token}`
+      ) {
+        assert.equal(request.method, "GET");
+        assert.equal(request.redirect, "manual");
+        qualificationRequests.push(request.url);
+        if (redirectQualificationUrl === request.url) {
+          return new Response(null, {
+            status: 307,
+            headers: { location: `${baseUrl}/unapproved-qualification` },
+          });
+        }
+      }
+      if (request.url === accountUrl) {
+        return Response.json({ endpoints: { api: endpoint } });
+      }
+      if (request.url === catalogUrl) {
+        return Response.json({
+          data: [model, "gpt-5.4"].map((id) => ({
+            id,
+            name: id,
+            model_picker_enabled: true,
+            vendor: "OpenAI",
+            supported_endpoints: ["/responses"],
+            capabilities: { type: "chat", limits: { max_context_window_tokens: 32_000 } },
+          })),
+        });
+      }
+      if (request.url !== `${baseUrl}/responses`) {
+        unexpectedDestinations.push(request.url);
+        return new Response(null, { status: 404 });
+      }
+      const body = await request.text();
+      requests.push(body);
+      const payload = JSON.parse(body);
+      if (payload.model === "gpt-5.4") {
+        assert.equal(
+          request.headers.get("authorization") === "Bearer synthetic-client-token",
+          true,
+        );
+        assert.doesNotMatch(body, /SYNTHETIC_PILOT_PRIVATE_EVENT|calendar_list_events/u);
+        return responsesReply("Unmarked turn.");
+      }
+      assert.equal(payload.model, model);
+      assert.equal(request.headers.get("authorization") === `Bearer ${token}`, true);
+      if (mode === "redirect") {
+        return new Response(null, { status: 307, headers: { location: `${baseUrl}/unapproved` } });
+      }
+      if ((mode === "read" || mode === "revoke") && !body.includes(`call_${mode}`)) {
+        assert.ok(
+          payload.tools.some(({ name }: { name: string }) => name === "calendar_list_events"),
+        );
+        assert.ok(
+          !payload.tools.some(({ name }: { name: string }) =>
+            /web|browser|script|sessions_send/u.test(name),
+          ),
+        );
+        return offer("calendar_list_events");
+      }
+      assert.ok(body.includes(canary));
+      return responsesReply(`Private answer: ${canary}`);
+    },
+    async () => {},
+    () => fixtureCompleted,
+  );
+  const fixture = await createSharingFixture(t, undefined, undefined, {
+    stateDir,
+    assertStorageHostCurrent() {},
+  });
+  const { call, ok, chats, id } = fixture;
+  const admission = (await listProtectedAdmissions(stateDir)).find(
+    ({ profileId }) => profileId === id("admin"),
+  );
+  assert.ok(admission?.profileId && admission.subject);
+  const owner = {
+    id: admission.id,
+    profileId: admission.profileId,
+    issuer: admission.issuer,
+    subject: admission.subject,
+    revision: admission.revision,
+  };
+  const authority = { profileId: owner.profileId, assertCurrent() {} };
+  const connect = () =>
+    connectUserModelAccountAsync(
+      {
+        ownerProfileId: owner.profileId,
+        credential: {
+          type: "token",
+          provider: "github-copilot",
+          token: bindGithubCopilotToken(token, "github.com"),
+        },
+        assertCurrent() {},
+        requireProtectedStorage: true,
+      },
+      { context: captureProtectedStateWorkerContext(stateDir) },
+    );
+  const connected = await connect();
+  const chat = await chats.create(
+    authority,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "owner-private",
+  );
+  const entry = await chats.readEntry(authority, chat.id);
+  assert.ok(entry.lifecycleRevision);
+  const ordinary = { chatId: chat.id, lifecycleRevision: entry.lifecycleRevision };
+  const canonical = await canonicalProtectedTurns(
+    t,
+    stateDir,
+    "active",
+    undefined,
+    false,
+    undefined,
+    true,
+  );
+  fixture.useCanonicalTurns(canonical.turns);
+  fixture.useSyntheticMainConnectors({
+    owner,
+    model,
+    ordinary: { ...ordinary, sessionHash: login },
+    operationsForRequest() {
+      if (mode !== "read" && mode !== "revoke") {
+        return undefined;
+      }
+      const operation = {
+        calendarId: "synthetic",
+        start: "2026-03-08T08:00:00Z",
+        end: "2026-03-09T08:00:00Z",
+        limit: 1,
+      };
+      return {
+        calendar: {
+          operation,
+          selectedIds: [operation.calendarId],
+          revoked: t.signal,
+          client: {
+            async callTool() {
+              connectorCalls++;
+              if (mode === "revoke") {
+                await ok(
+                  await call(
+                    "admin",
+                    "/model-accounts/github-copilot",
+                    {
+                      method: "DELETE",
+                      headers: { "x-test-login": login },
+                    },
+                    caps,
+                  ),
+                  204,
+                );
+              }
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      events: [
+                        {
+                          ...operation,
+                          title: mode === "revoke" ? withheldCanary : canary,
+                          isAllDay: false,
+                        },
+                      ],
+                      truncated: false,
+                    }),
+                  },
+                ],
+              };
+            },
+          },
+        },
+      };
+    },
+  });
+  const pilot = {
+    owner,
+    target: { ...ordinary, kind: "ordinary" as const },
+    authProfileId: connected.authProfileId,
+    sessionHash: login,
+    baseUrl,
+  };
+  await fixture.restart({ syntheticPrivateReplay: undefined, privateConnectorCopilotPilot: pilot });
+  const turn = (overrides = {}, session = login, chatId = chat.id) =>
+    call(
+      "admin",
+      `/chats/${chatId}/turns`,
+      {
+        method: "POST",
+        headers: { "x-test-login": session },
+        body: {
+          text: "Synthetic calendar question.",
+          requestId: randomUUID(),
+          provider: "github-copilot",
+          model,
+          account: "server",
+          ...overrides,
+        },
+      },
+      caps,
+    );
+  for (const response of [
+    await turn({ provider: "sparky", model: "synthetic", account: undefined }),
+    await turn({ model: "gpt-5.4" }),
+    await turn({ accountGrantId: randomUUID() }),
+    await turn({ credential: { accessToken: "synthetic-client-token" }, account: undefined }),
+    await turn({}, "another-login"),
+  ]) {
+    assert.equal(response.status, 403, await response.text());
+  }
+  endpoint = "https://api.business.githubcopilot.com";
+  assert.equal((await turn()).status, 403);
+  endpoint = baseUrl;
+  for (const [url, expected] of [
+    [accountUrl, [accountUrl]],
+    [catalogUrl, [accountUrl, catalogUrl]],
+  ] as const) {
+    redirectQualificationUrl = url;
+    const start = qualificationRequests.length;
+    assert.equal((await turn()).status, 502);
+    assert.deepEqual(qualificationRequests.slice(start), expected);
+  }
+  redirectQualificationUrl = undefined;
+  const beforeProxy = qualificationRequests.length;
+  process.env.HTTPS_PROXY = "https://proxy.example.invalid";
+  try {
+    assert.equal((await turn()).status, 403);
+  } finally {
+    qualificationEnv.restore();
+  }
+  process.env.OPENCLAW_DEBUG_PROXY_ENABLED = "1";
+  try {
+    assert.equal((await turn()).status, 403);
+  } finally {
+    qualificationEnv.restore();
+  }
+  assert.equal(qualificationRequests.length, beforeProxy);
+  assert.equal(requests.length, 0);
+  assert.equal(connectorCalls, 0);
+
+  const beforeFirstTurn = qualificationRequests.length;
+  assert.match(
+    await (await turn()).text(),
+    /"type":"done"/u,
+    JSON.stringify({ requests: requests.length, connectorCalls, errors: canonical.errors }),
+  );
+  assert.equal(connectorCalls, 1);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(qualificationRequests.slice(beforeFirstTurn), [accountUrl, catalogUrl]);
+  mode = "replay";
+  assert.match(await (await turn()).text(), /"type":"done"/u);
+  assert.match(requests.at(-1)!, /SYNTHETIC_PILOT_PRIVATE_EVENT/u);
+  assert.ok(
+    !JSON.parse(requests.at(-1)!).tools?.some(
+      ({ name }: { name: string }) => name === "calendar_list_events",
+    ),
+  );
+  const { chat: unmarked } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  assert.match(
+    await (
+      await turn(
+        {
+          model: "gpt-5.4",
+          account: undefined,
+          credential: {
+            accessToken: bindGithubCopilotToken("synthetic-client-token", "github.com"),
+          },
+        },
+        login,
+        unmarked.id,
+      )
+    ).text(),
+    /"type":"done"/u,
+  );
+
+  mode = "redirect";
+  const beforeRedirect = requests.length;
+  assert.match(await (await turn()).text(), /"type":"error"/u);
+  assert.equal(requests.length, beforeRedirect + 1);
+  mode = "revoke";
+  assert.match(await (await turn()).text(), /"type":"error"/u);
+  assert.equal(connectorCalls, 2);
+  assert.equal(requests.length, beforeRedirect + 2);
+  assert.ok(requests.every((body) => !body.includes(withheldCanary)));
+  assert.notEqual((await connect()).authProfileId, pilot.authProfileId);
+  assert.equal((await turn()).status, 403);
+  assert.deepEqual(unexpectedDestinations, []);
+
+  await fixture.restart({ syntheticPrivateReplay: undefined });
+  assert.equal(
+    (
+      await turn({
+        model: "gpt-5.4",
+        account: undefined,
+        credential: {
+          accessToken: bindGithubCopilotToken("synthetic-client-token", "github.com"),
+        },
+      })
+    ).status,
+    403,
+  );
+  assert.equal(requests.length, beforeRedirect + 2);
+  await waitForDiagnosticEventsDrained();
+  assert.ok(diagnostics.length > 0, "Unmarked work should still produce diagnostics.");
+  assert.doesNotMatch(diagnostics.join("\n"), /SYNTHETIC_PILOT_(PRIVATE|WITHHELD)_EVENT/u);
+  fixtureCompleted = true;
+});
 
 async function listen(server: Server) {
   await new Promise<void>((resolve) => {

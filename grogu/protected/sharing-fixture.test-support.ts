@@ -280,6 +280,7 @@ export async function createSharingFixture(
         | "localScheduledCalendarRead"
         | "reportReader"
         | "ownerGmail"
+        | "localMainGmail"
       >,
     ) => {
       await app.shutdown();

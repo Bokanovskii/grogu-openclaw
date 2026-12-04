@@ -1,6 +1,5 @@
 import {
   isProtectedForegroundRecentMessagesInput,
-  type ProtectedForegroundGmailSearchInput,
   type ProtectedForegroundRecentMessagesInput,
 } from "@openclaw/gateway-protocol/protected";
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
@@ -35,19 +34,11 @@ export type SyntheticMainConnectorHost = Readonly<{
   operationsForRequest: (requestId: string) => SyntheticOperations | undefined;
 }>;
 
-/** A server-owned approval for one bounded search, not a turn request field. */
-export type ApprovedMainGmailSearch = Readonly<{
-  owner: ProtectedAdmissionIdentity;
-  sessionHash: string;
-  chatId: string;
-  lifecycleRevision: string;
-  requestId: string;
-  model: string;
-  search: ProtectedForegroundGmailSearchInput;
-  signal: AbortSignal;
-}>;
+export type LocalMainGmailHost = Pick<SyntheticMainConnectorHost, "owner" | "model">;
 
-type GmailRead = Awaited<ReturnType<ReturnType<typeof createOwnerGmail>["prepareMainSearch"]>>;
+type GmailRead = NonNullable<
+  Awaited<ReturnType<ReturnType<typeof createOwnerGmail>["prepareMainInboxRead"]>>
+>;
 
 type Scope = Readonly<{
   profileId: string;
@@ -55,7 +46,7 @@ type Scope = Readonly<{
   sessionKey: string;
   storePath: string;
   lifecycleRevision: string;
-  requestId: string;
+  requestId: string | undefined;
   runId: string;
   signal: AbortSignal;
   assertCurrent: () => void;

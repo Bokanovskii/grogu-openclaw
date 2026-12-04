@@ -172,7 +172,7 @@ export function createGmailCredentialCustody(deps: {
         !snapshot.credential ||
         !isUsable(snapshot.credential)
       ) {
-        throw new Error("The verified Gmail access grant is no longer current.");
+        return undefined;
       }
       const {
         version,

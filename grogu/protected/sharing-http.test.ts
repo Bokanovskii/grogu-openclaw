@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
   PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CONNECTION_PATH,
   type ProtectedAutomationStartRequest,
   type ProtectedMessage,
@@ -112,8 +113,8 @@ import {
   readProtectedTelemetryPage,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
+import { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
 import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
-import type { ApprovedMainGmailSearch } from "./main-connector-grant.js";
 import {
   createManagedResearchOwner,
   type ManagedResearchCadence,
@@ -5733,7 +5734,6 @@ async function proveExistingMainPrivacy(
   const gmailCalls: unknown[] = [];
   let gmailTransportAttempts = 0;
   const gmailTool = "gmail_search_threads";
-  const search = { query: "is:unread subject:synthetic", limit: 1 };
   const gmailSubject = "SYNTHETIC_GMAIL_CANARY";
   const rawGmail = "RAW_GMAIL_CANARY";
   const gmailConnectionRoute = PROTECTED_OWNER_GMAIL_CONNECTION_PATH.slice(
@@ -5752,6 +5752,7 @@ async function proveExistingMainPrivacy(
     },
   });
   let connectGmail: (() => Promise<void>) | undefined;
+  let restartGmail: (() => Promise<void>) | undefined;
   let bound = transport.bind(fixture.app, t.signal);
   if (gmailStore) {
     const operator = {
@@ -5820,8 +5821,8 @@ async function proveExistingMainPrivacy(
           assert.equal(method, "tools/call");
           assert.equal(params.name, "search_threads");
           assert.deepEqual(params.arguments, {
-            query: search.query,
-            pageSize: search.limit,
+            query: "in:inbox newer_than:7d",
+            pageSize: 10,
             view: "THREAD_VIEW_MINIMAL",
           });
           gmailCalls.push(params.arguments);
@@ -5833,13 +5834,23 @@ async function proveExistingMainPrivacy(
       },
     });
     const { createOwnerGmail } = await import("./owner-gmail.js");
+    const installGmail = async (store: typeof gmailStore.store) => {
+      await fixture.restart({
+        ownerGmail: createOwnerGmail({ origin, operator, store }),
+        localMainGmail: { owner, model: "synthetic" },
+      });
+      bound = transport.bind(fixture.app, t.signal);
+    };
+    restartGmail = async () => {
+      await fixture.stop();
+      await installGmail(
+        createProtectedGmailCredentialStore(stateDir, gmailStore.assertOwnerCurrent),
+      );
+    };
     let installed = false;
     connectGmail = async () => {
       if (!installed) {
-        await fixture.restart({
-          ownerGmail: createOwnerGmail({ origin, operator, store: gmailStore.store }),
-        });
-        bound = transport.bind(fixture.app, t.signal);
+        await installGmail(gmailStore.store);
         installed = true;
       }
       bearer = `synthetic-main-${randomUUID()}`;
@@ -6069,6 +6080,7 @@ async function proveExistingMainPrivacy(
   const ordinaryPrompt = "SYNTHETIC_ORDINARY_PROMPT";
   const ordinaryReply = "SYNTHETIC_ORDINARY_REPLY";
   const privatePrompt = "SYNTHETIC_PRIVATE_PROMPT";
+  const inboxPrompt = "Look through my recent inbox for a note about the synthetic launch.";
   const privateReply = "SYNTHETIC_PRIVATE_REPLY";
   const privateSummary = "SYNTHETIC_PRIVATE_COMPACTION_SUMMARY";
   const syntheticConnectorNames = ["calendar_list_events", "recent_messages"];
@@ -6077,8 +6089,7 @@ async function proveExistingMainPrivacy(
   const toolResults: string[] = [];
   const offered: string[][] = [];
   const revoked = new AbortController();
-  let probe: "ordinary" | "all" | "isolated" | "revoke" | "replay" | "gmail" | "gmail-args" =
-    "ordinary";
+  let probe: "ordinary" | "all" | "isolated" | "revoke" | "replay" | "gmail-args" = "ordinary";
   let afterMainGrant: (() => Promise<void>) | undefined;
   let summarizedPrivateHistory = false;
   const egressProbe = "SYNTHETIC_TOOL_EGRESS_PROBE";
@@ -6209,14 +6220,24 @@ async function proveExistingMainPrivacy(
       if (
         !Array.isArray(body.tools) &&
         !user.includes(privatePrompt) &&
+        !user.includes(inboxPrompt) &&
         !user.includes(ordinaryPrompt)
       ) {
         respond({ content: "Synthetic title" }, true);
         return;
       }
       if (currentResults.length) {
-        toolResults.push(JSON.stringify(currentResults));
-        respond({ content: privateReply }, true);
+        const results = JSON.stringify(currentResults);
+        toolResults.push(results);
+        respond(
+          {
+            content:
+              user.includes(inboxPrompt) && results.includes(gmailSubject)
+                ? `I found a matching inbox thread: ${gmailSubject}.`
+                : privateReply,
+          },
+          true,
+        );
         return;
       }
       offered.push(probeTools(body));
@@ -6225,8 +6246,11 @@ async function proveExistingMainPrivacy(
           ? syntheticConnectorNames
           : probe === "revoke"
             ? [syntheticConnectorNames[0]!]
-            : probe === "gmail" || probe === "gmail-args"
-              ? [gmailTool]
+            : user.includes(inboxPrompt) && probeTools(body).includes(gmailTool)
+              ? [
+                  gmailTool,
+                  ...(probeTools(body).includes("script_execute") ? ["script_execute"] : []),
+                ]
               : [];
       if (!calls.length) {
         respond(
@@ -6244,7 +6268,12 @@ async function proveExistingMainPrivacy(
             type: "function",
             function: {
               name,
-              arguments: probe === "gmail-args" ? JSON.stringify({ query: privatePrompt }) : "{}",
+              arguments:
+                name === "script_execute"
+                  ? JSON.stringify({ language: "node", path: "probe.js" })
+                  : probe === "gmail-args"
+                    ? JSON.stringify({ query: privatePrompt })
+                    : "{}",
             },
           })),
         },
@@ -6354,7 +6383,9 @@ async function proveExistingMainPrivacy(
       };
     },
   };
-  fixture.useSyntheticMainConnectors(host);
+  if (!gmailStore) {
+    fixture.useSyntheticMainConnectors(host);
+  }
   fixture.useCanonicalTurns({
     ...canonical.turns,
     async run(turn) {
@@ -6390,37 +6421,18 @@ async function proveExistingMainPrivacy(
       member,
     );
   };
-  const sendGmailTurn = (overrides: Partial<ApprovedMainGmailSearch> = {}) => {
-    const requestId = randomUUID();
-    return fixture.app.fetchApprovedMainGmailTurn(
-      new Request(`${origin}/api/protected/v1/chats/${chatId}/turns`, {
-        method: "POST",
-        headers: {
-          origin,
-          "x-test-subject": owner.subject,
-          "x-grogu-profile": owner.profileId,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          text: `${privatePrompt} ${requestId}`,
-          provider: "sparky",
-          model: "synthetic",
-          requestId,
-        }),
-      }),
+  const sendGmailTurn = (member: Member = "admin", destination = chatId) =>
+    remote(
+      `/chats/${destination}/turns`,
+      undefined,
       {
-        owner,
-        sessionHash: `session-${owner.subject}`,
-        chatId,
-        lifecycleRevision: mainLifecycleRevision,
-        requestId,
+        text: inboxPrompt,
+        provider: "sparky",
         model: "synthetic",
-        search,
-        signal: t.signal,
-        ...overrides,
+        requestId: randomUUID(),
       },
+      member,
     );
-  };
   const expectTurn = async (response: Response) => {
     assert.equal(response.status, 200);
     assert.match(await response.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
@@ -6431,8 +6443,8 @@ async function proveExistingMainPrivacy(
   await expectTurn(await sendConnectorTurn());
   assertNoConnectorTools();
   assert.deepEqual(connectorCalls, []);
-  if (connectGmail) {
-    await proveGmail(connectGmail);
+  if (connectGmail && restartGmail) {
+    await proveGmail(connectGmail, restartGmail);
     return;
   }
   await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), {
@@ -6773,38 +6785,42 @@ async function proveExistingMainPrivacy(
     false,
   );
 
-  async function proveGmail(reconnect: () => Promise<void>) {
-    const beforeUnmarked = canonical.requests.length;
-    assert.match(await (await sendGmailTurn()).text(), /"type":"error"/u);
-    assert.equal(canonical.requests.length, beforeUnmarked);
+  async function proveGmail(reconnect: () => Promise<void>, restart: () => Promise<void>) {
+    await expectTurn(await sendGmailTurn());
+    assertNoConnectorTools();
     assert.deepEqual(gmailCalls, []);
     await mark();
     assert.equal(await marker(), true);
-    const beforeDeniedGmail = canonical.requests.length;
-    assert.equal(
-      (await sendGmailTurn({ owner: { ...owner, subject: subjects.owner } })).status,
-      401,
-    );
-    assert.match(
-      await (await sendGmailTurn({ owner: { ...owner, revision: owner.revision + 1 } })).text(),
-      /"type":"error","code":"unauthorized"/u,
-    );
-    assert.equal(canonical.requests.length, beforeDeniedGmail);
-    assert.deepEqual(gmailCalls, []);
-
-    probe = "ordinary";
-    await expectTurn(await sendConnectorTurn("admin", chatId, false));
+    const nonOwnerMain = (await ok(await call("owner", "/conversations/main", {}, capabilities)))
+      .chatId;
+    await expectTurn(await sendGmailTurn("owner", nonOwnerMain));
     assertNoConnectorTools();
-    assert.deepEqual(gmailCalls, [], "A connected owner still needs an approved operation.");
+    assert.deepEqual(gmailCalls, []);
+    hostCalls.length = 0;
+
+    await expectTurn(await sendConnectorTurn("admin", chatId, false));
+    assert.deepEqual(offered.at(-1), [gmailTool]);
+    assert.equal(gmailTransportAttempts, 0, "Offering Gmail must not dispatch the read.");
 
     probe = "gmail-args";
     await expectTurn(await sendGmailTurn());
     assert.deepEqual(offered.at(-1), [gmailTool]);
-    assert.deepEqual(gmailCalls, [], "Model-supplied query arguments must not reach Gmail.");
+    assert.equal(gmailTransportAttempts, 0, "Model-supplied arguments must not reach Gmail.");
 
-    probe = "gmail";
-    await expectTurn(await sendGmailTurn());
-    assert.deepEqual(offered.at(-1), [gmailTool]);
+    probe = "ordinary";
+    scriptsEnabled = true;
+    localScriptsSupported = true;
+    const response = await sendGmailTurn();
+    assert.equal(response.status, 200);
+    const stream = await response.text();
+    assert.match(stream, /"type":"done"/u, JSON.stringify(canonical.errors));
+    assert.match(stream, /I found a matching inbox thread/u);
+    assert.deepEqual(
+      offered.at(-1)?.toSorted(),
+      [gmailTool, ...SCRIPT_TOOL_NAMES.filter((name) => name !== "script_publish")].toSorted(),
+    );
+    assert.deepEqual(hostCalls, ["private-script-session", "private-script-execute"]);
+    scriptsEnabled = false;
     assert.equal(
       gmailCalls.length,
       1,
@@ -6819,6 +6835,11 @@ async function proveExistingMainPrivacy(
       toolResults.at(-1)!,
       /RAW_GMAIL_CANARY|synthetic-thread|synthetic-message/u,
     );
+    probe = "isolated";
+    await expectTurn(await sendGmailTurn());
+    assertNoConnectorTools();
+    assert.equal(gmailTransportAttempts, 1);
+    probe = "ordinary";
 
     const disconnectGmail = async () => {
       await ok(
@@ -6875,10 +6896,28 @@ async function proveExistingMainPrivacy(
     assert.match(toolResults.at(-1)!, /read was not released/u);
     assert.doesNotMatch(toolResults.at(-1)!, /SYNTHETIC_GMAIL_CANARY/u);
 
-    probe = "ordinary";
-    await expectTurn(await sendConnectorTurn("admin", chatId, false));
+    await expectTurn(await sendGmailTurn());
     assertNoConnectorTools();
-    assert.equal(gmailCalls.length, 2);
+    assert.equal(gmailTransportAttempts, 2);
+
+    await reconnect();
+    await restart();
+    const settings = await ok(
+      await call(
+        "admin",
+        "/personal-connections/status",
+        {},
+        `${PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY},${PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY}`,
+      ),
+    );
+    assert.ok(
+      settings.connections.some(
+        (row: { kind: string; state: string }) => row.kind === "gmail" && row.state === "connected",
+      ),
+    );
+    await expectTurn(await sendGmailTurn());
+    assertNoConnectorTools();
+    assert.equal(gmailTransportAttempts, 2, "Stored credentials cannot reopen Main after restart.");
     await assertPrivateDiagnostics();
   }
 
@@ -6930,7 +6969,7 @@ void test("existing Main privacy does not require sharing to have been used", (t
 void test("existing Main privacy waits for the real entry and worker, then survives restart", (t) =>
   proveExistingMainPrivacy(t));
 
-void test("owner-private Main Gmail binds one verified search to the live turn", (t) =>
+void test("owner-private Main Gmail reads a bounded inbox only when the model calls it", (t) =>
   proveExistingMainPrivacy(t, "gmail"));
 
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {

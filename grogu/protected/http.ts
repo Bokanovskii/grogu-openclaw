@@ -345,7 +345,7 @@ import {
 } from "./identity.js";
 import {
   createMainConnectorGrant,
-  type ApprovedMainGmailSearch,
+  type LocalMainGmailHost,
   type SyntheticMainConnectorHost,
 } from "./main-connector-grant.js";
 import {
@@ -751,6 +751,8 @@ export function createProtectedHttp(options: {
   syntheticForegroundMessagesConversation?: SyntheticForegroundMessagesConversation;
   syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
   syntheticMainConnectors?: SyntheticMainConnectorHost;
+  // Source composition only. The installed runtime does not admit this host.
+  localMainGmail?: LocalMainGmailHost;
   ownerGmail?: ReturnType<typeof createOwnerGmail>;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   localScheduledCalendarRead?: ScheduledCalendarRead;
@@ -2135,8 +2137,8 @@ export function createProtectedHttp(options: {
     };
     profile: { id: string; displayName?: string | null };
     personalMcpEligible?: boolean;
-    syntheticMainOwner?: SyntheticMainConnectorHost["owner"];
-    mainGmail?: ApprovedMainGmailSearch & { expiresAt: number };
+    mainConnectorOwner?: LocalMainGmailHost["owner"];
+    mainGmail?: { model: string; sessionHash: string; expiresAt: number };
     closeScheduledPersonalRead?: () => void;
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
@@ -2885,12 +2887,7 @@ export function createProtectedHttp(options: {
     const mainGmailReader = context.mainGmail ? new AbortController() : undefined;
     const mainGmailSignal =
       context.mainGmail && mainGmailReader
-        ? AbortSignal.any([
-            signal,
-            request.signal,
-            context.mainGmail.signal,
-            mainGmailReader.signal,
-          ])
+        ? AbortSignal.any([signal, request.signal, mainGmailReader.signal])
         : undefined;
     let activeModelAccount = serverAccount;
     const assertRun = () => {
@@ -3653,7 +3650,7 @@ export function createProtectedHttp(options: {
                 }
                 const connectorHost = options.syntheticMainConnectors;
                 const mainGmail = context.mainGmail;
-                const connectorOwner = mainGmail?.owner ?? context.syntheticMainOwner;
+                const connectorOwner = context.mainConnectorOwner;
                 const requestId = input.requestId;
                 let mainConnectorGrant: ProtectedTurn["mainConnectorGrant"];
                 if (
@@ -3661,10 +3658,7 @@ export function createProtectedHttp(options: {
                   assertStorageHostCurrent &&
                   privateMain &&
                   parentLifecycleRevision &&
-                  requestId &&
-                  (!mainGmail ||
-                    (mainGmail.requestId === requestId &&
-                      mainGmail.lifecycleRevision === parentLifecycleRevision)) &&
+                  (mainGmail || requestId) &&
                   input.provider === "sparky" &&
                   input.model === (mainGmail?.model ?? connectorHost?.model) &&
                   !input.fallback &&
@@ -3704,24 +3698,22 @@ export function createProtectedHttp(options: {
                     }
                     assertCurrent();
                   };
-                  const operations = mainGmail
-                    ? undefined
-                    : connectorHost?.operationsForRequest(requestId);
+                  const operations =
+                    !mainGmail && requestId
+                      ? connectorHost?.operationsForRequest(requestId)
+                      : undefined;
                   if (mainGmail || operations) {
                     await revalidateConnector();
                     const gmail =
                       mainGmail && mainGmailSignal && ownerGmail
-                        ? await ownerGmail.prepareMainSearch(
-                            {
-                              ...connectorAuthority,
-                              sessionHash: mainGmail.sessionHash,
-                              expiresAt: mainGmail.expiresAt,
-                              runId: run.id,
-                              signal: mainGmailSignal,
-                              revalidate: revalidateConnector,
-                            },
-                            mainGmail.search,
-                          )
+                        ? await ownerGmail.prepareMainInboxRead({
+                            ...connectorAuthority,
+                            sessionHash: mainGmail.sessionHash,
+                            expiresAt: mainGmail.expiresAt,
+                            runId: run.id,
+                            signal: mainGmailSignal,
+                            revalidate: revalidateConnector,
+                          })
                         : undefined;
                     const { sessionKey, storePath } = chats.scope(runAuthority, id);
                     mainConnectorGrant = createMainConnectorGrant(
@@ -3740,13 +3732,6 @@ export function createProtectedHttp(options: {
                       gmail,
                     );
                   }
-                }
-                if (mainGmail && !mainConnectorGrant) {
-                  throw new ProtectedError(
-                    403,
-                    "read_unavailable",
-                    "The private Gmail read was not admitted.",
-                  );
                 }
                 const execute = () =>
                   options.turns.run({
@@ -5934,7 +5919,6 @@ export function createProtectedHttp(options: {
   const handle = async (
     request: Request,
     onSettled?: OnProtectedResponseSettled,
-    approvedMainGmail?: ApprovedMainGmailSearch,
   ): Promise<Response> => {
     const holdAtEntry = options.proxyDisclosures?.(request);
     let automationCatalog = catalogFor(request);
@@ -10525,43 +10509,38 @@ export function createProtectedHttp(options: {
         first?: Parameters<typeof startProtectedTurn>[0]["first"],
       ) => {
         requireProfile();
-        if (
-          approvedMainGmail &&
-          (!ownerGmail ||
-            first ||
-            !isOwner ||
-            identity.kind !== "human" ||
-            approvedMainGmail.chatId !== id ||
-            approvedMainGmail.sessionHash !== session.sessionHash ||
-            approvedMainGmail.owner.profileId !== profile.id ||
-            approvedMainGmail.owner.issuer !== identity.issuer ||
-            approvedMainGmail.owner.subject !== identity.subject)
-        ) {
-          unauthorized();
-        }
-        const connectorOwner = options.syntheticMainConnectors?.owner;
+        const gmailHost =
+          ownerGmail && !first && id === protectedConversationId(profile.id, "main")
+            ? options.localMainGmail
+            : undefined;
+        const configuredOwner = (gmailHost ?? options.syntheticMainConnectors)?.owner;
+        const connectorOwner =
+          configuredOwner &&
+          isOwner &&
+          identity.kind === "human" &&
+          configuredOwner.profileId === profile.id &&
+          configuredOwner.issuer === identity.issuer &&
+          configuredOwner.subject === identity.subject
+            ? configuredOwner
+            : undefined;
         const turn = await startProtectedTurn({
           request,
           id,
           first,
           profile,
           personalMcpEligible: identity.kind === "human",
-          ...(approvedMainGmail
+          ...(gmailHost && connectorOwner
             ? {
                 mainGmail: {
-                  ...approvedMainGmail,
+                  model: gmailHost.model,
+                  sessionHash: session.sessionHash,
                   expiresAt: session.expiresAt,
                 },
               }
             : {}),
-          ...(connectorOwner &&
-          isOwner &&
-          identity.kind === "human" &&
-          connectorOwner.profileId === profile.id &&
-          connectorOwner.issuer === identity.issuer &&
-          connectorOwner.subject === identity.subject
+          ...(connectorOwner
             ? {
-                syntheticMainOwner: {
+                mainConnectorOwner: {
                   id: connectorOwner.id,
                   profileId: connectorOwner.profileId,
                   issuer: connectorOwner.issuer,
@@ -12051,17 +12030,13 @@ export function createProtectedHttp(options: {
       finishMutation?.(mutationProfile);
     }
   };
-  const fetchProtected = (
-    request: Request,
-    onSettled?: OnProtectedResponseSettled,
-    approvedMainGmail?: ApprovedMainGmailSearch,
-  ) => {
+  const fetchProtected = (request: Request, onSettled?: OnProtectedResponseSettled) => {
     const pathname = new URL(request.url).pathname;
     const release =
       !releaseMaintenance.active && isProtectedUserMutation(request, pathname)
         ? releaseMaintenance.trackUser()
         : () => {};
-    const response = handle(request, onSettled, approvedMainGmail).finally(release);
+    const response = handle(request, onSettled).finally(release);
     return track(
       pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH
         ? response.then((value) => {
@@ -12181,23 +12156,6 @@ export function createProtectedHttp(options: {
     },
     fetch(this: void, request: Request, onSettled?: OnProtectedResponseSettled) {
       return fetchProtected(request, onSettled);
-    },
-    fetchApprovedMainGmailTurn(request: Request, selection: ApprovedMainGmailSearch) {
-      const { id, profileId, issuer, subject, revision } = selection.owner;
-      if (
-        request.method !== "POST" ||
-        new URL(request.url).pathname !== `${base}/chats/${selection.chatId}/turns` ||
-        selection.chatId !== protectedConversationId(profileId, "main")
-      ) {
-        return Promise.resolve(
-          json({ error: { code: "invalid_request", message: "Expected a Main turn." } }, 400),
-        );
-      }
-      return fetchProtected(request, undefined, {
-        ...selection,
-        owner: { id, profileId, issuer, subject, revision },
-        search: { ...selection.search },
-      });
     },
     async drainUserRequests(signal?: AbortSignal) {
       releaseMaintenance.begin();

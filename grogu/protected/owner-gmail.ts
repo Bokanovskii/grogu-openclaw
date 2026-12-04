@@ -3,8 +3,6 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import {
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
-  isProtectedForegroundGmailSearchInput,
-  type ProtectedForegroundGmailSearchInput,
   type ProtectedOwnerGmailDisconnect,
   type ProtectedOwnerGmailSignIn,
 } from "@openclaw/gateway-protocol/protected";
@@ -18,6 +16,9 @@ import { executeGmailMcpOperation } from "./gmail-mcp.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 
 type Login = Readonly<{ profileId: string; sessionHash: string }>;
+const mainInboxQuery = "in:inbox newer_than:7d";
+const mainInboxPreviewLimit = 10;
+
 type Authority = Login &
   Readonly<{
     signal: AbortSignal;
@@ -153,36 +154,34 @@ export function createOwnerGmail({
     canSearch: (profileId: string) => !disconnecting && available(profileId),
     search,
     connectionId: connection.connectionId,
-    async prepareMainSearch(
-      authority: Authority & { runId: string },
-      selection: ProtectedForegroundGmailSearchInput,
-    ) {
-      if (!isProtectedForegroundGmailSearchInput(selection)) {
-        throw unavailable();
-      }
-      const { query, limit } = selection;
+    async prepareMainInboxRead(authority: Authority & { runId: string }) {
       const { runId } = authority;
       const version = mainCredentialVersion;
-      if (!version) {
-        throw unavailable();
+      if (!version || disconnecting || !available(authority.profileId)) {
+        return undefined;
       }
       const login = admit({
         ...authority,
         assertCurrent() {
           authority.assertCurrent();
-          if (disconnecting) {
+          if (disconnecting || mainCredentialVersion !== version) {
             throw unavailable();
           }
         },
       });
-      const revalidate = async () => {
-        await login.revalidate();
-        return custody.pinAccessGrant(login, version);
-      };
-      const assertCurrent = await revalidate();
+      await login.revalidate();
+      const assertCurrent = await custody.pinAccessGrant(login, version);
+      if (!assertCurrent) {
+        return undefined;
+      }
       return {
         assertCurrent,
-        revalidate,
+        async revalidate() {
+          await login.revalidate();
+          if (!(await custody.pinAccessGrant(login, version))) {
+            throw unavailable();
+          }
+        },
         async read(toolSignal?: AbortSignal) {
           const signal = AbortSignal.any([
             login.signal,
@@ -195,7 +194,11 @@ export function createOwnerGmail({
             pinnedVersion: version,
             action: {
               binding: { ...connection, sessionHash: login.sessionHash, runId },
-              request: { tool: "search_threads", query, pageSize: limit },
+              request: {
+                tool: "search_threads",
+                query: mainInboxQuery,
+                pageSize: mainInboxPreviewLimit,
+              },
               signal,
             },
             assertCurrent: login.assertCurrent,
@@ -205,7 +208,9 @@ export function createOwnerGmail({
               throw unavailable();
             },
             releasePrivateResult(result) {
-              released = JSON.stringify({ threads: projectGmailSearchPreviews(result, limit) });
+              released = JSON.stringify({
+                threads: projectGmailSearchPreviews(result, mainInboxPreviewLimit),
+              });
               return undefined;
             },
           });
@@ -285,6 +290,7 @@ export function createOwnerGmail({
         throw unavailable();
       }
       disconnecting = true;
+      mainCredentialVersion = undefined;
       try {
         search.abort(() => true);
         const flow = attempt;

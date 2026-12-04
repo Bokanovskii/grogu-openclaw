@@ -4950,13 +4950,22 @@ export function createProtectedHttp(options: {
     void track(
       (async () => {
         const ownerAuthority = automationAuthority(owner);
-        const quietHours = (
+        const definition = (
           await readOwnedProtectedAutomationStorageRecord(
             options.stateDir,
             automationId,
             ownerAuthority.authority,
-          ).catch(() => undefined)
-        )?.definition.quietHours;
+          ).catch((error: unknown) => {
+            process.stderr.write(
+              `Protected automation alert could not read its definition (${publicError(error).code}).\n`,
+            );
+            return undefined;
+          })
+        )?.definition;
+        if (!definition) {
+          return;
+        }
+        const { name: automationName, quietHours } = definition;
         const admissions = await listProtectedAdmissions(options.stateDir);
         const members = admissions.filter(
           (member) =>
@@ -4994,6 +5003,7 @@ export function createProtectedHttp(options: {
               issuer: options.accessIssuer,
               ownerSubject: options.ownerSubject,
               main: entry.main,
+              automationName,
               text: entry.mainText ?? "",
               automation: {
                 ...grant.authority,

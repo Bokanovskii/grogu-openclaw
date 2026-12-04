@@ -2526,26 +2526,27 @@ the automation keeps its schedule and shows the failed run. Repeat calls in a ru
 Ordinary, setup, managed Research, and follower contexts never receive the tool.
 
 After an eligible inbox commit, each recipient's own enabled, profile-bound Web
-Push subscriptions receive one `automation-alert` notice for the committed Main
+Push subscriptions receive one notice for each committed Main
 alert post:
 
 ```json
 {
   "title": "Grogu",
-  "body": "<headline>",
-  "tag": "automation-alert",
+  "body": "<automation name>: <headline>",
+  "tag": "automation-alert:<messageId>",
   "url": "/#main/<chatId>/<messageId>"
 }
 ```
 
-`body` is the first meaningful line of that Main post with Markdown removed and
-emoji kept, cut to 120 characters with `…`; a post without one uses
-`A new alert is ready.`. `url` opens the post in its Main chat. Delivery
+`body` names the automation and includes the first meaningful line of the Main
+post with Markdown removed and emoji kept, cut to 120 characters with `…`.
+A post without a meaningful headline does not send a push. `url` opens the
+exact post in Main. Each post has its own tag. Delivery
 rechecks current membership and inbox access before starting the send. Web Push
 payloads are encrypted end to end to the subscription (RFC 8291), so the push
-service cannot read them; only the alert headline reaches the owner's own
-device. Automation names, the rest of the report, run IDs, and account IDs do
-not leave the server. Access-request and issue-report pushes reach only the
+service cannot read them. The automation name and alert headline reach the
+recipient's device. The rest of the report, run IDs, and account IDs stay on
+the server. Access-request and issue-report pushes reach only the
 owner's profile. Push is best effort: failures are
 logged, but never discard a saved result or rerun its model. A completed inbox
 delivery is not replayed on restart; its legacy `push:"not-started"` response field

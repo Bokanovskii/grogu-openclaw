@@ -1736,9 +1736,12 @@ void test(
         for (const delivery of pushDeliveries) {
           assert.deepEqual(delivery.subscription, pushSubscription);
           const { body, url: link, ...payload } = JSON.parse(delivery.payload);
-          assert.deepEqual(payload, { title: "Grogu", tag: "automation-alert" });
+          assert.deepEqual(payload, {
+            title: "Grogu",
+            tag: `automation-alert:${decodeURIComponent(link.split("/").at(-1))}`,
+          });
           assert.match(link, /^\/#main\/[^/]+\/[^/]+$/u);
-          assert.match(body, /^Synthetic |^Temporary /u);
+          assert.match(body, /^(?:Synthetic|Temporary) [^:]+: (?:Synthetic|Temporary) /u);
         }
         t.mock.timers.tick(5 * 60_000);
         const disabledScripts = createProtectedScriptBroker({

@@ -171,14 +171,16 @@ function transcriptText(content: unknown): string {
 
 function memberFacingAlertText(text: string): string {
   const internalCopy =
-    /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|(?:recheck|next check) was proposed|I logged the uncertainty)\b/iu;
+    /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|no research (?:sources|providers) were available|source_list|I made no fresh web checks|(?:recheck|next check) was proposed|proposed the next check|I logged the uncertainty|(?:missing|no) retirement (?:authorization|admission)|no (?:Main )?post was (?:delivered|staged|sent))\b/iu;
   const body = text
     .split(/\r?\n/u)
     .map((line) => {
       if (!internalCopy.test(line)) {
         return line;
       }
-      const retained = line.split(/;\s+|(?<=[.!?])\s+/u).filter((part) => !internalCopy.test(part));
+      const retained = line
+        .split(/;\s+|(?<=[.!?])\s+|,\s+(?:and|but|so)\s+/iu)
+        .filter((part) => !internalCopy.test(part));
       const text = retained.join("; ").trim();
       return text && !/[.!?]$/u.test(text) ? `${text}.` : text;
     })

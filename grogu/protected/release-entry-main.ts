@@ -1,7 +1,7 @@
 import path from "node:path";
 import { root } from "../../src/infra/fs-safe.js";
 import { createProtectedDeploymentControl } from "./deployment-control.js";
-import { createProtectedReleaseEntry } from "./release-entry.js";
+import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
 import { parseDeploySettings, readSettingsJson } from "./settings.js";
 import { createProtectedStaticClient } from "./static-client.js";
@@ -13,11 +13,13 @@ async function main() {
     throw new Error("Select absolute release configuration and client paths.");
   }
   const { origin, port } = parseDeploySettings(await readSettingsJson(configPath));
+  const disclosures = createProtectedEntryDisclosures();
   const entry = createProtectedReleaseEntry({
     origin,
     runtimeUrl: `http://127.0.0.1:${port + 2}`,
     fetch,
     initialMaintenance: true,
+    disclosures,
   });
   const client = await createProtectedStaticClient(await root(clientPath, { symlinks: "reject" }));
   const server = createProtectedServer(origin, entry.fetch, client);
@@ -25,6 +27,7 @@ async function main() {
     path.join(path.dirname(configPath), "entry-control.sock"),
     entry.control,
     "entry",
+    disclosures,
   );
   server.on("error", () => {
     process.stderr.write("Protected release entry failed. Inspect its logs.\n");

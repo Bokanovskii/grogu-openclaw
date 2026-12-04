@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test, type TestContext } from "node:test";
@@ -72,7 +73,9 @@ import {
   measureProtectedStorage,
   storageEntryOverheadBytes,
 } from "./capacity.js";
+import { proxyDisclosureHeader } from "./chat-disclosures.js";
 import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
+import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
 import {
   createManagedResearchOwner,
@@ -2475,8 +2478,29 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
 }
 
 void test("shared downloads and multi-chat exports hold their targets until the HTTP response settles", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "gde-"));
+  t.after(() => rm(directory, { recursive: true }));
+  const socketPath = path.join(directory, "entry.sock");
+  const register = createProtectedProxyDisclosureRegistrar(socketPath);
+  const listingEntered = createDeferredCore<void>();
+  const claimingEntered = createDeferredCore<void>();
+  const releaseRegistration = createDeferredCore<void>();
+  t.after(() => releaseRegistration.resolve());
   const { app, call, ok, id } = await createSharingFixture(t, undefined, undefined, {
     maxFileBytes: null,
+    proxyDisclosures: (request) => {
+      if (!request.headers.has("x-test-hold-registration")) {
+        return register(request);
+      }
+      const entered = new URL(request.url).pathname.endsWith("/claim")
+        ? claimingEntered
+        : listingEntered;
+      return async (target) => {
+        assert.deepEqual(target, { ownerProfileId: id("owner"), chatId: first.id });
+        entered.resolve();
+        await releaseRegistration.promise;
+      };
+    },
   });
   const capabilities = "sharing-v1,files-v1";
   const { chat: first } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
@@ -2555,8 +2579,10 @@ void test("shared downloads and multi-chat exports hold their targets until the 
     route: string,
     headers: Record<string, string> = {},
     signal?: AbortSignal,
+    method = "GET",
   ) =>
     fetch(`http://127.0.0.1:${address.port}/api/protected/v1${route}`, {
+      method,
       headers: {
         origin: "https://alcove.example",
         "x-test-subject": subjects[member],
@@ -2604,6 +2630,34 @@ void test("shared downloads and multi-chat exports hold their targets until the 
   assert.equal(await complete.text(), "sample");
   await downloadSettled.promise;
   assert.equal(active(first.id), false);
+
+  const unconfirmed = await remote("recipient", route, { [proxyDisclosureHeader]: randomUUID() });
+  assert.equal(unconfirmed.status, 503);
+  assert.equal((await unconfirmed.json()).error.code, "unavailable");
+
+  const pausedRegistration = { "x-test-hold-registration": "1" };
+  const listing = remote("recipient", "/shared/chats", pausedRegistration);
+  const claiming = remote(
+    "recipient",
+    `/shares/${share.id}/claim`,
+    pausedRegistration,
+    undefined,
+    "POST",
+  );
+  await Promise.all([listingEntered.promise, claimingEntered.promise]);
+  try {
+    await ok(await call("owner", `/chats/${first.id}/share`, { method: "DELETE" }), 204);
+    const { share: newShare } = await ok(
+      await call("owner", `/chats/${second.id}/share`, { method: "POST" }),
+    );
+    await ok(await call("recipient", `/shares/${newShare.id}/claim`, { method: "POST" }));
+  } finally {
+    releaseRegistration.resolve();
+  }
+  const [listResponse, claimResponse] = await Promise.all([listing, claiming]);
+  assert.deepEqual((await ok(listResponse)).chats, []);
+  assert.equal(claimResponse.status, 404);
+  assert.equal((await claimResponse.json()).error.code, "share_not_found");
 });
 
 void test("requested files negotiate independent ownership, exact downloads, and surviving sharing grants", async (t) => {

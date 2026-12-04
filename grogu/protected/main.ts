@@ -6,7 +6,10 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { protectedResearchAgent } from "./agents.js";
 import { createProtectedBrowserBroker } from "./browser/broker.js";
-import { createProtectedDeploymentControl } from "./deployment-control.js";
+import {
+  createProtectedDeploymentControl,
+  createProtectedProxyDisclosureRegistrar,
+} from "./deployment-control.js";
 import { publicError } from "./errors.js";
 import { loadGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
@@ -87,10 +90,10 @@ export async function startProtectedRuntime(
   const { root } = await import("../../src/infra/fs-safe.js");
   const { createProtectedStaticClient } = await import("./static-client.js");
   const bundleDir = fileURLToPath(new URL("../../protected-client/", import.meta.url));
-  const staticClient =
-    process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1"
-      ? undefined
-      : await createProtectedStaticClient(await root(bundleDir, { symlinks: "reject" }));
+  const behindReleaseEntry = process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1";
+  const staticClient = behindReleaseEntry
+    ? undefined
+    : await createProtectedStaticClient(await root(bundleDir, { symlinks: "reject" }));
   const stateRoot = await root(stateDir);
   await stateRoot.mkdir("users", { private: true });
   await stateRoot.mkdir("workspace", { private: true });
@@ -300,6 +303,13 @@ export async function startProtectedRuntime(
     maxFileBytes: protectedMaxFileBytes,
     storageLimits: settings.storageLimits,
     assertStorageHostCurrent: () => stateOwner.assertCurrent(),
+    ...(behindReleaseEntry
+      ? {
+          proxyDisclosures: createProtectedProxyDisclosureRegistrar(
+            path.join(path.dirname(configPath), "entry-control.sock"),
+          ),
+        }
+      : {}),
     agentExtensions: [protectedResearchAgent],
     verifyIdentity,
     answerAccessProof: verifyIdentity.answerProof,
@@ -394,10 +404,7 @@ export async function startProtectedRuntime(
       })
       .finally(() => clearTimeout(deadline));
   });
-  server.listen(
-    process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1" ? port + 2 : port,
-    "127.0.0.1",
-  );
+  server.listen(behindReleaseEntry ? port + 2 : port, "127.0.0.1");
 }
 
 function failProtectedStartup(error: unknown): never {

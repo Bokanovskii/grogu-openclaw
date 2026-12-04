@@ -1,8 +1,61 @@
+import { randomUUID } from "node:crypto";
+import {
+  createProtectedChatDisclosures,
+  proxyDisclosureHeader,
+  runtimeDisclosureHeader,
+  stripPrivateDisclosureHeaders,
+  targetDisclosureHeader,
+  type ProtectedChatTarget,
+  type ProtectedEntryDisclosureStatus,
+} from "./chat-disclosures.js";
 import {
   isProtectedMaintenanceControl,
   isProtectedUserMutation,
   protectedMaintenanceResponse,
 } from "./maintenance.js";
+import type { OnProtectedResponseSettled } from "./server.js";
+
+export function createProtectedEntryDisclosures() {
+  const requests = new Map<string, { runtimeRequest?: string; releases: Array<() => void> }>();
+  const disclosures = createProtectedChatDisclosures();
+  let unconfirmed = 0;
+  return {
+    begin(onSettled: OnProtectedResponseSettled) {
+      const id = randomUUID();
+      const request: { runtimeRequest?: string; releases: Array<() => void> } = { releases: [] };
+      requests.set(id, request);
+      unconfirmed++;
+      onSettled(() => {
+        requests.delete(id);
+        if (!request.runtimeRequest) {
+          unconfirmed--;
+        }
+        for (const release of request.releases) {
+          release();
+        }
+      });
+      return id;
+    },
+    hold(id: string, runtimeRequest: string, target: ProtectedChatTarget) {
+      const request = requests.get(id);
+      if (!request || (request.runtimeRequest && request.runtimeRequest !== runtimeRequest)) {
+        throw new Error("The public disclosure request is no longer available.");
+      }
+      if (!request.runtimeRequest) {
+        request.runtimeRequest = runtimeRequest;
+        unconfirmed--;
+      }
+      disclosures.hold(target, (release) => request.releases.push(release));
+    },
+    status(target: ProtectedChatTarget): ProtectedEntryDisclosureStatus {
+      if (disclosures.hasActive(target)) {
+        return "active";
+      }
+      // An older runtime can still be sending a response without an exact hold.
+      return unconfirmed ? "unconfirmed" : "idle";
+    },
+  };
+}
 
 /** Keeps the origin and maintenance response alive without opening member state. */
 export function createProtectedReleaseEntry(options: {
@@ -10,6 +63,7 @@ export function createProtectedReleaseEntry(options: {
   runtimeUrl: string;
   fetch: typeof fetch;
   initialMaintenance?: boolean;
+  disclosures?: ReturnType<typeof createProtectedEntryDisclosures>;
 }) {
   let maintenance = options.initialMaintenance ?? false;
   let stopped = false;
@@ -69,7 +123,7 @@ export function createProtectedReleaseEntry(options: {
       }
       throw new Error("Unknown release entry operation.");
     },
-    async fetch(request: Request): Promise<Response> {
+    async fetch(request: Request, onSettled?: OnProtectedResponseSettled): Promise<Response> {
       const path = new URL(request.url).pathname;
       if (path === "/api/protected/v1/service-status" && request.method === "GET") {
         return Response.json(await status(), {
@@ -96,12 +150,37 @@ export function createProtectedReleaseEntry(options: {
       }
       try {
         const hasBody = !["GET", "HEAD"].includes(request.method);
-        return await options.fetch(`${options.runtimeUrl}${path}${new URL(request.url).search}`, {
-          method: request.method,
-          headers: request.headers,
-          signal: request.signal,
-          redirect: "manual",
-          ...(hasBody ? { body: request.body, duplex: "half" } : {}),
+        const headers = new Headers(request.headers);
+        stripPrivateDisclosureHeaders(headers);
+        if (options.disclosures) {
+          if (!onSettled) {
+            throw new Error("The public disclosure proxy requires response settlement.");
+          }
+          headers.set(proxyDisclosureHeader, options.disclosures.begin(onSettled));
+        }
+        const response = await options.fetch(
+          `${options.runtimeUrl}${path}${new URL(request.url).search}`,
+          {
+            method: request.method,
+            headers,
+            signal: request.signal,
+            redirect: "manual",
+            ...(hasBody ? { body: request.body, duplex: "half" } : {}),
+          },
+        );
+        if (
+          !response.headers.has(proxyDisclosureHeader) &&
+          !response.headers.has(runtimeDisclosureHeader) &&
+          !response.headers.has(targetDisclosureHeader)
+        ) {
+          return response;
+        }
+        const publicHeaders = new Headers(response.headers);
+        stripPrivateDisclosureHeaders(publicHeaders);
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: publicHeaders,
         });
       } catch (error) {
         if (request.signal.aborted) {

@@ -1,10 +1,28 @@
+import { randomUUID } from "node:crypto";
 import { chmod, lstat, unlink } from "node:fs/promises";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
+import {
+  proxyDisclosureHeader,
+  runtimeDisclosureHeader,
+  stripPrivateDisclosureHeaders,
+  targetDisclosureHeader,
+  type ProtectedChatTarget,
+  type ProtectedEntryDisclosureStatus,
+} from "./chat-disclosures.js";
 import { memberWorkerAcceptanceControlMs } from "./member-worker-acceptance.js";
 
 const acceptanceAction = "member-worker-acceptance";
+const disclosureHoldAction = "hold-disclosure";
+const disclosureStatusAction = "disclosure-status";
+const disclosureTimeoutMs = 5_000;
+const disclosureIdPattern =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+type EntryDisclosures = {
+  hold(id: string, runtimeRequest: string, target: ProtectedChatTarget): void;
+  status(target: ProtectedChatTarget): ProtectedEntryDisclosureStatus;
+};
 const actionsByTarget = {
   runtime: ["drain", acceptanceAction],
   entry: ["begin", "ready", "status", "probe"],
@@ -20,15 +38,50 @@ function controlActions(target: DeploymentControlTarget) {
 }
 
 function operationTimeout(action: string) {
+  if (action === disclosureHoldAction || action === disclosureStatusAction) {
+    return disclosureTimeoutMs;
+  }
   return action === acceptanceAction ? memberWorkerAcceptanceControlMs : 130_000;
+}
+
+function disclosureId(value: string | string[] | null | undefined) {
+  if (typeof value !== "string" || !disclosureIdPattern.test(value)) {
+    throw new Error("Invalid private disclosure request identity.");
+  }
+  return value;
+}
+
+function readDisclosureTarget(headers: IncomingHttpHeaders): ProtectedChatTarget {
+  const raw = headers[targetDisclosureHeader];
+  if (typeof raw !== "string" || !/^[A-Za-z0-9_-]{1,2048}$/u.test(raw)) {
+    throw new Error("Invalid private disclosure target.");
+  }
+  const target: unknown = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+  if (
+    !Array.isArray(target) ||
+    target.length !== 2 ||
+    typeof target[0] !== "string" ||
+    target[0].length === 0 ||
+    target[0].length > 200 ||
+    typeof target[1] !== "string" ||
+    target[1].length === 0 ||
+    target[1].length > 200
+  ) {
+    throw new Error("Invalid private disclosure target.");
+  }
+  return { ownerProfileId: target[0], chatId: target[1] };
 }
 
 export async function createProtectedDeploymentControl(
   socketPath: string,
   handle: (action: string, signal: AbortSignal) => Promise<unknown>,
   target: DeploymentControlTarget = "runtime",
+  entryDisclosures?: EntryDisclosures,
 ) {
   const actions = controlActions(target);
+  if (entryDisclosures && target !== "entry") {
+    throw new Error("Only the private entry control owns public disclosures.");
+  }
   const directory = await lstat(path.dirname(socketPath));
   if (
     !directory.isDirectory() ||
@@ -72,10 +125,14 @@ export async function createProtectedDeploymentControl(
       }
     });
     const action = request.url?.slice(1) ?? "";
+    const disclosures =
+      action === disclosureHoldAction || action === disclosureStatusAction
+        ? entryDisclosures
+        : undefined;
     if (
       closing ||
       request.method !== "POST" ||
-      !actions.includes(action) ||
+      (!actions.includes(action) && !disclosures) ||
       request.headers["transfer-encoding"] !== undefined ||
       (request.headers["content-length"] !== undefined && request.headers["content-length"] !== "0")
     ) {
@@ -95,7 +152,22 @@ export async function createProtectedDeploymentControl(
       response.destroy();
     });
     const operation = Promise.resolve()
-      .then(() => handle(action, controller.signal))
+      .then(() => {
+        if (!disclosures) {
+          return handle(action, controller.signal);
+        }
+        controller.signal.throwIfAborted();
+        const disclosureTarget = readDisclosureTarget(request.headers);
+        if (action === disclosureStatusAction) {
+          return { status: disclosures.status(disclosureTarget) };
+        }
+        disclosures.hold(
+          disclosureId(request.headers[proxyDisclosureHeader]),
+          disclosureId(request.headers[runtimeDisclosureHeader]),
+          disclosureTarget,
+        );
+        return { held: true };
+      })
       .then((result) => {
         controller.signal.throwIfAborted();
         const bytes = JSON.stringify(result);
@@ -152,9 +224,25 @@ export function callProtectedDeploymentControl(
   if (!controlActions(target).includes(action)) {
     throw new Error("Unknown private deployment operation.");
   }
+  return callControl(socketPath, action);
+}
+
+function callControl(
+  socketPath: string,
+  action: string,
+  headers?: Record<string, string>,
+  signal?: AbortSignal,
+) {
   return new Promise<unknown>((resolve, reject) => {
     const request = httpRequest(
-      { socketPath, path: `/${action}`, method: "POST", timeout: operationTimeout(action) },
+      {
+        socketPath,
+        path: `/${action}`,
+        method: "POST",
+        timeout: operationTimeout(action),
+        headers,
+        signal,
+      },
       (response) => {
         const chunks: Buffer[] = [];
         let bytes = 0;
@@ -185,4 +273,55 @@ export function callProtectedDeploymentControl(
     request.on("timeout", () => request.destroy(new Error("Deployment control timed out.")));
     request.end();
   });
+}
+
+function encodeDisclosureTarget({ ownerProfileId, chatId }: ProtectedChatTarget) {
+  return Buffer.from(JSON.stringify([ownerProfileId, chatId])).toString("base64url");
+}
+
+export function createProtectedProxyDisclosureRegistrar(socketPath: string) {
+  return (request: Request) => {
+    const id = request.headers.get(proxyDisclosureHeader);
+    stripPrivateDisclosureHeaders(request.headers);
+    if (id === null) {
+      return;
+    }
+    const runtimeRequest = randomUUID();
+    return async (target: ProtectedChatTarget) => {
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(disclosureTimeoutMs)]);
+      const result = await callControl(
+        socketPath,
+        disclosureHoldAction,
+        {
+          [proxyDisclosureHeader]: disclosureId(id),
+          [runtimeDisclosureHeader]: runtimeRequest,
+          [targetDisclosureHeader]: encodeDisclosureTarget(target),
+        },
+        signal,
+      );
+      if (!result || typeof result !== "object" || !("held" in result) || result.held !== true) {
+        throw new Error("The entry did not confirm the public disclosure hold.");
+      }
+      signal.throwIfAborted();
+    };
+  };
+}
+
+/** Diagnostic only. An idle observation cannot replace closing admission at both owners. */
+export async function readProtectedEntryDisclosure(
+  socketPath: string,
+  target: ProtectedChatTarget,
+): Promise<ProtectedEntryDisclosureStatus> {
+  const result = await callControl(
+    socketPath,
+    disclosureStatusAction,
+    { [targetDisclosureHeader]: encodeDisclosureTarget(target) },
+    AbortSignal.timeout(disclosureTimeoutMs),
+  );
+  const status =
+    result && typeof result === "object" && "status" in result ? result.status : undefined;
+  if (status !== "active" && status !== "unconfirmed" && status !== "idle") {
+    throw new Error("The entry did not confirm its public disclosure status.");
+  }
+  return status;
 }

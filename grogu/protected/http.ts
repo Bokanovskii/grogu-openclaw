@@ -283,7 +283,8 @@ import {
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
-import { ProtectedError, publicError } from "./errors.js";
+import type { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
+import { ProtectedError, publicError, unavailable } from "./errors.js";
 import {
   findProtectedFeedbackSubmission,
   findProtectedFeedbackForResponse,
@@ -737,6 +738,7 @@ export function createProtectedHttp(options: {
   maxFileBytes: number | null;
   storageLimits?: StorageLimits;
   assertStorageHostCurrent?: () => void;
+  proxyDisclosures?: ReturnType<typeof createProtectedProxyDisclosureRegistrar>;
 }) {
   if (new URL(options.origin).origin !== options.origin) {
     throw new TypeError("Configure the exact protected client origin.");
@@ -5524,11 +5526,7 @@ export function createProtectedHttp(options: {
     request: Request,
     onSettled?: OnProtectedResponseSettled,
   ): Promise<Response> => {
-    const holdChatDisclosure = (ownerProfileId: string, chatId: string) => {
-      if (onSettled) {
-        chatDisclosures.hold({ ownerProfileId, chatId }, onSettled);
-      }
-    };
+    const holdAtEntry = options.proxyDisclosures?.(request);
     let automationCatalog = catalogFor(request);
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
@@ -5854,6 +5852,21 @@ export function createProtectedHttp(options: {
         assertCurrent();
         await checkGrant();
         assertCurrent();
+      };
+      const holdChatDisclosure = async (ownerProfileId: string, chatId: string) => {
+        const target = { ownerProfileId, chatId };
+        if (onSettled) {
+          chatDisclosures.hold(target, onSettled);
+        }
+        if (holdAtEntry) {
+          try {
+            await holdAtEntry(target);
+          } catch {
+            process.stderr.write("Protected entry could not confirm a chat disclosure hold.\n");
+            unavailable("The service could not prepare this chat response. Try again shortly.");
+          }
+          await revalidate();
+        }
       };
       if (
         pathname === "/automations/catalog" ||
@@ -6222,7 +6235,7 @@ export function createProtectedHttp(options: {
         if (!report.chatReference) {
           return json({ chat: { state: "unavailable", reason: "not_retained" } });
         }
-        holdChatDisclosure(report.member.personId, report.chatId);
+        await holdChatDisclosure(report.member.personId, report.chatId);
         try {
           const source = await chats.readReportChatSource(
             { profileId: report.member.personId, assertCurrent },
@@ -6328,7 +6341,7 @@ export function createProtectedHttp(options: {
           | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
         if (report.evidence === "available") {
-          holdChatDisclosure(report.member.personId, report.chatId);
+          await holdChatDisclosure(report.member.personId, report.chatId);
           try {
             const { chat } = await chats.readWithUsage(
               { profileId: report.member.personId, assertCurrent },
@@ -9980,7 +9993,7 @@ export function createProtectedHttp(options: {
         const result = [];
         for (const chat of await visibleChats()) {
           await revalidate();
-          holdChatDisclosure(profile.id, chat.id);
+          await holdChatDisclosure(profile.id, chat.id);
           if (await chats.isOwnerPrivate(authority, chat.id)) {
             continue;
           }
@@ -10138,7 +10151,7 @@ export function createProtectedHttp(options: {
         if (!target) {
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
-        holdChatDisclosure(target.ownerProfileId, target.chatId);
+        await holdChatDisclosure(target.ownerProfileId, target.chatId);
         const chat = await ownerChatSummary(target.ownerProfileId, target.chatId);
         if (!chat) {
           await removeOrphanShare(target.ownerProfileId, target.chatId);
@@ -10158,16 +10171,24 @@ export function createProtectedHttp(options: {
                 }),
             );
         await revalidate();
-        if (!claimed) {
+        const current = target.granted
+          ? await sharing("protectedSharing.resolve", { profileId: profile.id, shareId })
+          : claimed;
+        assertCurrent();
+        if (
+          !current?.granted ||
+          current.ownerProfileId !== target.ownerProfileId ||
+          current.chatId !== target.chatId
+        ) {
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
         const response: ProtectedShareClaimResponse = {
-          access: claimed.access,
+          access: current.access,
           chat: {
             id: chat.id,
             title: chat.title,
             updatedAt: chat.updatedAt,
-            owner: { personId: claimed.ownerProfileId, displayName: claimed.ownerDisplayName },
+            owner: { personId: current.ownerProfileId, displayName: current.ownerDisplayName },
           },
         };
         return json(response);
@@ -10176,9 +10197,11 @@ export function createProtectedHttp(options: {
         requireSharing();
         const grants = await sharing("protectedSharing.sharedChats", { profileId: profile.id });
         const owned = new Map<string, ProtectedChatSummary[]>();
-        const shared: ProtectedSharedChatSummary[] = [];
+        const grantKey = ({ ownerProfileId, chatId, grantedAt }: (typeof grants)[number]) =>
+          JSON.stringify([ownerProfileId, chatId, grantedAt]);
+        const shared = new Map<string, ProtectedSharedChatSummary>();
         for (const grant of grants) {
-          holdChatDisclosure(grant.ownerProfileId, grant.chatId);
+          await holdChatDisclosure(grant.ownerProfileId, grant.chatId);
         }
         for (const grant of grants) {
           let ownerChats = owned.get(grant.ownerProfileId);
@@ -10191,7 +10214,7 @@ export function createProtectedHttp(options: {
             await removeOrphanShare(grant.ownerProfileId, grant.chatId);
             continue;
           }
-          shared.push({
+          shared.set(grantKey(grant), {
             id: chat.id,
             title: chat.title,
             updatedAt: chat.updatedAt,
@@ -10199,8 +10222,18 @@ export function createProtectedHttp(options: {
           });
         }
         await revalidate();
+        if (holdAtEntry) {
+          const current = await sharing("protectedSharing.sharedChats", { profileId: profile.id });
+          assertCurrent();
+          const currentKeys = new Set(current.map(grantKey));
+          for (const key of shared.keys()) {
+            if (!currentKeys.has(key)) {
+              shared.delete(key);
+            }
+          }
+        }
         const response: ProtectedSharedChatsResponse = {
-          chats: shared.toSorted((left, right) => right.updatedAt - left.updatedAt),
+          chats: [...shared.values()].toSorted((left, right) => right.updatedAt - left.updatedAt),
         };
         return json(response);
       }
@@ -10218,7 +10251,7 @@ export function createProtectedHttp(options: {
         if (!access) {
           notFound();
         }
-        holdChatDisclosure(ownerProfileId, chatId);
+        await holdChatDisclosure(ownerProfileId, chatId);
         const owner = ownerAuthority(ownerProfileId);
         const check = async () => {
           if (

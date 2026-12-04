@@ -44,6 +44,7 @@ export async function createSharingFixture(
     stateDir?: string;
     maxChatsPerUser?: number;
     maxFileBytes?: number | null;
+    proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
     managedResearchOwnerFactory?: Parameters<
       typeof createProtectedHttp
@@ -101,6 +102,7 @@ export async function createSharingFixture(
     },
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
     maxFileBytes,
+    proxyDisclosures: options.proxyDisclosures,
     agentExtensions: options.agentExtensions,
     managedResearchOwnerFactory: options.managedResearchOwnerFactory,
     storageLimits,

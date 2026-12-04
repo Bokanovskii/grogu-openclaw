@@ -3688,13 +3688,19 @@ not create a native chat. Older protected builds refuse schema 24; use a
 compatible build for forward recovery. Personal/global schema 20 is unchanged.
 
 The protected runtime tracks active chat disclosures by owner and chat.
-Each shared chat read, export, and admin feedback evidence read holds its
-targets until the runtime response finishes or its body is canceled. The public
-release-entry proxy can still hold buffered bytes after the runtime finishes.
-Do not use this count alone to make an existing chat permanently private.
-That requires the runtime to also wait for the public proxy to finish or
-cancel its response. Access rules stay the same. Automation follower reads
-and delivery use separate paths.
+Shared reads, exports, and admin feedback evidence hold their targets until the
+runtime response settles. When a request comes through the updated release entry,
+the runtime also registers each target on the private entry control socket
+before reading chat content. The entry holds the target until its public response
+finishes or closes and its body settles, even if the runtime restarts.
+
+The private status reports an exact active target or warns that an unconfirmed
+response is still in flight. It does not grant permission to make a chat private.
+A future transition must close disclosure admission before checking both owners.
+It must refuse on missing or uncertain status and on old or mixed generations.
+The stable entry needs its [separate native upgrade](#upgrade-the-installed-entry).
+Standalone and legacy reads keep their current behavior. No public routes,
+permissions, or access rules change. Automation follower delivery is separate.
 
 The owner can read a reserved chat normally. The chat cannot be shared,
 exported, forked into a side chat, or submitted as feedback evidence. This

@@ -61,6 +61,11 @@ export async function verifyConversationsFixture(
   const owner = running.ready.members.owner;
   const recipient = running.ready.members.recipient;
   assert.ok(owner && recipient);
+  const mutationHeaders = {
+    ...owner.headers,
+    origin: running.ready.origin,
+    "content-type": "application/json",
+  };
   const read = async (route: string) => {
     const response = await fetch(`${running.ready.origin}/api/protected/v1${route}`, {
       headers: owner.headers,
@@ -90,6 +95,14 @@ export async function verifyConversationsFixture(
   assert.ok(
     anchored.chat.messages.some((message: { id: string }) => message.id === anchor.messageId),
   );
+  const inbox = await read("/automations/inbox");
+  assert.ok(
+    inbox.entries.some(
+      (entry: { main?: { chatId: string; messageId: string } }) =>
+        entry.main?.chatId === anchor.chatId && entry.main?.messageId === anchor.messageId,
+    ),
+    "Research alerts use the committed Main post, not a result-only link.",
+  );
   const control = async (body: object) => {
     const response = await fetch(`${running.ready.origin}${running.ready.controls.path}`, {
       method: "POST",
@@ -111,8 +124,7 @@ export async function verifyConversationsFixture(
     {
       method: "PATCH",
       headers: {
-        ...owner.headers,
-        "content-type": "application/json",
+        ...mutationHeaders,
         "if-match": research.version,
       },
       body: JSON.stringify({ enabled: false }),
@@ -147,7 +159,7 @@ export async function verifyConversationsFixture(
     `${running.ready.origin}/api/protected/v1/research/topics/${topic.id}/close`,
     {
       method: "POST",
-      headers: { ...owner.headers, "content-type": "application/json" },
+      headers: mutationHeaders,
       body: JSON.stringify({
         requestId: "fixture-verify-desktop-close",
         expectedRevision: topic.revision,
@@ -169,7 +181,7 @@ export async function verifyConversationsFixture(
     `${running.ready.origin}/api/protected/v1/chats/${phone.intakeChatId}/turns`,
     {
       method: "POST",
-      headers: { ...owner.headers, "content-type": "application/json" },
+      headers: mutationHeaders,
       body: JSON.stringify({
         provider: "sparky",
         model: "synthetic",
@@ -201,7 +213,7 @@ export async function verifyConversationsFixture(
     `${running.ready.origin}/api/protected/v1/chats/${phone.intakeChatId}/turns`,
     {
       method: "POST",
-      headers: { ...owner.headers, "content-type": "application/json" },
+      headers: mutationHeaders,
       body: JSON.stringify({
         provider: "sparky",
         model: "synthetic",

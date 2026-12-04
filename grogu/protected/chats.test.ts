@@ -287,7 +287,13 @@ test("automation conversations use private native Main anchors and replay-bound 
         throw new ProtectedError(404, "not_found", "Result not found.");
       }
       return {
-        text: "Synthetic automation finding",
+        text: [
+          "Synthetic automation finding",
+          "",
+          "- The event moved to Tuesday; a 20-minute recheck was proposed.",
+          "- Main delivery was blocked because no authorized destination was available; a **20-minute** recheck was proposed.",
+          "- I logged the uncertainty; no source provider was budgeted, and the Main post couldn’t be staged without a host-authorized session reference.",
+        ].join("\n"),
         alert: {
           automationId,
           resultId,
@@ -325,7 +331,7 @@ test("automation conversations use private native Main anchors and replay-bound 
   assert.equal(messages.length, 1);
   assert.equal(messages[0]?.id, delivered.messageId);
   assert.equal(delivered.text, messages[0]?.text);
-  assert.equal(messages[0]?.text, "Synthetic automation finding");
+  assert.equal(messages[0]?.text, "Synthetic automation finding\n\n- The event moved to Tuesday.");
   assert.equal(messages[0]?.automationAlert?.runId, runId);
   assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);
   await assert.rejects(chats.read(follower, main.chatId), /Chat not found/);
@@ -371,9 +377,9 @@ test("automation conversations use private native Main anchors and replay-bound 
     mainMessageId: delivered.messageId,
   });
   assert.equal(selected.chatId, main.chatId);
-  assert.equal(
+  assert.match(
     (await conversations.resolveReply(member, main.chatId, selected.context.bindingId)).text,
-    "Synthetic automation finding",
+    /The event moved to Tuesday/u,
   );
   await assert.rejects(
     conversations.resolveReply(member, created.chatId, selected.context.bindingId),

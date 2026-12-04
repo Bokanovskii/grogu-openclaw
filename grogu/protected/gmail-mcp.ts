@@ -8,6 +8,7 @@ import { OpenClawStreamableHTTPClientTransport } from "../../src/agents/mcp-http
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { fetchWithSsrFGuard } from "../../src/infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../../src/infra/net/guarded-body-stream.js";
+import type { GmailSearchProgress } from "./gmail-search-diagnostics.js";
 
 const ENDPOINT = "https://gmailmcp.googleapis.com/mcp/v1";
 const PROTOCOL_VERSION = "2026-07-28";
@@ -116,6 +117,7 @@ export type AdmittedGmailMcpOperation = Readonly<{
   signal: AbortSignal;
   assertCurrent: () => undefined;
   revalidateCurrent?: () => Promise<void>;
+  diagnostics?: Omit<GmailSearchProgress, "stage">;
 }> &
   (
     | { readonly mode: "foreground"; readonly approveForm: GmailApprovalHandler }
@@ -188,8 +190,10 @@ async function postGmailTool(
   operationSignal: AbortSignal,
   rpcId: number,
   params: Record<string, unknown>,
+  diagnostics: AdmittedGmailMcpOperation["diagnostics"],
 ): Promise<unknown> {
-  const signal = AbortSignal.any([operationSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = AbortSignal.any([operationSignal, timeout]);
   const transport = new OpenClawStreamableHTTPClientTransport(new URL(ENDPOINT), {
     fetch: (input, init) =>
       fetchGmail(input, {
@@ -219,6 +223,11 @@ async function postGmailTool(
       ]).then(([, result]) => result),
       signal,
     );
+  } catch (error) {
+    if (timeout.aborted && signal.reason === timeout.reason) {
+      diagnostics?.timedOut("provider");
+    }
+    throw error;
   } finally {
     await transport.close();
   }
@@ -245,10 +254,9 @@ async function requestGmailApproval(operation: AdmittedGmailMcpOperation, result
   }
   choice.enum = options.map(({ value }) => value);
   choice.enumNames = options.map(({ label }) => label);
-  const signal = AbortSignal.any([
-    operation.signal,
-    AbortSignal.timeout(MCP_ELICITATION_TIMEOUT_MS),
-  ]);
+  operation.diagnostics?.parsed("approval");
+  const timeout = AbortSignal.timeout(MCP_ELICITATION_TIMEOUT_MS);
+  const signal = AbortSignal.any([operation.signal, timeout]);
   let answer;
   try {
     answer = await racePromiseWithAbortSignal(
@@ -256,6 +264,9 @@ async function requestGmailApproval(operation: AdmittedGmailMcpOperation, result
       signal,
     );
   } catch {
+    if (timeout.aborted && signal.reason === timeout.reason) {
+      operation.diagnostics?.timedOut("approval");
+    }
     throw new Error("Gmail MCP human approval did not complete.");
   }
   if (answer.action !== "accept" || answer.content?.approval_choice !== "ALLOW_ONCE") {
@@ -275,7 +286,7 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
   if (!request.success) {
     throw new Error("Unsupported or invalid Gmail MCP operation.");
   }
-  const { accessToken, signal } = operation;
+  const { accessToken, signal, diagnostics } = operation;
   if (typeof accessToken !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken)) {
     throw new Error("Gmail MCP requires an admitted access token.");
   }
@@ -309,6 +320,7 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
       capture: false,
       beforeRequest: assertCurrent,
     });
+    diagnostics?.providerResponse(response.status);
     if (!response.body) {
       await release();
       return response;
@@ -329,9 +341,10 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
   const call = { ...providerCall(request.data), _meta: CLIENT_META };
   const post = async (rpcId: number, params: Record<string, unknown>) => {
     assertCurrent();
+    diagnostics?.providerRequest();
     let result: unknown;
     try {
-      result = await postGmailTool(fetchGmail, signal, rpcId, params);
+      result = await postGmailTool(fetchGmail, signal, rpcId, params, diagnostics);
     } catch {
       assertCurrent();
       throw new Error("Gmail MCP request failed. Check the connection and provider access.");
@@ -353,7 +366,9 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     result = await post(2, { ...call, ...approval });
   }
   try {
-    return projectGmailResult(request.data, result);
+    const projected = projectGmailResult(request.data, result);
+    diagnostics?.parsed("result");
+    return projected;
   } catch {
     // SDK, schema and provider errors can contain mail content or credentials.
     throw new Error("Gmail MCP rejected the request or returned an invalid response.");

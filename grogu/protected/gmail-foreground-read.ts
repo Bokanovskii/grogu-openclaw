@@ -1,6 +1,7 @@
 import type { ProtectedForegroundGmailProviderApproval } from "@openclaw/gateway-protocol/protected";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
+import type { GmailSearchProgress } from "./gmail-search-diagnostics.js";
 
 type Execute = ReturnType<typeof createGmailCredentialCustody>["execute"];
 type Connection = Parameters<Execute>[0]["connection"];
@@ -21,6 +22,7 @@ export function projectGmailSearchPreviews(result: Result, limit: number) {
 /** Only a protected owner can supply a deliberate action and live authority. */
 export function prepareGmailForegroundRead({
   custody,
+  diagnostics,
   action,
   assertCurrent,
   revalidate,
@@ -29,6 +31,7 @@ export function prepareGmailForegroundRead({
   pinnedVersion,
 }: {
   custody: Pick<ReturnType<typeof createGmailCredentialCustody>, "execute">;
+  diagnostics?: GmailSearchProgress;
   action: Readonly<{
     binding: Binding;
     request: AdmittedGmailMcpOperation["request"];
@@ -98,6 +101,7 @@ export function prepareGmailForegroundRead({
       { mode: "foreground", request, approveForm },
       {
         pinnedVersion,
+        diagnostics,
         revalidate: () => revalidate(assertAction),
         release: (result) => releasePrivateResult(result, approval),
       },

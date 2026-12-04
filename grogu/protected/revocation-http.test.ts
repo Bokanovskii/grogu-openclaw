@@ -541,6 +541,38 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const accessToken = "synthetic-access-token";
   const requestState = '{"synthetic":"private-continuation"}';
   const search = { query: "is:unread subject:exact", limit: 1 };
+  const searchDiagnostics: string[] = [];
+  const writeStderr = process.stderr.write.bind(process.stderr);
+  t.mock.method(process.stderr, "write", (...args: Parameters<typeof writeStderr>) => {
+    const [chunk] = args;
+    if (
+      typeof chunk === "string" &&
+      chunk.startsWith('{"event":"protected-settings-gmail-search",')
+    ) {
+      searchDiagnostics.push(chunk);
+      return true;
+    }
+    return writeStderr(...args);
+  });
+  const latestDiagnostic = (): unknown => {
+    const line = searchDiagnostics.at(-1);
+    assert.ok(line);
+    return JSON.parse(line);
+  };
+  const receipt = {
+    event: "protected-settings-gmail-search",
+    stage: "received",
+    providerHttp: "not-observed",
+    responseParse: "not-observed",
+    timeout: "none",
+    outcome: "refused",
+  };
+  const admitted = { ...receipt, stage: "access-token-available", providerHttp: "2xx" };
+  const parsedResult = { ...admitted, responseParse: "result" };
+  const projected = { ...parsedResult, stage: "preview-projection" };
+  const privateProviderDetail = "synthetic-private-provider-detail";
+  const providerDeadline = new AbortController();
+  let providerFailure: "http" | "framing" | "timeout" | undefined;
   const choices = [
     { value: "DENY_ONCE", label: "Provider: deny once" },
     { value: "ALLOW_ONCE", label: "Provider: allow once" },
@@ -580,6 +612,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   let promptRequired = true;
   let grantVersion: string | null = "synthetic-grant";
   let googleAccountId = connection.googleAccountId;
+  let credentialPresent = true;
   let retireOnReply = false;
   let heldReply:
     | { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
@@ -589,6 +622,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
     exports: {
       fetchWithSsrFGuard: async (options: GuardedFetchOptions) => {
         options.beforeRequest?.();
+        assert.equal(options.capture, false);
         const { id, params } = JSON.parse(String(options.init?.body));
         calls.push({
           url: options.url,
@@ -598,6 +632,20 @@ void test("standalone foreground Gmail search releases only the exact live priva
         if (heldReply) {
           heldReply.entered.resolve();
           await heldReply.release.promise;
+        }
+        if (providerFailure === "timeout") {
+          providerDeadline.abort(new DOMException(privateProviderDetail, "TimeoutError"));
+          options.signal?.throwIfAborted();
+          assert.fail("Provider deadline must stop the guarded fetch.");
+        }
+        if (providerFailure) {
+          return {
+            response: new Response(privateProviderDetail, {
+              status: providerFailure === "http" ? 503 : 200,
+              headers: { "content-type": "text/plain", "x-test-provider": privateProviderDetail },
+            }),
+            release: async () => {},
+          };
         }
         const result =
           promptRequired && id === 1
@@ -620,6 +668,9 @@ void test("standalone foreground Gmail search releases only the exact live priva
     store: {
       read: async (slot) => {
         assert.deepEqual(slot, { profileId: memberProfile, connectionId: connection.connectionId });
+        if (!credentialPresent) {
+          return undefined;
+        }
         return {
           version: "synthetic-grant",
           googleAccountId,
@@ -835,7 +886,10 @@ void test("standalone foreground Gmail search releases only the exact live priva
     [{ profileId: otherProfile }, 403],
     [{ originHeader: issuer }, 403],
   ] as const) {
+    const beforeRefusal = searchDiagnostics.length;
     await privateResponse(await fetch(request(route, "POST", search, credentials)), status);
+    assert.equal(searchDiagnostics.length, beforeRefusal + 1);
+    assert.deepEqual(latestDiagnostic(), receipt);
   }
   for (const invalid of [
     { ...search, limit: 11 },
@@ -861,8 +915,11 @@ void test("standalone foreground Gmail search releases only the exact live priva
   );
   await privateResponse(await fetch(request(route, "POST", search)), 409);
   assert.equal(calls.length, 1);
+  const beforeApproval = searchDiagnostics.length;
   const allow = await captureArm(await answer(approved.id), 204);
   const approvedStream = await approved.outcome(completed);
+  assert.equal(searchDiagnostics.length, beforeApproval + 1);
+  assert.deepEqual(latestDiagnostic(), { ...projected, outcome: "result" });
   const replay = await captureArm(await answer(approved.id), 404);
   const [first, second] = calls;
   assert.ok(first && second);
@@ -897,6 +954,12 @@ void test("standalone foreground Gmail search releases only the exact live priva
   try {
     await privateResponse(await answer(expired.id), 403);
     await expired.outcome(unavailable);
+    assert.deepEqual(latestDiagnostic(), {
+      ...admitted,
+      responseParse: "approval",
+      timeout: "settings",
+      outcome: "unavailable",
+    });
   } finally {
     clock.mock.restore();
   }
@@ -921,7 +984,34 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const wrongAccount = await privateResponse(await fetch(request(route, "POST", search)), 200);
   assert.deepEqual(JSON.parse(wrongAccount), unavailable);
   assert.equal(calls.length, 7);
+  assert.deepEqual(latestDiagnostic(), { ...receipt, stage: "authorized", outcome: "unavailable" });
   googleAccountId = connection.googleAccountId;
+  credentialPresent = false;
+  const beforeDisconnected = searchDiagnostics.length;
+  for (let count = 0; count < 25; count++) {
+    assert.deepEqual(
+      JSON.parse(await privateResponse(await app.fetch(request(route, "POST", search)), 200)),
+      unavailable,
+    );
+    assert.deepEqual(latestDiagnostic(), {
+      ...receipt,
+      stage: "custody-credential-read",
+      outcome: "unavailable",
+    });
+  }
+  assert.equal(searchDiagnostics.length - beforeDisconnected, 25);
+  assert.equal(calls.length, 7);
+  credentialPresent = true;
+
+  const beforeBurst = searchDiagnostics.length;
+  for (let count = 0; count < 25; count++) {
+    const response = await app.fetch(request(route, "POST", search, { originHeader: issuer }));
+    assert.equal(response.status, 403);
+    await response.body?.cancel();
+  }
+  assert.ok(searchDiagnostics.length > beforeBurst);
+  assert.ok(searchDiagnostics.length - beforeBurst < 25);
+
   const directResponse = await fetch(request(route, "POST", search));
   assert.equal(directResponse.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
   const direct = await privateResponse(directResponse, 200);
@@ -929,6 +1019,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   assert.ok(isProtectedForegroundGmailSearchFrame(directFrame));
   assert.deepEqual(directFrame, { ...completed, providerApproval: "not-requested" });
   assert.ok(direct.endsWith("\n"));
+  assert.deepEqual(latestDiagnostic(), { ...projected, outcome: "result" });
   heldReply = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
   const pending = fetch(request(route, "POST", search));
   await Promise.race([
@@ -939,17 +1030,48 @@ void test("standalone foreground Gmail search releases only the exact live priva
   heldReply.release.resolve();
   const invalidSession = await privateResponse(await pending, 200);
   assert.deepEqual(JSON.parse(invalidSession), unavailable);
+  assert.deepEqual(latestDiagnostic(), { ...parsedResult, outcome: "unavailable" });
   asyncSessionCurrent = true;
   heldReply = undefined;
   threads = [thread, thread];
   const overflow = await privateResponse(await fetch(request(route, "POST", search)), 200);
   assert.deepEqual(JSON.parse(overflow), unavailable);
+  assert.deepEqual(latestDiagnostic(), { ...projected, outcome: "unavailable" });
   threads = [thread];
   retireOnReply = true;
   const revokedGrant = await privateResponse(await fetch(request(route, "POST", search)), 200);
   assert.deepEqual(JSON.parse(revokedGrant), unavailable);
   grantVersion = "synthetic-grant";
   retireOnReply = false;
+  for (const [failure, expected] of [
+    ["http", { providerHttp: "5xx" }],
+    ["framing", { providerHttp: "2xx", responseParse: "unusable" }],
+    ["timeout", { timeout: "provider" }],
+  ] as const) {
+    const timeout = AbortSignal.timeout;
+    const mockTimeout =
+      failure === "timeout"
+        ? t.mock.method(AbortSignal, "timeout", (ms: number) =>
+            ms === 30_000 ? providerDeadline.signal : timeout(ms),
+          )
+        : undefined;
+    providerFailure = failure;
+    try {
+      assert.deepEqual(
+        JSON.parse(await privateResponse(await fetch(request(route, "POST", search)), 200)),
+        unavailable,
+      );
+      assert.deepEqual(latestDiagnostic(), {
+        ...receipt,
+        stage: "access-token-available",
+        outcome: "unavailable",
+        ...expected,
+      });
+    } finally {
+      mockTimeout?.mock.restore();
+      providerFailure = undefined;
+    }
+  }
   promptRequired = true;
   const revokedConnection = await open();
   connector.abort();
@@ -958,7 +1080,28 @@ void test("standalone foreground Gmail search releases only the exact live priva
   await privateResponse(await cancel(revokedConnection.id), 404);
   await privateResponse(await fetch(request(route, "POST", search)), 404);
   await readMe(await fetch(meRequest()));
-  assert.equal(calls.length, 12);
+  assert.equal(calls.length, 15);
+
+  const diagnosticText = searchDiagnostics.join("");
+  for (const privateValue of [
+    member,
+    memberProfile,
+    connection.connectionId,
+    connection.googleAccountId,
+    accessToken,
+    search.query,
+    approved.id,
+    thread.id,
+    thread.messages[0]!.id,
+    thread.messages[0]!.subject,
+    thread.messages[0]!.snippet,
+    "private-continuation",
+    "synthetic-page-token",
+    privateProviderDetail,
+    "x-test-provider",
+  ]) {
+    assert.ok(!diagnosticText.includes(privateValue), "Private input must not reach stderr.");
+  }
 
   const fixture = process.env.OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE;
   if (fixture) {

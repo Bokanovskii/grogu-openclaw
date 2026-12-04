@@ -8,6 +8,7 @@ import {
 } from "@openclaw/gateway-protocol/protected";
 import { ProtectedError } from "./errors.js";
 import { prepareGmailForegroundRead, projectGmailSearchPreviews } from "./gmail-foreground-read.js";
+import type { GmailSearchDiagnostic } from "./gmail-search-diagnostics.js";
 
 type Read = Parameters<typeof prepareGmailForegroundRead>[0];
 type Prompt = Parameters<Read["presentApproval"]>[0];
@@ -62,6 +63,7 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
         revalidate: Read["revalidate"];
       },
       input: unknown,
+      diagnostic?: GmailSearchDiagnostic,
     ) {
       if (!isProtectedForegroundGmailSearchInput(input)) {
         throw invalid();
@@ -104,16 +106,21 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
           }
           output.close();
         }
+        diagnostic?.finish(value?.kind ?? "canceled");
         return true;
       };
       const end = () => finish({ kind: "unavailable" });
+      const timeOut = () => {
+        diagnostic?.progress.timedOut("settings");
+        return end();
+      };
       const onAbort = () => (authority.signal.aborted ? finish() : end());
       const assertCurrent = () => {
         lifetime.throwIfAborted();
         controller.signal.throwIfAborted();
         authority.assertCurrent();
         if (Date.now() >= expiresAt || performance.now() >= deadline) {
-          end();
+          timeOut();
           throw unavailable();
         }
         if (active?.id !== id) {
@@ -141,6 +148,7 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
       };
       const read = prepareGmailForegroundRead({
         custody,
+        diagnostics: diagnostic?.progress,
         action: {
           binding,
           request: { tool: "search_threads", query, pageSize: limit },
@@ -165,6 +173,7 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
         },
         releasePrivateResult(result, providerApproval) {
           assertCurrent();
+          diagnostic?.progress.stage("preview-projection");
           finish({
             kind: "result",
             providerApproval,
@@ -182,7 +191,7 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
         },
       });
       active = action;
-      const timer = setTimeout(end, timeout);
+      const timer = setTimeout(timeOut, timeout);
       timer.unref();
       lifetime.addEventListener("abort", onAbort, { once: true });
       // The slot stays occupied until the actual provider work returns, even on cancellation.

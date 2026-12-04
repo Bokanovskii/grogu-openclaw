@@ -4124,6 +4124,17 @@ A denied or failed action returns `kind: "denied"` or
 private. The result is not persisted or sent to a conversation or model.
 This fixture does not test real Google access or consent.
 
+The protected runtime writes a bounded `protected-settings-gmail-search` JSON
+line to stderr when the start POST is refused or the stream ends. It records
+the furthest stage reached (`received` before authorization), the latest
+provider call's observed HTTP class and parse outcome, and any server-side deadline
+that ended the attempt. `access-token-available` does not mean a new token
+exchange. No user identifiers, request or provider content, or credentials
+are recorded. Approval and cancel requests do not emit their own line.
+Each listener allows at most 24 refused lines per minute. Admitted searches
+use the existing owner-only action slot and each emit one line. The diagnostic
+does not affect search behavior or Main.
+
 Run the isolated boundary fixture with:
 
 ```sh

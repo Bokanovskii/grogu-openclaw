@@ -274,10 +274,9 @@ export function notifyProtectedIssueReport(params: {
 }
 
 const automationAlertPreviewLimit = 120;
-const automationAlertFallback = "A new alert is ready.";
 
 /** Plain-text headline of a Main alert: its first meaningful line, Markdown removed, emoji kept. */
-export function automationAlertPreview(text: string): string {
+export function automationAlertPreview(text: string): string | undefined {
   for (const line of text.split(/\r?\n/u)) {
     const plain = line
       .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
@@ -286,7 +285,12 @@ export function automationAlertPreview(text: string): string {
       .replace(/\*(\S(?:[^*]*\S)?)\*/gu, "$1")
       .replace(/\s+/gu, " ")
       .trim();
-    if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(plain)) {
+    if (
+      !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(plain) ||
+      /^(?:result ready|a new (?:alert|result) is ready)[.!]?$/iu.test(
+        plain.replace(/^[^\p{L}\p{N}]+/u, ""),
+      )
+    ) {
       continue;
     }
     const graphemes = Array.from(
@@ -300,24 +304,29 @@ export function automationAlertPreview(text: string): string {
     const word = cut.lastIndexOf(" ");
     return `${(word > automationAlertPreviewLimit / 2 ? cut.slice(0, word) : cut).trimEnd()}…`;
   }
-  return automationAlertFallback;
+  return undefined;
 }
 
-export function notifyProtectedAutomationAlert(params: {
+export async function notifyProtectedAutomationAlert(params: {
   stateDir: string;
   issuer: string;
   ownerSubject?: string;
   automation: NonNullable<Parameters<typeof notifyProtectedOwner>[0]["automation"]>;
   main: { chatId: string; messageId: string };
+  automationName: string;
   text: string;
 }) {
-  const { text, ...owner } = params;
-  return notifyProtectedOwner({
+  const { text, automationName, ...owner } = params;
+  const headline = automationAlertPreview(text);
+  if (!headline) {
+    return;
+  }
+  await notifyProtectedOwner({
     ...owner,
     payload: {
       title: "Grogu",
-      body: automationAlertPreview(text),
-      tag: "automation-alert",
+      body: `${automationName}: ${headline}`,
+      tag: `automation-alert:${owner.main.messageId}`,
       url: `/#main/${encodeURIComponent(owner.main.chatId)}/${encodeURIComponent(owner.main.messageId)}`,
     },
   });

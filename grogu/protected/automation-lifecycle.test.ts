@@ -3568,6 +3568,7 @@ void test("quiet decisions retain results without owner or follower notification
       issuer,
       ownerSubject: r.f.ownerSubject,
       main: { chatId: "synthetic-main", messageId: "synthetic-message" },
+      automationName: "Rain watch",
       text: "🌧️ **Rain threshold** met now\n- Expect **12 mm** by noon",
       automation: {
         profileId: r.f.ownerId,
@@ -3621,8 +3622,8 @@ void test("quiet decisions retain results without owner or follower notification
       subscription,
       payload: JSON.stringify({
         title: "Grogu",
-        body: "🌧️ Rain threshold met now",
-        tag: "automation-alert",
+        body: "Rain watch: 🌧️ Rain threshold met now",
+        tag: "automation-alert:synthetic-message",
         url: "/#main/synthetic-main/synthetic-message",
       }),
     },
@@ -3632,6 +3633,7 @@ void test("quiet decisions retain results without owner or follower notification
     issuer,
     ownerSubject: r.f.ownerSubject,
     main: { chatId: "synthetic-follower-main", messageId: "synthetic-follower-message" },
+    automationName: "Rain watch",
     text: "🌧️ Follower alert",
     automation: {
       profileId: follower.id,
@@ -3654,6 +3656,7 @@ void test("quiet decisions retain results without owner or follower notification
       issuer,
       ownerSubject: r.f.ownerSubject,
       main: { chatId: "synthetic-main", messageId: "synthetic-message" },
+      automationName: "Rain watch",
       text: "🌧️ Quiet window alert",
       automation: {
         profileId: r.f.ownerId,
@@ -3779,8 +3782,14 @@ void test("alert push previews show the plain headline of the Main alert", async
     "✅ Done: ticket booked",
   );
   const long = automationAlertPreview(`📈 ${"price ".repeat(40)}`);
+  assert.ok(long);
   assert.ok(long.endsWith("…") && Array.from(long).length <= 120, long);
-  assert.equal(automationAlertPreview(" \n**  **\n"), "A new alert is ready.");
+  assert.equal(automationAlertPreview(" \n**  **\n"), undefined);
+  assert.equal(
+    automationAlertPreview("## ✅ Result ready\n- Train 42 is delayed."),
+    "Train 42 is delayed.",
+  );
+  assert.equal(automationAlertPreview("✅ Result ready."), undefined);
 });
 
 void test("follower results require a current grant and an isolated finished run", async (t) => {

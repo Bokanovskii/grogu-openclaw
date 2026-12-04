@@ -5535,6 +5535,106 @@ void test(
   },
 );
 
+void test("cross-chat history keeps exact Main held through tool delivery and refuses closed or marked Main", async (t) => {
+  const fixture = await createSharingFixture(t);
+  const { call, ok, id, chats, stateDir, databasePath, useCanonicalTurns, restart } = fixture;
+  const capabilities = "sharing-v1,automation-conversations-v1";
+  const { chatId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  const authority = { profileId: id("owner"), assertCurrent() {} };
+  const target = { ownerProfileId: authority.profileId, chatId };
+  const source = await chats.create(authority);
+  const text = "Synthetic Main transcript, not the requesting chat.";
+  await appendTranscriptMessages(
+    { ...chats.scope(authority, chatId), sessionId: chatId },
+    {
+      messages: [{ message: { role: "user", content: text } }],
+    },
+  );
+  const delivered = createDeferredCore<string>();
+  const finish = createDeferredCore();
+  const results: string[] = [];
+  const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
+    assert.ok(Array.isArray(body.messages));
+    const result = body.messages.at(-1);
+    if (isRecord(result) && result.role === "tool") {
+      const output = JSON.stringify(result.content);
+      results.push(output);
+      if (results.length === 1) {
+        delivered.resolve(output);
+        await finish.promise;
+      }
+      respond({ content: "Synthetic answer." }, true);
+      return;
+    }
+    respond(
+      {
+        tool_calls: [
+          {
+            index: 0,
+            id: `synthetic-main-history-${results.length}`,
+            type: "function",
+            function: {
+              name: "sessions_history",
+              arguments: JSON.stringify({ sessionKey: chatId }),
+            },
+          },
+        ],
+      },
+      false,
+    );
+  });
+  useCanonicalTurns(canonical.turns);
+  await restart();
+  const { app } = fixture;
+  const readMainFromSource = () =>
+    call("owner", `/chats/${source.id}/turns`, {
+      method: "POST",
+      body: { text: "Read Main history.", provider: "sparky", model: "synthetic" },
+    });
+  const first = await readMainFromSource();
+  let closing: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission>;
+  try {
+    assert.equal(first.status, 200);
+    assert.ok((await delivered.promise).includes(text));
+    await first.body?.cancel();
+    assert.equal(app.chatDisclosures.hasActive(target), true);
+    closing = app.chatDisclosures.closeTrackedAdmission(target, t.signal);
+  } finally {
+    finish.resolve();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  if (closed.status !== "closed") {
+    return;
+  }
+  const denied = async () => {
+    const response = await readMainFromSource();
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
+    assert.ok(results.at(-1));
+    assert.equal(results.at(-1)!.includes(text), false);
+  };
+  try {
+    await denied();
+  } finally {
+    closed.reopen();
+  }
+
+  // Synthetic predecessor state, not a production transition.
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.prepare(
+      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+    ).run(target.ownerProfileId, target.chatId);
+  } finally {
+    db.close();
+  }
+  await denied();
+  assert.equal(results.length, 3);
+  const ownerView = await ok(await call("owner", `/chats/${chatId}`, {}, capabilities));
+  assert.ok(JSON.stringify(ownerView.chat.messages).includes(text));
+});
+
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);
   const authority = { profileId: id("owner"), assertCurrent() {} };

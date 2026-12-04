@@ -485,6 +485,9 @@ capability. Its existing broker may prepare internally for this invocation while
 member availability and ordinary `openSession` remain disabled. Enabled member
 mode, concurrent tests, stale authority, cancellation, and unresolved cleanup
 refuse admission. The browser loader remains part of runtime preparation.
+Every invocation checks native readiness again, even if an earlier test passed
+in the same listener. If retirement also fails, `failedStageBeforeRetirement`
+records where the test first failed. Cleanup still remains unconfirmed.
 
 The fixed operation first checks Bash and Node calculations and scratch files.
 Its Python case checks NumPy/pandas calculations, an openpyxl workbook round

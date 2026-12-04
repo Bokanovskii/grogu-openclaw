@@ -3438,6 +3438,35 @@ accept no interpreter flags, and expose only `recent_messages` and
 `get_conversation`. Seaglass's Messages-only mode alone does not enforce that
 tool list. This check does not add Seaglass to the Calendar release output.
 
+The [staged Seaglass dispatcher](seaglass-reader/reader.py) calls the pinned
+`imessage.source.read_recent_messages` and `imessage.conversation.fetch_conversation`
+without importing Seaglass's MCP server or CLI. Only `recent_messages` and
+`get_conversation` are accepted. The trusted host supplies the connection, not
+the request. Recent reads accept omitted or `false` `include_text`, never `true`.
+The dispatcher preserves the broker's reply shapes without returning message
+bodies or handles. The pinned conversation function still reads bodies and
+handles internally; it needs the attributed-body decoder for some rows.
+
+There is no `main` install or execution path for this module. Before integrating
+it, the native arm64 host must reject all launch arguments, open the fixed
+database with pinned `connect_readonly` in-process, and bind the single `read`
+callable, not choose callable names from requests. Freeze the dispatcher into
+the signed executable or load its exact verified bytes from the sealed payload.
+Initialize CPython with isolated `PyConfig`, explicit sealed module search
+paths, no environment, argv parsing, site initialization, current-directory
+imports, or bytecode writes. Pin the runtime, native extensions, and the
+decoder and its import closure; return sanitized errors without tracebacks.
+The existing offline payload check is unchanged and does not qualify this host.
+
+For source proof only, use a local Seaglass Git repository containing the exact
+pinned commit. The test extracts only the pinned query modules and runs their
+real SQLite queries against a generated database; it replaces the unpinned
+decoder with a test-only tripwire and does not qualify attributed-body decoding.
+
+```sh
+python3 -I -S -B grogu/protected/seaglass-reader/reader.test.py "$SEAGLASS_GIT"
+```
+
 Build from the reviewed backend revision as an unprivileged arm64 macOS build
 user. For a build that stays on Grogubot, use `--signing local` and an existing
 canonical absolute, private `0700` staging directory:

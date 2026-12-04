@@ -4,8 +4,10 @@ import { createDeferredCore, type Deferred } from "../../src/shared/deferred.js"
 import {
   createProtectedChatDisclosures,
   kindDisclosureHeader,
+  personalConnectionsSettingsPath,
   proxyDisclosureHeader,
   runtimeDisclosureHeader,
+  settingsFenceDisclosureKind,
   stripPrivateDisclosureHeaders,
   targetDisclosureHeader,
   type ProtectedChatDisclosureKind,
@@ -33,33 +35,37 @@ export function createProtectedEntryDisclosures() {
   let unconfirmed = 0;
   return {
     generation: () => pinned?.generation,
-    begin(onSettled: OnProtectedResponseSettled) {
+    begin(onSettled: OnProtectedResponseSettled, mayDiscloseChat = true) {
       const id = randomUUID();
-      const request: PublicDisclosureRequest = {
-        releases: [],
-        identified: createDeferredCore<string | null>(),
-        settled: createDeferredCore(),
-      };
-      requests.set(id, request);
-      unconfirmed++;
-      onSettled(() => {
-        requests.delete(id);
-        if (!request.runtimeRequest) {
-          unconfirmed--;
-        }
-        for (const release of request.releases) {
-          release();
-        }
-        request.identified.resolve(null);
-        request.settled.resolve();
-      });
+      const request: PublicDisclosureRequest | undefined = mayDiscloseChat
+        ? {
+            releases: [],
+            identified: createDeferredCore<string | null>(),
+            settled: createDeferredCore(),
+          }
+        : undefined;
+      if (request) {
+        requests.set(id, request);
+        unconfirmed++;
+        onSettled(() => {
+          requests.delete(id);
+          if (!request.runtimeRequest) {
+            unconfirmed--;
+          }
+          for (const release of request.releases) {
+            release();
+          }
+          request.identified.resolve(null);
+          request.settled.resolve();
+        });
+      }
       return {
         id,
         accept(generation: string | null) {
           if (pinned && pinned.generation !== generation) {
             return false;
           }
-          request.identified.resolve(generation);
+          request?.identified.resolve(generation);
           return true;
         },
       };
@@ -263,9 +269,18 @@ export function createProtectedReleaseEntry(options: {
         if (disclosures && !onSettled) {
           throw new Error("The public disclosure proxy requires response settlement.");
         }
-        const publicRequest = onSettled && disclosures?.begin(onSettled);
+        // The Settings response contains only consent flags. Waiting for its own
+        // response as a potential chat disclosure would deadlock the privacy fence.
+        const settingsUpdate =
+          request.method === "PUT" &&
+          path === `/api/protected/v1${personalConnectionsSettingsPath}`;
+        const settingsDiscovery = request.method === "GET" && path === "/api/protected/v1/me";
+        const publicRequest = onSettled && disclosures?.begin(onSettled, !settingsUpdate);
         if (publicRequest && disclosures) {
           headers.set(proxyDisclosureHeader, publicRequest.id);
+          if (settingsUpdate || settingsDiscovery) {
+            headers.set(kindDisclosureHeader, settingsFenceDisclosureKind);
+          }
           const generation = disclosures.generation();
           if (generation) {
             headers.set(runtimeDisclosureHeader, generation);

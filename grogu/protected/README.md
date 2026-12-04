@@ -2396,8 +2396,34 @@ include the preview. The private transcript still saves the conversation.
 
 This is source-only qualification. Synthetic tests exercise the pinned Copilot
 Responses transport and sealed reader settlement. They do not prove installed
-host readiness or grant Apple Messages access. No Settings route or public turn
-field controls consent. Text, request IDs, and tool arguments cannot grant access.
+host readiness or grant Apple Messages access. Text, request IDs, tool arguments,
+and public turn fields cannot grant access.
+
+The configured human owner can negotiate `personal-connections-settings-v1`.
+`GET /api/protected/v1/me` can return
+`capabilities.personalConnectionsSettings: { enabled, mainPrivacyConfirmationRequired }`.
+Discovery does not create or mark Main, launch the reader, or contact the model
+provider for Settings. An enabled owner can still find the Off action if the
+provider or reader stops qualifying.
+
+Send `PUT /api/protected/v1/account/personal-connections` with that capability
+and `x-grogu-profile`. Use `{ "enabled": true, "confirmMainPrivate": true }` to
+confirm the first permanent privacy mark, `{ "enabled": true }` to turn reads
+back on after Main is marked, or `{ "enabled": false }` to turn them off. The
+successful response returns the same Settings object and is not cacheable.
+This control affects only Seaglass Messages reads in the owner's exact existing
+Main. It does not enable Gmail, Calendar, or a read in any other chat.
+
+On requires the installed reader to report readiness for the pinned login and
+a fresh qualification of the owner's own Copilot account and pinned GPT-6 Luna
+Responses route. The runtime refuses an active Main writer (`409 busy`) instead
+of waiting for it. It reports `409 chat_shared` for a held export or any
+existing sharing link or grant. The storage worker can return
+`409 main_privacy_confirmation_required` if the first mark still needs
+confirmation. Missing or unconfirmed prerequisites return `503 unavailable`.
+Off needs current owner authority but no reader or provider qualification.
+The release entry must recognize this exact non-disclosing `PUT` before On is
+available. An older entry cannot authorize On; it does not prevent Off.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads
@@ -3424,7 +3450,8 @@ Rotate the registration generation when the login or TLS files change.
 The runtime derives issuer, subject, profile, and revision from the configured human owner's admission.
 Only that owner's pinned login can read from a pre-existing, durably marked Main.
 The read requires current consent for that admission and native Main lifecycle.
-The runtime does not rebind a login or expose an installed Settings control.
+The runtime does not rebind a login. The negotiated Settings control cannot
+install or start the native reader.
 The controller must report readiness before a marked Main turn receives the tool.
 Readiness does not launch a reader. A read still requires exact launch and retirement receipts.
 

@@ -25,6 +25,7 @@ import {
   PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
   PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CONNECTION_PATH,
   type ProtectedAutomationStartRequest,
@@ -116,6 +117,7 @@ import {
 } from "./capacity.js";
 import {
   createProtectedChatDisclosures,
+  kindDisclosureHeader,
   proxyDisclosureHeader,
   runtimeDisclosureHeader,
 } from "./chat-disclosures.js";
@@ -6190,6 +6192,7 @@ async function proveExistingChatPrivacy(
     return `http://127.0.0.1:${address.port}`;
   };
   let legacyRuntime = false;
+  let legacySettingsEntry = false;
   const runtimeUrl = await listen(
     createProtectedServer(origin, (request, onSettled) =>
       legacyRuntime ? fixture.app.fetch(request, onSettled) : bound.fetch(request, onSettled),
@@ -6208,8 +6211,12 @@ async function proveExistingChatPrivacy(
     runtimeUrl,
     disclosures,
     async fetch(input, init) {
-      const response = await fetch(input, init);
       const hold = new Headers(init?.headers).get("x-test-hold");
+      const headers = new Headers(init?.headers);
+      if (legacySettingsEntry) {
+        headers.delete(kindDisclosureHeader);
+      }
+      const response = await fetch(input, { ...init, headers });
       if (!hold || !response.ok) {
         return response;
       }
@@ -6287,6 +6294,7 @@ async function proveExistingChatPrivacy(
       },
     });
   const mark = (authority = owner) => bound.markExistingMainPrivate(authority, t.signal);
+  const settingsCapability = `${capabilities},${PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY}`;
   const shared = {
     status: 409,
     code: "chat_shared",
@@ -6572,6 +6580,17 @@ async function proveExistingChatPrivacy(
     assert.ok(!(await chats.list(owner)).some((chat) => chat.id === chatId));
   }
   assert.equal(await marker(), false);
+  if (installedSeaglass) {
+    assert.ok(!(await chats.list(owner)).some((chat) => chat.id === chatId));
+    const me = await ok(
+      await remote("/me", undefined, undefined, "admin", connectorLogin, {
+        method: "GET",
+        headers: { "x-alcove-capabilities": settingsCapability },
+      }),
+    );
+    assert.equal(me.capabilities.personalConnectionsSettings, undefined);
+    assert.ok(!(await chats.list(owner)).some((chat) => chat.id === chatId));
+  }
   assert.equal((await ok(await remote("/conversations/main"))).chatId, chatId);
   const entryRow = await chats.readEntry(owner, chatId);
   const mainLifecycleRevision =
@@ -7988,20 +8007,28 @@ async function proveExistingChatPrivacy(
       let offeredThisTurn = false;
       let messagesOffered = false;
       let lastToolOutput = "";
+      let qualifiedEndpoint: string | undefined = baseUrl;
+      let catalogReads = 0;
+      let beforeCatalog: (() => Promise<void>) | undefined;
       const realFetch = globalThis.fetch;
       let completed = false;
       installFixtureFetch(
         t,
         async (input, init) => {
           const request = new Request(input, init);
-          if ([entryUrl, runtimeUrl].includes(new URL(request.url).origin)) {
+          if (
+            [entryUrl, runtimeUrl].includes(new URL(request.url).origin) ||
+            request.url === `${canonical.modelBaseUrl}/chat/completions`
+          ) {
             return realFetch(request);
           }
           assert.equal(request.headers.get("authorization"), `Bearer ${token}`);
           if (request.url === "https://api.github.com/copilot_internal/user") {
-            return Response.json({ endpoints: { api: baseUrl } });
+            return Response.json({ endpoints: { api: qualifiedEndpoint } });
           }
           if (request.url === `${baseUrl}/models`) {
+            catalogReads++;
+            await beforeCatalog?.();
             return Response.json({
               data: [
                 {
@@ -8097,11 +8124,20 @@ async function proveExistingChatPrivacy(
       const held = Promise.withResolvers<string>();
       const deliver = Promise.withResolvers<void>();
       const releaseAttempted = Promise.withResolvers<boolean>();
-      t.after(() => deliver.resolve());
+      const writerEntered = Promise.withResolvers<void>();
+      const resumeWriter = Promise.withResolvers<void>();
+      t.after(() => {
+        deliver.resolve();
+        resumeWriter.resolve();
+      });
       let holdResult = false;
       fixture.useCanonicalTurns({
         ...canonical.turns,
         async run(turn) {
+          if (turn.input.text === "Hold the synthetic Main writer.") {
+            writerEntered.resolve();
+            await resumeWriter.promise;
+          }
           const grant = turn.mainConnectorGrant;
           if (!holdResult || !grant) {
             return canonical.turns.run(turn);
@@ -8159,14 +8195,38 @@ async function proveExistingChatPrivacy(
           },
         );
       };
-      const setConsent = (allow: boolean, authority = owner) =>
-        fixture.app.setMainMessagesConsent(
-          authority,
-          allow,
-          t.signal,
-          bound.withClosedAdmission,
-          transport.register,
-        );
+      const settings = (
+        update?: object,
+        {
+          member = "admin",
+          login = sessionId,
+          headers = {},
+        }: {
+          member?: Member;
+          login?: string;
+          headers?: Record<string, string>;
+        } = {},
+      ) =>
+        remote(update ? "/account/personal-connections" : "/me", undefined, update, member, login, {
+          method: update ? "PUT" : "GET",
+          headers: { "x-alcove-capabilities": settingsCapability, ...headers },
+        });
+      const setConsent = (allow: boolean) => settings({ enabled: allow });
+      const offBeforeMark = { enabled: false, mainPrivacyConfirmationRequired: true };
+      const settingsOn = { enabled: true, mainPrivacyConfirmationRequired: false };
+      const offAfterMark = { enabled: false, mainPrivacyConfirmationRequired: false };
+      const expectSettings = async (response: Response, expected: typeof settingsOn) => {
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.equal(response.headers.has(kindDisclosureHeader), false);
+        assert.equal(response.headers.has(proxyDisclosureHeader), false);
+        assert.deepEqual(await ok(response), expected);
+      };
+      const expectSettingsError = async (response: Response, status: number, code: string) => {
+        assert.equal(response.status, status);
+        const { error } = await response.json();
+        assert.equal(error.code, code);
+        return error;
+      };
       const { id: admissionId, profileId, issuer, subject, revision } = owner;
       const readConsent = (lifecycleRevision = mainLifecycleRevision) =>
         runProtectedSharing(
@@ -8181,10 +8241,189 @@ async function proveExistingChatPrivacy(
         );
       assert.equal(await marker(), false);
       assert.equal(await readConsent(), undefined);
-      await assert.rejects(setConsent(true, { ...owner, revision: owner.revision + 1 }), {
-        status: 403,
-      });
+      assert.deepEqual(
+        (await ok(await settings())).capabilities.personalConnectionsSettings,
+        offBeforeMark,
+      );
+      assert.equal(catalogReads, 0, "Discovery must not contact the provider.");
+      assert.equal(launches, 0, "Discovery must not launch the reader.");
+      const confirm = { enabled: true, confirmMainPrivate: true };
+      legacySettingsEntry = true;
+      try {
+        await expectSettingsError(
+          await settings(confirm, { headers: { [kindDisclosureHeader]: "settings-fence-v1" } }),
+          503,
+          "unavailable",
+        );
+        assert.equal(
+          (await ok(await settings())).capabilities.personalConnectionsSettings,
+          undefined,
+        );
+        assert.equal(await marker(), false);
+        assert.equal(await readConsent(), undefined);
+        assert.equal(catalogReads, 0);
+      } finally {
+        legacySettingsEntry = false;
+      }
+      await expectSettingsError(
+        await settings(confirm, { member: "owner", login: "c".repeat(64) }),
+        404,
+        "not_found",
+      );
+      await expectSettingsError(
+        await settings(confirm, { headers: { "x-alcove-capabilities": capabilities } }),
+        404,
+        "not_found",
+      );
+      await expectSettingsError(
+        await settings(confirm, { headers: { "x-grogu-profile": id("owner") } }),
+        403,
+        "profile_mismatch",
+      );
+      await expectSettingsError(await settings({ enabled: false, chatId }), 400, "invalid_request");
+      await expectSettingsError(
+        await settings(confirm, { login: "b".repeat(64) }),
+        503,
+        "unavailable",
+      );
+      await expectSettingsError(await setConsent(true), 409, "main_privacy_confirmation_required");
+
+      const writing = expectTurn(
+        await remote(`/chats/${chatId}/turns`, undefined, {
+          text: "Hold the synthetic Main writer.",
+          provider: "sparky",
+          model: modelId,
+        }),
+      );
+      try {
+        await Promise.race([
+          writerEntered.promise,
+          writing.then(() => assert.fail("The real Main writer did not reach its hold.")),
+        ]);
+        const catalogBeforeBusy = catalogReads;
+        await expectSettingsError(await settings(confirm), 409, "busy");
+        assert.equal(
+          catalogReads,
+          catalogBeforeBusy,
+          "Busy must refuse before provider qualification.",
+        );
+      } finally {
+        resumeWriter.resolve();
+        await writing;
+      }
+
+      const heldExport = await remote("/export", "export");
+      assert.equal(heldExport.status, 200);
+      let sharedError: unknown;
+      try {
+        sharedError = await expectSettingsError(await settings(confirm), 409, "chat_shared");
+      } finally {
+        finishExport.resolve();
+        await heldExport.text();
+        await exportSettled.promise;
+      }
+      const { chat: shareFixture } = await ok(
+        await call("owner", "/chats", { method: "POST", body: { title: "Synthetic share" } }),
+      );
+      await ok(await call("owner", `/chats/${shareFixture.id}/share`, { method: "POST" }));
+      // Current HTTP cannot share Main; exercise both legacy rows through the actual Settings PUT.
+      for (const [table, sharingKey] of [
+        ["protected_chat_shares", randomBytes(32).toString("base64url")],
+        ["protected_chat_share_grants", id("recipient")],
+      ] as const) {
+        fixtureSql((db) => {
+          db.prepare(`INSERT INTO ${table} VALUES (?, ?, ?, ?)`).run(
+            profileId,
+            chatId,
+            sharingKey,
+            Date.now(),
+          );
+        });
+        try {
+          assert.deepEqual(
+            await expectSettingsError(await settings(confirm), 409, "chat_shared"),
+            sharedError,
+          );
+        } finally {
+          fixtureSql((db) => {
+            db.prepare(`DELETE FROM ${table} WHERE owner_profile_id = ? AND chat_id = ?`).run(
+              profileId,
+              chatId,
+            );
+          });
+        }
+      }
+
+      qualifiedEndpoint = undefined;
+      await expectSettingsError(await settings(confirm), 503, "unavailable");
+      qualifiedEndpoint = baseUrl;
+      const catalogEntered = Promise.withResolvers<void>();
+      const resumeCatalog = Promise.withResolvers<void>();
+      beforeCatalog = async () => {
+        catalogEntered.resolve();
+        await resumeCatalog.promise;
+      };
+      const losesReader = settings(confirm);
+      try {
+        await Promise.race([
+          catalogEntered.promise,
+          losesReader.then(() => assert.fail("Live qualification did not reach the catalog.")),
+        ]);
+        const refusedTurn = await remote(`/chats/${chatId}/turns`, undefined, {
+          text: "Main admission is closed during qualification.",
+          provider: "sparky",
+          model: modelId,
+        });
+        assert.equal(refusedTurn.status, 503);
+        messagesState = "stale";
+      } finally {
+        beforeCatalog = undefined;
+        resumeCatalog.resolve();
+      }
+      await expectSettingsError(await losesReader, 503, "unavailable");
+      messagesState = "ready";
+      let commitRefused = false;
+      await assert.rejects(
+        runOpenClawStateWorkerOperation(
+          captureProtectedStateWorkerContext(stateDir),
+          (worker) =>
+            worker.execute({
+              type: "protectedSharing.markExistingChatPrivate",
+              input: {
+                ...target,
+                owner: { id: admissionId, profileId, issuer, subject, revision },
+                lifecycleRevision: mainLifecycleRevision,
+                enableMainMessages: true,
+                confirmMainPrivate: true,
+              },
+            }),
+          {
+            createAdmission: () => ({
+              nativeLocations: [databasePath],
+              admission: createSqliteWorkerOperationAdmission(
+                ({ stage: admissionStage }, grant) => {
+                  if (admissionStage === "commit") {
+                    commitRefused = true;
+                    throw new Error("Synthetic consent commit refusal.");
+                  }
+                  assert.ok(grant());
+                },
+              ),
+            }),
+          },
+        ),
+        /Synthetic consent commit refusal/u,
+      );
+      assert.ok(commitRefused);
       assert.equal(await marker(), false);
+      assert.equal(await readConsent(), undefined);
+      fixtureSql((db) => {
+        assert.equal(
+          db.prepare("SELECT COUNT(*) AS count FROM protected_main_messages_consent").get()?.count,
+          0,
+        );
+      });
+      assert.equal(launches, 0);
       const firstWrite = holdNextNativeReply(
         t,
         (operation) =>
@@ -8192,7 +8431,7 @@ async function proveExistingChatPrivacy(
           isRecord(operation.input) &&
           operation.input.enableMainMessages === true,
       );
-      const enabling = setConsent(true);
+      const enabling = settings(confirm).then((response) => expectSettings(response, settingsOn));
       const resumeEnable = await Promise.race([
         firstWrite,
         enabling.then(() => assert.fail("The first consent commit receipt was not held.")),
@@ -8216,6 +8455,7 @@ async function proveExistingChatPrivacy(
       assert.ok(originalGeneration);
       assert.equal(await marker(), true);
       assert.equal(await readConsent(randomUUID()), undefined);
+      messagesActions.length = 0;
       await expectTurn(await sendLuna("b".repeat(64)));
       assert.equal(messagesOffered, false);
       assert.deepEqual(messagesActions, []);
@@ -8260,7 +8500,17 @@ async function proveExistingChatPrivacy(
           t,
           (operation) => operation.type === "protectedSharing.disableMainMessagesConsent",
         );
-        const disabling = setConsent(false);
+        messagesState = "stale";
+        qualifiedEndpoint = undefined;
+        legacySettingsEntry = true;
+        const catalogBeforeOff = catalogReads;
+        assert.deepEqual(
+          (await ok(await settings())).capabilities.personalConnectionsSettings,
+          settingsOn,
+        );
+        const disabling = setConsent(false).then((response) =>
+          expectSettings(response, offAfterMark),
+        );
         const resumeReply = await Promise.race([
           replyHeld,
           disabling.then(() => assert.fail("The Off commit receipt was not held.")),
@@ -8286,21 +8536,29 @@ async function proveExistingChatPrivacy(
           await disabling;
         }
         await heldTurn;
+        assert.equal(
+          catalogReads,
+          catalogBeforeOff,
+          "Discovery and Off must not qualify the model.",
+        );
         assert.equal(requests.length, beforeHeld + 2);
         assert.doesNotMatch(requests.at(-1)!, /isFromMe/u);
         assert.equal(await readConsent(), undefined);
         assert.equal(await marker(), true);
       } finally {
         deliver.resolve();
+        legacySettingsEntry = false;
       }
       holdResult = false;
+      messagesState = "ready";
+      qualifiedEndpoint = baseUrl;
       await restart(baseUrl);
       const beforeOffReplay = messagesActions.length;
       await expectTurn(await sendLuna());
       assert.equal(messagesOffered, false);
       assert.doesNotMatch(requests.at(-1)!, /isFromMe/u);
       assert.equal(messagesActions.length, beforeOffReplay);
-      await setConsent(true);
+      await expectSettings(await setConsent(true), settingsOn);
       const replacementGeneration = await readConsent();
       assert.ok(replacementGeneration);
       assert.notEqual(replacementGeneration, originalGeneration);
@@ -8319,7 +8577,7 @@ async function proveExistingChatPrivacy(
       assert.ok(saved.includes(qualifiedAnswer), "Native history must retain the qualified reply.");
       assert.doesNotMatch(saved, /isFromMe/u);
 
-      await setConsent(false);
+      await expectSettings(await setConsent(false), offAfterMark);
       await restart(baseUrl);
       const assertSafeReplay = () => {
         const replay = requests.at(-1)!;
@@ -8332,7 +8590,8 @@ async function proveExistingChatPrivacy(
       assertSafeReplay();
 
       await writePin({ registrationGeneration: "rotated" });
-      await setConsent(true);
+      await expectSettingsError(await setConsent(true), 503, "unavailable");
+      assert.equal(await readConsent(), undefined);
       await expectTurn(await sendLuna());
       assert.deepEqual([launches, retirements], [2, 2]);
       assertSafeReplay();

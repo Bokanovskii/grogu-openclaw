@@ -4,6 +4,7 @@ import { ProtectedAttachmentPolicySchema } from "./protected-attachments.js";
 import { ProtectedConversationCapabilitiesSchema } from "./protected-conversations.js";
 import { id, node } from "./protected-fields.js";
 import { ProtectedServerModelAccountCapabilitiesSchema } from "./protected-model-accounts.js";
+import { ProtectedPersonalConnectionsSettingsSchema } from "./protected-personal-connection-read.js";
 
 export const protectedMeCapabilities = node({
   modelAccounts: Type.Optional(ProtectedServerModelAccountCapabilitiesSchema),
@@ -29,6 +30,7 @@ export const protectedMeCapabilities = node({
   specialistRetry: Type.Optional(Type.Boolean()),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
   personalConnectionsStatusV2: Type.Optional(Type.Literal(true)),
+  personalConnectionsSettings: Type.Optional(ProtectedPersonalConnectionsSettingsSchema),
   personalConnectionReadApproval: Type.Optional(Type.Literal(true)),
   foregroundCalendarList: Type.Optional(Type.Literal(true)),
   foregroundGmailSearch: Type.Optional(Type.Literal(true)),

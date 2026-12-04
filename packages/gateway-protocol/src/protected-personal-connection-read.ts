@@ -2,6 +2,33 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { id, node } from "./protected-fields.js";
 
+export const PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY =
+  "personal-connections-settings-v1";
+export const ProtectedPersonalConnectionsSettingsSchema = node({
+  enabled: Type.Boolean(),
+  mainPrivacyConfirmationRequired: Type.Boolean(),
+});
+export type ProtectedPersonalConnectionsSettings = Static<
+  typeof ProtectedPersonalConnectionsSettingsSchema
+>;
+export const isProtectedPersonalConnectionsSettings = (
+  value: unknown,
+): value is ProtectedPersonalConnectionsSettings =>
+  Value.Check(ProtectedPersonalConnectionsSettingsSchema, value);
+
+export const ProtectedPersonalConnectionsSettingsUpdateSchema = Type.Union([
+  node({ enabled: Type.Literal(false) }),
+  node({ enabled: Type.Literal(true), confirmMainPrivate: Type.Literal(true) }),
+  node({ enabled: Type.Literal(true) }),
+]);
+export type ProtectedPersonalConnectionsSettingsUpdate = Static<
+  typeof ProtectedPersonalConnectionsSettingsUpdateSchema
+>;
+export const isProtectedPersonalConnectionsSettingsUpdate = (
+  value: unknown,
+): value is ProtectedPersonalConnectionsSettingsUpdate =>
+  Value.Check(ProtectedPersonalConnectionsSettingsUpdateSchema, value);
+
 export const PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY =
   "personal-connection-read-approval-v1";
 export const PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY = "foreground-calendar-list-v2";

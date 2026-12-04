@@ -33,3 +33,20 @@ export function isProtectedAdmissionCurrent(
     executeSqliteQuerySync(database.db, selectCurrentProtectedAdmission(database, input)).rows[0],
   );
 }
+
+export function isProtectedAdmissionActive(
+  database: OpenClawStateDatabase,
+  input: ProtectedAdmissionIdentity,
+): boolean {
+  const { db } = database;
+  return (
+    isProtectedAdmissionCurrent(database, input) &&
+    !executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<{ user_profile_access_denials: { profile_id: string } }>(db)
+        .selectFrom("user_profile_access_denials")
+        .select("profile_id")
+        .where("profile_id", "=", input.profileId),
+    ).rows[0]
+  );
+}

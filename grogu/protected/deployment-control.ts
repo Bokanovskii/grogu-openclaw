@@ -12,11 +12,13 @@ import {
   runtimeDisclosureHeader,
   stripPrivateDisclosureHeaders,
   targetDisclosureHeader,
+  type ProtectedChatAdmissionCloseMode,
   type createProtectedChatDisclosures,
   type ProtectedChatDisclosureKind,
   type ProtectedChatTarget,
   type ProtectedEntryDisclosureStatus,
 } from "./chat-disclosures.js";
+import { ProtectedError } from "./errors.js";
 import { memberWorkerAcceptanceControlMs } from "./member-worker-acceptance.js";
 import type { createProtectedReleaseEntry } from "./release-entry.js";
 import type { OnProtectedResponseSettled } from "./server.js";
@@ -63,11 +65,16 @@ export type WithClosedProtectedChatAdmission = <T>(
     signal: AbortSignal;
     assertCurrent: (target: ProtectedChatTarget) => void;
   }) => Promise<T>,
+  mode?: ProtectedChatAdmissionCloseMode,
 ) => Promise<
-  { status: "completed"; value: T } | { status: "exporting" } | { status: "already_closed" }
+  { status: "completed"; value: T } | { status: "exporting" | "already_closed" | "busy" }
 >;
 type DisclosureRuntime = {
-  fetch: (request: Request, onSettled: OnProtectedResponseSettled) => Promise<Response>;
+  fetch: (
+    request: Request,
+    onSettled: OnProtectedResponseSettled,
+    withClosedAdmission?: WithClosedProtectedChatAdmission,
+  ) => Promise<Response>;
   chatDisclosures: { closeTrackedAdmission: CloseLocalDisclosure };
   markExistingChatPrivate?: (
     authority: ExistingChatPrivacyAuthority,
@@ -456,7 +463,11 @@ function bindRuntimeDisclosureFence(
       if (expected !== null && expected !== generation) {
         return new Response(null, { status: 503 });
       }
-      const response = await app.fetch(request, onSettled);
+      const response = await app.fetch(
+        request,
+        onSettled,
+        proxied ? bound.withClosedAdmission : undefined,
+      );
       if (!proxied && new URL(request.url).pathname !== "/healthz") {
         return response;
       }
@@ -468,7 +479,7 @@ function bindRuntimeDisclosureFence(
         statusText: response.statusText,
       });
     },
-    async withClosedAdmission(target, lifetime, use) {
+    async withClosedAdmission(target, lifetime, use, mode) {
       lifetime.throwIfAborted();
       runtimeLifetime.throwIfAborted();
       const exactTarget = Object.freeze({ ...target });
@@ -481,8 +492,15 @@ function bindRuntimeDisclosureFence(
       ]);
       const closing = createDeferredCore<"closing" | "exporting">();
       const drained = createDeferredCore();
-      const refuse = () =>
-        disconnected.abort(new Error("The live public disclosure fence was lost or refused."));
+      const fail =
+        mode === "refuse_active_writes"
+          ? new ProtectedError(
+              503,
+              "unavailable",
+              "Main privacy could not be confirmed. Try again.",
+            )
+          : new Error("The live public disclosure fence was lost or refused.");
+      const refuse = () => disconnected.abort(fail);
       let phase = "";
       const lost = () => {
         if (phase !== "exporting") {
@@ -572,7 +590,7 @@ function bindRuntimeDisclosureFence(
         if (opening === "exporting") {
           return { status: "exporting" } as const;
         }
-        const local = await app.chatDisclosures.closeTrackedAdmission(exactTarget, signal);
+        const local = await app.chatDisclosures.closeTrackedAdmission(exactTarget, signal, mode);
         if (local.status !== "closed") {
           return local;
         }

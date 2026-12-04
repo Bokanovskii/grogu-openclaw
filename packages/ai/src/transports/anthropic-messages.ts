@@ -517,8 +517,10 @@ export async function buildAnthropicRequest(
     const tools = context.tools;
     eagerToolInputStreaming =
       !managed && (model.compat?.supportsEagerToolInputStreaming ?? model.provider !== "fireworks");
-    toolProjection = projectAnthropicTools(tools, (name) =>
-      isOAuthToken ? toClaudeCodeToolName(name) : name,
+    toolProjection = projectAnthropicTools(
+      tools,
+      (name) => (isOAuthToken ? toClaudeCodeToolName(name) : name),
+      { copilot: model.provider === "github-copilot" },
     );
   }
   const replayPlan = buildAnthropicReplayPlan(context.messages, model, {

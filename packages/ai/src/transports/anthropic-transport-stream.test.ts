@@ -278,6 +278,63 @@ async function runTransportStream(...args: Parameters<typeof startTransportStrea
 }
 
 describe("anthropic transport stream", () => {
+  it("sends a Copilot-compatible object for action-discriminated tools", async () => {
+    const parameters = {
+      type: "object",
+      allOf: [
+        { type: "object", properties: {} },
+        {
+          anyOf: [
+            {
+              type: "object",
+              properties: { action: { const: "list" } },
+              required: ["action"],
+            },
+            {
+              type: "object",
+              properties: { action: { const: "get" }, id: { type: "string" } },
+              required: ["action", "id"],
+            },
+          ],
+        },
+      ],
+    };
+    mockSse([
+      anthropicMessageStart({ id: "msg_tools", usage: wireUsage(1, 0) }),
+      anthropicMessageDelta({ stop_reason: "end_turn" }, { output_tokens: 1 }),
+      { type: "message_stop" },
+    ]);
+    await runTransportStream(
+      makeAnthropicTransportModel({
+        provider: "github-copilot",
+        baseUrl: "https://api.individual.githubcopilot.com",
+      }),
+      {
+        messages: [makeUserMessage("list topics", 0)],
+        tools: [{ name: "research_topics", description: "Read topics", parameters }],
+      },
+    );
+
+    expect(latestAnthropicRequest().payload.tools).toEqual([
+      expect.objectContaining({
+        name: "research_topics",
+        input_schema: expect.objectContaining({
+          type: "object",
+          required: ["action"],
+          properties: {
+            action: expect.objectContaining({ enum: ["list", "get"] }),
+            id: { type: "string" },
+          },
+        }),
+      }),
+    ]);
+    expect(latestAnthropicRequest().payload.tools).not.toEqual([
+      expect.objectContaining({
+        input_schema: expect.objectContaining({ allOf: expect.anything() }),
+      }),
+    ]);
+  });
+
   beforeAll(async () => {
     ({ createAnthropicMessagesTransportStreamFn } =
       await import("./anthropic-transport-stream.js"));

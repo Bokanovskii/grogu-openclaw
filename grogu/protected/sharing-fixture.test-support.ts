@@ -282,6 +282,7 @@ export async function createSharingFixture(
         | "ownerGmail"
         | "localMainGmail"
         | "localForegroundCalendarList"
+        | "localForegroundRecentMessages"
       >,
     ) => {
       await app.shutdown();

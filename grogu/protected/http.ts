@@ -2139,6 +2139,7 @@ export function createProtectedHttp(options: {
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     mainCalendar?: { model: string; sessionHash: string };
+    mainMessages?: { model: string; sessionHash: string };
     mainGmail?: { model: string; sessionHash: string; expiresAt: number };
     closeScheduledPersonalRead?: () => void;
     sessionHash?: string;
@@ -2885,8 +2886,8 @@ export function createProtectedHttp(options: {
       run.controller.signal,
       AbortSignal.timeout(protectedTurnTimeoutMs + 5000),
     ]);
-    const mainConnectorReader =
-      context.mainGmail || context.mainCalendar ? new AbortController() : undefined;
+    const localMainConnector = context.mainGmail || context.mainCalendar || context.mainMessages;
+    const mainConnectorReader = localMainConnector ? new AbortController() : undefined;
     const mainConnectorSignal = mainConnectorReader
       ? AbortSignal.any([signal, request.signal, mainConnectorReader.signal])
       : undefined;
@@ -3654,6 +3655,8 @@ export function createProtectedHttp(options: {
                   context.mainGmail?.model === input.model ? context.mainGmail : undefined;
                 const mainCalendar =
                   context.mainCalendar?.model === input.model ? context.mainCalendar : undefined;
+                const mainMessages =
+                  context.mainMessages?.model === input.model ? context.mainMessages : undefined;
                 const connectorOwner = context.mainConnectorOwner;
                 const requestId = input.requestId;
                 let mainConnectorGrant: ProtectedTurn["mainConnectorGrant"];
@@ -3664,10 +3667,8 @@ export function createProtectedHttp(options: {
                   parentLifecycleRevision &&
                   (mainGmail ||
                     mainCalendar ||
-                    (!context.mainGmail &&
-                      !context.mainCalendar &&
-                      requestId &&
-                      input.model === connectorHost?.model)) &&
+                    mainMessages ||
+                    (!localMainConnector && requestId && input.model === connectorHost?.model)) &&
                   input.provider === "sparky" &&
                   !input.fallback &&
                   !context.first &&
@@ -3707,10 +3708,10 @@ export function createProtectedHttp(options: {
                     assertCurrent();
                   };
                   const operations =
-                    !context.mainGmail && !context.mainCalendar && requestId
+                    !localMainConnector && requestId
                       ? connectorHost?.operationsForRequest(requestId)
                       : undefined;
-                  if (mainGmail || mainCalendar || operations) {
+                  if (mainGmail || mainCalendar || mainMessages || operations) {
                     await revalidateConnector();
                     const gmail =
                       mainGmail && mainConnectorSignal && ownerGmail
@@ -3723,17 +3724,11 @@ export function createProtectedHttp(options: {
                             revalidate: revalidateConnector,
                           })
                         : undefined;
-                    const calendar =
-                      mainCalendar && mainConnectorSignal
-                        ? foregroundCalendar?.prepareMainRead(
-                            {
-                              ...connectorAuthority,
-                              signal: mainConnectorSignal,
-                              revalidate: revalidateConnector,
-                            },
-                            mainCalendar.sessionHash,
-                          )
-                        : undefined;
+                    const foregroundAuthority = mainConnectorSignal && {
+                      ...connectorAuthority,
+                      signal: mainConnectorSignal,
+                      revalidate: revalidateConnector,
+                    };
                     const { sessionKey, storePath } = chats.scope(runAuthority, id);
                     mainConnectorGrant = createMainConnectorGrant(
                       {
@@ -3749,7 +3744,18 @@ export function createProtectedHttp(options: {
                       },
                       operations,
                       gmail,
-                      calendar,
+                      mainCalendar && foregroundAuthority
+                        ? foregroundCalendar?.prepareMainRead(
+                            foregroundAuthority,
+                            mainCalendar.sessionHash,
+                          )
+                        : undefined,
+                      mainMessages && foregroundAuthority
+                        ? foregroundMessages?.prepareMainRead(
+                            foregroundAuthority,
+                            mainMessages.sessionHash,
+                          )
+                        : undefined,
                     );
                   }
                 }
@@ -10535,8 +10541,16 @@ export function createProtectedHttp(options: {
           existingMain && foregroundCalendar?.available(profile.id, session.sessionHash)
             ? localForegroundCalendarList?.main
             : undefined;
-        const configuredOwner = (gmailHost ?? calendarHost ?? options.syntheticMainConnectors)
-          ?.owner;
+        const messagesHost =
+          existingMain && foregroundMessages?.available(profile.id, session.sessionHash)
+            ? localForegroundRecentMessages?.main
+            : undefined;
+        const configuredOwner = (
+          gmailHost ??
+          calendarHost ??
+          messagesHost ??
+          options.syntheticMainConnectors
+        )?.owner;
         const connectorOwner =
           configuredOwner &&
           isOwner &&
@@ -10546,6 +10560,13 @@ export function createProtectedHttp(options: {
           configuredOwner.subject === identity.subject
             ? configuredOwner
             : undefined;
+        const matchesConnectorOwner = (host: LocalMainConnectorHost) =>
+          connectorOwner &&
+          host.owner.id === connectorOwner.id &&
+          host.owner.revision === connectorOwner.revision &&
+          host.owner.profileId === connectorOwner.profileId &&
+          host.owner.issuer === connectorOwner.issuer &&
+          host.owner.subject === connectorOwner.subject;
         const turn = await startProtectedTurn({
           request,
           id,
@@ -10561,14 +10582,11 @@ export function createProtectedHttp(options: {
                 },
               }
             : {}),
-          ...(calendarHost &&
-          connectorOwner &&
-          calendarHost.owner.id === connectorOwner.id &&
-          calendarHost.owner.revision === connectorOwner.revision &&
-          calendarHost.owner.profileId === connectorOwner.profileId &&
-          calendarHost.owner.issuer === connectorOwner.issuer &&
-          calendarHost.owner.subject === connectorOwner.subject
+          ...(calendarHost && matchesConnectorOwner(calendarHost)
             ? { mainCalendar: { model: calendarHost.model, sessionHash: session.sessionHash } }
+            : {}),
+          ...(messagesHost && matchesConnectorOwner(messagesHost)
+            ? { mainMessages: { model: messagesHost.model, sessionHash: session.sessionHash } }
             : {}),
           ...(connectorOwner
             ? {

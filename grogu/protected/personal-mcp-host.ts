@@ -18,13 +18,17 @@ type Connector = Readonly<{
     Required<Pick<ForegroundPersonalReadOperator, "observeStatus">>;
 }>;
 
+type MainRegistration = Readonly<{
+  admission: Pick<ProtectedAdmissionIdentity, "id" | "revision">;
+  model: string;
+}>;
+
+type RecentMessages = Connector & { main?: MainRegistration };
+
 type CalendarReader = Omit<Connector, "operator"> &
   Pick<LocalForegroundCalendarList, "selectedCalendars"> &
   Parameters<typeof createPersonalReaderCalendarOperator>[0] & {
-    main?: Readonly<{
-      admission: Pick<ProtectedAdmissionIdentity, "id" | "revision">;
-      model: string;
-    }>;
+    main?: MainRegistration;
   };
 
 /** Supplied by trusted host code, never by member requests or runtime JSON. */
@@ -37,9 +41,10 @@ export type ProtectedPersonalConnectionHost = Readonly<{
   (
     | {
         calendar: Connector & Pick<LocalForegroundCalendarList, "selectedCalendars">;
-        recentMessages: Connector;
+        recentMessages: RecentMessages;
       }
     | { calendarReader: CalendarReader }
+    | { recentMessages: RecentMessages; calendarReader?: CalendarReader }
     | {
         messagesReader: Connector &
           Pick<LocalForegroundMessagesConversation, "reviewedConversation">;
@@ -58,10 +63,12 @@ export function composeProtectedPersonalConnectionHost(
     return undefined;
   }
   const calendarReader = host && "calendarReader" in host ? host.calendarReader : undefined;
+  const recentMessages = host && "recentMessages" in host ? host.recentMessages : undefined;
   const messagesReader = host && "messagesReader" in host ? host.messagesReader : undefined;
   const nativeIds = [
     ...(calendarReader ? [calendarReader.id, calendarReader.generation] : []),
     ...(messagesReader ? [messagesReader.id, messagesReader.operator.generation] : []),
+    ...(recentMessages ? [recentMessages.id, recentMessages.operator.generation] : []),
   ];
   const validId = (id: string) => /^[\w-]{1,256}$/u.test(id);
   if (
@@ -71,13 +78,17 @@ export function composeProtectedPersonalConnectionHost(
     host.ownerSubject !== settings.ownerSubject ||
     !host.profileId ||
     !host.sessionId ||
-    ("recentMessages" in host
+    (recentMessages?.main &&
+      (!/^[a-f0-9]{64}$/u.test(host.sessionId) ||
+        ![host.profileId, recentMessages.operator.generation].every(validId))) ||
+    ("calendar" in host
       ? ![host.calendar.id, host.recentMessages.id].every(validId) ||
         host.calendar.id === host.recentMessages.id
       : !nativeIds.length ||
         !/^[a-f0-9]{64}$/u.test(host.sessionId) ||
         ![host.profileId, ...nativeIds].every(validId) ||
-        (calendarReader && calendarReader.id === messagesReader?.id))
+        (calendarReader &&
+          (calendarReader.id === messagesReader?.id || calendarReader.id === recentMessages?.id)))
   ) {
     throw new Error(
       "Local personal connections require a matching owner and trusted host binding.",
@@ -85,6 +96,16 @@ export function composeProtectedPersonalConnectionHost(
   }
   const { profileId, sessionId } = host;
   const slot = createForegroundPersonalReadSlot();
+  const bindMain = ({ admission, model }: MainRegistration) => ({
+    model,
+    owner: {
+      id: admission.id,
+      revision: admission.revision,
+      profileId,
+      issuer: host.issuer,
+      subject: host.ownerSubject,
+    },
+  });
   const bind = ({
     id,
     revoked,
@@ -95,16 +116,23 @@ export function composeProtectedPersonalConnectionHost(
     profileId,
     operator: { sessionId, generation, slot, observeStatus, admit, retire },
   });
-  if ("recentMessages" in host) {
+  const recent = recentMessages && {
+    localForegroundRecentMessages: {
+      ...bind(recentMessages),
+      ...(recentMessages.main && { main: bindMain(recentMessages.main) }),
+    },
+  };
+  if ("calendar" in host) {
     return {
       localForegroundCalendarList: {
         ...bind(host.calendar),
         selectedCalendars: host.calendar.selectedCalendars,
       },
-      localForegroundRecentMessages: bind(host.recentMessages),
+      ...recent,
     };
   }
   return {
+    ...recent,
     ...(calendarReader && {
       localForegroundCalendarList: {
         ...bind({
@@ -112,18 +140,7 @@ export function composeProtectedPersonalConnectionHost(
           operator: createPersonalReaderCalendarOperator(calendarReader),
         }),
         selectedCalendars: calendarReader.selectedCalendars,
-        ...(calendarReader.main && {
-          main: {
-            model: calendarReader.main.model,
-            owner: {
-              id: calendarReader.main.admission.id,
-              revision: calendarReader.main.admission.revision,
-              profileId,
-              issuer: host.issuer,
-              subject: host.ownerSubject,
-            },
-          },
-        }),
+        ...(calendarReader.main && { main: bindMain(calendarReader.main) }),
       },
     }),
     ...(messagesReader && {

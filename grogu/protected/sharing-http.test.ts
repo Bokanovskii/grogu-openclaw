@@ -131,6 +131,7 @@ import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import { composeProtectedPersonalConnectionHost } from "./personal-mcp-host.js";
 import { createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
+import { seaglassRecentMessagesTool } from "./personal-mcp-seaglass-policy.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import {
@@ -6096,7 +6097,10 @@ async function proveExistingMainPrivacy(
   const privateReply = "SYNTHETIC_PRIVATE_REPLY";
   const privateSummary = "SYNTHETIC_PRIVATE_COMPACTION_SUMMARY";
   const calendarTool = "calendar_list_events";
-  const syntheticConnectorNames = [calendarTool, "recent_messages"];
+  const messagesTool = "recent_messages";
+  const messagesPrompt = "Were there any incoming iMessages in the past day?";
+  const rawSender = "RAW_MESSAGES_SENDER_CANARY";
+  const syntheticConnectorNames = [calendarTool, messagesTool];
   const connectorNames = new Set([...syntheticConnectorNames, gmailTool]);
   const connectorCalls: string[] = [];
   const toolResults: string[] = [];
@@ -6235,6 +6239,7 @@ async function proveExistingMainPrivacy(
         !user.includes(privatePrompt) &&
         !user.includes(inboxPrompt) &&
         !user.includes(calendarPrompt) &&
+        !user.includes(messagesPrompt) &&
         !user.includes(ordinaryPrompt)
       ) {
         respond({ content: "Synthetic title" }, true);
@@ -6264,12 +6269,14 @@ async function proveExistingMainPrivacy(
             ? [syntheticConnectorNames[0]!]
             : user.includes(calendarPrompt) && probeTools(body).includes(calendarTool)
               ? [calendarTool]
-              : user.includes(inboxPrompt) && probeTools(body).includes(gmailTool)
-                ? [
-                    gmailTool,
-                    ...(probeTools(body).includes("script_execute") ? ["script_execute"] : []),
-                  ]
-                : [];
+              : user.includes(messagesPrompt) && probeTools(body).includes(messagesTool)
+                ? [messagesTool]
+                : user.includes(inboxPrompt) && probeTools(body).includes(gmailTool)
+                  ? [
+                      gmailTool,
+                      ...(probeTools(body).includes("script_execute") ? ["script_execute"] : []),
+                    ]
+                  : [];
       if (!calls.length) {
         respond(
           { content: probe === "replay" ? "Synthetic follow-up reply" : ordinaryReply },
@@ -6462,11 +6469,20 @@ async function proveExistingMainPrivacy(
   assertNoConnectorTools();
   assert.deepEqual(connectorCalls, []);
   if (connectGmail && restartGmail) {
-    const { sendCalendar, proveCalendar } = await prepareCalendar();
+    const { proveCalendar, sendMessages, proveMessages, proveMessagesRevocation } =
+      await prepareCalendar();
     await connectGmail();
-    await expectTurn(await sendCalendar());
+    await expectTurn(await sendMessages());
     assertNoConnectorTools();
-    await proveGmail(connectGmail, restartGmail, proveCalendar);
+    await proveGmail(
+      connectGmail,
+      restartGmail,
+      async (connect) => {
+        await proveCalendar(connect);
+        await proveMessages();
+      },
+      proveMessagesRevocation,
+    );
     await assertPrivateDiagnostics();
     return;
   }
@@ -6952,32 +6968,157 @@ async function proveExistingMainPrivacy(
         return child;
       },
     );
-    calendarOptions = composeProtectedPersonalConnectionHost(
-      { localPersonalConnections: true, accessIssuer: owner.issuer, ownerSubject: owner.subject },
-      {
-        issuer: owner.issuer,
-        ownerSubject: owner.subject,
-        profileId: owner.profileId,
-        sessionId,
-        calendarReader: {
-          id: registration.connectionId,
-          generation: registration.registrationGeneration,
-          revoked: calendarRevoked.signal,
-          tls: tls.client,
-          selectedCalendars: reviewedIds.map((reviewedId, i) => ({
-            calendarId: reviewedId,
-            label: `Reviewed ${i + 1}`,
-          })),
-          main: { admission: owner, model: "synthetic" },
-          async assertEnabled(binding) {
-            assert.deepEqual(binding, registration);
-            if (!enabled) {
-              throw new Error("Synthetic registration is stale.");
-            }
+    const messagesRegistration = { ...registration, connectionId: "fixture-messages" };
+    let messagesRevoked = new AbortController();
+    let messagesState: "ready" | "stale" | "revoke-at-retirement" | "unknown-retirement" = "ready";
+    let launches = 0;
+    let retirements = 0;
+    let messagesReads = 0;
+    let returnedTs: number | undefined;
+    const messagesGrants = new Set<string>();
+    const compose = () =>
+      composeProtectedPersonalConnectionHost(
+        { localPersonalConnections: true, accessIssuer: owner.issuer, ownerSubject: owner.subject },
+        {
+          issuer: owner.issuer,
+          ownerSubject: owner.subject,
+          profileId: owner.profileId,
+          sessionId,
+          recentMessages: {
+            id: messagesRegistration.connectionId,
+            revoked: messagesRevoked.signal,
+            main: { admission: owner, model: "synthetic" },
+            operator: {
+              generation: messagesRegistration.registrationGeneration,
+              async observeStatus(binding) {
+                const { registrationGeneration, ...expected } = messagesRegistration;
+                assert.deepEqual(binding, { ...expected, generation: registrationGeneration });
+                return {
+                  state: "connected",
+                  binding:
+                    messagesState === "stale" ? { ...binding, generation: "stale" } : binding,
+                };
+              },
+              async admit(binding, signal) {
+                signal.throwIfAborted();
+                const {
+                  generation,
+                  runId,
+                  sessionId: login,
+                  registrationGeneration,
+                  ...identity
+                } = binding;
+                assert.deepEqual(
+                  { ...identity, sessionId: login, registrationGeneration },
+                  messagesRegistration,
+                );
+                for (const grantId of [generation, runId]) {
+                  assert.match(grantId, /^[\da-f-]{36}$/u);
+                  assert.ok(!messagesGrants.has(grantId));
+                  messagesGrants.add(grantId);
+                }
+                assert.equal(active, undefined);
+                launches++;
+                active = binding;
+                const assertActive = () => assert.equal(active, binding);
+                dispatch = createLocalPersonalMcpRpcDispatch(
+                  { ...identity, generation, runId },
+                  {
+                    profileId: identity.profileId,
+                    signal: t.signal,
+                    assertCurrent: assertActive,
+                    async revalidate() {
+                      assertActive();
+                    },
+                  },
+                  {
+                    revoked: messagesRevoked.signal,
+                    readTools: [seaglassRecentMessagesTool],
+                    connector: {
+                      async call(tool, args) {
+                        messagesReads++;
+                        assert.equal(tool, messagesTool);
+                        assert.ok(await marker());
+                        const { since_ts, before_ts } = JSON.parse(args);
+                        assert.deepEqual(JSON.parse(args), {
+                          since_ts,
+                          before_ts,
+                          limit: 10,
+                          offset: 0,
+                          include_text: false,
+                        });
+                        assert.ok(Number.isInteger(before_ts));
+                        assert.ok(before_ts >= Math.floor(earliest / 1000));
+                        assert.ok(before_ts <= Math.floor(Date.now() / 1000));
+                        assert.equal(before_ts - since_ts, 86_400);
+                        returnedTs = before_ts - 1;
+                        return {
+                          content: [
+                            {
+                              type: "text",
+                              text: JSON.stringify({
+                                source: "live_chat_db",
+                                observed_at_ts: before_ts,
+                                newest_source_ts: returnedTs,
+                                since_ts,
+                                before_ts,
+                                limit: 10,
+                                offset: 0,
+                                has_more: false,
+                                next_offset: null,
+                                messages: [
+                                  {
+                                    message_id: 123,
+                                    chat_id: 456,
+                                    ts: returnedTs,
+                                    is_from_me: false,
+                                    sender: rawSender,
+                                    has_attachment: true,
+                                  },
+                                ],
+                              }),
+                            },
+                          ],
+                        };
+                      },
+                    },
+                  },
+                );
+                return { binding, rpc: { ...tls.client, port: 18792 } };
+              },
+              async retire(binding) {
+                assert.equal(active, binding);
+                retirements++;
+                if (messagesState === "unknown-retirement") {
+                  throw new Error("Synthetic retirement was not confirmed.");
+                }
+                active = dispatch = undefined;
+                if (messagesState === "revoke-at-retirement") {
+                  messagesRevoked.abort();
+                }
+              },
+            },
+          },
+          calendarReader: {
+            id: registration.connectionId,
+            generation: registration.registrationGeneration,
+            revoked: calendarRevoked.signal,
+            tls: tls.client,
+            selectedCalendars: reviewedIds.map((reviewedId, i) => ({
+              calendarId: reviewedId,
+              label: `Reviewed ${i + 1}`,
+            })),
+            main: { admission: owner, model: "synthetic" },
+            async assertEnabled(binding) {
+              assert.deepEqual(binding, registration);
+              if (!enabled) {
+                throw new Error("Synthetic registration is stale.");
+              }
+            },
           },
         },
-      },
-    );
+      );
+    calendarOptions = compose();
     assert.ok(calendarOptions?.localForegroundCalendarList);
     const send = (
       text = calendarPrompt,
@@ -6992,19 +7133,21 @@ async function proveExistingMainPrivacy(
         member,
         login,
       );
+    const sendMessages = (login = sessionId, member: Member = "admin", destination = chatId) =>
+      send(messagesPrompt, login, member, destination);
     const proveCalendar = async (connect: () => Promise<void>) => {
       assert.equal(await marker(), true);
-      await expectTurn(await send(calendarPrompt, "b".repeat(64)));
+      await expectTurn(await sendMessages("b".repeat(64)));
       assertNoConnectorTools();
       const { chatId: otherMemberMain } = await ok(
         await call("owner", "/conversations/main", {}, capabilities),
       );
-      const copiedLogin = await send(calendarPrompt, sessionId, "owner", otherMemberMain);
+      const copiedLogin = await sendMessages(sessionId, "owner", otherMemberMain);
       assert.equal(copiedLogin.status, 401, await copiedLogin.text());
-      await expectTurn(await send(calendarPrompt, "c".repeat(64), "owner", otherMemberMain));
+      await expectTurn(await sendMessages("c".repeat(64), "owner", otherMemberMain));
       assertNoConnectorTools();
       await expectTurn(await send(ordinaryPrompt));
-      assert.deepEqual(offered.at(-1), [calendarTool]);
+      assert.deepEqual(offered.at(-1), [calendarTool, messagesTool]);
       probe = "invalid-args";
       await expectTurn(await send());
       assert.match(toolResults.at(-1)!, /Validation failed for tool \\"calendar_list_events\\"/u);
@@ -7029,7 +7172,10 @@ async function proveExistingMainPrivacy(
           result: toolResults.at(-1),
         }),
       );
-      assert.deepEqual(offered.at(-1)?.toSorted(), [calendarTool, gmailTool].toSorted());
+      assert.deepEqual(
+        offered.at(-1)?.toSorted(),
+        [calendarTool, gmailTool, messagesTool].toSorted(),
+      );
       assert.equal(providerReads, 1);
       assert.equal(active, undefined);
       assert.match(toolResults.at(-1)!, /SYNTHETIC_CALENDAR_CANARY/u);
@@ -7047,17 +7193,74 @@ async function proveExistingMainPrivacy(
       assert.match(toolResults.at(-1)!, /read was not released/u);
       assert.doesNotMatch(toolResults.at(-1)!, /SYNTHETIC_CALENDAR_CANARY/u);
       await expectTurn(await send());
-      assert.deepEqual(offered.at(-1), [gmailTool]);
+      assert.deepEqual(offered.at(-1)?.toSorted(), [gmailTool, messagesTool].toSorted());
       assert.equal(providerReads, 2);
       assert.equal(gmailTransportAttempts, gmailAttemptsBefore);
     };
-    return { sendCalendar: send, proveCalendar };
+    const proveMessages = async () => {
+      assert.equal(launches, 0, "Ineligible turns and ignored offers must not start Seaglass.");
+      probe = "invalid-args";
+      await expectTurn(await sendMessages());
+      assert.match(toolResults.at(-1)!, /Validation failed for tool \\"recent_messages\\"/u);
+      probe = "ordinary";
+      messagesState = "stale";
+      await expectTurn(await sendMessages());
+      assert.match(toolResults.at(-1)!, /read was not released/u);
+      assert.equal(launches, 0);
+
+      messagesState = "ready";
+      earliest = Date.now();
+      await expectTurn(await sendMessages());
+      assert.equal(messagesReads, 1);
+      assert.equal(retirements, 1);
+      assert.equal(active, undefined);
+      const payload = JSON.stringify({
+        messages: [{ ts: returnedTs, isFromMe: false }],
+        hasMore: false,
+      });
+      const result = toolResults.at(-1);
+      assert.ok(result);
+      assert.ok(JSON.parse(result)[0].content.includes(payload), result);
+      assert.doesNotMatch(
+        toolResults.at(-1)!,
+        /RAW_MESSAGES_SENDER_CANARY|message_id|chat_id|has_attachment/u,
+      );
+
+      messagesState = "unknown-retirement";
+      await expectTurn(await sendMessages());
+      assert.equal(messagesReads, 2);
+      assert.equal(retirements, 2);
+      assert.match(toolResults.at(-1)!, /read was not released/u);
+      assert.doesNotMatch(toolResults.at(-1)!, /isFromMe/u);
+      await expectTurn(await sendMessages());
+      assert.deepEqual(offered.at(-1), [gmailTool]);
+      assert.equal(launches, 2);
+      // Only a new fixture host, after settling its old fake worker, gets a fresh slot.
+      active = dispatch = undefined;
+      messagesRevoked = new AbortController();
+      messagesRegistration.registrationGeneration = "replacement-generation";
+      calendarOptions = compose();
+    };
+    const proveMessagesRevocation = async () => {
+      messagesState = "revoke-at-retirement";
+      await expectTurn(await sendMessages());
+      assert.equal(messagesReads, 3);
+      assert.equal(retirements, 3);
+      assert.equal(active, undefined);
+      assert.match(toolResults.at(-1)!, /read was not released/u);
+      assert.doesNotMatch(toolResults.at(-1)!, /isFromMe/u);
+      await expectTurn(await sendMessages());
+      assertNoConnectorTools();
+      assert.equal(launches, 3);
+    };
+    return { proveCalendar, sendMessages, proveMessages, proveMessagesRevocation };
   }
 
   async function proveGmail(
     reconnect: () => Promise<void>,
     restart: () => Promise<void>,
     proveCalendar: (connect: () => Promise<void>) => Promise<void>,
+    proveMessagesRevocation: () => Promise<void>,
   ) {
     await expectTurn(await sendGmailTurn());
     assertNoConnectorTools();
@@ -7191,6 +7394,7 @@ async function proveExistingMainPrivacy(
     await expectTurn(await sendGmailTurn());
     assertNoConnectorTools();
     assert.equal(gmailTransportAttempts, 2, "Stored credentials cannot reopen Main after restart.");
+    await proveMessagesRevocation();
   }
 
   async function assertPrivateDiagnostics() {
@@ -7216,7 +7420,7 @@ async function proveExistingMainPrivacy(
       ["trusted diagnostic stream", captured],
     ] as const) {
       assert.ok(
-        !/SYNTHETIC_PRIVATE_|SYNTHETIC_(?:GMAIL|CALENDAR)_CANARY|REVOKED_CALENDAR_CANARY|read was not released/u.test(
+        !/SYNTHETIC_PRIVATE_|SYNTHETIC_(?:GMAIL|CALENDAR)_CANARY|RAW_MESSAGES_SENDER_CANARY|"isFromMe"|REVOKED_CALENDAR_CANARY|read was not released/u.test(
           content,
         ),
         `Owner-private content reached the ${sink}.`,
@@ -7241,7 +7445,7 @@ void test("existing Main privacy does not require sharing to have been used", (t
 void test("existing Main privacy waits for the real entry and worker, then survives restart", (t) =>
   proveExistingMainPrivacy(t));
 
-void test("owner-private Main Gmail and Calendar read bounded results only on invocation", (t) =>
+void test("owner-private Main Gmail, Calendar, and iMessages read bounded results only on invocation", (t) =>
   proveExistingMainPrivacy(t, "connectors"));
 
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {

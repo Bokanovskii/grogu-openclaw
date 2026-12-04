@@ -11,7 +11,8 @@ const descriptions = {
     "Read up to 10 events from the first reviewed calendar over the next 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned events here.",
   gmail_search_threads:
     "Read up to 10 Gmail inbox thread previews from the past 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned subjects and message counts here.",
-  recent_messages: "Read the recent Messages metadata selected for this private turn.",
+  recent_messages:
+    "Read metadata for up to 10 recent entries from Apple Messages over the past 24 hours: timestamps, incoming or outgoing direction, and whether more rows exist. Call only if useful for the user's request. This takes no arguments and cannot read message text or identify senders.",
 };
 
 export default definePluginEntry({

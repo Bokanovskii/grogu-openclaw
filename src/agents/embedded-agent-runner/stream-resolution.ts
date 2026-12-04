@@ -1,4 +1,4 @@
-import type { LlmRuntime } from "@openclaw/ai";
+import { getAiTransportHost, runWithAiTransportHost, type LlmRuntime } from "@openclaw/ai";
 import { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
@@ -6,6 +6,8 @@ import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normali
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import "../ai-transport-runtime-host.js";
 import { createAnthropicVertexStreamFnForModel } from "../anthropic-vertex-stream.js";
+import { buildGuardedModelFetch } from "../provider-transport-fetch.js";
+import { assertRequestModelDestination } from "../request-model-credential.js";
 import type { StreamFn } from "../runtime/index.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 
@@ -131,6 +133,32 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     context.systemPrompt
       ? { ...context, systemPrompt: stripSystemPromptCacheBoundary(context.systemPrompt) }
       : context;
+  const destination = assertRequestModelDestination(params.model);
+  if (destination) {
+    const streamFn = createBoundaryAwareStreamFnForModel(params.model);
+    if (!streamFn) {
+      throw new Error("The private model route has no guarded transport.");
+    }
+    return wrapCredentialedStream(
+      (model, context, options) => {
+        destination.assertCurrent();
+        return runWithAiTransportHost(
+          {
+            ...getAiTransportHost(),
+            buildModelFetch(requestModel, timeoutMs, fetchOptions) {
+              if (assertRequestModelDestination(requestModel) !== destination) {
+                throw new Error("The private model transport lost its destination.");
+              }
+              return buildGuardedModelFetch(requestModel, timeoutMs, fetchOptions);
+            },
+          },
+          () => streamFn(model, context, options),
+        );
+      },
+      { ...wrapOptions, sessionId: params.sessionId },
+      `private-boundary-aware:${params.model.api}`,
+    );
+  }
   if (params.providerStreamFn) {
     // Provider stream creation owns the plugin's cache-boundary capability.
     return wrapCredentialedStream(params.providerStreamFn, wrapOptions, "provider");

@@ -35,7 +35,10 @@ import {
   scopePreparedModelRuntimeLease,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../../src/agents/prepared-model-runtime-generation-scope.js";
-import { createRequestModelCredential } from "../../src/agents/request-model-credential.js";
+import {
+  createRequestModelCredential,
+  withRequestModelDestination,
+} from "../../src/agents/request-model-credential.js";
 import { withRequestScopedChildExecution } from "../../src/agents/request-scoped-child-execution.js";
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
 import { bindRequestOwnedSubagentExecution } from "../../src/agents/subagents/registry/subagent-registry-transient-content.js";
@@ -71,6 +74,7 @@ import { onAgentEventForRun } from "../../src/infra/agent-events.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
+import { parseGithubCopilotBoundToken } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { LegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
 import {
   delegateMemoryAudience,
@@ -126,7 +130,10 @@ import {
 } from "./chat-files.js";
 import { ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
-import type { MainConnectorGrant } from "./main-connector-grant.js";
+import {
+  PRIVATE_CONNECTOR_COPILOT_MODEL,
+  type MainConnectorGrant,
+} from "./main-connector-grant.js";
 import {
   isMainConnectorLoopback,
   MAIN_CONNECTOR_PLUGIN_ID,
@@ -203,6 +210,9 @@ export type ProtectedTurn = {
   profileId: string;
   /** Admitted from the durable marker on the exact native chat, never from a tool grant. */
   privateReplay?: true;
+  privateReplayDestination?:
+    | "loopback"
+    | { baseUrl: string; assertCurrent: () => void; revalidate: () => Promise<void> };
   automationContextAccess?: "isolated" | "member";
   mainConnectorGrant?: MainConnectorGrant;
   target: {
@@ -1165,6 +1175,35 @@ export function createCanonicalProtectedTurns(options: {
     })),
     async run(turn: ProtectedTurn) {
       let { provider, model } = turn.input;
+      const { config } = options;
+      const replayDestination = turn.privateReplayDestination;
+      const pilot = replayDestination === "loopback" ? undefined : replayDestination;
+      const qualifiedRuntimeAuth = pilot
+        ? turn.input.copilotModel?.qualifiedRuntimeAuth
+        : undefined;
+      if (turn.privateReplay) {
+        const valid =
+          replayDestination === "loopback"
+            ? provider === "sparky" &&
+              isMainConnectorLoopback(config.models?.providers?.sparky?.baseUrl)
+            : pilot &&
+              provider === "github-copilot" &&
+              model === PRIVATE_CONNECTOR_COPILOT_MODEL &&
+              turn.input.account === "server" &&
+              turn.input.accountGrantId === undefined &&
+              turn.input.copilotModel?.baseUrl === pilot.baseUrl &&
+              turn.input.copilotModel.definition.api === "openai-responses" &&
+              qualifiedRuntimeAuth !== undefined &&
+              !turn.specialistRetry &&
+              !turn.mentionedAgents.length &&
+              turn.automationContextAccess === undefined;
+        if (!valid || turn.input.fallback) {
+          throw new Error("The private model route is unavailable.");
+        }
+        await pilot?.revalidate();
+      } else if (replayDestination) {
+        throw new Error("The private model route requires a marked chat.");
+      }
       let replaySafe = true;
       const accessToken =
         provider === "sparky"
@@ -1179,7 +1218,6 @@ export function createCanonicalProtectedTurns(options: {
           "Connect this provider first.",
         );
       }
-      const { config } = options;
       const admission = prepareAgentRunAdmission({
         cfg: config,
         operationalRunInstance: createOperationalRunInstanceRef(turn.runId),
@@ -1356,19 +1394,24 @@ export function createCanonicalProtectedTurns(options: {
           accountModel,
           accessToken,
           expiresAt: turn.input.credential?.expiresAt,
-          assertCurrent: turn.assertCurrent,
+          assertCurrent: pilot?.assertCurrent ?? turn.assertCurrent,
+          ...(pilot
+            ? {
+                destination: {
+                  api: "openai-responses",
+                  baseUrl: pilot.baseUrl,
+                  requestUrl: `${pilot.baseUrl}/responses`,
+                  authorization: `Bearer ${parseGithubCopilotBoundToken(accessToken)?.token ?? accessToken}`,
+                  revalidate: pilot.revalidate,
+                },
+              }
+            : {}),
         });
         credential = requestCredential;
         const mainConnectors =
           turn.privateReplay && turn.automationContextAccess === undefined
             ? await turn.mainConnectorGrant?.forTurn(turn)
             : undefined;
-        if (mainConnectors) {
-          const baseUrl = config.models?.providers?.[provider]?.baseUrl;
-          if (provider !== "sparky" || turn.input.fallback || !isMainConnectorLoopback(baseUrl)) {
-            throw new Error("Synthetic Main connectors require a loopback model.");
-          }
-        }
         const routing = turn.privateReplay ? undefined : turn.routing;
         const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
         const automationTools = turn.privateReplay
@@ -1388,7 +1431,7 @@ export function createCanonicalProtectedTurns(options: {
           (!options.scripts || options.scripts.availability().reason === "disabled")
             ? options.browser.openSession({ signal: turn.signal })
             : undefined;
-        scriptSession = openScriptSession(options.scripts, turn);
+        scriptSession = pilot ? undefined : openScriptSession(options.scripts, turn);
         if (
           !turn.privateReplay &&
           options.memberMemory &&
@@ -1771,7 +1814,9 @@ export function createCanonicalProtectedTurns(options: {
                       : {}),
                     // The installed Sparky transport owns admission retries. The runner must
                     // not reopen its budget after the transport returns a failure.
-                    ...(candidateOptions ||
+                    ...(pilot ? { modelFallbacksOverride: [] } : {}),
+                    ...(pilot ||
+                    candidateOptions ||
                     (provider === "sparky" && process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1")
                       ? { providerFailureRecovery: "caller" as const }
                       : {}),
@@ -1939,11 +1984,15 @@ export function createCanonicalProtectedTurns(options: {
           );
         };
         const runCandidate: typeof runProtectedCandidate = (...args) =>
-          turn.scriptEvidence
-            ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
-                runProtectedCandidate(...args),
-              )
-            : runProtectedCandidate(...args);
+          withRequestModelDestination(requestCredential.handle, () =>
+            qualifiedRuntimeAuth
+              ? qualifiedRuntimeAuth(() => runProtectedCandidate(...args))
+              : turn.scriptEvidence && !pilot
+                ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
+                    runProtectedCandidate(...args),
+                  )
+                : runProtectedCandidate(...args),
+          );
         const routed = turn.input.fallback
           ? await runEmbeddedAgentEntry({
               preparedRunAdmission: admission,

@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveCopilotRuntimeAuth } from "./runtime-auth.js";
+import { resolveCopilotRuntimeAuth, type QualifiedCopilotRuntimeAuth } from "./runtime-auth.js";
 
 describe("resolveCopilotRuntimeAuth", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("reuses a recent account check only for callers that opt in", async () => {
@@ -48,6 +49,47 @@ describe("resolveCopilotRuntimeAuth", () => {
       reuseValidatedMs: 60_000,
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses only the request qualification across runtime copies, even if the cache misses", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const ambientFetch = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", ambientFetch);
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ endpoints: { api: "https://api.business.githubcopilot.com" } }),
+    );
+    const input = { githubToken: "qualified-synthetic-token", env: {} };
+    let qualifiedScope: QualifiedCopilotRuntimeAuth | undefined;
+    await resolveCopilotRuntimeAuth({
+      ...input,
+      fetchImpl,
+      onQualified(scope) {
+        qualifiedScope = scope;
+      },
+    });
+    expect(qualifiedScope).toBeDefined();
+    if (!qualifiedScope) {
+      throw new Error("Missing request qualification");
+    }
+
+    vi.resetModules();
+    const runtime = await import("./runtime-auth.js");
+    expect(runtime.resolveCopilotRuntimeAuth).not.toBe(resolveCopilotRuntimeAuth);
+    const resolve = () =>
+      runtime.resolveCopilotRuntimeAuth({ ...input, reuseValidatedMs: 120_000 });
+    expect(await qualifiedScope(resolve)).toMatchObject({
+      baseUrl: "https://api.business.githubcopilot.com",
+    });
+    await expect(
+      qualifiedScope(() =>
+        runtime.resolveCopilotRuntimeAuth({ ...input, githubToken: "other-token" }),
+      ),
+    ).rejects.toThrow("qualified Copilot account route is no longer available");
+    vi.setSystemTime(Date.now() + 120_000);
+    await expect(qualifiedScope(resolve)).rejects.toThrow(
+      "qualified Copilot account route is no longer available",
+    );
+    expect(ambientFetch).not.toHaveBeenCalled();
   });
 
   it("forgets an account that GitHub rejects", async () => {

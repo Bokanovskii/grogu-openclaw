@@ -403,6 +403,7 @@ type FetchCopilotModelCatalogParams = {
   /** Resolved baseUrl from the same token-exchange response. */
   baseUrl: string;
   headers?: Record<string, string>;
+  fetchGuard?: typeof fetchWithSsrFGuard;
   /** Optional AbortSignal; defaults to a 10s timeout. */
   signal?: AbortSignal;
 };
@@ -433,7 +434,7 @@ export async function fetchCopilotModelCatalog(
     : undefined;
   let release: (() => Promise<void>) | undefined;
   try {
-    const guarded = await fetchWithSsrFGuard({
+    const guarded = await (params.fetchGuard ?? fetchWithSsrFGuard)({
       url,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(trimmedBase),
       signal: params.signal ?? controller?.signal,

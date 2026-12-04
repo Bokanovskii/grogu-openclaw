@@ -59,7 +59,33 @@ import {
   isProviderJsonContentType,
   prepareOpenAISdkSseResponse,
 } from "./provider-transport-sse.js";
+import { assertRequestModelDestination } from "./request-model-credential.js";
 import { queueSparkyFetch } from "./sparky-request-queue.js";
+
+function checkedModelRequestBody(body: RequestInit["body"], expected: string): string | undefined {
+  try {
+    const json =
+      typeof body === "string"
+        ? body
+        : body instanceof Uint8Array
+          ? new TextDecoder("utf-8", { fatal: true }).decode(body)
+          : undefined;
+    if (json !== undefined) {
+      const payload: unknown = JSON.parse(json);
+      if (
+        typeof payload === "object" &&
+        payload !== null &&
+        "model" in payload &&
+        payload.model === expected
+      ) {
+        return json;
+      }
+    }
+  } catch {
+    // Undecodable or invalid requests cannot use a pinned destination.
+  }
+  return undefined;
+}
 
 const DEFAULT_MAX_SDK_RETRY_WAIT_SECONDS = 60;
 const SLOW_MODEL_FETCH_MS = 1_000;
@@ -391,11 +417,14 @@ export function buildGuardedModelFetch(
   timeoutMs?: number,
   options?: { sanitizeSse?: boolean; onSseComment?: () => void },
 ): typeof fetch {
+  const pinnedDestination = assertRequestModelDestination(model);
   const requestConfig = resolveModelRequestPolicy(model);
   const dispatcherPolicy = buildProviderRequestDispatcherPolicy(requestConfig);
   const requestTimeoutMs = resolveModelRequestTimeoutMs(model, timeoutMs);
   const groguProfile = loadGroguPrivateProfile();
   const guardedFetch: typeof fetch = async (input, init) => {
+    const destination = pinnedDestination ?? assertRequestModelDestination(model);
+    destination?.assertCurrent();
     let localServiceLease: ProviderLocalServiceLease | undefined;
     const request = input instanceof Request ? new Request(input, init) : undefined;
     const rawUrl =
@@ -431,9 +460,24 @@ export function buildGuardedModelFetch(
         signal: request.signal,
         ...(request.body ? ({ duplex: "half" } as const) : {}),
       } satisfies RequestInit & { duplex?: "half" });
-    const baseInit =
+    let baseInit =
       requestInit ??
       (swappedEgress.headers && init ? { ...init, headers: swappedEgress.headers } : init);
+    const useEnvProxy = !dispatcherPolicy && shouldUseEnvHttpProxyForUrl(url);
+    if (destination) {
+      const body = checkedModelRequestBody(baseInit?.body, destination.model);
+      if (
+        url !== destination.requestUrl ||
+        baseInit?.method !== "POST" ||
+        new Headers(baseInit.headers).get("authorization") !== destination.authorization ||
+        body === undefined ||
+        dispatcherPolicy !== undefined ||
+        useEnvProxy
+      ) {
+        throw new Error("The private model request could not be routed directly.");
+      }
+      baseInit = { ...baseInit, body };
+    }
     const baseSignal = baseInit?.signal ?? undefined;
     const timeoutSignal =
       requestTimeoutMs === undefined ? undefined : AbortSignal.timeout(requestTimeoutMs);
@@ -444,13 +488,16 @@ export function buildGuardedModelFetch(
     const guardedFetchOptions = {
       url,
       init: baseInit,
-      capture: {
-        meta: {
-          provider: model.provider,
-          api: model.api,
-          model: model.id,
-        },
-      },
+      capture: destination
+        ? (false as const)
+        : { meta: { provider: model.provider, api: model.api, model: model.id } },
+      ...(destination
+        ? {
+            revalidateBeforeRequest: destination.revalidate,
+            beforeRequest: destination.assertCurrent,
+            maxRedirects: 0,
+          }
+        : {}),
       dispatcherPolicy,
       dispatcherPool: getProviderTransportDispatcherPool(),
       timeoutMs: requestTimeoutMs,
@@ -462,7 +509,6 @@ export function buildGuardedModelFetch(
     };
     let result: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
     const fetchStartedAt = Date.now();
-    const useEnvProxy = !dispatcherPolicy && shouldUseEnvHttpProxyForUrl(url);
     emitModelTransportDebug(
       log,
       `[model-fetch] start provider=${model.provider} api=${model.api} model=${model.id} ` +

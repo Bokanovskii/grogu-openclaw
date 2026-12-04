@@ -82,6 +82,7 @@ export async function createSharingFixture(
       },
     },
     ownerSubject: subjects.admin,
+    syntheticPrivateReplay: true,
     reportReader: options.reportReader,
     onRemoveSubject: (subject) => allowed.delete(subject),
     stateDir,
@@ -283,6 +284,8 @@ export async function createSharingFixture(
         | "localMainGmail"
         | "localForegroundCalendarList"
         | "localForegroundRecentMessages"
+        | "syntheticPrivateReplay"
+        | "privateConnectorCopilotPilot"
       >,
     ) => {
       await app.shutdown();

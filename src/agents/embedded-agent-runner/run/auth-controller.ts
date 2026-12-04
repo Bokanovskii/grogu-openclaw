@@ -30,6 +30,7 @@ import { applyPreparedRuntimeAuthToModel } from "../../provider-request-config.j
 import { protectPreparedProviderRuntimeAuth } from "../../provider-runtime-auth-protection.js";
 import { unwrapSecretSentinelsForProviderEgress } from "../../provider-secret-egress.js";
 import {
+  assertRequestModelDestination,
   resolveRequestModelCredential,
   type RequestModelCredential,
 } from "../../request-model-credential.js";
@@ -184,6 +185,7 @@ export function createEmbeddedRunAuthController(params: {
     preparedAuth: Parameters<typeof applyPreparedRuntimeAuthToModel>[1],
   ): void => {
     const runtimeModel = applyPreparedRuntimeAuthToModel(model, preparedAuth);
+    assertRequestModelDestination(runtimeModel);
     if (runtimeModel === model) {
       return;
     }
@@ -210,6 +212,7 @@ export function createEmbeddedRunAuthController(params: {
       }
     };
     assertRequestCredential();
+    assertRequestModelDestination(prepareParams.runtimeModel);
     const preparedAuth = await prepareProviderRuntimeAuth({
       provider: prepareParams.runtimeModel.provider,
       config: params.config,

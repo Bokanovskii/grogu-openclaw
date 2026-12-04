@@ -1,5 +1,6 @@
 """Owned Linux Docker tasks and disk-bounded, cgroup-charged temporary workspaces."""
 
+from contextlib import nullcontext
 import hashlib
 import fcntl
 import json
@@ -258,7 +259,7 @@ class Workspace:
 
 
 class Job:
-    def __init__(self, engine, workspace, request):
+    def __init__(self, engine, workspace, request, *, networkless=False):
         self.engine = engine
         self.workspace = workspace
         self.identity = request["jobId"]
@@ -277,8 +278,13 @@ class Job:
         self._browser_inputs = False
         self._task_budget = None
         self.started = time.monotonic()
-        self.network = JobNetwork(self)
+        self.network = None if networkless else JobNetwork(self)
         self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def request_cancel(self):
+        self.cancel.set()
+        if self.network is not None:
+            self.network.close()
 
     def _require_current(self, workspace, identity):
         if (workspace is not self.workspace or workspace.job is not self
@@ -290,6 +296,8 @@ class Job:
 
     def _bind_browser_profile(self, workspace, identity):
         """Trusted staged member or fixed-proof caller; never a member-selected profile."""
+        if self.network is None:
+            raise Refused("not-ready")
         # Network binding and profile admission share this ordering lock, not authority.
         with self.network.lock, self.lock:
             self._require_current(workspace, identity)
@@ -314,7 +322,7 @@ class Job:
         self._browser_inputs = True
 
     def _container_args(self):
-        with self.network.lock, self.lock:
+        with (self.network.lock if self.network is not None else nullcontext()), self.lock:
             self._require_current(self.workspace, self.identity)
             if self._launch_started:
                 raise Refused("conflict")
@@ -329,9 +337,14 @@ class Job:
                     raise Refused("not-ready")
                 seccomp = GUEST_ROOT / "browser-seccomp.json"
             self._require_current(self.workspace, self.identity)
+            network_socket = None
+            if self.network is not None:
+                if self.network.endpoint is None:
+                    raise Refused("not-ready")
+                network_socket = self.network.endpoint.path
             args = container_args(self.name, self.workspace.name, self.engine.image,
                                   seccomp, self.workspace.mount / "work",
-                                  self.network.endpoint.path, browser=self._browser_profile is not None)
+                                  network_socket, browser=self._browser_profile is not None)
             if self.request["language"] == "browser":
                 if not self._browser_inputs or self._browser_profile is None:
                     raise Refused("not-ready")
@@ -377,8 +390,9 @@ class Job:
                     raise Refused("not-ready")
             else:
                 self.workspace.worker.call({"op": "script-check", "path": self.request["path"]})
-            self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
-            self.network.start()
+            if self.network is not None:
+                self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
+                self.network.start()
             interpreter, *flags = LANGUAGES["node" if browser else self.request["language"]]
             args = self._container_args()
             wall = time.time()
@@ -430,12 +444,14 @@ class Job:
         except (OSError, ValueError, Refused, subprocess.SubprocessError):
             failed = True
         finally:
-            self.network.close()
+            if self.network is not None:
+                self.network.close()
             try:
                 # Removal owns the complete container tree, including detached descendants.
                 if create_attempted:
                     command(docker("rm", "--force", self.name))
-                self.network.settle()
+                if self.network is not None:
+                    self.network.settle()
                 if process is not None:
                     if process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)

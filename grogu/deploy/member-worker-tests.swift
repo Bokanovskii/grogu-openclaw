@@ -199,6 +199,44 @@ for language in ["bash", "python", "node", "browser"] {
       "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
     ]))
 }
+let localProbe = try ControlRequest(
+  json(["version": workerVersion, "op": "readiness.networkless", "requestId": requestID]))
+try localProbe.validateResponse(
+  json([
+    "version": workerVersion, "op": "readiness.networkless", "requestId": requestID, "ready": true,
+  ]))
+try localProbe.validateResponse(localProbe.notReady())
+for hasPartialHeader in [false, true] {
+  var pair: [Int32] = [0, 0]
+  precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+  let host = pair[0]
+  let guest = pair[1]
+  defer { close(host) }
+  let framed = try FramedSocket(host, seconds: 1)
+  if hasPartialHeader {
+    var byte: UInt8 = 0
+    precondition(write(guest, &byte, 1) == 1)
+  }
+  close(guest)
+  do {
+    _ = try framed.readFrame()
+    fatalError("An incomplete capability frame was accepted.")
+  } catch FramedSocket.EndOfStream.beforeFrame {
+    precondition(!hasPartialHeader)
+  } catch {
+    precondition(hasPartialHeader, "Clean EOF reported as \(error).")
+  }
+}
+var localExecuteObject = executeObject
+localExecuteObject["op"] = "workspace.executeLocal"
+let localExecute = try ControlRequest(json(localExecuteObject))
+try localExecute.validateResponse(
+  json([
+    "version": workerVersion, "op": "workspace.executeLocal", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
+  ]))
+localExecuteObject["language"] = "browser"
+expectRefusal { _ = try ControlRequest(json(localExecuteObject)) }
 let run = try ControlRequest(json(executeObject))
 for change in [
   ["jobId": "not-a-uuid"], ["language": "/bin/sh"], ["language": "Browser"],

@@ -74,8 +74,9 @@ class Relay:
                                 "workspace.output", "network.exchange")
             if (self.stopping or not self.engine.available) and not cleanup_op:
                 raise Refused("not-ready")
-            if op == "readiness":
+            if op in ("readiness", "readiness.networkless"):
                 return {"ready": True}
+            execution = op in ("workspace.execute", "workspace.executeLocal")
             identity = request["workspaceId"]
             if identity in self.closed:
                 if op == "workspace.close":
@@ -98,7 +99,7 @@ class Relay:
                 raise Refused("conflict")
             workspace.last_used = time.monotonic()
             job = workspace.job
-            if "jobId" in request and op != "workspace.execute":
+            if "jobId" in request and not execution:
                 if job is None or job.identity != request["jobId"]:
                     raise Refused("not-found")
                 if op == "workspace.status":
@@ -124,7 +125,7 @@ class Relay:
                 raise Refused("conflict")
             if workspace.file_busy:
                 raise Refused("conflict")
-            if op == "workspace.execute":
+            if execution:
                 if request["jobId"] in workspace.used_jobs:
                     raise Refused("conflict")
                 if len(workspace.used_jobs) >= 256:
@@ -134,7 +135,8 @@ class Relay:
                             and not other.job.status()["settled"]):
                         raise Refused("capacity")
                 workspace.used_jobs.add(request["jobId"])
-                workspace.job = Job(self.engine, workspace, request)
+                workspace.job = Job(self.engine, workspace, request,
+                                    networkless=op == "workspace.executeLocal")
                 if request["language"] == "browser":
                     try:
                         workspace.job._admit_browser()
@@ -164,6 +166,8 @@ class Relay:
             job = workspace.job
             if job is None or job.identity != request["jobId"]:
                 raise Refused("not-found")
+            if job.network is None:
+                raise Refused("not-ready")
         packets = job.network.exchange(request["channelId"], request["messages"],
                                        request["maxMessages"], Refused)
         with self.lock:
@@ -202,8 +206,7 @@ class Relay:
         if not workspace.closing:
             workspace.closing = True
             if workspace.job is not None:
-                workspace.job.cancel.set()
-                workspace.job.network.close()
+                workspace.job.request_cancel()
             threading.Thread(target=self.close_workspace, args=(workspace,), daemon=True).start()
 
     def close_workspace(self, workspace):
@@ -244,8 +247,7 @@ class Relay:
             for workspace in workspaces:
                 workspace.closing = True
                 if workspace.job is not None:
-                    workspace.job.network.close()
-                    workspace.job.cancel.set()
+                    workspace.job.request_cancel()
         for workspace in workspaces:
             self.close_workspace(workspace)
         return not self.opening and all(workspace.settled for workspace in workspaces)

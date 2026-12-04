@@ -34,6 +34,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 FIELDS = {
     "readiness": set(),
+    "readiness.networkless": set(),
     "workspace.open": {"workspaceId", "memberKey"},
     "workspace.write": {
         "workspaceId", "path", "transferId", "offset", "totalBytes", "sha256", "data",
@@ -41,6 +42,7 @@ FIELDS = {
     "workspace.read": {"workspaceId", "path", "offset", "limit"},
     "workspace.edit": {"workspaceId", "path", "start", "end", "data"},
     "workspace.execute": {"workspaceId", "jobId", "language", "path"},
+    "workspace.executeLocal": {"workspaceId", "jobId", "language", "path"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
     "workspace.output": {"workspaceId", "jobId", "offset", "limit"},
@@ -126,6 +128,8 @@ def validate_request(value):
     if op == "workspace.edit" and value["end"] < value["start"]:
         raise Refused("invalid_range")
     if op == "workspace.execute" and value["language"] not in ("bash", "python", "node", "browser"):
+        raise Refused("invalid_language")
+    if op == "workspace.executeLocal" and value["language"] not in ("bash", "python", "node"):
         raise Refused("invalid_language")
     if op == "network.exchange":
         if value["networkVersion"] != NETWORK_VERSION:

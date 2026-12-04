@@ -207,6 +207,94 @@ class FramingTest(unittest.TestCase):
             with self.subTest(delay=delay, bind=bind, slow_create=slow_create):
                 self.exercise_delayed_execute_reply(delay, bind, slow_create)
 
+    def test_local_execution_uses_owned_container_without_a_channel(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                self.exercise_local_execution(cancel)
+
+    def exercise_local_execution(self, cancel):
+        engine_module = sys.modules["member_worker_relay_engine"]
+        create_entered, release_create = threading.Event(), threading.Event()
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory) / ("grogu-relay-" + WORKSPACE_ID)
+            staging = group / "staging"
+            staging.mkdir(parents=True)
+            worker = MagicMock()
+            workspace = SimpleNamespace(
+                identity=WORKSPACE_ID, member_key=REQUEST_ID, name=group.name,
+                group=group, staging_group=staging, used_jobs=set(), file_busy=False,
+                closing=False, settled=False, last_used=0, job=None,
+                mount=Path("/var/lib/grogu-worker/relay/mounts") / WORKSPACE_ID,
+                worker=worker,
+            )
+            workspace.close = lambda: setattr(workspace, "settled", True)
+            relay = relay_module.Relay(
+                SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture")))
+            relay.workspaces[WORKSPACE_ID] = workspace
+            self.assertTrue(relay.dispatch(request("readiness.networkless"))["ready"])
+            job = {"workspaceId": WORKSPACE_ID, "jobId": TRANSFER_ID}
+            with self.assertRaisesRegex(protocol.Refused, "invalid_language"):
+                relay.dispatch(request("workspace.executeLocal", **job,
+                                       language="browser", path="test.js"))
+            self.assertIsNone(workspace.job)
+
+            def docker_command(args, **_):
+                if "create" in args:
+                    create_args.append(args)
+                    create_entered.set()
+                    if not release_create.wait(timeout=2):
+                        raise OSError("Fixture did not release create")
+                if "inspect" in args:
+                    return b'{"ExitCode":0}'
+                return b""
+
+            create_args = []
+            output = b"local fixture\n"
+            read_fd, write_fd = os.pipe()
+            with os.fdopen(read_fd, "rb") as stdout, os.fdopen(write_fd, "wb") as writer:
+                writer.write(output)
+                writer.close()
+                process = SimpleNamespace(stdout=stdout, poll=lambda: 0, wait=lambda timeout: 0)
+                with patch.object(engine_module, "JobNetwork") as channel, \
+                    patch.object(engine_module, "command", side_effect=docker_command) as command, \
+                    patch.object(engine_module.subprocess, "Popen",
+                                 return_value=process) as start_process:
+                    try:
+                        self.assertTrue(relay.dispatch(request(
+                            "workspace.executeLocal", **job, language="python", path="test.py",
+                        ))["accepted"])
+                        self.assertTrue(create_entered.wait(timeout=2))
+                        exchange = request(
+                            "network.exchange", **job, channelId=REQUEST_ID,
+                            networkVersion=protocol.NETWORK_VERSION, messages=[], maxMessages=1,
+                        )
+                        self.assertEqual(relay.dispatch(exchange)["error"], "not-ready")
+                        self.assertIn("--network=none", create_args[0])
+                        self.assertIn("--user=10001:10001", create_args[0])
+                        self.assertIn(f"type=bind,source={workspace.mount}/work,target=/work",
+                                      create_args[0])
+                        self.assertEqual(create_args[0].count("--mount"), 1)
+                        worker.call.assert_called_once_with({"op": "script-check", "path": "test.py"})
+                        if cancel:
+                            relay.dispatch(request("workspace.cancel", **job))
+                    finally:
+                        release_create.set()
+                        if workspace.job is not None:
+                            workspace.job.thread.join(timeout=2)
+                    self.assertFalse(workspace.job.thread.is_alive())
+                    status = relay.dispatch(request("workspace.status", **job))
+                    self.assertTrue(status["executionSettled"])
+                    self.assertEqual(status["state"], "cancelled" if cancel else "exited")
+                    self.assertEqual(relay.dispatch(exchange)["error"], "not-ready")
+                    self.assertTrue(any("rm" in call.args[0] for call in command.call_args_list))
+                    if cancel:
+                        start_process.assert_not_called()
+                    else:
+                        start_process.assert_called_once()
+                        result = relay.dispatch(request("workspace.output", **job, offset=0, limit=64))
+                        self.assertEqual(base64.b64decode(result["data"]), output)
+                    channel.assert_not_called()
+
     def exercise_delayed_execute_reply(self, delay, bind, slow_create):
         network = sys.modules["member_worker_relay_network"]
         engine_module = sys.modules["member_worker_relay_engine"]

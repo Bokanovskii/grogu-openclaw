@@ -1,8 +1,16 @@
+import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import process from "node:process";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { ProtectedError } from "./errors.js";
-import type { MemberWorkerControl } from "./member-worker-contract.js";
+import {
+  MEMBER_WORKER_VERSION,
+  MemberWorkerFailure,
+  parseMemberWorkerResponse,
+  type MemberWorkerControl,
+} from "./member-worker-contract.js";
 
 // launchd creates the socket only where the worker account (498) may create files.
 // That directory is root-owned, worker-group writable, and traversable by the client.
@@ -12,6 +20,10 @@ const workerGroup = 498;
 const frameLimit = 96 * 1024;
 const phaseMilliseconds = 5000;
 const responseMilliseconds = 3 * phaseMilliseconds;
+const legacyControlRefusal = Type.Object(
+  { version: Type.Literal(MEMBER_WORKER_VERSION), error: Type.Literal("invalid-request") },
+  { additionalProperties: false },
+);
 
 function unavailable(message: string): never {
   throw new ProtectedError(503, "script_transport_unavailable", message);
@@ -112,7 +124,26 @@ export function createMemberWorkerControl(): MemberWorkerControl {
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   let active = 0;
-  return {
+  const control: MemberWorkerControl = {
+    async supportsNetworklessExecution(assertCurrent, signal) {
+      const request = {
+        version: MEMBER_WORKER_VERSION,
+        requestId: randomUUID(),
+        op: "readiness.networkless",
+      } as const;
+      const reply = await control.exchange(request, assertCurrent, signal);
+      if (Value.Check(legacyControlRefusal, reply)) {
+        return false;
+      }
+      try {
+        return parseMemberWorkerResponse(request, { ready: Type.Literal(true) }, reply).ready;
+      } catch (error) {
+        if (error instanceof MemberWorkerFailure && error.reason === "not-ready") {
+          return false;
+        }
+        throw error;
+      }
+    },
     async exchange(request, assertCurrent, signal) {
       const admitted = () => {
         signal?.throwIfAborted();
@@ -255,6 +286,12 @@ export function createMemberWorkerControl(): MemberWorkerControl {
                 throw new Error("The script worker closed before confirming the operation.");
               }
               const result = parseFrame(response);
+              if (
+                request.op === "workspace.executeLocal" &&
+                Value.Check(legacyControlRefusal, result)
+              ) {
+                throw new MemberWorkerFailure("not-ready");
+              }
               admitted();
               if (finished) {
                 return;
@@ -286,4 +323,5 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       }
     },
   };
+  return control;
 }

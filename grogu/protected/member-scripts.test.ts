@@ -16,11 +16,13 @@ import { projectToolResult } from "./tool-events.js";
 function fixture(
   reply?: (request: MemberWorkerRequest) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
+  supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
 ) {
   const calls: MemberWorkerRequest[] = [];
   const statuses = new Map<string, "running" | "exited">();
   const errors: unknown[] = [];
   const control: MemberWorkerControl = {
+    supportsNetworklessExecution,
     async exchange(request, assertCurrent) {
       assertCurrent();
       calls.push(request);
@@ -31,6 +33,7 @@ function fixture(
       } else {
         switch (request.op) {
           case "readiness":
+          case "readiness.networkless":
             result = { ready: true };
             break;
           case "workspace.open":
@@ -53,6 +56,7 @@ function fixture(
             result = { writtenBytes: 3 };
             break;
           case "workspace.execute":
+          case "workspace.executeLocal":
             result = { accepted: true };
             break;
           case "workspace.status":
@@ -433,6 +437,108 @@ test("owned jobs bind the network and revoke it before native cancellation", asy
   );
   const cancellation = f.calls.findIndex((call) => call.op === "workspace.cancel");
   assert.ok(revocation > binding && cancellation > revocation);
+  assert.deepEqual(f.errors, []);
+});
+
+test("private script jobs stage only admitted bytes, execute locally, and revoke their own workspace", async (t) => {
+  const f = fixture(undefined, createProtectedScriptBroker, async () => true);
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const source = Buffer.from('console.log("local fixture")');
+  const actor = invocation("private-member", [{ id: "current-script", bytes: source }]);
+  const session = f.broker.openSession({ ...actor.scope, networkless: true });
+  const registered = tools(session.bindings);
+  assert.ok(Array.isArray(registered));
+  assert.ok(!registered.some((tool) => tool.name === "script_publish"));
+  const execute = registered.find((tool) => tool.name === "script_execute");
+  assert.ok(execute);
+  await assert.rejects(
+    execute.execute("foreign-policy", { language: "node", path: "script.js", networkless: false }),
+    /Invalid/u,
+  );
+  await assert.rejects(
+    session.bindings.execute({ language: "browser", path: "script.js" }),
+    /Browser scripts are unavailable in private Main/u,
+  );
+  await assert.rejects(
+    session.bindings.input({ attachmentId: "foreign-script", path: "script.js" }),
+    /not an admitted current/u,
+  );
+  await session.bindings.input({ attachmentId: "current-script", path: "script.js" });
+  const staged = f.calls.find((call) => call.op === "workspace.write");
+  assert.ok(staged);
+  assert.deepEqual(Buffer.from(staged.data, "base64"), source);
+  assert.equal(
+    (await session.bindings.execute({ language: "node", path: "script.js" })).state,
+    "running",
+  );
+  const execution = f.calls.find((call) => call.op === "workspace.executeLocal");
+  assert.ok(execution);
+  assert.equal(execution.workspaceId, staged.workspaceId);
+  assert.equal(execution.path, staged.path);
+  f.statuses.set(execution.jobId, "exited");
+  assert.equal((await session.bindings.status()).settled, true);
+  assert.match((await session.bindings.output({})).text, /alert\("inert"\)/u);
+
+  await session.bindings.execute({ language: "node", path: "script.js" });
+  assert.equal((await session.bindings.stop()).workspaceClosed, true);
+  await f.broker.closeTurn(actor.scope);
+  assert.throws(() => f.broker.openSession({ ...actor.scope, networkless: true }), /unavailable/u);
+  actor.revoke();
+  await assert.rejects(
+    session.bindings.execute({ language: "node", path: "script.js" }),
+    /revoked/u,
+  );
+  const executions = f.calls.filter((call) => call.op === "workspace.executeLocal");
+  assert.equal(executions.length, 2);
+  assert.ok(
+    f.calls.some((call) => call.op === "workspace.cancel" && call.jobId === executions[1]?.jobId),
+  );
+  assert.ok(
+    f.calls.some(
+      (call) => call.op === "workspace.close" && call.workspaceId === execution.workspaceId,
+    ),
+  );
+  assert.ok(
+    !f.calls.some((call) => call.op === "network.exchange" || call.op === "workspace.execute"),
+  );
+  assert.deepEqual(f.errors, []);
+});
+
+test("an older worker refuses private execution without disabling ordinary scripts", async (t) => {
+  const f = fixture(undefined, createProtectedScriptBroker, async () => false);
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  assert.equal(f.broker.availability().available, true);
+  const actor = invocation();
+  assert.throws(() => f.broker.openSession({ ...actor.scope, networkless: true }), /unavailable/u);
+  const ordinary = f.broker.openSession(actor.scope);
+  await ordinary.bindings.execute({ language: "node", path: "script.js" });
+  assert.ok(f.calls.some((call) => call.op === "network.exchange"));
+});
+
+test("a native downgrade refuses a previously admitted private script without falling back", async (t) => {
+  const f = fixture(
+    async (request) =>
+      request.op === "workspace.executeLocal" ? { error: "not-ready" } : undefined,
+    createProtectedScriptBroker,
+    async () => true,
+  );
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession({ ...invocation().scope, networkless: true });
+  await assert.rejects(
+    session.bindings.execute({ language: "bash", path: "script.sh" }),
+    /unavailable/u,
+  );
+  assert.equal(f.broker.availability(true).available, false);
+  assert.deepEqual(
+    f.calls.map((call) => call.op),
+    ["readiness", "workspace.open", "workspace.executeLocal", "workspace.close"],
+  );
+  const ordinary = f.broker.openSession(invocation().scope);
+  await ordinary.bindings.execute({ language: "bash", path: "script.sh" });
+  assert.ok(f.calls.some((call) => call.op === "network.exchange"));
   assert.deepEqual(f.errors, []);
 });
 

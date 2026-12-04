@@ -93,6 +93,24 @@ export type SyntheticForegroundRecentMessages = Readonly<
 export type LocalForegroundRecentMessages = Omit<SyntheticForegroundRecentMessages, "client"> &
   Readonly<{ operator: ForegroundPersonalReadOperator }>;
 
+function bindForegroundSeaglass(
+  source: SyntheticForegroundRecentMessages | LocalForegroundRecentMessages,
+  tool: PersonalMcpReadTool,
+) {
+  const { id, profileId, revoked } = source;
+  const transport =
+    "operator" in source
+      ? {
+          admission: createForegroundPersonalReadAdmission(profileId, id, source.operator),
+          provider: "seaglass" as const,
+        }
+      : { client: source.client, syntheticForeground: "seaglass" as const };
+  return {
+    admission: transport.admission,
+    broker: createPersonalMcpBroker([{ id, profileId, revoked, readTools: [tool], ...transport }]),
+  };
+}
+
 function createForegroundConnectionStatus(
   kind: "calendar" | "seaglass",
   { id, profileId, revoked, operator }: LocalForegroundRecentMessages,
@@ -135,22 +153,7 @@ export function createForegroundRecentMessages(
 ) {
   const { id, profileId, revoked } = source;
   const local = "operator" in source;
-  const transport = local
-    ? {
-        admission: createForegroundPersonalReadAdmission(profileId, id, source.operator),
-        provider: "seaglass" as const,
-      }
-    : { client: source.client, syntheticForeground: "seaglass" as const };
-  const { admission } = transport;
-  const broker = createPersonalMcpBroker([
-    {
-      id,
-      profileId,
-      revoked,
-      readTools: [seaglassRecentMessagesTool],
-      ...transport,
-    },
-  ]);
+  const { admission, broker } = bindForegroundSeaglass(source, seaglassRecentMessagesTool);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
   return {
@@ -252,16 +255,22 @@ function createReviewedChoices<T extends { label: string }>(
   };
 }
 
+type ReviewedMessagesConversation = Readonly<{
+  reviewedConversation: Readonly<{ chatId: number; label: string }>;
+}>;
 export type SyntheticForegroundMessagesConversation = SyntheticForegroundRecentMessages &
-  Readonly<{
-    sessionId: string;
-    reviewedConversation: Readonly<{ chatId: number; label: string }>;
-  }>;
+  ReviewedMessagesConversation &
+  Readonly<{ sessionId: string }>;
+export type LocalForegroundMessagesConversation = LocalForegroundRecentMessages &
+  ReviewedMessagesConversation &
+  Readonly<{ operator: Required<Pick<ForegroundPersonalReadOperator, "observeStatus">> }>;
 
-export function createSyntheticForegroundMessagesConversation(
-  source: SyntheticForegroundMessagesConversation,
+export function createForegroundMessagesConversation(
+  source: SyntheticForegroundMessagesConversation | LocalForegroundMessagesConversation,
 ) {
-  const { id, profileId, sessionId, revoked, client, reviewedConversation } = source;
+  const { id, profileId, revoked, reviewedConversation } = source;
+  const local = "operator" in source;
+  const sessionId = local ? source.operator.sessionId : source.sessionId;
   const { chatId, label } = reviewedConversation;
   if (
     !sessionId ||
@@ -274,16 +283,7 @@ export function createSyntheticForegroundMessagesConversation(
     throw new Error("Invalid reviewed Messages conversation.");
   }
   const reviewed = createReviewedChoices(profileId, [{ chatId, label }]);
-  const broker = createPersonalMcpBroker([
-    {
-      id,
-      profileId,
-      revoked,
-      client,
-      readTools: [seaglassConversationTool],
-      syntheticForeground: "seaglass",
-    },
-  ]);
+  const { admission, broker } = bindForegroundSeaglass(source, seaglassConversationTool);
   const available = (member: string, login: string) =>
     member === profileId && login === sessionId && !revoked.aborted;
   return {
@@ -301,7 +301,11 @@ export function createSyntheticForegroundMessagesConversation(
       { choiceId }: ProtectedForegroundMessagesConversationInput,
     ) {
       const selected = reviewed.resolve(login, choiceId);
-      if (!selected || !available(authority.profileId, login)) {
+      if (
+        !selected ||
+        !available(authority.profileId, login) ||
+        (admission && !admission.canPrepare())
+      ) {
         throw unavailable();
       }
       const read = broker.bindPrivateRead(
@@ -629,10 +633,10 @@ export function createPersonalMcpBroker(
             !provider ||
             ("admission" in connection &&
               (connection.admission.sessionId !== sessionId ||
-                operation.tool !==
-                  (connection.provider === "calendar"
-                    ? appleCalendarEventListTool
-                    : seaglassRecentMessagesTool.name) ||
+                !(connection.provider === "calendar"
+                  ? operation.tool === appleCalendarEventListTool
+                  : operation.tool === seaglassRecentMessagesTool.name ||
+                    operation.tool === seaglassConversationTool.name) ||
                 !projectText))
           ) {
             throw unavailable();

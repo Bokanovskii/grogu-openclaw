@@ -3015,7 +3015,8 @@ Setting it to `true` requires trusted native code to call
 `startProtectedRuntime(configPath, host)` with a `ProtectedPersonalConnectionHost`.
 The installed launcher does not supply that binding and rejects the enabled
 flag. The source `calendarReader` binding composes Calendar alone, without
-Messages. It requires a trusted `assertEnabled` callback that checks the durable
+Messages, unless trusted code also supplies a separate `messagesReader`.
+Calendar requires a trusted `assertEnabled` callback that checks the durable
 owner Settings record for the exact registration and rejects stale generations.
 Status rechecks it, as do reads before dispatch and after successful retirement.
 The owner Settings writer, revocation lifecycle and production binding are not
@@ -3032,6 +3033,25 @@ same reviewed Calendar IDs used in the native manifest, with public-safe
 labels. A browser refresh or sign-in that supplies a different Access assertion
 fails closed rather than rebinding. No approved durable rebind mechanism is
 provided here. Client-supplied account or source data cannot select a binding.
+
+The source `messagesReader` binding can run without Calendar. It adds the
+reviewed conversation read to the existing approved recent Messages read
+without a synthetic client. Both operations use the same registration,
+revocation signal, and helper slot. The host supplies exactly one reviewed
+conversation and a public-safe label. The client chooses its opaque,
+login-bound choice ID, not a native chat ID. Approval fixes the native chat
+and row limit. Seaglass reads text and sender handles internally for
+`get_conversation`; the protected reply contains only timestamps and direction.
+`recent_messages` requests no text. Search remains unavailable with the pinned
+Messages-only provider; index status, sync, writes, contact access, ordinary
+chat, and scheduled runs are not part of this binding.
+
+The Messages operator must attest exact registration readiness without
+launching, bind each approved read to a dedicated local mTLS service, and
+confirm retirement before release. This source does not assign that service
+a port or path or supply a native operator. A qualified reader artifact,
+release integration, and proof that macOS grants protected reads to that
+exact artifact are still required. Live activation requires separate approval.
 
 For each connector the host must observe current readiness for that registration
 without launching a helper or querying the provider. `connected` means the

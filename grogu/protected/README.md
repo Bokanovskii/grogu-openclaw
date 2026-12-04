@@ -3745,11 +3745,19 @@ response holds to settle. It refuses immediately if an export already holds the
 target. The share creation request uses the same fence. The fence does not block
 other targets, and a canceled wait does not count as a drain.
 
-This local fence does not make an existing chat private. A future transition
-must close the matching entry's admission with live authority, fence profile
-workers and derived output, and check the live link and grants in the same
-sharing transaction that writes the marker. It must refuse on missing or
-uncertain authority and on old or mixed generations. An active share or export
+The private entry socket can hold the exact public admission closed around the
+local fence. It refuses an exact export that is still delivering, waits for
+earlier public holds and ambiguous responses to settle, and checks runtime
+generation on the same live lease after the local fence closes. Other targets
+on that runtime can keep serving. The socket stays open during the operation;
+maintenance, cancellation, timeout, or disconnect invalidates the lease. A
+completed or disconnected lease cannot be reused.
+
+Neither fence makes an existing chat private. A future transition must keep
+both fences live, fence profile workers and derived output, and check the live
+link and grants in the same sharing transaction that writes the marker. The
+socket alone cannot make that database write atomic with entry-process failure.
+Missing or uncertain authority must refuse. An active share or export
 must refuse first use: “This chat is shared. Stop sharing to use Gmail, Calendar
 or Messages here.” Do not revoke access as part of the transition.
 The stable entry needs its [separate native upgrade](#upgrade-the-installed-entry).

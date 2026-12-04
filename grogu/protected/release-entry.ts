@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
+import { createDeferredCore, type Deferred } from "../../src/shared/deferred.js";
 import {
   createProtectedChatDisclosures,
+  kindDisclosureHeader,
   proxyDisclosureHeader,
   runtimeDisclosureHeader,
   stripPrivateDisclosureHeaders,
   targetDisclosureHeader,
+  type ProtectedChatDisclosureKind,
   type ProtectedChatTarget,
   type ProtectedEntryDisclosureStatus,
 } from "./chat-disclosures.js";
@@ -15,14 +19,27 @@ import {
 } from "./maintenance.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 
+type PublicDisclosureRequest = {
+  runtimeRequest?: string;
+  releases: (() => void)[];
+  identified: Deferred<string | null>;
+  settled: Deferred;
+};
+
 export function createProtectedEntryDisclosures() {
-  const requests = new Map<string, { runtimeRequest?: string; releases: Array<() => void> }>();
+  const requests = new Map<string, PublicDisclosureRequest>();
   const disclosures = createProtectedChatDisclosures();
+  let pinned: { generation: string; leases: number } | undefined;
   let unconfirmed = 0;
   return {
+    generation: () => pinned?.generation,
     begin(onSettled: OnProtectedResponseSettled) {
       const id = randomUUID();
-      const request: { runtimeRequest?: string; releases: Array<() => void> } = { releases: [] };
+      const request: PublicDisclosureRequest = {
+        releases: [],
+        identified: createDeferredCore<string | null>(),
+        settled: createDeferredCore(),
+      };
       requests.set(id, request);
       unconfirmed++;
       onSettled(() => {
@@ -33,15 +50,31 @@ export function createProtectedEntryDisclosures() {
         for (const release of request.releases) {
           release();
         }
+        request.identified.resolve(null);
+        request.settled.resolve();
       });
-      return id;
+      return {
+        id,
+        accept(generation: string | null) {
+          if (pinned && pinned.generation !== generation) {
+            return false;
+          }
+          request.identified.resolve(generation);
+          return true;
+        },
+      };
     },
-    hold(id: string, runtimeRequest: string, target: ProtectedChatTarget) {
+    hold(
+      id: string,
+      runtimeRequest: string,
+      target: ProtectedChatTarget,
+      kind?: ProtectedChatDisclosureKind,
+    ) {
       const request = requests.get(id);
       if (!request || (request.runtimeRequest && request.runtimeRequest !== runtimeRequest)) {
         throw new Error("The public disclosure request is no longer available.");
       }
-      if (!disclosures.tryHold(target, (release) => request.releases.push(release))) {
+      if (!disclosures.tryHold(target, (release) => request.releases.push(release), kind)) {
         throw new Error("The public disclosure target is closed.");
       }
       if (!request.runtimeRequest) {
@@ -56,6 +89,43 @@ export function createProtectedEntryDisclosures() {
       // An older runtime can still be sending a response without an exact hold.
       return unconfirmed ? "unconfirmed" : "idle";
     },
+    async closeAdmission(
+      target: ProtectedChatTarget,
+      generation: string,
+      signal: AbortSignal,
+      bracket: (drain: () => Promise<void>) => Promise<void>,
+    ) {
+      signal.throwIfAborted();
+      if (pinned && pinned.generation !== generation) {
+        throw new Error("Another runtime generation owns public disclosure admission.");
+      }
+      const admission = disclosures.beginCloseTrackedAdmission(target);
+      if (admission.status === "exporting") {
+        return "exporting" as const;
+      }
+      if (admission.status !== "closing") {
+        throw new Error(`Public disclosure admission refused: ${admission.status}.`);
+      }
+      const pin = (pinned ??= { generation, leases: 0 });
+      pin.leases++;
+      try {
+        // A registered target does not identify a multi-chat response's remaining targets.
+        // Only a response from this runtime can rely on the caller's local fence.
+        const ambiguous = Array.from(requests.values(), async (request) => {
+          if ((await request.identified.promise) !== generation) {
+            await request.settled.promise;
+          }
+        });
+        return await bracket(async () => {
+          await Promise.all([admission.drain(signal), ...ambiguous]);
+        });
+      } finally {
+        admission.reopen();
+        if (--pin.leases === 0) {
+          pinned = undefined;
+        }
+      }
+    },
   };
 }
 
@@ -69,16 +139,20 @@ export function createProtectedReleaseEntry(options: {
 }) {
   let maintenance = options.initialMaintenance ?? false;
   let stopped = false;
+  let admissionLifetime = new AbortController();
   let reportedUnavailable = false;
-  const runtimeReady = async () => {
+  const runtimeReady = async (generation?: string, leaseSignal?: AbortSignal) => {
     try {
+      const timeout = AbortSignal.timeout(5_000);
       const response = await options.fetch(`${options.runtimeUrl}/healthz`, {
-        signal: AbortSignal.timeout(5_000),
+        signal: leaseSignal ? AbortSignal.any([leaseSignal, timeout]) : timeout,
         redirect: "manual",
       });
       const body: unknown = await response.json();
       const ready =
         response.status === 200 &&
+        (generation === undefined ||
+          response.headers.get(runtimeDisclosureHeader) === generation) &&
         typeof body === "object" &&
         body !== null &&
         "ready" in body &&
@@ -107,13 +181,17 @@ export function createProtectedReleaseEntry(options: {
           );
         }
         maintenance = true;
+        admissionLifetime.abort();
         return { status: "maintenance" };
       }
       if (action === "ready") {
         if (!(await runtimeReady())) {
           throw new Error("The runtime is not ready. Maintenance remains active.");
         }
-        maintenance = false;
+        if (maintenance) {
+          admissionLifetime = new AbortController();
+          maintenance = false;
+        }
         return { status: "ready" };
       }
       if (action === "status") {
@@ -124,6 +202,33 @@ export function createProtectedReleaseEntry(options: {
         return { maintenance, runtime: (await runtimeReady()) ? "ready" : "unavailable" };
       }
       throw new Error("Unknown release entry operation.");
+    },
+    async closeDisclosureAdmission(
+      target: ProtectedChatTarget,
+      generation: string,
+      connection: AbortSignal,
+      localClosed: Promise<void>,
+      publish: (phase: "closing" | "drained") => void,
+    ) {
+      if (stopped || maintenance || !options.disclosures) {
+        throw new Error("Public disclosure admission is unavailable during maintenance.");
+      }
+      const signal = AbortSignal.any([connection, admissionLifetime.signal]);
+      const assertRuntimeGeneration = async () => {
+        signal.throwIfAborted();
+        if (!(await runtimeReady(generation, signal))) {
+          throw new Error("The runtime generation could not confirm public disclosure admission.");
+        }
+        signal.throwIfAborted();
+      };
+      await assertRuntimeGeneration();
+      return options.disclosures.closeAdmission(target, generation, signal, async (drain) => {
+        publish("closing");
+        await racePromiseWithAbortSignal(Promise.all([localClosed, drain()]), signal);
+        await assertRuntimeGeneration();
+        publish("drained");
+        await waitForAbortSignal(signal);
+      });
     },
     async fetch(request: Request, onSettled?: OnProtectedResponseSettled): Promise<Response> {
       const path = new URL(request.url).pathname;
@@ -154,11 +259,17 @@ export function createProtectedReleaseEntry(options: {
         const hasBody = !["GET", "HEAD"].includes(request.method);
         const headers = new Headers(request.headers);
         stripPrivateDisclosureHeaders(headers);
-        if (options.disclosures) {
-          if (!onSettled) {
-            throw new Error("The public disclosure proxy requires response settlement.");
+        const disclosures = options.disclosures;
+        if (disclosures && !onSettled) {
+          throw new Error("The public disclosure proxy requires response settlement.");
+        }
+        const publicRequest = onSettled && disclosures?.begin(onSettled);
+        if (publicRequest && disclosures) {
+          headers.set(proxyDisclosureHeader, publicRequest.id);
+          const generation = disclosures.generation();
+          if (generation) {
+            headers.set(runtimeDisclosureHeader, generation);
           }
-          headers.set(proxyDisclosureHeader, options.disclosures.begin(onSettled));
         }
         const response = await options.fetch(
           `${options.runtimeUrl}${path}${new URL(request.url).search}`,
@@ -170,10 +281,15 @@ export function createProtectedReleaseEntry(options: {
             ...(hasBody ? { body: request.body, duplex: "half" } : {}),
           },
         );
+        if (publicRequest && !publicRequest.accept(response.headers.get(runtimeDisclosureHeader))) {
+          await response.body?.cancel();
+          throw new Error("The runtime response did not match the live disclosure fence.");
+        }
         if (
           !response.headers.has(proxyDisclosureHeader) &&
           !response.headers.has(runtimeDisclosureHeader) &&
-          !response.headers.has(targetDisclosureHeader)
+          !response.headers.has(targetDisclosureHeader) &&
+          !response.headers.has(kindDisclosureHeader)
         ) {
           return response;
         }
@@ -208,6 +324,7 @@ export function createProtectedReleaseEntry(options: {
     },
     stop() {
       stopped = true;
+      admissionLifetime.abort();
     },
   };
 }

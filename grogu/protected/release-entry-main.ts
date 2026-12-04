@@ -28,6 +28,7 @@ async function main() {
     entry.control,
     "entry",
     disclosures,
+    entry.closeDisclosureAdmission,
   );
   server.on("error", () => {
     process.stderr.write("Protected release entry failed. Inspect its logs.\n");

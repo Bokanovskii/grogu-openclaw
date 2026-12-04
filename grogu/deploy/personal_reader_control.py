@@ -32,7 +32,11 @@ MAX_RECORDED_RUNS = 100_000
 ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
 UUID = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
 REGISTRATION = ("profileId", "sessionId", "connectionId", "registrationGeneration")
-GRANT = (*REGISTRATION, "generation", "runId")
+SCHEDULED = (
+    "kind", "profileId", "automationId", "definitionRevision", "connectionId",
+    "connectionGeneration", "policyId", "epoch",
+)
+RUN = ("generation", "runId")
 MODES = ("apple-calendar", "seaglass-messages-only")
 
 
@@ -61,16 +65,29 @@ def decode(data, limit):
     return json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
 
 
+def registration_keys(binding):
+    return SCHEDULED if binding.get("kind") == "scheduled-calendar" else REGISTRATION
+
+
 def request(data):
     item = exact(decode(data, LIMIT), "action", "binding")
     action = item["action"]
     if action not in ("status", "admit", "retire"):
         raise Refused
-    binding = exact(item["binding"], *(REGISTRATION if action == "status" else GRANT))
+    binding = item["binding"]
+    if not isinstance(binding, dict):
+        raise Refused
+    registration = registration_keys(binding)
+    occurrence = (*RUN, "scheduledAtMs") if registration == SCHEDULED else RUN
+    exact(binding, *registration, *(occurrence if action != "status" else ()))
     for key, value in binding.items():
-        if not isinstance(value, str) or not (UUID if key in GRANT[-2:] else ID).fullmatch(value):
+        if key in ("definitionRevision", "scheduledAtMs"):
+            minimum = 1 if key == "definitionRevision" else 0
+            if type(value) is not int or not minimum <= value <= 2**53 - 1:
+                raise Refused
+        elif not isinstance(value, str) or not (UUID if key in RUN else ID).fullmatch(value):
             raise Refused
-    if not re.fullmatch(r"[a-f0-9]{64}", binding["sessionId"]):
+    if registration == REGISTRATION and not re.fullmatch(r"[a-f0-9]{64}", binding["sessionId"]):
         raise Refused
     return action, binding
 
@@ -168,6 +185,11 @@ class MacReader:
 
 
 def registered(config, binding):
+    if registration_keys(binding) == SCHEDULED:
+        registration = config.get("scheduledCalendar")
+        if registration and all(binding[key] == registration[key] for key in SCHEDULED):
+            return registration
+        return None
     for registration in config["connectors"]:
         expected = {
             "profileId": config["profileId"], "sessionId": config["sessionId"],
@@ -190,6 +212,44 @@ def remember_run(db, run, generation):
     return True
 
 
+def recorded_scheduled(db, binding):
+    return db.execute(
+        "SELECT scheduled.binding FROM used JOIN scheduled USING (run) "
+        "WHERE used.run=? OR used.generation=?", (binding["runId"], binding["generation"]),
+    ).fetchall()
+
+
+def reserve_run(db, binding, encoded):
+    if not remember_run(db, binding["runId"], binding["generation"]):
+        return False
+    if registration_keys(binding) == SCHEDULED:
+        db.execute("INSERT INTO scheduled VALUES (?, ?)", (binding["runId"], encoded))
+    return True
+
+
+def observe(directory, manifest, binding, registration, reader, now):
+    unavailable = {"status": "unavailable"}
+    if not registration or not registration["enabled"] or not reader.current_login():
+        return unavailable
+    ledger = directory / "settlement.sqlite"
+    if not ledger.exists():
+        return unavailable if manifest.exists() else {"status": "connected"}
+    with closing(sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT binding, phase FROM slot WHERE id=1").fetchone()
+    if row is None:
+        return unavailable
+    bound, phase = row
+    if phase == "idle" and not manifest.exists():
+        return {"status": "connected"}
+    if phase == "settle" and bound is not None:
+        launch = json.loads(bound)
+        if all(launch.get(key) == value for key, value in binding.items()):
+            published = decode(trusted_file(manifest, 0o644), 64 * 1024)
+            if published["expiresAtMs"] > now():
+                return {"status": "connected"}
+    return unavailable
+
+
 def control(data, directory, caller, reader, now=lambda: int(time.time() * 1000)):
     action, binding = request(data)
     manifest = directory / "manifest.json"
@@ -197,10 +257,17 @@ def control(data, directory, caller, reader, now=lambda: int(time.time() * 1000)
         config = load_config(directory)
         if not caller(config):
             return {"status": "unavailable"}
+        registration = registered(config, binding)
+        if action == "status":
+            return observe(directory, manifest, binding, registration, reader, now)
         with closing(sqlite3.connect(directory / "settlement.sqlite", isolation_level="IMMEDIATE")) as db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS used (run TEXT PRIMARY KEY, generation TEXT UNIQUE NOT NULL)"
+            )
+            # Keep the legacy fence and add exact identities without rewriting old records.
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS scheduled (run TEXT PRIMARY KEY, binding TEXT NOT NULL)"
             )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS slot (id INTEGER PRIMARY KEY CHECK(id=1), "
@@ -211,27 +278,19 @@ def control(data, directory, caller, reader, now=lambda: int(time.time() * 1000)
             bound, phase, next_admit = db.execute(
                 "SELECT binding, phase, next_admit FROM slot WHERE id=1"
             ).fetchone()
-            registration = registered(config, binding)
-            if action == "status":
-                if not registration or not registration["enabled"] or not reader.current_login():
-                    return {"status": "unavailable"}
-                if phase == "idle" and not manifest.exists():
-                    return {"status": "connected"}
-                if phase == "settle" and bound is not None:
-                    launch = json.loads(bound)
-                    if all(binding[key] == launch[key] for key in REGISTRATION):
-                        published = decode(trusted_file(manifest, 0o644), 64 * 1024)
-                        if published["expiresAtMs"] > now():
-                            return {"status": "connected"}
-                return {"status": "unavailable"}
             encoded = json.dumps(binding, sort_keys=True, separators=(",", ":"))
-            run = binding["runId"]
             if action == "retire":
                 if encoded != bound:
                     # Retirement can arrive before admit, or after a prior successful retirement.
+                    scheduled = recorded_scheduled(db, binding)
+                    if scheduled:
+                        if scheduled != [(encoded,)]:
+                            return {"status": "unavailable"}
+                        return {"status": "retired", "binding": binding}
                     if not registration:
                         return {"status": "unavailable"}
-                    remember_run(db, run, binding["generation"])
+                    if not reserve_run(db, binding, encoded) and registration_keys(binding) == SCHEDULED:
+                        return {"status": "unavailable"}
                     db.commit()
                     return {"status": "retired", "binding": binding}
                 if phase not in ("reserved", "settle"):
@@ -249,7 +308,7 @@ def control(data, directory, caller, reader, now=lambda: int(time.time() * 1000)
                 not registration or not registration["enabled"]
                 or phase != "idle" or manifest.exists() or now() < next_admit
                 or not reader.current_login() or not reader.clear()
-                or not remember_run(db, run, binding["generation"])
+                or not reserve_run(db, binding, encoded)
             ):
                 return {"status": "unavailable"}
             db.execute(
@@ -293,9 +352,11 @@ def trusted_file(path, mode):
 
 
 def load_config(directory):
+    raw = decode(trusted_file(directory / "host.json", 0o600), 64 * 1024)
     config = exact(
-        decode(trusted_file(directory / "host.json", 0o600), 64 * 1024),
+        raw,
         "profileId", "sessionId", "runtimeUid", "readerTls", "connectors",
+        *(("scheduledCalendar",) if isinstance(raw, dict) and "scheduledCalendar" in raw else ()),
     )
     if type(config["runtimeUid"]) is not int or not 1 <= config["runtimeUid"] <= 0xFFFFFFFF or (
         config["runtimeUid"] == 501
@@ -322,6 +383,21 @@ def load_config(directory):
         scope = "selectedCalendarIds" if mode == MODES[0] else "chatDbSource"
         provider = exact(connector["provider"], "mode", "command", "stateDir", "env", scope)
         if provider["mode"] != mode:
+            raise Refused
+    if "scheduledCalendar" in config:
+        scheduled = exact(config["scheduledCalendar"], *SCHEDULED, "enabled", "provider")
+        if (
+            scheduled["kind"] != "scheduled-calendar" or scheduled["profileId"] != config["profileId"]
+            or type(scheduled["enabled"]) is not bool
+        ):
+            raise Refused
+        request(json.dumps({
+            "action": "status", "binding": {key: scheduled[key] for key in SCHEDULED},
+        }).encode("utf-8"))
+        provider = exact(
+            scheduled["provider"], "mode", "command", "stateDir", "env", "selectedCalendarIds",
+        )
+        if provider["mode"] != MODES[0] or provider["env"] != {}:
             raise Refused
     return config
 

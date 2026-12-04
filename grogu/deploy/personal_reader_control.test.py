@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import plistlib
+import sqlite3
 import tempfile
 from threading import Event
 import unittest
@@ -76,9 +77,26 @@ class ReaderControlTest(unittest.TestCase):
             "generation": str(uuid4()), "runId": str(uuid4()), **fields,
         }
 
+    def scheduled(self):
+        registration = {
+            "kind": "scheduled-calendar", "profileId": "owner-profile",
+            "automationId": str(uuid4()), "definitionRevision": 3,
+            "connectionId": "calendar", "connectionGeneration": "calendar-generation",
+            "policyId": "reviewed-calendar-policy", "epoch": str(uuid4()),
+        }
+        self.config["scheduledCalendar"] = {
+            **registration, "enabled": True,
+            "provider": self.config["connectors"][0]["provider"],
+        }
+        return {
+            **registration, "scheduledAtMs": 1_800_000_000_000,
+            "runId": str(uuid4()), "generation": str(uuid4()),
+        }
+
     def status(self, binding):
         return self.call("status", {
-            key: value for key, value in binding.items() if key not in ("runId", "generation")
+            key: value for key, value in binding.items()
+            if key not in ("runId", "generation", "scheduledAtMs")
         })
 
     def call(self, action, binding):
@@ -251,6 +269,119 @@ class ReaderControlTest(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(control.Refused):
                 self.call("admit", self.binding(**{extra: "synthetic"}))
         self.assertEqual(self.reader.launches, [])
+
+    def test_scheduled_status_and_launch_require_exact_tagged_registration(self):
+        binding = self.scheduled()
+        self.assertEqual(self.status(binding), {"status": "connected"})
+        self.assertFalse((self.directory / "settlement.sqlite").exists())
+        self.assertEqual(self.reader.launches, [])
+        wrong = {
+            "profileId": "another-owner", "automationId": str(uuid4()), "definitionRevision": 2,
+            "connectionId": "messages", "connectionGeneration": "previous",
+            "policyId": "different-policy", "epoch": str(uuid4()),
+        }
+        for key, value in wrong.items():
+            with self.subTest(key=key):
+                mismatch = {**binding, key: value}
+                self.assertEqual(self.status(mismatch), {"status": "unavailable"})
+                self.assertEqual(self.call("admit", mismatch), {"status": "unavailable"})
+        for bad in (
+            {**binding, "sessionId": self.config["sessionId"]},
+            {key: value for key, value in binding.items() if key != "kind"},
+            {**binding, "scheduledAtMs": True},
+        ):
+            with self.assertRaises(control.Refused):
+                self.call("admit", bad)
+        self.config["scheduledCalendar"]["enabled"] = False
+        self.assertEqual(self.call("admit", binding), {"status": "unavailable"})
+        self.config["scheduledCalendar"]["enabled"] = True
+        self.config["connectors"][0]["enabled"] = False
+        self.assertEqual(self.status(self.binding()), {"status": "unavailable"})
+        self.assertEqual(self.call("admit", self.binding()), {"status": "unavailable"})
+        saved = self.config.pop("scheduledCalendar")
+        self.config["connectors"][0]["enabled"] = True
+        self.assertEqual(self.call("admit", binding), {"status": "unavailable"})
+        self.config["scheduledCalendar"] = saved
+        saved["profileId"] = "another-owner"
+        with self.assertRaises(control.Refused):
+            self.call("admit", {**binding, "profileId": saved["profileId"]})
+        saved["profileId"] = binding["profileId"]
+        saved["provider"] = self.config["connectors"][1]["provider"]
+        with self.assertRaises(control.Refused):
+            self.call("admit", binding)
+        self.assertEqual(self.reader.launches, [])
+
+    def test_scheduled_runs_share_slot_and_retire_only_the_exact_binding(self):
+        first = self.scheduled()
+        second = {
+            **first, "scheduledAtMs": first["scheduledAtMs"] + 60_000,
+            "runId": str(uuid4()), "generation": str(uuid4()),
+        }
+        self.assertEqual(self.call("admit", first), {"status": "launched", "binding": first})
+        self.assertEqual(self.reader.launches[0]["binding"], {
+            key: first[key] for key in ("profileId", "connectionId", "generation", "runId")
+        })
+        self.assertEqual(self.reader.launches[0]["port"], 18792)
+        self.assertEqual(self.reader.launches[0]["provider"], self.config["scheduledCalendar"]["provider"])
+        self.assertEqual(self.status(first), {"status": "connected"})
+        self.assertEqual(self.status(self.binding()), {"status": "unavailable"})
+        self.clock += 1000
+        self.assertEqual(self.call("admit", second), {"status": "unavailable"})
+        self.assertEqual(self.call("admit", self.binding()), {"status": "unavailable"})
+        wrong = {**first, "scheduledAtMs": second["scheduledAtMs"]}
+        legacy = self.binding(runId=first["runId"], generation=first["generation"])
+        for mismatch in (wrong, legacy):
+            self.assertEqual(self.call("retire", mismatch), {"status": "unavailable"})
+        self.assertEqual(self.reader.stops, 0)
+        self.assertEqual(self.call("retire", first), {"status": "retired", "binding": first})
+        self.reader = Reader(self.manifest)
+        self.assertEqual(self.call("retire", wrong), {"status": "unavailable"})
+        self.assertEqual(self.call("retire", first), {"status": "retired", "binding": first})
+        self.assertEqual(self.call("admit", {**first, "generation": str(uuid4())})["status"], "unavailable")
+        self.assertEqual(self.call("admit", {**second, "generation": first["generation"]})["status"], "unavailable")
+        self.assertEqual(self.call("admit", second), {"status": "launched", "binding": second})
+        self.assertEqual(self.call("retire", second), {"status": "retired", "binding": second})
+
+    def test_scheduled_fence_reopens_legacy_ledger_and_survives_restart(self):
+        legacy = self.binding()
+        with sqlite3.connect(self.directory / "settlement.sqlite") as db:
+            db.executescript(
+                "CREATE TABLE used (run TEXT PRIMARY KEY, generation TEXT UNIQUE NOT NULL);"
+                "CREATE TABLE slot (id INTEGER PRIMARY KEY CHECK(id=1), "
+                "binding TEXT, phase TEXT NOT NULL, next_admit INTEGER NOT NULL);"
+                "INSERT INTO slot VALUES (1, NULL, 'idle', 0);"
+            )
+            db.execute("INSERT INTO used VALUES (?, ?)", (legacy["runId"], legacy["generation"]))
+        db.close()
+        scheduled = self.scheduled()
+        self.assertEqual(self.status(scheduled), {"status": "connected"})
+        collision = {**scheduled, "runId": legacy["runId"]}
+        self.assertEqual(self.call("retire", collision), {"status": "unavailable"})
+        self.assertEqual(self.call("retire", scheduled), {"status": "retired", "binding": scheduled})
+        self.reader = Reader(self.manifest)
+        self.assertEqual(self.call("admit", scheduled), {"status": "unavailable"})
+        self.assertEqual(self.call("admit", legacy), {"status": "unavailable"})
+        fresh_legacy = self.binding()
+        self.assertEqual(self.call("admit", fresh_legacy), {"status": "launched", "binding": fresh_legacy})
+        self.assertEqual(self.status(scheduled), {"status": "unavailable"})
+        self.assertEqual(self.call("retire", fresh_legacy), {"status": "retired", "binding": fresh_legacy})
+
+    def test_scheduled_uncertain_settlement_persists_after_reopen(self):
+        binding = self.scheduled()
+        self.assertEqual(self.call("admit", binding), {"status": "launched", "binding": binding})
+        self.reader.stop_ok = False
+        self.assertEqual(self.call("retire", binding), {"status": "unavailable"})
+        self.reader = Reader(self.manifest)
+        self.clock += 1000
+        self.assertEqual(self.call("retire", binding), {"status": "unavailable"})
+        self.assertEqual(self.status(binding), {"status": "unavailable"})
+        self.assertEqual(self.call("admit", self.binding()), {"status": "unavailable"})
+        self.assertEqual(self.call("admit", {
+            **binding, "runId": str(uuid4()), "generation": str(uuid4()),
+        }), {"status": "unavailable"})
+        self.assertTrue(self.manifest.exists())
+        self.assertEqual(self.reader.launches, [])
+        self.assertEqual(self.reader.stops, 0)
 
 
 if __name__ == "__main__":

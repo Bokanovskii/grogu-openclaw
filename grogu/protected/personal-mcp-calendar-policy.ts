@@ -50,6 +50,41 @@ export function projectAppleCalendarEvents(
   operation: { calendarId: string; start: string; end: string; limit: number },
   selectedIds: readonly string[],
 ): string {
+  return JSON.stringify(validateAppleCalendarEvents(text, operation, selectedIds));
+}
+
+export type ScheduledCalendarEvents = Readonly<{
+  events: readonly Readonly<Pick<CalendarEvent, "title" | "start" | "end" | "isAllDay">>[];
+  truncated: boolean;
+}>;
+
+export function projectScheduledCalendarEvents(
+  ...[text, operation, selectedIds]: Parameters<typeof projectAppleCalendarEvents>
+): ScheduledCalendarEvents {
+  const { events, truncated } = validateAppleCalendarEvents(text, operation, selectedIds);
+  return Object.freeze({
+    events: Object.freeze(
+      events.map(({ title, start, end, isAllDay }) => {
+        if (
+          Buffer.byteLength(title) > 1024 ||
+          /[\p{Cc}\p{Bidi_Control}]|\/\/|(?:www\.|\b(?:https?|ftp|mailto|file|data|tel):)|[^\s@]+@[^\s@]+/iu.test(
+            title,
+          )
+        ) {
+          throw new Error("The personal connection returned an invalid Calendar title.");
+        }
+        return Object.freeze({ title, start, end, isAllDay });
+      }),
+    ),
+    truncated,
+  });
+}
+
+function validateAppleCalendarEvents(
+  text: string,
+  operation: { calendarId: string; start: string; end: string; limit: number },
+  selectedIds: readonly string[],
+) {
   const { calendarId, limit } = operation;
   const windowStart = nativeInstantSeconds(operation.start);
   const windowEnd = nativeInstantSeconds(operation.end);
@@ -128,7 +163,7 @@ export function projectAppleCalendarEvents(
     }
     return projectedEvent;
   });
-  return JSON.stringify({ events: projected, truncated });
+  return { events: projected, truncated };
 }
 
 function freezePolicy<T>(value: T): T {

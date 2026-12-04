@@ -3608,14 +3608,28 @@ This fixture does not admit unattended Gmail reads.
 The separate source-only Calendar seam accepts one trusted process binding:
 owner profile, automation and revision, connection and generation, approved
 grant epoch, and immutable policy ID for a fixed, bounded event-list request.
-It is off without an injected host and independent revocation continuity.
-Restored grant rows cannot supply that continuity. The runner checks the exact
-grant and live occurrence before launch, dispatch, and completion. Readiness is
-observation only. An attempted launch always requires an exact retirement
-receipt; uncertain retirement fences the process slot. The broker bounds the
-reply and discards it. If a selected run loses authority, it stops before the
-model and uses the ordinary failure outcome. No Calendar data goes to a model,
-chat, result store, or notification.
+It is off without an injected host, independent revocation continuity, and a
+trusted in-process private consumer. Restored grant rows cannot supply that
+continuity. The runner checks the exact grant and live occurrence before launch
+and dispatch, and again after exact retirement before handing the result to the
+synchronous consumer. Readiness is observation only. An attempted launch always
+requires an exact retirement receipt; uncertain retirement fences the process slot.
+
+The broker accepts one text item up to 32 KiB. The scheduled projection validates
+the selected calendar, event range and count, and passes only title, start, end,
+all-day flag, and list truncation metadata. Titles are bounded to 1 KiB and rejected
+if they contain control characters, address-like text, or URL syntax. Titles are
+untrusted data, not prompt instructions or executable input. The existing native
+event list does not expose location, calendar display name, or attendee count;
+they require a separate reviewed source and projection change. Foreground results
+keep their existing shape.
+
+Only synthetic fixtures inject a consumer. The selected run does not enter the
+ordinary model turn, and without private publication it settles as failed even if
+the synthetic consumer ran. A future owner-only summary must use an isolated model
+request and a reviewed private delivery path. Do not feed source data to ordinary
+conversation or model history, tools, telemetry, saved results, or the shared
+inbox/push pipeline. This slice publishes no summary and stores no Calendar data.
 
 The source-only native adapter uses the tagged root registration and durable
 run fence described above. It verifies the current occurrence before probing

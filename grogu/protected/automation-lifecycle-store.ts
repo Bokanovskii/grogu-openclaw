@@ -44,7 +44,9 @@ export type ScheduledReadStartOwner = {
     live: ScheduledOccurrenceAuthority,
   ):
     | (() => Promise<
-        { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void } | undefined
+        | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
+        | "private-consumed"
+        | undefined
       >)
     | undefined;
 };
@@ -394,7 +396,7 @@ async function writeLifecycle(
       // The exact native receipt matched this plan. This is commit evidence, not live authority.
       if (outcome.value.status === "committed" && receipt.write.scheduledStart) {
         const scheduledRead = options?.scheduledRead;
-        const inspectScheduledReadFailure =
+        const runScheduledRead =
           scheduledRead && !scheduledRead.signal.aborted
             ? scheduledRead.owner.start(
                 { [freshScheduledStart]: true, occurrence: receipt.write.scheduledStart },
@@ -411,7 +413,7 @@ async function writeLifecycle(
         return {
           ...outcome.value,
           scheduledStart: receipt.write.scheduledStart,
-          ...(inspectScheduledReadFailure ? { inspectScheduledReadFailure } : {}),
+          ...(runScheduledRead ? { runScheduledRead } : {}),
         };
       }
       return outcome.value;

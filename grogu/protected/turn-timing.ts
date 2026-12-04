@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
+import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 type Phase =
   | "admissionMs"
   | "providerRequestStartMs"
@@ -131,7 +132,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let toolMs = 0;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
+  const scripts = createScriptTurnEvidence();
   return {
+    scripts,
     suppressLog() {
       log = false;
     },
@@ -221,6 +224,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           notes.fetchMs = Math.round(toolMsByKind.fetch);
         }
       }
+      const scriptReport = scripts.report();
       console.info(
         "[protected-turn-timing]",
         JSON.stringify({
@@ -230,6 +234,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           outcome,
           ...notes,
           marks,
+          ...(scriptReport ? { scripts: scriptReport } : {}),
         }),
       );
       return result satisfies ProtectedTurnTiming;

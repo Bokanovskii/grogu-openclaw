@@ -10,6 +10,7 @@ import { withFileLock } from "../../src/infra/file-lock.js";
 import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { measureStorageLimits } from "./capacity.js";
+import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
   parseDeploySettings,
   parseRuntimeSettings,
@@ -378,6 +379,10 @@ async function main() {
           );
           if (marks.length > 0) {
             printed.marks = Object.fromEntries(marks);
+          }
+          const scripts = readScriptTurnEvidence(record.scripts);
+          if (scripts) {
+            printed.scripts = scripts;
           }
         }
         records.push(JSON.stringify(printed));

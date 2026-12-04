@@ -18,6 +18,7 @@ import {
 } from "../../src/agents/admitted-run-context.js";
 import type { ClientToolDefinition } from "../../src/agents/command/shared-types.js";
 import type { EmbeddedAgentExecutionPhase } from "../../src/agents/embedded-agent-runner/execution-phase.js";
+import { withProviderPromptToolObserver } from "../../src/agents/embedded-agent-runner/provider-prompt-state.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../../src/agents/embedded-agent-runner/result-fallback-classifier.js";
 import {
   runEmbeddedAgentEntry,
@@ -250,6 +251,10 @@ export type ProtectedTurn = {
   markStep: (step: ProtectedTurnMark) => void;
   /** Reports one finished tool call of the turn or of a specialist it started. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
+  scriptEvidence?: Pick<
+    import("./turn-timing.js").ProtectedTurnTimer["scripts"],
+    "offered" | "tool"
+  >;
   /** Saves the member's message when no parent run does: a turn that goes straight to named agents. */
   saveUserMessage: () => Promise<void>;
   saveChildResult: (result: {
@@ -1196,6 +1201,7 @@ export function createCanonicalProtectedTurns(options: {
           replaySafe = false;
         }
         if (stream === "tool" && (data.phase === "start" || data.phase === "result")) {
+          turn.scriptEvidence?.tool(data);
           replaySafe = false;
           const durationMs = observeTool(data);
           const activity = projectActivity(
@@ -1661,7 +1667,7 @@ export function createCanonicalProtectedTurns(options: {
             throw new ProtectedError(500, "save_failed", "The Research input could not be saved.");
           }
         }
-        const runCandidate = async (
+        const runProtectedCandidate = async (
           candidateProvider: string,
           candidateModel: string,
           candidateOptions?: RunEntryCandidateOptions,
@@ -1895,6 +1901,12 @@ export function createCanonicalProtectedTurns(options: {
             ),
           );
         };
+        const runCandidate: typeof runProtectedCandidate = (...args) =>
+          turn.scriptEvidence
+            ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
+                runProtectedCandidate(...args),
+              )
+            : runProtectedCandidate(...args);
         const routed = turn.input.fallback
           ? await runEmbeddedAgentEntry({
               preparedRunAdmission: admission,

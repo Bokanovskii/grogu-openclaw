@@ -80,7 +80,7 @@ void test("worker maintenance emits bounded settlement failure evidence and refu
   assert.doesNotMatch(invalid.stderr, /never-export/u);
 });
 
-void test("maintenance returns only recent numeric turn timing fields", async (t) => {
+void test("maintenance returns only recent timing fields and allowlisted script evidence", async (t) => {
   const home = path.resolve(".artifacts", `protected-timing-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   await mkdir(path.join(stateDir, "logs"), { recursive: true });
@@ -102,6 +102,12 @@ void test("maintenance returns only recent numeric turn timing fields", async (t
             turnOrdinal: 7,
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
+            scripts: {
+              offered: ["script_execute", "private-tool", "temporary_file_write"],
+              called: ["script_execute", "path:synthetic"],
+              workerOutcome: "exited",
+              payload: "do-not-export",
+            },
             marks: {
               identityVerified: 3,
               "private-step": 4,
@@ -175,6 +181,11 @@ void test("maintenance returns only recent numeric turn timing fields", async (t
     finishedAtSec: 1_800_000_000,
     activeTurns: 2,
     marks: { identityVerified: 3, runnerStarting: 40 },
+    scripts: {
+      offered: ["script_execute", "temporary_file_write"],
+      called: ["script_execute"],
+      workerOutcome: "exited",
+    },
   });
   assert.deepEqual(Object.keys(record(19)).slice(timingKeys.length), [
     "outcome",
@@ -182,6 +193,7 @@ void test("maintenance returns only recent numeric turn timing fields", async (t
     "finishedAtSec",
     "activeTurns",
     "marks",
+    "scripts",
   ]);
   await writeFile(path.join(stateDir, "logs", "runtime.stdout.log"), "unrelated log text\n");
   const empty = run();

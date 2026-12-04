@@ -31,6 +31,24 @@ const request = (facts: Partial<ModelRequestFacts>): ModelRequestFacts => ({
   ...facts,
 });
 
+test("script timing distinguishes offered tools from calls refused before execution", (t) => {
+  const record = finishedRecord(t, ({ scripts }) => {
+    scripts.offered(["script_execute", "untrusted-tool"]);
+    scripts.tool({ phase: "start", name: "script_execute", args: { path: "hidden" } });
+    scripts.tool({
+      phase: "result",
+      name: "script_execute",
+      executionStarted: false,
+      isError: true,
+    });
+  });
+  assert.deepEqual(record.scripts, {
+    offered: ["script_execute"],
+    called: [],
+    workerOutcome: "tool-rejected",
+  });
+});
+
 void test("model totals add up a turn's requests and omit what none of them measured", (t) => {
   const record = finishedRecord(t, (timing) => {
     timing.modelRequests([

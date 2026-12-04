@@ -19,6 +19,10 @@ type Authority = Owner &
 type LiveOperation = Readonly<{ signal: AbortSignal; assertCurrent: () => void }>;
 type Credential = Readonly<{ accessToken: string; expiresAt: number }>;
 type SignInProof = Readonly<{ idToken: string; nonce: string }>;
+type Operator = Readonly<{ clientId: string; redirectUri: string }>;
+type ExchangeRequest = LiveOperation &
+  Operator &
+  Readonly<{ tokenEndpoint: typeof TOKEN_ENDPOINT; code: string; codeVerifier: string }>;
 type Flow = {
   owner: Owner;
   nonce: string;
@@ -27,15 +31,16 @@ type Flow = {
   controller: AbortController;
 };
 
-function hasExactScopes(scope: string) {
-  const granted = new Set(
-    scope
-      .split(" ")
-      .map((value) =>
-        value === "https://www.googleapis.com/auth/userinfo.email" ? "email" : value,
-      ),
+export function hasExactGmailScopes(scope: string, rejectDuplicates = false) {
+  const values = scope
+    .split(" ")
+    .map((value) => (value === "https://www.googleapis.com/auth/userinfo.email" ? "email" : value));
+  const granted = new Set(values);
+  return (
+    (!rejectDuplicates || values.length === granted.size) &&
+    granted.size === SCOPES.length &&
+    SCOPES.every((value) => granted.has(value))
   );
-  return granted.size === SCOPES.length && SCOPES.every((value) => granted.has(value));
 }
 
 function unavailable() {
@@ -64,22 +69,69 @@ async function revalidate(authority: Authority) {
 
 /** No transport, member request parser, or credential store. */
 export function createGmailOAuthAdmission(params: {
-  operator: Readonly<{ clientId: string; redirectUri: string }>;
+  operator: Operator;
   // The transport must check live authority immediately before sending the code.
   exchange: (
-    request: LiveOperation &
-      Readonly<{
-        tokenEndpoint: typeof TOKEN_ENDPOINT;
-        clientId: string;
-        redirectUri: string;
-        code: string;
-        codeVerifier: string;
-      }>,
+    request: ExchangeRequest,
   ) => Promise<Credential & Readonly<{ scope: string; idToken: string }>>;
   // The custody owner must check live authority at the actual write, after any awaited work.
   acceptCredential: (
     request: LiveOperation &
       Readonly<{ owner: Owner; credential: Credential; signInProof: SignInProof }>,
+  ) => Promise<void>;
+}) {
+  const { exchange, acceptCredential } = params;
+  return createGmailOAuthFlow({
+    operator: params.operator,
+    async finish({ owner, nonce, revalidate: revalidateOwner, ...request }) {
+      const { accessToken, expiresAt, scope, idToken } = await exchange(request);
+      request.assertCurrent();
+      await revalidateOwner();
+      request.assertCurrent();
+      if (
+        typeof scope !== "string" ||
+        !hasExactGmailScopes(scope) ||
+        !isUsableGmailCodeGrant({ accessToken, expiresAt, idToken })
+      ) {
+        throw new Error("Invalid Gmail grant.");
+      }
+      await acceptCredential({
+        owner,
+        credential: { accessToken, expiresAt },
+        signInProof: { idToken, nonce },
+        signal: request.signal,
+        assertCurrent: request.assertCurrent,
+      });
+    },
+  });
+}
+
+export function isUsableGmailCodeGrant({
+  accessToken,
+  expiresAt,
+  idToken,
+}: Credential & {
+  idToken: string;
+}) {
+  return (
+    typeof idToken === "string" &&
+    Boolean(idToken) &&
+    typeof accessToken === "string" &&
+    /^[A-Za-z0-9._~+/-]+=*$/.test(accessToken) &&
+    Number.isSafeInteger(expiresAt) &&
+    expiresAt > Date.now()
+  );
+}
+
+export function createGmailOAuthFlow(params: {
+  operator: Operator;
+  offlineConsent?: true;
+  finish: (
+    request: ExchangeRequest & {
+      owner: Owner;
+      nonce: string;
+      revalidate: () => Promise<void>;
+    },
   ) => Promise<void>;
 }) {
   const { clientId, redirectUri } = params.operator;
@@ -94,7 +146,7 @@ export function createGmailOAuthAdmission(params: {
   ) {
     throw new Error("Gmail sign-in configuration is invalid.");
   }
-  const { exchange, acceptCredential } = params;
+  const { finish, offlineConsent } = params;
   const flows = new Map<string, Flow>();
   let closed = false;
 
@@ -150,7 +202,8 @@ export function createGmailOAuthAdmission(params: {
         redirect_uri: redirectUri,
         response_type: "code",
         scope: SCOPES.join(" "),
-        access_type: "online",
+        access_type: offlineConsent ? "offline" : "online",
+        ...(offlineConsent ? { prompt: "consent", include_granted_scopes: "false" } : {}),
         code_challenge: challenge,
         code_challenge_method: "S256",
         state,
@@ -199,7 +252,7 @@ export function createGmailOAuthAdmission(params: {
         await revalidate(authority);
         assertCurrent();
         try {
-          const { accessToken, expiresAt, scope, idToken } = await exchange({
+          await finish({
             tokenEndpoint: TOKEN_ENDPOINT,
             clientId,
             redirectUri,
@@ -207,28 +260,9 @@ export function createGmailOAuthAdmission(params: {
             codeVerifier,
             signal,
             assertCurrent,
-          });
-          assertCurrent();
-          await revalidate(authority);
-          assertCurrent();
-          if (
-            typeof scope !== "string" ||
-            !hasExactScopes(scope) ||
-            typeof idToken !== "string" ||
-            !idToken ||
-            typeof accessToken !== "string" ||
-            !/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken) ||
-            !Number.isSafeInteger(expiresAt) ||
-            expiresAt <= Date.now()
-          ) {
-            throw new Error("Invalid Gmail grant.");
-          }
-          await acceptCredential({
             owner: flow.owner,
-            credential: { accessToken, expiresAt },
-            signInProof: { idToken, nonce: flow.nonce },
-            signal,
-            assertCurrent,
+            nonce: flow.nonce,
+            revalidate: () => revalidate(authority),
           });
           assertCurrent();
         } catch {

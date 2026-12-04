@@ -4035,13 +4035,22 @@ when the offline writer is not bound. The immediate predecessor's strict
 online record decoder also refuses this shape, including during member removal.
 That is a denial, not rollback compatibility: do not downgrade to an older
 release against offline records, even with Gmail disabled.
-Before any activation, qualify the exact release and live continuity, including
-restore and downgrade. A later provider integration must prove explicit offline
-consent and Google's exact account, client, and scopes (`openid`, `email`, and
-`gmail.messages.readonly`), and handle provider refresh, revocation and
-reauthorization without treating a consent challenge as unattended approval.
-This storage slice neither requests an offline grant nor gives a reader access
-to its refresh material.
+The uninstalled Google consent adapter can request explicit offline consent for
+an empty owner slot only. It binds the callback to the same owner login, PKCE
+attempt, and nonce. It requires the exact OAuth client, a signed ID token tying
+the configured Google subject to the returned bearer, and exactly `openid`,
+`email`, and `gmail.messages.readonly`. Only the private offline writer receives
+the tokens. The adapter does not replace online or retired records, retry a
+failed exchange, or create a credential reader.
+
+There is no refresh path. [OpenID Connect §12.2](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse)
+allows refresh responses without an ID token, and [Google's refresh response contract](https://developers.google.com/identity/protocols/oauth2/web-server#offline)
+does not guarantee fresh signed account and bearer binding. Unattended refresh
+needs a documented, verified provider mechanism proving the exact subject,
+client, bearer, and scopes, or a separately approved authority contract. A
+consent challenge is not approval. Real offline consent and continuity require
+explicit operator approval and qualification of the exact release, including
+restore and downgrade.
 
 The [accepted recovery design](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7299187755)
 keeps a private authority next to the protected storage key, outside shared

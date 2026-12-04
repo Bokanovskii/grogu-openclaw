@@ -724,11 +724,11 @@ void test(
     } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
     // Production startup (main.ts) warms the Sparky turn runtime before listening; it does not
     // warm this fixture's other synthetic providers.
-    const { warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
-    await warmProtectedTurnRuntimes(
-      { config, agentId: "protected", agentDir, workspaceDir },
+    const { createProtectedSharedTurnRuntime } = await import("./turn-runtime.js");
+    await createProtectedSharedTurnRuntime(
+      { config, agentDir, workspaceDir },
       canonicalTurnOptions.models.filter((model) => model.provider === "sparky").slice(0, 1),
-    );
+    ).warm("protected");
     const appOptions = {
       origin,
       agentExtensions: [travelFixtureAgent],
@@ -2243,12 +2243,18 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
     },
     async shutdown() {},
   };
+  const { createProtectedSharedTurnRuntime } = await import("./turn-runtime.js");
+  const sharedTurnRuntime = createProtectedSharedTurnRuntime({ config, workspaceDir, agentDir }, [
+    { provider: "sparky" },
+  ]);
+  await sharedTurnRuntime.warm("protected");
   const turns = createCanonicalProtectedTurns({
     config,
     workspaceDir,
     agentDir,
     models: [withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" })],
     resolveSparkyKey: async () => "synthetic-script-key",
+    sharedTurnRuntime,
     browser,
     scripts,
   });
@@ -4305,12 +4311,10 @@ async function exerciseMemberMemoryBoundary(
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");
   await publishConfiguredModelRuntimeSnapshots({ cfg: config, workspaceDir });
-  const { warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
-  const warmup = await warmProtectedTurnRuntimes(
-    { config, agentId: "protected", agentDir, workspaceDir },
-    [{ provider: "sparky", id: "synthetic" }],
-  );
-  assert.equal(warmup.warmed, 1);
+  const { createProtectedSharedTurnRuntime } = await import("./turn-runtime.js");
+  await createProtectedSharedTurnRuntime({ config, agentDir, workspaceDir }, [
+    { provider: "sparky" },
+  ]).warm("protected");
   const app = createProtectedHttp({
     origin,
     accessIssuer: "https://synthetic.example",
@@ -8763,12 +8767,10 @@ async function exerciseCanonicalTurns(
   const open = async () => {
     await publishConfiguredModelRuntimeSnapshots({ cfg: protectedConfig, workspaceDir });
     if (scenario === "detached-specialist") {
-      const { warmProtectedTurnRuntimes } = await import("./turn-runtime.js");
-      const warmed = await warmProtectedTurnRuntimes(
-        { config: protectedConfig, agentId: "protected", agentDir, workspaceDir },
-        [{ provider: "sparky", id: "synthetic" }],
-      );
-      assert.equal(warmed.warmed, 1, "The child runtime must be warm before the scenario starts");
+      const { createProtectedSharedTurnRuntime } = await import("./turn-runtime.js");
+      await createProtectedSharedTurnRuntime({ config: protectedConfig, agentDir, workspaceDir }, [
+        { provider: "sparky" },
+      ]).warm("protected");
     }
     const app = createProtectedHttp(options);
     const server = createProtectedServer(origin, app.fetch);

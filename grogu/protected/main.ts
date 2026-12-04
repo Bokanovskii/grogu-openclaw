@@ -35,7 +35,7 @@ import {
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
-import { readProtectedWarmupModels, warmProtectedTurnRuntimes } from "./turn-runtime.js";
+import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 import type { ProtectedModel } from "./turns.js";
 
 const anthropic: ProtectedModel = {
@@ -259,22 +259,18 @@ export async function startProtectedRuntime(configPath: string | undefined) {
       );
     }),
   );
-  const memberProfileIds = admissions
-    .filter(
-      ({ status, issuer, subject }) => status === "approved" && issuer === accessIssuer && subject,
-    )
-    .sort(
-      (a, b) =>
-        Number(b.subject === settings.ownerSubject) - Number(a.subject === settings.ownerSubject),
-    )
-    .flatMap(({ profileId }) => (profileId ? [profileId] : []));
-  const warmupModels = await readProtectedWarmupModels(memberProfileIds, [sparky, copilot, openai]);
-  startupTrace.mark("protected.catalog-and-warmup-selection");
-  stateOwner.assertCurrent();
-  await warmProtectedTurnRuntimes(
-    { config, agentId: "protected", agentDir, workspaceDir },
-    warmupModels,
+  const sharedTurnRuntime = createProtectedSharedTurnRuntime(
+    { config, agentDir, workspaceDir },
+    models,
   );
+  startupTrace.mark("protected.catalog");
+  stateOwner.assertCurrent();
+  await sharedTurnRuntime.warm("protected").catch((error: unknown) => {
+    stateOwner.assertCurrent();
+    process.stderr.write(
+      `Protected model warm-up was unavailable (${publicError(error).code}); the first matching turn will prepare it.\n`,
+    );
+  });
   startupTrace.mark("protected.model-warmup");
   const ownerProfileId = admissions.find(
     ({ status, issuer, subject, profileId }) =>
@@ -413,6 +409,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
       ...(browser ? { browser } : {}),
       scripts,
       models,
+      sharedTurnRuntime,
       resolveSparkyKey: () => resolveSecretRefString(sparkySecret, { config }),
     }),
   });

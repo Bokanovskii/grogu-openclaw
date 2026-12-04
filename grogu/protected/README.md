@@ -2566,6 +2566,10 @@ for one alert or `PUT /automations/inbox/read` with `{ "runIds": [...] }` for
 up to 100. Both return `{ readAtMs }` and keep any existing read times. The
 server accepts only entries visible to the signed-in member. Refresh the inbox
 to see receipts from another device.
+Clients that send `automation-inbox-details-v1` receive the automation name
+in the inbox, plus the topic title when recorded on the alert and the post
+text when Main delivery has committed. The same capability adds the recorded
+name and topic title to `message.automationAlert` in Main.
 Every signed-in human member manages their own devices. A client that sends
 `member-push-v1` in `X-Alcove-Capabilities` sees `capabilities.push: true` in
 `/me` and may call `GET /push/key` (`{ publicKey }`), `POST /push/subscribe`

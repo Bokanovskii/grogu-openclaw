@@ -79,6 +79,7 @@ export type ProtectedAutomationOwnerInboxEntry = {
   resultId: string;
   createdAtMs: number;
   readAtMs: number | null;
+  automationName: string;
 };
 
 export type ProtectedAutomationLifecycleCommand = {

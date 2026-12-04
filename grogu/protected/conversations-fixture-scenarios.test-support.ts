@@ -66,9 +66,13 @@ export async function verifyConversationsFixture(
     origin: running.ready.origin,
     "content-type": "application/json",
   };
-  const read = async (route: string) => {
+  const read = async (route: string, details = false) => {
+    const headers = new Headers(owner.headers);
+    if (details) {
+      headers.append("x-alcove-capabilities", "automation-inbox-details-v1");
+    }
     const response = await fetch(`${running.ready.origin}/api/protected/v1${route}`, {
-      headers: owner.headers,
+      headers,
     });
     assert.equal(response.status, 200, await response.clone().text());
     return await response.json();
@@ -103,6 +107,23 @@ export async function verifyConversationsFixture(
   assert.ok(alert, "Research alerts use the committed Main post, not a result-only link.");
   assert.ok(typeof alert.runId === "string");
   assert.equal(alert.readAtMs, undefined, "Older clients receive the unchanged inbox shape.");
+  assert.equal(alert.automationName, undefined);
+  const detailedInbox = await read("/automations/inbox", true);
+  const detail = detailedInbox.entries.find(
+    (entry: { runId: string }) => entry.runId === alert.runId,
+  );
+  assert.equal(detail?.automationName, "Research");
+  assert.equal(detail?.topicTitle, "Fixture retained topic");
+  assert.match(detail?.text, /completed finding for Fixture retained topic/u);
+  const detailedChat = await read(
+    `/chats/${anchor.chatId}?limit=40&from=${encodeURIComponent(anchor.messageId)}`,
+    true,
+  );
+  const message = detailedChat.chat.messages.find(
+    (item: { id: string }) => item.id === anchor.messageId,
+  );
+  assert.equal(message?.automationAlert?.automationName, "Research");
+  assert.equal(message?.automationAlert?.topicTitle, "Fixture retained topic");
   const readCapability = "automation-inbox-read-v1";
   const inboxRequest = (
     member: typeof owner,

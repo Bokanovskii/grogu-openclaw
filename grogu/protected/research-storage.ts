@@ -659,6 +659,7 @@ export function createProtectedResearchStorage(input: {
       deliver: (
         publication: ResearchPublication,
         assertCurrent: () => void,
+        topicTitle?: string,
       ) => Promise<CompletionReceipt>,
       bindUncommitted = true,
     ) {
@@ -736,6 +737,7 @@ export function createProtectedResearchStorage(input: {
                     throw new Error("Research delivery has no matching committed native result.");
                   }
                   try {
+                    let topicTitle: string | undefined;
                     if (current.topicId !== null) {
                       const selected = await scope.execute({
                         type: "memberTopic",
@@ -766,10 +768,11 @@ export function createProtectedResearchStorage(input: {
                           "Research delivery belongs to a retired topic or destination.",
                         );
                       }
+                      topicTitle = topic.title;
                     }
                     await authority.revalidate();
                     assertAdmission();
-                    const receipt = await deliver(current, assertAdmission);
+                    const receipt = await deliver(current, assertAdmission, topicTitle);
                     await authority.revalidate();
                     assertAdmission();
                     await scope.execute({

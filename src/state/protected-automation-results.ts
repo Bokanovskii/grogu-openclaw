@@ -125,13 +125,20 @@ export function protectedAutomationResultNotifies(
   db: DatabaseSync,
   row: Pick<RunRow, "id" | "payload_json">,
 ): boolean {
+  return protectedAutomationResultNotification(db, row) !== undefined;
+}
+
+export function protectedAutomationResultNotification(
+  db: DatabaseSync,
+  row: Pick<RunRow, "id" | "payload_json">,
+): { automationName: string } | undefined {
   const payload = openPayload(db, row);
-  return (
-    payload.notify === true &&
+  return payload.notify === true &&
     payload.privateFinalText.trim().length > 0 &&
     !isSilentReplyText(payload.privateFinalText) &&
     !isSilentReplyText(payload.privateFinalText, HEARTBEAT_TOKEN)
-  );
+    ? { automationName: payload.automationName }
+    : undefined;
 }
 
 export function privateRecord(db: DatabaseSync, row: RunRow): ProtectedAutomationFinishedRun {

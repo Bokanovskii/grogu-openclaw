@@ -179,6 +179,7 @@ test("automation conversations use private native Main anchors and replay-bound 
       if (authority.profileId !== member.profileId || selectedAutomationId !== automationId) {
         throw new ProtectedError(403, "forbidden", "Research delivery requires member ownership.");
       }
+      return { automationName: "Synthetic watch" };
     },
     withStorage: (_authority, _kind, operation) => operation(),
     assertIdle() {},
@@ -201,6 +202,7 @@ test("automation conversations use private native Main anchors and replay-bound 
   const messages = (await chats.read(member, main.chatId)).messages;
   assert.equal(messages.length, 1);
   assert.equal(messages[0]?.id, delivered.messageId);
+  assert.equal(delivered.text, messages[0]?.text);
   assert.equal(messages[0]?.text, "Synthetic automation finding");
   assert.equal(messages[0]?.automationAlert?.runId, runId);
   assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);

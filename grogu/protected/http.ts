@@ -98,6 +98,7 @@ import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-w
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isProtectedScheduledPersonalReadFailure,
+  PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY,
   PROTECTED_AUTOMATION_INBOX_READ_CAPABILITY,
   PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
   type ProtectedAutomationRunError,
@@ -1453,6 +1454,7 @@ export function createProtectedHttp(options: {
       }
       // A bound association already proved its committed result and recovers after
       // bounded run and result history expires, so only current ownership is rechecked.
+      return { automationName: automation.definition.name };
     },
     assertIdle(profileId, chatId, turnRunId) {
       const run = runs.get(chatId);
@@ -1523,8 +1525,8 @@ export function createProtectedHttp(options: {
       authority,
       lane,
       result,
-      (publication, assertCurrent) =>
-        conversations.deliverResearch({ ...authority, assertCurrent }, publication),
+      (publication, assertCurrent, topicTitle) =>
+        conversations.deliverResearch({ ...authority, assertCurrent }, publication, topicTitle),
       bindUncommitted,
     );
   };
@@ -4947,6 +4949,7 @@ export function createProtectedHttp(options: {
               resultId: entry.resultId,
               runId: entry.runId,
               audience: "owner",
+              automationName: entry.automationName,
             },
           });
           main = { chatId: delivered.chatId, messageId: delivered.messageId };
@@ -4970,8 +4973,10 @@ export function createProtectedHttp(options: {
           );
         }
       }
-      // mainText is the committed Main alert for this member's push preview, never a response field.
-      projected.push({ ...entry, ...(main ? { main, mainText } : {}) });
+      projected.push({
+        ...entry,
+        ...(main ? { main, mainText, topicTitle: anchor?.topicTitle } : {}),
+      });
     }
     return projected;
   };
@@ -4994,7 +4999,7 @@ export function createProtectedHttp(options: {
         if (!definition) {
           return;
         }
-        const { name: automationName, quietHours } = definition;
+        const { quietHours } = definition;
         const admissions = await listProtectedAdmissions(options.stateDir);
         const members = admissions.filter(
           (member) =>
@@ -5032,7 +5037,7 @@ export function createProtectedHttp(options: {
               issuer: options.accessIssuer,
               ownerSubject: options.ownerSubject,
               main: entry.main,
-              automationName,
+              automationName: entry.automationName,
               text: entry.mainText ?? "",
               automation: {
                 ...grant.authority,
@@ -7284,6 +7289,15 @@ export function createProtectedHttp(options: {
             delete message.automationAlert;
             delete message.automationCreated;
           }
+        } else if (
+          !hasClientCapability(request.headers, PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY)
+        ) {
+          for (const message of chat.messages) {
+            if (message.automationAlert) {
+              delete message.automationAlert.automationName;
+              delete message.automationAlert.topicTitle;
+            }
+          }
         }
         if (
           !hasClientCapability(request.headers, "specialist-stream-v1") &&
@@ -8944,21 +8958,33 @@ export function createProtectedHttp(options: {
       }
       if (hasClientCapability(request.headers, automationRunsCapability) && method === "GET") {
         if (pathname === "/automations/inbox") {
+          const details = hasClientCapability(
+            request.headers,
+            PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY,
+          );
           // Before the automation host starts, its startup reconciliation owns chat results.
           if (researchStorage && automationSchedulerStarted) {
             await reconcileChatResults(profile.id);
           }
           const entries = await syncMainInbox({ ...authority, revalidate });
           return json({
-            entries: entries.map(({ main, mainText: _mainText, readAtMs, ...entry }) =>
-              Object.assign(
-                entry,
-                { push: "not-started" },
-                inboxRead ? { readAtMs } : {},
-                hasClientCapability(request.headers, protectedConversationsCapability) && main
-                  ? { main }
-                  : {},
-              ),
+            entries: entries.map(
+              ({ main, mainText, readAtMs, automationName, topicTitle, ...entry }) =>
+                Object.assign(
+                  entry,
+                  { push: "not-started" },
+                  inboxRead ? { readAtMs } : {},
+                  details
+                    ? {
+                        automationName,
+                        ...(topicTitle ? { topicTitle } : {}),
+                        ...(mainText ? { text: mainText } : {}),
+                      }
+                    : {},
+                  hasClientCapability(request.headers, protectedConversationsCapability) && main
+                    ? { main }
+                    : {},
+                ),
             ),
           });
         }

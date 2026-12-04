@@ -1362,7 +1362,7 @@ export function createProtectedChats(options: {
         ...(input.creationReceipt ? { protectedAutomationCreated: input.creationReceipt } : {}),
         ...(input.binding ? { protectedReplyBinding: input.binding } : {}),
       };
-      let committed: { messageId: string; completedAtMs: number } | undefined;
+      let committed: { messageId: string; completedAtMs: number; text: string } | undefined;
       const saved = await appendExactAssistantMessageToSessionTranscript({
         ...scope(authority, id),
         expectedSessionId: id,
@@ -1386,6 +1386,7 @@ export function createProtectedChats(options: {
           committed = {
             messageId: receipt.messageId,
             completedAtMs: receipt.message.timestamp,
+            text: transcriptText(receipt.message.content),
           };
         },
       });
@@ -1397,7 +1398,7 @@ export function createProtectedChats(options: {
           "The chat update was not confirmed. Retry the same operation.",
         );
       }
-      return { ...saved, completedAtMs: committed.completedAtMs };
+      return { ...saved, completedAtMs: committed.completedAtMs, text: committed.text };
     },
     async saveRunUsage(
       authority: ProtectedChatAuthority,

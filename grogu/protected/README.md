@@ -2218,15 +2218,20 @@ fork commits, returns to Main, and creation and reply records appended to Main.
 Closing admission waits for the native writer; an unknown outcome refuses the
 close. Another member's Main keeps its own admission.
 
+Inbox previews hold that exact Main before reading it and until both the runtime
+and public HTTP responses finish or are canceled. The Web Push queue holds the
+same target from projection until the native send settles, even if delivery
+fails. It still rechecks membership, inbox access, and the marker before
+sending. Closing admission rejects new copies without blocking another
+member's Main.
+
 This fence does not mark Main or enable connector use. `conversations.start`
 can still save or activate an automation between its Main records.
 `conversations.reply` can read a Main card and bind it in another chat, and
-Research can read a Main source for publication to another chat. The inbox
-projection (`syncMainInbox`) and Web Push queue (`queueAutomationAlertPush`)
-can retain a Main preview after reading it; `notifyProtectedOwner` owns the
-actual send. These paths need settlement, and the marker transaction needs its
-own exact configured-owner authority. An owner-only Main screen does not make
-a device preview private.
+Research can read a Main source for publication to another chat. Those paths
+still need settlement, and the marker transaction needs its own exact
+configured-owner authority. An owner-only Main screen does not make a device
+preview private.
 The automation result commit and inbox writer still handle ordinary run data.
 They need separate source proof before any private automation result can use
 them, including proof for existing follower access.

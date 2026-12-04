@@ -5015,6 +5015,10 @@ export function createProtectedHttp(options: {
     }
     return unsettledAssociation;
   };
+  const mainInboxTarget = (ownerProfileId: string): ProtectedChatTarget => ({
+    ownerProfileId,
+    chatId: protectedConversationId(ownerProfileId, "main"),
+  });
   const syncMainInbox = async (
     authority: ConversationAdmission,
     selected?: { automationId: string; runId: string },
@@ -5127,6 +5131,18 @@ export function createProtectedHttp(options: {
             subject: member.subject,
             revision: member.revision,
           });
+          const target = mainInboxTarget(grant.authority.profileId);
+          const release = chatDisclosures.tryAcquireDisclosure(target);
+          if (!release) {
+            process.stderr.write(
+              `${JSON.stringify({
+                event: "automation-alert-push",
+                runId,
+                outcome: "main-admission-closed",
+              })}\n`,
+            );
+            continue;
+          }
           try {
             const entry = (
               await syncMainInbox(
@@ -5137,8 +5153,8 @@ export function createProtectedHttp(options: {
             if (!entry?.main) {
               continue;
             }
-            const { chatId } = entry.main;
             const { notifyProtectedAutomationAlert } = await loadProtectedPush();
+            // The copied preview stays admitted until the native send settles, not just prepares.
             await notifyProtectedAutomationAlert({
               stateDir: options.stateDir,
               issuer: options.accessIssuer,
@@ -5153,7 +5169,7 @@ export function createProtectedHttp(options: {
                 ...(quietHours ? { quietHours } : {}),
                 revalidate: async () => {
                   await grant.revalidate();
-                  await chats.assertUnmarkedPublicationChat(grant.authority, chatId);
+                  await chats.assertUnmarkedPublicationChat(grant.authority, target.chatId);
                 },
               },
             });
@@ -5161,6 +5177,8 @@ export function createProtectedHttp(options: {
             process.stderr.write(
               `Protected automation alert delivery failed for one recipient (${publicError(error).code}).\n`,
             );
+          } finally {
+            release();
           }
         }
       })(),
@@ -9257,6 +9275,8 @@ export function createProtectedHttp(options: {
           if (researchStorage && automationSchedulerStarted) {
             await reconcileChatResults(profile.id);
           }
+          const { ownerProfileId, chatId } = mainInboxTarget(authority.profileId);
+          await holdChatDisclosure(ownerProfileId, chatId);
           const entries = await syncMainInbox({ ...authority, revalidate });
           return json({
             entries: entries.map(

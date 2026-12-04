@@ -3021,8 +3021,11 @@ Research uses the same public web tools as other Grogu turns. It does not
 register or require separate budgets for public search and fetch. Existing
 topic links and explicitly configured source budgets are unchanged.
 
-`GET /api/protected/v1/me` lists the fixed models and their supported reasoning
-levels. A signed-in profile can send its Copilot access token to
+`GET /api/protected/v1/me` lists Sparky and the default GitHub Copilot model
+with their supported reasoning levels. OpenAI and Anthropic connections and
+model routing are disabled. Existing credentials and saved selections are not
+deleted. Select Sparky or GitHub Copilot to resume an affected chat or automation.
+A signed-in profile can send its Copilot access token to
 `POST /api/protected/v1/providers/github-copilot/models` to list the chat models
 available to that account. Clients can request the optional account-reported
 `vendor` on models with `X-Alcove-Capabilities: model-vendor-v1`; an absent
@@ -5505,13 +5508,9 @@ The isolated listener may be installed and checked with an empty admission
 store. Keep admission deny-all until the Cloudflare
 issuer/audience, live identity response, and reverse proxy have been verified.
 Personal provider use additionally requires the user's consent and entitlement;
-synthetic fixtures do not prove either. The GitHub Copilot and OpenAI
-device relays use the respective provider plugins; the service hands tokens
-back only once and keeps them neither in an account store nor in chat history.
-OpenAI renewal is explicit: the device submits a refresh credential and must
-replace its local record with the newly returned generation. A lost response
-or revoked grant can require signing in again. No fallback to a host provider
-account is allowed.
+synthetic fixtures do not prove either. The GitHub Copilot device relay uses the
+Copilot plugin. It hands a client-held token back only once and does not save that
+token in chat history. No fallback to a host provider account is allowed.
 
 Run `maintain.ts` under the isolated service account and environment.
 The protected admission and usage tables are first-use state. Normal startup

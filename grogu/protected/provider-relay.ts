@@ -6,7 +6,6 @@ import {
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { ProtectedError } from "./errors.js";
 
-export type RelayProvider = "github-copilot" | "openai";
 type RelayCredential = ProtectedCredential;
 type Prompt = { verificationUrl: string; userCode: string; expiresInMs: number };
 type Authority = {
@@ -20,7 +19,6 @@ type Authority = {
 type Flow = {
   storage?: "server";
   id: string;
-  provider: RelayProvider;
   profileId: string;
   sessionHash: string;
   controller: AbortController;
@@ -38,17 +36,15 @@ function providerFailure() {
 
 export function createProviderRelay() {
   const flows = new Map<string, Flow>();
-  const renewing = new Set<string>();
   const drop = (flow: Flow) => {
     flows.delete(flow.id);
     flow.credential = undefined;
     flow.controller.abort();
   };
-  const owned = (provider: RelayProvider, id: string, authority: Authority) => {
+  const owned = (id: string, authority: Authority) => {
     const flow = flows.get(id);
     if (
       !flow ||
-      flow.provider !== provider ||
       flow.profileId !== authority.profileId ||
       flow.sessionHash !== authority.sessionHash ||
       flow.storage !== authority.storage
@@ -73,13 +69,11 @@ export function createProviderRelay() {
         }
       }
     },
-    async start(provider: RelayProvider, authority: Authority) {
+    async start(authority: Authority) {
       await authority.revalidate();
       if (
         flows.size >= 24 ||
-        [...flows.values()].some(
-          (flow) => flow.profileId === authority.profileId && flow.provider === provider,
-        )
+        [...flows.values()].some((flow) => flow.profileId === authority.profileId)
       ) {
         throw new ProtectedError(
           409,
@@ -89,7 +83,6 @@ export function createProviderRelay() {
       }
       const flow: Flow = {
         id: randomUUID(),
-        provider,
         profileId: authority.profileId,
         sessionHash: authority.sessionHash,
         storage: authority.storage,
@@ -136,41 +129,21 @@ export function createProviderRelay() {
       signal.addEventListener("abort", () => clearInterval(liveCheck), { once: true });
       void (async () => {
         try {
-          if (provider === "github-copilot") {
-            const { runGitHubCopilotDeviceFlow } =
-              await import("../../extensions/github-copilot/api.js");
-            const result = await runGitHubCopilotDeviceFlow({
-              signal,
-              assertCurrent,
-              showCode: show,
-            });
-            if (result.status !== "authorized") {
-              throw providerFailure();
-            }
-            assertCurrent();
-            // The relay always signs in on public github.com; bind the token so an
-            // ambient enterprise tenant cannot redirect it at discovery or inference.
-            flow.credential = {
-              accessToken: bindGithubCopilotToken(
-                result.accessToken,
-                DEFAULT_GITHUB_COPILOT_DOMAIN,
-              ),
-            };
-          } else {
-            const { loginOpenAICodexDeviceCode } = await import("../../extensions/openai/api.js");
-            const result = await loginOpenAICodexDeviceCode({
-              signal,
-              assertCurrent,
-              onVerification: show,
-            });
-            assertCurrent();
-            flow.credential = {
-              accessToken: result.access,
-              refreshToken: result.refresh,
-              expiresAt: result.expires,
-              generation: 1,
-            };
+          const { runGitHubCopilotDeviceFlow } =
+            await import("../../extensions/github-copilot/api.js");
+          const result = await runGitHubCopilotDeviceFlow({
+            signal,
+            assertCurrent,
+            showCode: show,
+          });
+          if (result.status !== "authorized") {
+            throw providerFailure();
           }
+          assertCurrent();
+          // Bind sign-in to public github.com, not an ambient enterprise tenant.
+          flow.credential = {
+            accessToken: bindGithubCopilotToken(result.accessToken, DEFAULT_GITHUB_COPILOT_DOMAIN),
+          };
         } catch {
           flow.error = providerFailure();
           challenge.reject(flow.error);
@@ -194,9 +167,9 @@ export function createProviderRelay() {
         authority.signal.removeEventListener("abort", disconnect);
       }
     },
-    async poll(provider: RelayProvider, id: string, authority: Authority) {
+    async poll(id: string, authority: Authority) {
       await authority.revalidate();
-      const flow = owned(provider, id, authority);
+      const flow = owned(id, authority);
       if (flow.error || Date.now() >= flow.expiresAt) {
         drop(flow);
         throw (
@@ -215,43 +188,9 @@ export function createProviderRelay() {
       drop(flow);
       return { status: "authorized" as const, credential };
     },
-    async cancel(provider: RelayProvider, id: string, authority: Authority) {
+    async cancel(id: string, authority: Authority) {
       await authority.revalidate();
-      drop(owned(provider, id, authority));
-    },
-    async renew(credential: RelayCredential & { refreshToken: string }, authority: Authority) {
-      await authority.revalidate();
-      if (renewing.has(authority.profileId)) {
-        throw new ProtectedError(
-          409,
-          "provider_renew_busy",
-          "Another renewal is active. Wait for it to finish.",
-        );
-      }
-      renewing.add(authority.profileId);
-      try {
-        const { refreshOpenAICodexToken } = await import("../../extensions/openai/api.js");
-        await authority.revalidate();
-        const result = await refreshOpenAICodexToken(credential.refreshToken, {
-          signal: authority.signal,
-          assertCurrent: authority.assertCurrent,
-        }).catch(() => {
-          throw providerFailure();
-        });
-        await authority.revalidate();
-        const accountId = typeof result.accountId === "string" ? result.accountId : undefined;
-        return {
-          credential: {
-            accessToken: result.access,
-            refreshToken: result.refresh,
-            expiresAt: result.expires,
-            generation: (credential.generation ?? 0) + 1,
-            accountId,
-          },
-        };
-      } finally {
-        renewing.delete(authority.profileId);
-      }
+      drop(owned(id, authority));
     },
   };
 }

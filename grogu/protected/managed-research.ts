@@ -10,6 +10,7 @@ import { protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 
 export const managedResearchRequestId = "system-managed-research";
+export const managedResearchWebSourceIds = ["web-search", "web-fetch"] as const;
 /** Members choose their own Research model and quiet hours, and pause it; its objective and identity stay host-owned. */
 export const managedResearchMemberPatchKeys: ReadonlySet<string> = new Set([
   "enabled",
@@ -35,6 +36,7 @@ export function assertMemberAutomationEditable(profileId: string, automationId: 
 export const managedResearchInstructions = [
   "Advance useful eligible research topics for this member.",
   "Read the fair due queue through research_topics and respect its order and source budgets.",
+  `For fresh public evidence, use ${managedResearchWebSourceIds[0]} for web_search and ${managedResearchWebSourceIds[1]} for web_fetch. Admit each call with source_attempt and record its actual outcome with source_result.`,
   "Keep member-private topics and isolated topics in their separately admitted passes.",
   "Use this fresh Grogu automation turn directly; do not delegate Research to child agents.",
   "Save evidence, findings, and uncertainty in the existing topic owner.",

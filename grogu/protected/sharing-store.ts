@@ -35,7 +35,7 @@ export async function runProtectedSharing<Key extends keyof Operations>(
         assertCurrent();
       },
       ...(type === "protectedSharing.reserveOwnerPrivateChat" ||
-      type === "protectedSharing.markExistingMainPrivate"
+      type === "protectedSharing.markExistingChatPrivate"
         ? {
             createAdmission: () => ({
               nativeLocations: [context.admission.databasePath],

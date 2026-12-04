@@ -33,6 +33,7 @@ import {
 } from "./artifacts.js";
 import {
   chatArtifactsDirectory,
+  chatFilesDirectory,
   chatGeneratedArtifactsDirectory,
   chatWidgetsDirectory,
   isChatAttachmentFilename,
@@ -1305,7 +1306,7 @@ export function createProtectedMemberArtifacts(options: {
       };
     },
     migrate: (scope: Scope) => exclusive(scope, () => migrate(scope)),
-    withMainPrivacyCustody<T>(
+    withChatPrivacyCustody<T>(
       scope: Pick<Scope, "profileId" | "assertCurrent" | "revalidate">,
       chatId: string,
       use: () => Promise<T>,
@@ -1333,21 +1334,27 @@ export function createProtectedMemberArtifacts(options: {
               return false;
             }
             const { source, chatIds } = current.artifact;
+            const ownLocation = current.location.startsWith(`${chatFilesDirectory(chatId)}/`);
+            const ownAlias = (alias: string) =>
+              alias.startsWith(`${chatId}~`) || alias.startsWith(`generated~${chatId}~`);
             const belongs =
               source?.chatId === chatId ||
               chatIds.includes(chatId) ||
-              current.location.startsWith(`chats/${chatId}/`) ||
-              current.aliases.some(
-                (alias) =>
-                  alias.startsWith(`${chatId}~`) || alias.startsWith(`generated~${chatId}~`),
-              );
-            return belongs && (source?.chatId !== chatId || chatIds.some((id) => id !== chatId));
+              ownLocation ||
+              current.aliases.some(ownAlias);
+            return (
+              belongs &&
+              (source?.chatId !== chatId ||
+                chatIds.some((id) => id !== chatId) ||
+                (current.location.startsWith("chats/") && !ownLocation) ||
+                current.aliases.some((alias) => !ownAlias(alias)))
+            );
           })
         ) {
           throw new ProtectedError(
             409,
             "artifact_custody_unconfirmed",
-            "Main has unresolved or mixed file custody. No privacy change was made.",
+            "This chat has unresolved or mixed file custody. No privacy change was made.",
           );
         }
         scope.assertCurrent();

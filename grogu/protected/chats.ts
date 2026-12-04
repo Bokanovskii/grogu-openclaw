@@ -1276,12 +1276,16 @@ export function createProtectedChats(options: {
     storePath,
     scope,
     readEntry,
-    withExistingMain<T>(
+    withExistingPrivacyTarget<T>(
       authority: ProtectedChatAuthority,
       chatId: string,
+      target: { kind: "main" } | { kind: "ordinary"; lifecycleRevision: string },
       signal: AbortSignal,
       use: (lifecycleRevision: string, assertNativeCurrent: () => void) => Promise<T>,
     ) {
+      if (!validId(chatId) || (target.kind === "ordinary" && !validId(target.lifecycleRevision))) {
+        return missing();
+      }
       const { sessionKey } = scope(authority, chatId);
       return runExclusiveSessionLifecycle({
         scope: storePath,
@@ -1291,17 +1295,57 @@ export function createProtectedChats(options: {
           withSessionEntriesFromStoreInWorker(
             { agentId, env, storePath, projection: "exact", sessionKeys: [sessionKey] },
             async ({ result, assertCurrent }) => {
-              const entry = check(
+              const entry: InternalSessionEntry = check(
                 authority,
                 chatId,
                 result.entries.find((candidate) => candidate.sessionKey === sessionKey)?.entry,
               );
-              if (
-                !isExactProtectedMainChat(entry, authority.profileId) ||
-                entry.archivedAt !== undefined ||
-                !entry.lifecycleRevision
-              ) {
+              if (entry.archivedAt !== undefined || !entry.lifecycleRevision) {
                 return missing();
+              }
+              if (target.kind === "main") {
+                if (!isExactProtectedMainChat(entry, authority.profileId)) {
+                  return missing();
+                }
+              } else {
+                if (
+                  entry.lifecycleRevision !== target.lifecycleRevision ||
+                  chatId === protectedConversationId(authority.profileId, "main") ||
+                  conversationOf(entry) !== undefined ||
+                  entry.protectedAutomationId !== undefined ||
+                  entry.protectedSideParentId !== undefined ||
+                  entry.protectedSideRequestId !== undefined ||
+                  entry.protectedSideForkedAt !== undefined ||
+                  entry.protectedAutomationRunId !== undefined ||
+                  entry.protectedAuthoringKind !== undefined ||
+                  entry.transientLifetime !== undefined ||
+                  entry.parentSessionKey !== undefined ||
+                  entry.spawnedBy !== undefined ||
+                  entry.spawnedBySessionId !== undefined
+                ) {
+                  return missing();
+                }
+                // Forks already hold copied bytes. Do not silently convert or remove them.
+                const entries = await readSessionEntrySummariesInWorker(scope(authority, chatId));
+                assertCurrent();
+                authority.assertCurrent();
+                if (
+                  entries.some(
+                    ({ entry: child }: { entry: InternalSessionEntry }) =>
+                      child.protectedSideParentId === chatId ||
+                      child.spawnedBySessionId === chatId ||
+                      child.parentSessionKey === sessionKey ||
+                      child.spawnedBy === sessionKey ||
+                      child.transientLifetime?.parentSessionKey === sessionKey ||
+                      child.transientLifetime?.parentSessionId === chatId,
+                  )
+                ) {
+                  throw new ProtectedError(
+                    409,
+                    "chat_dependencies",
+                    "This chat has dependent content. No privacy change was made.",
+                  );
+                }
               }
               return await use(entry.lifecycleRevision, assertCurrent);
             },

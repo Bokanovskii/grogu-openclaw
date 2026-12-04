@@ -363,6 +363,10 @@ for (const [language, kind, reason, cleanup] of [
     }
     assert.equal(result.value.idleElapsedNs, undefined);
     assert.equal(result.value.cleanup, cleanup ? "unconfirmed" : "confirmed");
+    assert.equal(
+      result.value.failedStageBeforeRetirement,
+      cleanup ? "runtime-python-packages" : undefined,
+    );
     assert.ok(Buffer.byteLength(JSON.stringify(f.owner.currentResult())) < 8192);
     assert.equal(f.broker.availability().available, false);
     if (cleanup) {
@@ -412,13 +416,14 @@ test("restricted test admission mints only held synthetic identities and refuses
   );
   f.controller.abort();
   await f.observed;
+  let replacement = false;
   const broker = createProtectedScriptBroker({
     enabled: false,
     control: {
       async exchange(request, current) {
         current();
         assert.equal(request.op, "readiness");
-        return { ...request, ready: true };
+        return replacement ? { ...request, error: "capacity" } : { ...request, ready: true };
       },
     },
     onCleanupError(error) {
@@ -445,6 +450,16 @@ test("restricted test admission mints only held synthetic identities and refuses
   );
   await admission.retire();
   assert.throws(() => admission.openSession(new AbortController().signal), /abort|unavailable/u);
+  replacement = true;
+  const replacementOwner = createProtectedMemberWorkerAcceptance({ broker, assertCurrent() {} });
+  const result = await replacementOwner.run(new AbortController().signal);
+  assert.equal(result.evidence.stage, "admission");
+  assert.equal(result.evidence.cleanup, "not-opened");
+  assert.deepEqual(result.evidence.admissionFailure, {
+    phase: "native-readiness",
+    code: "capacity",
+  });
+  await replacementOwner.shutdown();
   await broker.shutdown();
 });
 

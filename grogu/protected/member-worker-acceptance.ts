@@ -122,6 +122,7 @@ export type MemberWorkerAcceptanceEvidence = {
   scopesRetired: boolean;
   retention: "pending" | "confirmed" | "unconfirmed";
   failure?: string;
+  failedStageBeforeRetirement?: string;
   settlementFailure?: MemberWorkerAcceptanceSettlement;
   admissionFailure?: {
     phase: "broker-admission" | "current-authority" | "native-readiness" | "browser-module";
@@ -237,6 +238,9 @@ export function createProtectedMemberWorkerAcceptance(options: {
           await admission.retire();
           admission = undefined;
         } catch {
+          if (evidence.outcome === "failed") {
+            evidence.failedStageBeforeRetirement = evidence.stage;
+          }
           evidence.outcome = "failed";
           evidence.stage = "admission-retirement";
           evidence.cleanup = "unconfirmed";

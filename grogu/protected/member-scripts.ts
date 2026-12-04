@@ -130,14 +130,18 @@ export function createProtectedScriptBroker(options: {
   let browserModule: Buffer | undefined;
   let testAdmission: object | undefined;
 
-  async function prepare(assertCurrent: () => void, signal?: AbortSignal) {
+  async function prepare(
+    assertCurrent: () => void,
+    preparation?: { signal: AbortSignal; refreshReadiness: true },
+  ) {
     assertCurrent();
     if (closed || !options.control || failure) {
       unavailable();
     }
-    if (ready) {
+    if (ready && !preparation?.refreshReadiness) {
       return;
     }
+    const signal = preparation?.signal;
     const boot = new AbortController();
     const deadline = setTimeout(() => boot.abort(new MemberWorkerFailure("not-ready")), 120_000);
     const readinessSignal = signal ? AbortSignal.any([signal, boot.signal]) : boot.signal;
@@ -163,7 +167,7 @@ export function createProtectedScriptBroker(options: {
           assertCurrent();
         }
       }
-      if (options.loadBrowserModule) {
+      if (options.loadBrowserModule && !ready) {
         phase = "browser-module";
         const bytes = await options.loadBrowserModule();
         assertCurrent();
@@ -910,7 +914,8 @@ export function createProtectedScriptBroker(options: {
       });
       testAdmission = token;
       try {
-        await prepare(assertCurrent, signal);
+        // The native service can restart independently while this listener stays up.
+        await prepare(assertCurrent, { signal, refreshReadiness: true });
       } catch (error) {
         lifetime.abort();
         testAdmission = undefined;

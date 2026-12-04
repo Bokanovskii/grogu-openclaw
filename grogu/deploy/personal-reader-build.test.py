@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -5,6 +6,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,6 +26,74 @@ LABEL = "ai.grogu.personal-reader"
 
 
 class PackageTest(unittest.TestCase):
+    def test_seaglass_payload_preflight_checks_the_reviewed_inventory_without_running_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary).resolve()
+            payload = stage / "payload"
+            payload.mkdir(mode=0o700)
+            manifest = stage / "manifest.json"
+            files = {}
+            for name in (
+                "bin/ai.grogu.seaglass-reader", "lib/libpython3.13.dylib",
+                "lib/python3.13/encodings/__init__.py", "lib/python3.13/sqlite3/__init__.py",
+                "lib/python3.13/lib-dynload/_sqlite3.so", "deps/seaglass/mcp_server.py",
+                "deps/seaglass/imessage/source.py", "deps/mcp/server/__init__.py",
+                "deps/pydantic/__init__.py", "deps/typedstream/stream.py",
+            ):
+                file = payload / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                data = f"synthetic bytes for {name}\n".encode()
+                file.write_bytes(data)
+                files[name] = hashlib.sha256(data).hexdigest()
+            (payload / "bin/ai.grogu.seaglass-reader").chmod(0o700)
+            pins = {
+                "sourceRevision": "b56b92dc3036884e294bb6dcb608503a8557d780",
+                "pythonVersion": "3.13", "files": files,
+            }
+
+            def pin():
+                data = json.dumps(pins).encode()
+                manifest.write_bytes(data)
+                return hashlib.sha256(data).hexdigest()
+
+            def check(expected, failure=None):
+                result = subprocess.run(
+                    [sys.executable, HERE / "personal-reader-build.py", "check-seaglass-payload",
+                     "--payload", payload, "--manifest", manifest, "--manifest-sha256", expected],
+                    capture_output=True, text=True,
+                )
+                if failure is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("not executed or signed", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn(failure, result.stderr)
+
+            expected = pin()
+            check(expected)
+            manifest.write_bytes(manifest.read_bytes() + b"\n")
+            check(expected, "independently reviewed")
+            self.assertEqual(pin(), expected)
+
+            extension = payload / "lib/python3.13/lib-dynload/_sqlite3.so"
+            original = extension.read_bytes()
+            extension.write_bytes(b"substituted extension")
+            check(expected, "digest mismatch")
+            extension.unlink()
+            check(expected, "Missing Seaglass payload file")
+            outside = stage / "external"
+            outside.write_bytes(original)
+            extension.symlink_to(outside)
+            check(expected, "Unsafe Seaglass payload path")
+            extension.unlink()
+            extension.write_bytes(original)
+
+            hook = "deps/startup.pth"
+            (payload / hook).write_bytes(b"import startup\n")
+            check(expected, "Unpinned Seaglass payload path")
+            files[hook] = hashlib.sha256(b"import startup\n").hexdigest()
+            check(pin(), "Invalid Seaglass payload pin")
+
     def test_pins_cannot_be_missing_relative_or_alias_tls_roles(self):
         with tempfile.TemporaryDirectory() as temporary:
             file = Path(temporary) / "pins.json"

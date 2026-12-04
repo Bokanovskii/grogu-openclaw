@@ -3,6 +3,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedMemberArtifactSchema } from "../../packages/gateway-protocol/src/protected-files.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import {
   openSqliteStorageText,
   protectedStorageValueContext,
@@ -119,6 +120,27 @@ export function listProtectedArtifactRows(
   profileId: string,
 ): ProtectedArtifactRow[] {
   ensure({ database, path: database.path });
+  return readArtifactRows(database, profileId);
+}
+
+export function readExistingProtectedArtifactRows(
+  database: OpenClawStateDatabase,
+  profileId: string,
+): ProtectedArtifactRow[] {
+  const schema = getAdmittedSqliteSchemaFacts(database.db);
+  if (!schema) {
+    throw new Error("Artifact custody requires an admitted artifact schema.");
+  }
+  if (
+    !schema.tables.has("protected_artifacts") &&
+    schema.tables.has("protected_artifact_migrations")
+  ) {
+    throw new Error("Artifact custody requires a complete artifact schema.");
+  }
+  return schema.tables.has("protected_artifacts") ? readArtifactRows(database, profileId) : [];
+}
+
+function readArtifactRows(database: OpenClawStateDatabase, profileId: string) {
   return executeSqliteQuerySync(
     database.db,
     queries(database.db)

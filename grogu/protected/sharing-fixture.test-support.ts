@@ -44,6 +44,7 @@ export async function createSharingFixture(
     stateDir?: string;
     maxChatsPerUser?: number;
     maxFileBytes?: number | null;
+    assertStorageHostCurrent?: () => void;
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
     reportReader?: Parameters<typeof createProtectedHttp>[0]["reportReader"];
@@ -108,6 +109,7 @@ export async function createSharingFixture(
     agentExtensions: options.agentExtensions,
     managedResearchOwnerFactory: options.managedResearchOwnerFactory,
     storageLimits,
+    assertStorageHostCurrent: options.assertStorageHostCurrent,
     turns: {
       models: [
         {
@@ -255,13 +257,13 @@ export async function createSharingFixture(
     useCanonicalTurns: (turns: typeof httpOptions.turns) => {
       httpOptions.turns = turns;
     },
-    admitMember: async (member: Member) => {
+    admitMember: async (member: Member, route: "/me" | "/account" = "/me") => {
       await addProtectedSubject(stateDir, {
         issuer,
         subject: subjects[member],
       });
       allowed.add(subjects[member]);
-      const me = await ok(await call(member, "/me", {}, "profile-v1"));
+      const me = await ok(await call(member, route, {}, "profile-v1"));
       profiles.set(member, me.user.id);
     },
     stop: () => app.shutdown(),

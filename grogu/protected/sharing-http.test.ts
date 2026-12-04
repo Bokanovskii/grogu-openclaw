@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -46,6 +47,7 @@ import { replaceTranscriptEvents } from "../../src/config/sessions/session-acces
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
+import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import { getBoundLegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
 import type { PluginInstanceHandle } from "../../src/plugins/plugin-instance-scope.js";
 import { collectRegistryInvocationInstances } from "../../src/plugins/plugin-invocation-scope.js";
@@ -56,6 +58,7 @@ import {
 } from "../../src/plugins/runtime/gateway-request-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "../../src/plugins/runtime/generation-scope.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
 import researchPlugin from "../plugins/research-topics/index.js";
@@ -84,7 +87,12 @@ import {
   runtimeDisclosureHeader,
 } from "./chat-disclosures.js";
 import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
-import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
+import { protectedConversationId } from "./chats.js";
+import {
+  createProtectedDeploymentControl,
+  createProtectedProxyDisclosureRegistrar,
+  createProtectedRuntimeDisclosureTransport,
+} from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
 import {
   listProtectedTelemetry,
@@ -98,6 +106,7 @@ import {
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
+import { runProtectedArtifacts } from "./member-artifacts.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
@@ -115,6 +124,7 @@ import {
   canMemberReadChatArtifact,
   runProtectedSharing,
 } from "./sharing-store.js";
+import { acquireProtectedStateOwner } from "./state-owner.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
@@ -5634,6 +5644,407 @@ void test("cross-chat history keeps exact Main held through tool delivery and re
   const ownerView = await ok(await call("owner", `/chats/${chatId}`, {}, capabilities));
   assert.ok(JSON.stringify(ownerView.chat.messages).includes(text));
 });
+
+async function proveExistingMainPrivacy(t: TestContext, unusedSharing = false) {
+  const origin = "https://alcove.example";
+  // openclaw-temp-dir: allow the real Unix control socket needs a short, private directory.
+  const directory = await mkdtemp(path.join(tmpdir(), "gmp-"));
+  const socketPath = path.join(directory, "entry.sock");
+  const transport = createProtectedRuntimeDisclosureTransport(socketPath);
+  const syntheticStateDir = path.resolve(".artifacts", `main-privacy-${randomUUID()}`);
+  const stateOwner = await acquireProtectedStateOwner(syntheticStateDir);
+  assert.ok(stateOwner);
+  t.after(() => stateOwner.release());
+  const fixture = await createSharingFixture(t, undefined, "admin", {
+    stateDir: syntheticStateDir,
+    assertStorageHostCurrent: stateOwner.assertCurrent,
+    proxyDisclosures: transport.register,
+  });
+  await fixture.app.startAutomations(() => {});
+  await fixture.admitMember("admin", "/account");
+  const { call, ok, id, chats, stateDir, databasePath } = fixture;
+  const capabilities = "automation-conversations-v1,feedback-v1,sharing-v1";
+  const chatId = protectedConversationId(id("admin"), "main");
+  const target = { ownerProfileId: id("admin"), chatId };
+  const admissions = await listProtectedAdmissions(stateDir);
+  const authorityFor = (member: Member) => {
+    const admission = admissions.find((row) => row.profileId === id(member));
+    assert.ok(admission?.subject && admission.profileId);
+    return {
+      id: admission.id,
+      profileId: admission.profileId,
+      issuer: admission.issuer,
+      subject: admission.subject,
+      revision: admission.revision,
+      assertCurrent() {},
+      async revalidate() {},
+    };
+  };
+  const owner = authorityFor("admin");
+  const marker = () => chats.isOwnerPrivate(owner, chatId);
+  let bound = transport.bind(fixture.app, t.signal);
+  const listen = async (server: Server) => {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return `http://127.0.0.1:${address.port}`;
+  };
+  const runtimeUrl = await listen(
+    createProtectedServer(origin, (request, onSettled) => bound.fetch(request, onSettled)),
+  );
+  const disclosures = createProtectedEntryDisclosures();
+  const finishExport = createDeferredCore();
+  const finishRead = createDeferredCore();
+  const exportSettled = createDeferredCore();
+  const readSettled = createDeferredCore();
+  const closing = createDeferredCore();
+  let closingRead = false;
+  const entry = createProtectedReleaseEntry({
+    origin,
+    runtimeUrl,
+    disclosures,
+    async fetch(input, init) {
+      const response = await fetch(input, init);
+      const hold = new Headers(init?.headers).get("x-test-hold");
+      if (!hold || !response.ok) {
+        return response;
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const finish = hold === "export" ? finishExport : finishRead;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes);
+          },
+          async pull(controller) {
+            await finish.promise;
+            controller.close();
+          },
+        }),
+        response,
+      );
+    },
+  });
+  const control = await createProtectedDeploymentControl(
+    socketPath,
+    entry.control,
+    "entry",
+    disclosures,
+    (exact, generation, signal, localClosed, publish) =>
+      entry.closeDisclosureAdmission(exact, generation, signal, localClosed, (phase) => {
+        publish(phase);
+        if (phase === "closing" && closingRead) {
+          closing.resolve();
+        }
+      }),
+  );
+  t.after(async () => {
+    finishExport.resolve();
+    finishRead.resolve();
+    await control.close();
+    await rm(directory, { recursive: true });
+  });
+  const entryUrl = await listen(
+    createProtectedServer(origin, (request, onSettled) => {
+      switch (request.headers.get("x-test-hold")) {
+        case "export":
+          onSettled(exportSettled.resolve);
+          break;
+        case "read":
+          onSettled(readSettled.resolve);
+          break;
+      }
+      return entry.fetch(request, onSettled);
+    }),
+  );
+  const remote = (route: string, hold?: "export" | "read") =>
+    fetch(`${entryUrl}/api/protected/v1${route}`, {
+      headers: {
+        origin,
+        "x-test-subject": subjects.admin,
+        "x-grogu-profile": owner.profileId,
+        "x-alcove-capabilities": capabilities,
+        ...(hold && { "x-test-hold": hold }),
+      },
+    });
+  const mark = (authority = owner) => bound.markExistingMainPrivate(authority, t.signal);
+  const shared = {
+    status: 409,
+    code: "chat_shared",
+    message: "This chat is shared. Stop sharing to use Gmail, Calendar or Messages here.",
+  };
+  const fixtureSql = (use: (db: DatabaseSync) => void) => {
+    // Include a legacy orphan grant to prove the raw grant check independently of the link.
+    const db = new DatabaseSync(databasePath, { enableForeignKeyConstraints: false });
+    try {
+      use(db);
+    } finally {
+      db.close();
+    }
+  };
+  if (unusedSharing) {
+    assert.equal(
+      (await ok(await call("admin", "/conversations/main", {}, capabilities))).chatId,
+      chatId,
+    );
+    const assertSharingUnused = () =>
+      fixtureSql((db) => {
+        assert.deepEqual(
+          db
+            .prepare("SELECT name FROM sqlite_schema WHERE name IN (?, ?)")
+            .all("protected_chat_shares", "protected_chat_share_grants"),
+          [],
+        );
+      });
+    assertSharingUnused();
+    assert.equal(await marker(), false);
+    await mark();
+    assert.equal(await marker(), true);
+    assertSharingUnused();
+    return;
+  }
+  await assert.rejects(mark(authorityFor("owner")), { status: 403, code: "owner_required" });
+  await assert.rejects(
+    transport.bind(fixture.app, t.signal).markExistingMainPrivate(owner, t.signal),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.cause instanceof Error &&
+      error.cause.message === "The live public disclosure fence was lost or refused.",
+  );
+  await assert.rejects(
+    createProtectedRuntimeDisclosureTransport(socketPath)
+      .bind(fixture.app, t.signal)
+      .markExistingMainPrivate(owner, t.signal),
+    { status: 503 },
+  );
+  await assert.rejects(mark(), { status: 404 });
+  assert.ok(!(await chats.list(owner)).some((chat) => chat.id === chatId));
+  assert.equal(await marker(), false);
+  assert.equal(
+    (await ok(await call("admin", "/conversations/main", {}, capabilities))).chatId,
+    chatId,
+  );
+  const entryRow = await chats.readEntry(owner, chatId);
+  assert.ok(entryRow.lifecycleRevision);
+  await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), {
+    status: 403,
+    code: "owner_required",
+  });
+  assert.equal(await marker(), false);
+  const { chat: ordinary } = await ok(
+    await call("owner", "/chats", { method: "POST", body: { title: "Synthetic share" } }),
+  );
+  await ok(await call("owner", `/chats/${ordinary.id}/share`, { method: "POST" }));
+  const heldExport = await remote("/export", "export");
+  try {
+    assert.equal(heldExport.status, 200);
+    assert.equal(disclosures.status(target), "active");
+    await assert.rejects(mark(), shared);
+    assert.equal(await marker(), false);
+  } finally {
+    finishExport.resolve();
+  }
+  assert.ok((await heldExport.json()).chats.some((chat: { id: string }) => chat.id === chatId));
+  await exportSettled.promise;
+
+  const shareId = randomBytes(32).toString("base64url");
+  fixtureSql((db) => {
+    db.prepare("INSERT INTO protected_chat_shares VALUES (?, ?, ?, ?)").run(
+      owner.profileId,
+      chatId,
+      shareId,
+      Date.now(),
+    );
+  });
+  await assert.rejects(mark(), shared);
+  fixtureSql((db) => {
+    assert.equal(
+      db.prepare("SELECT share_id FROM protected_chat_shares WHERE chat_id = ?").get(chatId)
+        ?.share_id,
+      shareId,
+    );
+    db.prepare("DELETE FROM protected_chat_shares WHERE chat_id = ?").run(chatId);
+    db.prepare("INSERT INTO protected_chat_share_grants VALUES (?, ?, ?, ?)").run(
+      owner.profileId,
+      chatId,
+      id("recipient"),
+      Date.now(),
+    );
+  });
+  await assert.rejects(mark(), shared);
+  fixtureSql((db) => {
+    assert.equal(
+      db
+        .prepare("SELECT recipient_profile_id FROM protected_chat_share_grants WHERE chat_id = ?")
+        .get(chatId)?.recipient_profile_id,
+      id("recipient"),
+    );
+    db.prepare("DELETE FROM protected_chat_share_grants WHERE chat_id = ?").run(chatId);
+  });
+
+  const artifact = {
+    profileId: owner.profileId,
+    id: `artifact-${randomUUID()}`,
+    generation: randomUUID(),
+  };
+  const journal = await runProtectedArtifacts(
+    stateDir,
+    "protectedArtifacts.commit",
+    {
+      ...artifact,
+      expectedGeneration: null,
+      current: null,
+      pending: {
+        kind: "create",
+        next: {
+          artifact: {
+            id: artifact.id,
+            version: randomUUID(),
+            updatedAt: Date.now(),
+            chatIds: [chatId],
+            source: { chatId },
+            kind: "file",
+            name: "synthetic.txt",
+            size: 12,
+          },
+          location: `artifacts/${artifact.id}/${randomUUID()}`,
+          layout: "chunks",
+          aliases: [],
+          payloadBytes: 8192,
+        },
+      },
+    },
+    owner.assertCurrent,
+  );
+  await assert.rejects(mark(), { status: 409, code: "artifact_custody_unconfirmed" });
+  assert.deepEqual(
+    (
+      await runProtectedArtifacts(
+        stateDir,
+        "protectedArtifacts.list",
+        owner.profileId,
+        owner.assertCurrent,
+      )
+    ).find((row) => row.id === artifact.id),
+    journal,
+  );
+  await runProtectedArtifacts(
+    stateDir,
+    "protectedArtifacts.commit",
+    {
+      ...artifact,
+      expectedGeneration: artifact.generation,
+      generation: randomUUID(),
+      current: null,
+      pending: null,
+    },
+    owner.assertCurrent,
+  );
+
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const input = {
+    ...target,
+    owner: {
+      id: owner.id,
+      profileId: owner.profileId,
+      issuer: owner.issuer,
+      subject: owner.subject,
+      revision: owner.revision,
+    },
+    lifecycleRevision: entryRow.lifecycleRevision,
+  };
+  let refusedCommit = false;
+  await assert.rejects(
+    runOpenClawStateWorkerOperation(
+      context,
+      (worker) => worker.execute({ type: "protectedSharing.markExistingMainPrivate", input }),
+      {
+        createAdmission: () => ({
+          nativeLocations: [databasePath],
+          admission: createSqliteWorkerOperationAdmission(({ stage }, grant) => {
+            if (stage === "commit") {
+              refusedCommit = true;
+              throw new Error("Synthetic refusal before native commit");
+            }
+            assert.ok(grant());
+          }),
+        }),
+      },
+    ),
+    /refusal before native commit/u,
+  );
+  assert.ok(refusedCommit);
+  assert.equal(await marker(), false);
+
+  const feedback = `/chats/${chatId}/feedback`;
+  const heldRead = await remote(feedback, "read");
+  assert.equal(heldRead.status, 200);
+  assert.equal(disclosures.status(target), "active");
+  closingRead = true;
+  const nativeReply = holdNextNativeReply(
+    t,
+    (command) => command.type === "protectedSharing.markExistingMainPrivate",
+  );
+  const marking = mark();
+  void marking.catch(() => {});
+  const beforeMarked = marking.then(() => assert.fail("Main marked before its holds settled."));
+  void beforeMarked.catch(() => {});
+  try {
+    await Promise.race([closing.promise, beforeMarked]);
+    assert.equal((await remote(feedback)).status, 503);
+    assert.equal(await marker(), false);
+  } finally {
+    finishRead.resolve();
+  }
+  await heldRead.text();
+  await readSettled.promise;
+  const releaseReply = await Promise.race([nativeReply, beforeMarked]);
+  try {
+    assert.ok(disclosures.generation(), "The real public entry is still pinned.");
+    assert.equal(
+      (await fixture.app.chatDisclosures.closeTrackedAdmission(target, t.signal)).status,
+      "already_closed",
+    );
+  } finally {
+    releaseReply();
+  }
+  await marking;
+  assert.equal(await marker(), true);
+  await mark();
+  await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), { status: 403 });
+
+  await fixture.stop();
+  await closeOpenClawStateDatabaseByPathAsync(databasePath);
+  await fixture.restart();
+  bound = transport.bind(fixture.app, t.signal);
+  assert.equal(await marker(), true);
+  assert.equal((await ok(await remote(`/chats/${chatId}`))).chat.id, chatId);
+  assert.ok(
+    !(await ok(await remote("/export"))).chats.some((chat: { id: string }) => chat.id === chatId),
+  );
+  assert.equal(
+    await chats.isOwnerPrivate(
+      authorityFor("owner"),
+      (await ok(await call("owner", "/conversations/main", {}, capabilities))).chatId,
+    ),
+    false,
+  );
+}
+
+void test("existing Main privacy does not require sharing to have been used", (t) =>
+  proveExistingMainPrivacy(t, true));
+
+void test("existing Main privacy waits for the real entry and worker, then survives restart", (t) =>
+  proveExistingMainPrivacy(t));
 
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);

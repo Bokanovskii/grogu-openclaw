@@ -2,6 +2,7 @@ import {
   compareAndSwapProtectedArtifact,
   listProtectedArtifactProfiles,
   listProtectedArtifactRows,
+  readExistingProtectedArtifactRows,
   readProtectedArtifactUsage,
   readProtectedArtifactPrivateChats,
   measureProtectedArtifactMetadata,
@@ -18,6 +19,8 @@ export const protectedArtifactOperations = {
     listProtectedArtifactProfiles(open()),
   "protectedArtifacts.list": (profileId: string, { open }) =>
     listProtectedArtifactRows(open(), profileId),
+  "protectedArtifacts.listExisting": (profileId: string, { open }) =>
+    readExistingProtectedArtifactRows(open(), profileId),
   "protectedArtifacts.privateChats": (
     input: Parameters<typeof readProtectedArtifactPrivateChats>[1],
     { open },

@@ -140,13 +140,20 @@ export function createProtectedMemberArtifacts(options: {
 }) {
   const writers = new Map<string, Promise<void>>();
   const migratedProfiles = new Set<string>();
+  const uncertainProfiles = new Set<string>();
   const migrationReceipts = new Map<string, ArtifactWriteReceipt>();
-  const relocationReceipts = new Map<string, ArtifactWriteReceipt>();
+  const relocationReceipts = new Map<
+    string,
+    { profileId: string; receipt: ArtifactWriteReceipt }
+  >();
   const writeReceipts = new Map<
     string,
     { profileId: string; record: ProtectedArtifactRecord; receipt: ArtifactWriteReceipt }
   >();
-  async function exclusive<T>(scope: Scope, use: () => Promise<T>): Promise<T> {
+  async function exclusive<T>(
+    scope: Pick<Scope, "profileId" | "revalidate">,
+    use: () => Promise<T>,
+  ): Promise<T> {
     const previous = writers.get(scope.profileId);
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
@@ -157,6 +164,11 @@ export function createProtectedMemberArtifacts(options: {
       await previous;
       await scope.revalidate();
       return await use();
+    } catch (error) {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        uncertainProfiles.add(scope.profileId);
+      }
+      throw error;
     } finally {
       if (writers.get(scope.profileId) === pending) {
         writers.delete(scope.profileId);
@@ -164,7 +176,7 @@ export function createProtectedMemberArtifacts(options: {
       release();
     }
   }
-  const rows = (scope: Scope) =>
+  const rows = (scope: Pick<Scope, "profileId" | "assertCurrent">) =>
     runProtectedArtifacts(
       options.stateDir,
       "protectedArtifacts.list",
@@ -461,7 +473,7 @@ export function createProtectedMemberArtifacts(options: {
       if (recovered?.current) {
         const receipt = relocationReceipts.get(row.id);
         if (receipt) {
-          receipt.settle();
+          receipt.receipt.settle();
           relocationReceipts.delete(row.id);
         }
       }
@@ -625,7 +637,7 @@ export function createProtectedMemberArtifacts(options: {
             await measured(scope, record),
           );
           if (receipt) {
-            relocationReceipts.set(id, receipt);
+            relocationReceipts.set(id, { profileId: scope.profileId, receipt });
           }
           try {
             const row = await commit(scope, id, undefined, null, {
@@ -1293,6 +1305,55 @@ export function createProtectedMemberArtifacts(options: {
       };
     },
     migrate: (scope: Scope) => exclusive(scope, () => migrate(scope)),
+    withMainPrivacyCustody<T>(
+      scope: Pick<Scope, "profileId" | "assertCurrent" | "revalidate">,
+      chatId: string,
+      use: () => Promise<T>,
+    ) {
+      return exclusive(scope, async () => {
+        const { profileId } = scope;
+        const inventory = await runProtectedArtifacts(
+          options.stateDir,
+          "protectedArtifacts.listExisting",
+          profileId,
+          scope.assertCurrent,
+        );
+        if (
+          uncertainProfiles.has(profileId) ||
+          migrationReceipts.has(profileId) ||
+          [...writeReceipts.values(), ...relocationReceipts.values()].some(
+            (receipt) => receipt.profileId === profileId,
+          ) ||
+          inventory.some(({ current, pending }) => {
+            // A journal can refer to a physical location without giving it a chat owner.
+            if (pending) {
+              return true;
+            }
+            if (!current) {
+              return false;
+            }
+            const { source, chatIds } = current.artifact;
+            const belongs =
+              source?.chatId === chatId ||
+              chatIds.includes(chatId) ||
+              current.location.startsWith(`chats/${chatId}/`) ||
+              current.aliases.some(
+                (alias) =>
+                  alias.startsWith(`${chatId}~`) || alias.startsWith(`generated~${chatId}~`),
+              );
+            return belongs && (source?.chatId !== chatId || chatIds.some((id) => id !== chatId));
+          })
+        ) {
+          throw new ProtectedError(
+            409,
+            "artifact_custody_unconfirmed",
+            "Main has unresolved or mixed file custody. No privacy change was made.",
+          );
+        }
+        scope.assertCurrent();
+        return await use();
+      });
+    },
     restoreLegacyLayout: (scope: Scope, dryRun: boolean) =>
       exclusive(scope, () => restoreLegacyLayout(scope, dryRun)),
     savedFileLocations: (scope: Scope) => exclusive(scope, () => savedFileLocations(scope)),

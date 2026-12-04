@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import path from "node:path";
 import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
+import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import {
   kindDisclosureHeader,
   proxyDisclosureHeader,
@@ -43,9 +44,30 @@ type CloseEntryDisclosure = ReturnType<
 type CloseLocalDisclosure = ReturnType<
   typeof createProtectedChatDisclosures
 >["closeTrackedAdmission"];
+export type ExistingMainPrivacyAuthority = ProtectedAdmissionIdentity & {
+  assertCurrent(): void;
+  revalidate(): Promise<void>;
+};
+export type WithClosedProtectedChatAdmission = <T>(
+  target: ProtectedChatTarget,
+  lifetime: AbortSignal,
+  use: (fence: {
+    target: Readonly<ProtectedChatTarget>;
+    signal: AbortSignal;
+    assertCurrent: (target: ProtectedChatTarget) => void;
+  }) => Promise<T>,
+) => Promise<
+  { status: "completed"; value: T } | { status: "exporting" } | { status: "already_closed" }
+>;
 type DisclosureRuntime = {
   fetch: (request: Request, onSettled: OnProtectedResponseSettled) => Promise<Response>;
   chatDisclosures: { closeTrackedAdmission: CloseLocalDisclosure };
+  markExistingMainPrivate?: (
+    authority: ExistingMainPrivacyAuthority,
+    lifetime: AbortSignal,
+    withClosedAdmission: WithClosedProtectedChatAdmission,
+    register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+  ) => Promise<void>;
 };
 const actionsByTarget = {
   runtime: ["drain", acceptanceAction],
@@ -404,10 +426,11 @@ export function createProtectedProxyDisclosureRegistrar(socketPath: string) {
 }
 
 export function createProtectedRuntimeDisclosureTransport(socketPath: string) {
+  const register = createProtectedProxyDisclosureRegistrar(socketPath);
   return {
-    register: createProtectedProxyDisclosureRegistrar(socketPath),
+    register,
     bind: (app: DisclosureRuntime, lifetime: AbortSignal) =>
-      bindRuntimeDisclosureFence(socketPath, app, lifetime),
+      bindRuntimeDisclosureFence(socketPath, app, lifetime, register),
   };
 }
 
@@ -415,9 +438,10 @@ function bindRuntimeDisclosureFence(
   socketPath: string,
   app: DisclosureRuntime,
   runtimeLifetime: AbortSignal,
+  register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
 ) {
   const generation = randomUUID();
-  return {
+  const bound = {
     async fetch(request: Request, onSettled: OnProtectedResponseSettled) {
       const proxied = request.headers.has(proxyDisclosureHeader);
       const expected = proxied ? request.headers.get(runtimeDisclosureHeader) : null;
@@ -436,15 +460,7 @@ function bindRuntimeDisclosureFence(
         statusText: response.statusText,
       });
     },
-    async withClosedAdmission<T>(
-      target: ProtectedChatTarget,
-      lifetime: AbortSignal,
-      use: (fence: {
-        target: Readonly<ProtectedChatTarget>;
-        signal: AbortSignal;
-        assertCurrent: (target: ProtectedChatTarget) => void;
-      }) => Promise<T>,
-    ) {
+    async withClosedAdmission(target, lifetime, use) {
       lifetime.throwIfAborted();
       runtimeLifetime.throwIfAborted();
       const exactTarget = Object.freeze({ ...target });
@@ -577,6 +593,23 @@ function bindRuntimeDisclosureFence(
           request.destroy();
         }
       }
+    },
+  } satisfies {
+    fetch: DisclosureRuntime["fetch"];
+    withClosedAdmission: WithClosedProtectedChatAdmission;
+  };
+  return {
+    ...bound,
+    async markExistingMainPrivate(authority: ExistingMainPrivacyAuthority, lifetime: AbortSignal) {
+      if (!app.markExistingMainPrivate) {
+        throw new Error("This runtime cannot mark existing Main private.");
+      }
+      return await app.markExistingMainPrivate(
+        authority,
+        lifetime,
+        bound.withClosedAdmission,
+        register,
+      );
     },
   };
 }

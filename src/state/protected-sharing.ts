@@ -11,6 +11,10 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import {
+  isProtectedAdmissionCurrent,
+  type ProtectedAdmissionIdentity,
+} from "./protected-admission-current.js";
 import type { ProtectedStoredDataEntry } from "./protected-feedback.js";
 
 type SharingDatabase = {
@@ -115,6 +119,73 @@ export function reserveProtectedOwnerPrivateChat(
     },
     { path: database.path },
     { operationLabel: "protected.sharing.reserveOwnerPrivateChat" },
+  );
+}
+
+export function markExistingProtectedMainPrivate(
+  database: OpenClawStateDatabase,
+  input: ChatRef & { owner: ProtectedAdmissionIdentity; lifecycleRevision: string },
+): "marked" | "shared" | "owner_changed" {
+  const admit = (stage: "transaction" | "commit") =>
+    requestSqliteWorkerOperationAdmission({ stage, facts: input });
+  admit("transaction");
+  return runOpenClawStateWriteTransaction(
+    (current) => {
+      const { db } = current;
+      if (!isSqliteStorageValueEncryptionStrict(db)) {
+        throw new Error("Main privacy requires strict protected storage.");
+      }
+      if (
+        input.owner.profileId !== input.ownerProfileId ||
+        !input.lifecycleRevision ||
+        !isProtectedAdmissionCurrent(current, input.owner) ||
+        executeSqliteQuerySync(
+          db,
+          queries(db)
+            .selectFrom("user_profile_access_denials")
+            .select("profile_id")
+            .where("profile_id", "=", input.ownerProfileId),
+        ).rows[0]
+      ) {
+        return "owner_changed";
+      }
+      const schema = getAdmittedSqliteSchemaFacts(db);
+      if (!schema) {
+        throw new Error("Main privacy requires an admitted sharing schema.");
+      }
+      const tables = ["protected_chat_shares", "protected_chat_share_grants"] as const;
+      const [links, grants] = tables.map((table) => schema.tables.has(table));
+      if (links !== grants) {
+        throw new Error("Main privacy requires a complete sharing schema.");
+      }
+      // Check the raw rows, including unclaimed links and any grants behind a marker.
+      for (const table of links ? tables : []) {
+        if (
+          executeSqliteQuerySync(
+            db,
+            queries(db)
+              .selectFrom(table)
+              .select("chat_id")
+              .where("owner_profile_id", "=", input.ownerProfileId)
+              .where("chat_id", "=", input.chatId)
+              .limit(1),
+          ).rows[0]
+        ) {
+          return "shared";
+        }
+      }
+      executeSqliteQuerySync(
+        db,
+        queries(db)
+          .insertInto("protected_owner_private_chats")
+          .values({ owner_profile_id: input.ownerProfileId, chat_id: input.chatId })
+          .onConflict((conflict) => conflict.columns(["owner_profile_id", "chat_id"]).doNothing()),
+      );
+      admit("commit");
+      return "marked";
+    },
+    { path: database.path },
+    { operationLabel: "protected.sharing.markExistingMainPrivate" },
   );
 }
 

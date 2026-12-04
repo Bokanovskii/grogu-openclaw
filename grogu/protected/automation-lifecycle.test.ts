@@ -2805,6 +2805,8 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
           automationId: f.automationId,
           resultId: result.id,
           createdAtMs: 1_004,
+          readAtMs: null,
+          automationName: "Synthetic lifecycle",
         },
       ]);
       const [run] =

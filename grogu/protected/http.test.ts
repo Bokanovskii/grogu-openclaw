@@ -798,6 +798,34 @@ void test(
         ]);
         assert.ok(toolNames.every((name) => allowedTools.has(name)));
 
+        const sharedToolPrefix = (request: (typeof requests)[number] | undefined) => {
+          const prompt = request?.messages.find(({ role }) => role === "system")?.content;
+          assert.ok(typeof prompt === "string");
+          const start = prompt.indexOf("# Alcove");
+          const end = prompt.indexOf("## Context access", start);
+          assert.ok(start >= 0 && end > start);
+          const names = request?.tools?.map((tool) => tool.function.name) ?? [];
+          assert.ok(names.includes("script_execute") && names.includes("temporary_file_write"));
+          return prompt.slice(start, end);
+        };
+        const chatPrefix = sharedToolPrefix(requests[firstTravel]);
+        const main = await call("/conversations/main", {
+          headers: {
+            "x-alcove-capabilities": "automation-conversations-v1",
+            "x-grogu-profile": user.id,
+          },
+        });
+        assert.equal(main.status, 200, await main.clone().text());
+        const { chatId: mainChatId } = await main.json();
+        const mainRequestStart = requests.length;
+        const mainTurn = await call(`/chats/${mainChatId}/turns`, {
+          method: "POST",
+          headers: { "x-grogu-profile": user.id },
+          body: '{"provider":"sparky","text":"Hello from Main"}',
+        });
+        assert.match(await mainTurn.text(), /"type":"done"/u);
+        assert.equal(sharedToolPrefix(requests[mainRequestStart]), chatPrefix);
+
         const fileHeaders = { "x-grogu-profile": user.id, "x-alcove-capabilities": "files-v1" };
         const requestedFile = await call(`/chats/${chat.id}/turns`, {
           method: "POST",
@@ -1403,6 +1431,13 @@ void test(
           .filter((request) =>
             JSON.stringify(request.messages).includes(isolatedDraft.instructions),
           );
+        assert.equal(sharedToolPrefix(isolatedFileRequests[0]), chatPrefix);
+        const memberRequest = requests
+          .slice(automationRequestStart)
+          .find(({ messages }) =>
+            JSON.stringify(messages).includes("Summarize synthetic public news."),
+          );
+        assert.equal(sharedToolPrefix(memberRequest), chatPrefix);
         const isolatedFileResults = JSON.stringify(isolatedFileRequests.at(-1)?.messages);
         assert.match(
           isolatedFileResults,

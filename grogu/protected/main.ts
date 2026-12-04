@@ -6,8 +6,10 @@ import {
   verifyAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
 import { createSubsystemLogger } from "../../src/logging/subsystem.js";
+import { withReleaseCompiledPluginEntrypoints } from "../../src/plugins/release-compiled-entrypoints.js";
 import { protectedResearchAgent } from "./agents.js";
 import { createProtectedBrowserBroker } from "./browser/broker.js";
+import { loadProtectedCompiledStartupPlugins } from "./compiled-startup-plugins.js";
 import {
   createProtectedDeploymentControl,
   createProtectedRuntimeDisclosureTransport,
@@ -70,8 +72,41 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     throw new Error("Protected runtime requires isolated process state and an unprivileged user");
   }
   const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
-  const storageKeyPath = resolveProtectedStorageKeyFile();
   await prepareProtectedRuntimeDistribution(serviceRoot);
+  const behindReleaseEntry = process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1";
+  const entries = behindReleaseEntry
+    ? await startupTrace.measure("protected.compiled-plugin-admission", () =>
+        loadProtectedCompiledStartupPlugins(serviceRoot),
+      )
+    : [];
+  if (behindReleaseEntry) {
+    startupTrace.detail("protected.compiled-plugins", [["entries", entries.length]]);
+  }
+  return await withReleaseCompiledPluginEntrypoints(entries, () =>
+    startProtectedRuntimeWithEntries({
+      configPath,
+      stateDir,
+      serviceRoot,
+      behindReleaseEntry,
+      startupTrace,
+    }),
+  );
+}
+
+async function startProtectedRuntimeWithEntries({
+  configPath,
+  stateDir,
+  serviceRoot,
+  behindReleaseEntry,
+  startupTrace,
+}: {
+  configPath: string;
+  stateDir: string;
+  serviceRoot: string;
+  behindReleaseEntry: boolean;
+  startupTrace: ReturnType<typeof createGatewayStartupTrace>;
+}) {
+  const storageKeyPath = resolveProtectedStorageKeyFile();
   const braveSearchKey = await readOptionalProtectedBraveSearchKey(storageKeyPath);
   if (braveSearchKey === undefined) {
     delete process.env.BRAVE_API_KEY;
@@ -98,7 +133,6 @@ export async function startProtectedRuntime(configPath: string | undefined) {
   const { root } = await import("../../src/infra/fs-safe.js");
   const { createProtectedStaticClient } = await import("./static-client.js");
   const bundleDir = fileURLToPath(new URL("../../protected-client/", import.meta.url));
-  const behindReleaseEntry = process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1";
   const disclosureTransport = behindReleaseEntry
     ? createProtectedRuntimeDisclosureTransport(
         path.join(path.dirname(configPath), "entry-control.sock"),

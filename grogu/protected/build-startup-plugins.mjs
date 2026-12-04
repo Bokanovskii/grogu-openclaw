@@ -91,6 +91,9 @@ const manifest = {
   version: 1,
   sourceCommit,
   compilerVersion,
+  nodeVersion: process.versions.node,
+  platform: process.platform,
+  arch: process.arch,
   inputs,
   artifacts: artifacts.map(({ contents: _contents, ...facts }) => facts),
 };

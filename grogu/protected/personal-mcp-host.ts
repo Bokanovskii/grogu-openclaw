@@ -1,3 +1,4 @@
+import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import {
   createForegroundPersonalReadSlot,
   type ForegroundPersonalReadOperator,
@@ -19,7 +20,12 @@ type Connector = Readonly<{
 
 type CalendarReader = Omit<Connector, "operator"> &
   Pick<LocalForegroundCalendarList, "selectedCalendars"> &
-  Parameters<typeof createPersonalReaderCalendarOperator>[0];
+  Parameters<typeof createPersonalReaderCalendarOperator>[0] & {
+    main?: Readonly<{
+      admission: Pick<ProtectedAdmissionIdentity, "id" | "revision">;
+      model: string;
+    }>;
+  };
 
 /** Supplied by trusted host code, never by member requests or runtime JSON. */
 export type ProtectedPersonalConnectionHost = Readonly<{
@@ -106,6 +112,18 @@ export function composeProtectedPersonalConnectionHost(
           operator: createPersonalReaderCalendarOperator(calendarReader),
         }),
         selectedCalendars: calendarReader.selectedCalendars,
+        ...(calendarReader.main && {
+          main: {
+            model: calendarReader.main.model,
+            owner: {
+              id: calendarReader.main.admission.id,
+              revision: calendarReader.main.admission.revision,
+              profileId,
+              issuer: host.issuer,
+              subject: host.ownerSubject,
+            },
+          },
+        }),
       },
     }),
     ...(messagesReader && {

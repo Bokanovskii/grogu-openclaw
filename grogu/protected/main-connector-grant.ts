@@ -9,7 +9,6 @@ import {
   type MainConnectorBindings,
   type MainConnectorToolName,
 } from "./main-connector-tools/contract.js";
-import type { createOwnerGmail } from "./owner-gmail.js";
 import {
   appleCalendarEventListTool,
   createAppleCalendarReadPolicy,
@@ -34,11 +33,12 @@ export type SyntheticMainConnectorHost = Readonly<{
   operationsForRequest: (requestId: string) => SyntheticOperations | undefined;
 }>;
 
-export type LocalMainGmailHost = Pick<SyntheticMainConnectorHost, "owner" | "model">;
+export type LocalMainConnectorHost = Pick<SyntheticMainConnectorHost, "owner" | "model">;
 
-type GmailRead = NonNullable<
-  Awaited<ReturnType<ReturnType<typeof createOwnerGmail>["prepareMainInboxRead"]>>
->;
+type BoundRead = Readonly<{
+  read: (signal?: AbortSignal) => Promise<string>;
+  assertCurrent: () => void;
+}>;
 
 type Scope = Readonly<{
   profileId: string;
@@ -62,7 +62,8 @@ export type MainConnectorGrant = Readonly<{
 export function createMainConnectorGrant(
   scope: Scope,
   operations: SyntheticOperations | undefined,
-  gmail?: GmailRead,
+  gmail?: BoundRead & { revalidate: () => Promise<void> },
+  calendar?: BoundRead,
 ): MainConnectorGrant | undefined {
   const reads = new Map<MainConnectorToolName, (signal?: AbortSignal) => Promise<string>>();
   const add = (
@@ -99,6 +100,9 @@ export function createMainConnectorGrant(
       operation,
       (text) => projectAppleCalendarEvents(text, operation, selected),
     );
+  }
+  if (calendar) {
+    reads.set("calendar_list_events", calendar.read);
   }
   if (gmail) {
     reads.set("gmail_search_threads", gmail.read);
@@ -158,6 +162,8 @@ export function createMainConnectorGrant(
           scope.assertCurrent();
           if (name === "gmail_search_threads") {
             gmail?.assertCurrent();
+          } else if (name === "calendar_list_events") {
+            calendar?.assertCurrent();
           }
         },
         async read(name, signal) {

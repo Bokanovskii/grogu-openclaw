@@ -97,7 +97,7 @@ export async function createSharingFixture(
         issuer,
         subject,
         kind: subject === subjects.development ? "development" : "human",
-        sessionId: `session-${subject}`,
+        sessionId: request.headers.get("x-test-login") ?? `session-${subject}`,
         expiresAt,
         assertCurrent() {},
         async revalidate() {},
@@ -281,6 +281,7 @@ export async function createSharingFixture(
         | "reportReader"
         | "ownerGmail"
         | "localMainGmail"
+        | "localForegroundCalendarList"
       >,
     ) => {
       await app.shutdown();

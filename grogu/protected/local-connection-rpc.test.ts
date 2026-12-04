@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import childProcess, { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import childProcess, { ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -23,13 +23,13 @@ import { connect } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { resolveSystemBin } from "../../src/infra/resolve-system-bin.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
 import {
   createLocalConnectionRpcClient,
   listenLocalConnectionRpc,
 } from "./local-connection-rpc.js";
+import { connectionFixtureCertificates as certificates } from "./local-connection-rpc.test-support.js";
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import {
   composeProtectedPersonalConnectionHost,
@@ -51,89 +51,6 @@ import { createPersonalReaderScheduledCalendarHost } from "./personal-reader-con
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
-
-function certificates(dir: string) {
-  const openssl = resolveSystemBin("openssl");
-  assert.ok(openssl);
-  const run = (...args: string[]) =>
-    execFileSync(openssl, args, { cwd: dir, stdio: "pipe", timeout: 10_000 });
-  const read = (file: string) => readFileSync(join(dir, file));
-  writeFileSync(
-    join(dir, "ca.cnf"),
-    "[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\n" +
-      "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n",
-  );
-  run(
-    "req",
-    "-new",
-    "-x509",
-    "-newkey",
-    "ec",
-    "-pkeyopt",
-    "ec_paramgen_curve:prime256v1",
-    "-pkeyopt",
-    "ec_param_enc:named_curve",
-    "-nodes",
-    "-days",
-    "1",
-    "-subj",
-    "/CN=Local RPC Fixture",
-    "-config",
-    "ca.cnf",
-    "-keyout",
-    "ca.key",
-    "-out",
-    "ca.pem",
-  );
-  const ca = read("ca.pem");
-  function leaf(name: string, san: string, usage: string, trusted = true) {
-    writeFileSync(
-      join(dir, "leaf.cnf"),
-      `subjectAltName=DNS:${san}\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=${usage}\n`,
-    );
-    run(
-      "req",
-      "-new",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-pkeyopt",
-      "ec_param_enc:named_curve",
-      "-nodes",
-      "-subj",
-      `/CN=${name}`,
-      "-keyout",
-      `${name}.key`,
-      "-out",
-      `${name}.csr`,
-    );
-    run(
-      "x509",
-      "-req",
-      "-in",
-      `${name}.csr`,
-      "-days",
-      "1",
-      "-sha256",
-      "-extfile",
-      "leaf.cnf",
-      "-out",
-      `${name}.pem`,
-      ...(trusted
-        ? ["-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial"]
-        : ["-signkey", `${name}.key`]),
-    );
-    return { ca, cert: read(`${name}.pem`), key: read(`${name}.key`) };
-  }
-  return {
-    server: leaf("service", SERVICE, "serverAuth"),
-    wrongServer: leaf("wrong-service", "*.localhost", "serverAuth"),
-    client: leaf("runtime", "protected-runtime.localhost", "clientAuth"),
-    wrongClient: leaf("wrong-runtime", "wrong.localhost", "clientAuth"),
-    untrustedClient: leaf("untrusted-runtime", "protected-runtime.localhost", "clientAuth", false),
-  };
-}
 
 async function bind(server: Server) {
   const listening = once(server, "listening");
@@ -1043,7 +960,9 @@ async function proveForegroundReads(
               hostMode,
               fixed
                 ? {
-                    ...calendarSource,
+                    id: calendarSource.id,
+                    revoked: calendarSource.revoked,
+                    selectedCalendars: calendarSource.selectedCalendars,
                     generation: "reviewed-generation",
                     tls: tls.client,
                     async assertEnabled(binding) {

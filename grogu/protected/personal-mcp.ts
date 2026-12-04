@@ -21,6 +21,7 @@ import { Memory } from "typebox/system";
 import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { isPlainObject } from "../../src/infra/plain-object.js";
+import type { LocalMainConnectorHost } from "./main-connector-grant.js";
 import {
   appleCalendarEventListTool,
   createAppleCalendarReadPolicy,
@@ -85,7 +86,7 @@ type ForegroundCalendarSelection = Readonly<
 export type SyntheticForegroundCalendarList = ForegroundCalendarSelection &
   Readonly<Pick<PersonalMcpConnector, "client">>;
 export type LocalForegroundCalendarList = ForegroundCalendarSelection &
-  Readonly<{ operator: ForegroundPersonalReadOperator }>;
+  Readonly<{ operator: ForegroundPersonalReadOperator; main?: LocalMainConnectorHost }>;
 
 export type SyntheticForegroundRecentMessages = Readonly<
   Pick<PersonalMcpConnector, "id" | "profileId" | "client" | "revoked">
@@ -397,9 +398,80 @@ export function createForegroundCalendarList(
   const reviewed = createReviewedChoices(profileId, selection);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
+  const status =
+    "operator" in source ? createForegroundConnectionStatus("calendar", source) : undefined;
+  const prepare = (
+    authority: RunAuthority,
+    sessionHash: string,
+    { calendarId }: (typeof selection)[number],
+    window: Pick<ProtectedForegroundCalendarListInput, "start" | "end" | "limit">,
+  ) => {
+    if (!available(authority.profileId, sessionHash) || (admission && !admission.canPrepare())) {
+      throw unavailable();
+    }
+    const read = broker.bindPrivateRead(authority, sessionHash);
+    if (!read) {
+      throw unavailable();
+    }
+    const args = { calendarId, ...window };
+    const { approval, signal } = read.prepare(
+      { connectionId: id, tool: appleCalendarEventListTool, arguments: args },
+      (text) => projectAppleCalendarEvents(text, args, ids),
+    );
+    return { approval, signal, complete: read.complete };
+  };
   return {
     available,
-    status: "operator" in source ? createForegroundConnectionStatus("calendar", source) : undefined,
+    status,
+    prepareMainRead(authority: RunAuthority, sessionHash: string) {
+      const selected = selection[0];
+      if (
+        !selected ||
+        !status ||
+        !admission?.canPrepare() ||
+        !available(authority.profileId, sessionHash)
+      ) {
+        return undefined;
+      }
+      const assertCurrent = () => {
+        revoked.throwIfAborted();
+        assertRun(authority);
+      };
+      return {
+        assertCurrent,
+        async read(invocation?: AbortSignal) {
+          assertCurrent();
+          const signal = invocation
+            ? AbortSignal.any([authority.signal, invocation])
+            : authority.signal;
+          const start = Date.now();
+          const { approval, complete } = prepare({ ...authority, signal }, sessionHash, selected, {
+            start: new Date(start).toISOString(),
+            end: new Date(start + 7 * 86_400_000).toISOString(),
+            limit: 10,
+          });
+          // Main's admitted turn authorizes only this fixed operation, not a Settings approval.
+          return await complete(
+            { id: approval.id, decision: "allow_once" },
+            {
+              signal,
+              assertCurrent,
+              async revalidate() {
+                if (!(await status.observe(signal))) {
+                  throw unavailable();
+                }
+              },
+              release(text) {
+                if (text === null) {
+                  throw unavailable();
+                }
+                return text;
+              },
+            },
+          );
+        },
+      };
+    },
     forgetChoices: reviewed.forgetChoices,
     choices(member: string, sessionHash: string): ProtectedForegroundCalendarChoices {
       if (!available(member, sessionHash)) {
@@ -413,32 +485,20 @@ export function createForegroundCalendarList(
       { choiceId, start, end, limit }: ProtectedForegroundCalendarListInput,
     ) {
       const selected = reviewed.resolve(sessionHash, choiceId)?.entry;
-      if (
-        !selected ||
-        !available(authority.profileId, sessionHash) ||
-        (admission && !admission.canPrepare())
-      ) {
+      if (!selected) {
         throw unavailable();
       }
-      const read = broker.bindPrivateRead(authority, sessionHash);
-      if (!read) {
-        throw unavailable();
-      }
-      const args = { calendarId: selected.calendarId, start, end, limit };
-      const { approval, signal } = read.prepare(
-        {
-          connectionId: id,
-          tool: appleCalendarEventListTool,
-          arguments: args,
-        },
-        (text) => projectAppleCalendarEvents(text, args, ids),
-      );
+      const { approval, signal, complete } = prepare(authority, sessionHash, selected, {
+        start,
+        end,
+        limit,
+      });
       const disclosure: ProtectedForegroundCalendarListApproval = {
         id: approval.id,
         expiresAt: approval.expiresAt,
         operation: { kind: "calendar_events", calendarLabel: selected.label, start, end, limit },
       };
-      return { disclosure, signal, complete: read.complete };
+      return { disclosure, signal, complete };
     },
   };
 }

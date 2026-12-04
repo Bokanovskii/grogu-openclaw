@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedPersonalConnectionRead } from "@openclaw/gateway-protocol/protected";
 import type { ProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
-import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import type { ProtectedAutomationStorageRecord } from "../../src/state/protected-automations.js";
-import type { FreshScheduledStart } from "./automation-lifecycle-store.js";
+import {
+  bindFreshScheduledOccurrence,
+  type FreshScheduledStart,
+} from "./automation-lifecycle-store.js";
 import { createPersonalMcpBroker, type PersonalMcpConnector } from "./personal-mcp.js";
-import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 type SyntheticPausedGrant = Readonly<{
   profileId: string;
@@ -171,9 +172,10 @@ export function createSyntheticScheduledPersonalRead(
     },
     // Called only inside the lifecycle store's settled fresh-start branch, never from history.
     start(
-      { occurrence }: FreshScheduledStart,
+      start: FreshScheduledStart,
       live: { member: ProtectedAdmissionIdentity; assertCurrent(): void; signal: AbortSignal },
     ) {
+      const { occurrence } = start;
       if (
         retirement.signal.aborted ||
         boundRevision === undefined ||
@@ -186,22 +188,11 @@ export function createSyntheticScheduledPersonalRead(
       ) {
         return undefined;
       }
-      const captured = Object.freeze({ ...occurrence });
-      const context = captureProtectedStateWorkerContext(stateDir);
-      const occurrenceCurrent = async () => {
-        live.assertCurrent();
-        const allowed = await runOpenClawStateWorkerOperation(
-          context,
-          (worker) =>
-            worker.execute({
-              type: "protectedAutomationLifecycle.scheduledOccurrenceCurrent",
-              input: { occurrence: captured, member },
-            }),
-          { assertCurrent: live.assertCurrent, signal: live.signal },
-        );
-        live.assertCurrent();
-        return allowed;
-      };
+      const { occurrence: captured, isCurrent: occurrenceCurrent } = bindFreshScheduledOccurrence(
+        stateDir,
+        start,
+        live,
+      );
       const currentAt = (generation: number) =>
         !pendingPatches &&
         generation === patchGeneration &&

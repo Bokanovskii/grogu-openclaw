@@ -229,39 +229,41 @@ void test("a settled scheduled personal read failure is visible only in its owne
     kind: "calendar" as const,
   };
   await restart({
-    grant: {
-      profileId: member.profileId,
-      automationId: automation.id,
-      definitionRevision: Number(automation.version),
+    syntheticScheduledPersonalRead: {
+      grant: {
+        profileId: member.profileId,
+        automationId: automation.id,
+        definitionRevision: Number(automation.version),
+        operation,
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        revoked: new AbortController().signal,
+      },
+      member: {
+        id: member.id,
+        profileId: member.profileId,
+        issuer: member.issuer,
+        subject: member.subject,
+        revision: member.revision,
+      },
       operation,
-      expiresAt: Number.MAX_SAFE_INTEGER,
-      revoked: new AbortController().signal,
-    },
-    member: {
-      id: member.id,
-      profileId: member.profileId,
-      issuer: member.issuer,
-      subject: member.subject,
-      revision: member.revision,
-    },
-    operation,
-    onOccurrence(scope) {
-      occurrenceId = scope.occurrence.runId;
-    },
-    async inspectFailureForTest(occurrence) {
-      inspected++;
-      const decision = await grantCommand({
-        ...grantScope,
-        definitionRevision: occurrence.definitionRevision,
-        action: "check",
-        binding,
-        epoch,
-      });
-      if (decision.status === "needs_review" || decision.status === "binding_mismatch") {
-        return decision.status;
-      }
-      assert.equal(decision.status, "grant_matches");
-      return connection;
+      onOccurrence(scope) {
+        occurrenceId = scope.occurrence.runId;
+      },
+      async inspectFailureForTest(occurrence) {
+        inspected++;
+        const decision = await grantCommand({
+          ...grantScope,
+          definitionRevision: occurrence.definitionRevision,
+          action: "check",
+          binding,
+          epoch,
+        });
+        if (decision.status === "needs_review" || decision.status === "binding_mismatch") {
+          return decision.status;
+        }
+        assert.equal(decision.status, "grant_matches");
+        return connection;
+      },
     },
   });
   const item = `/automations/${automation.id}`;
@@ -355,12 +357,69 @@ void test("a settled scheduled personal read failure is visible only in its owne
   );
 
   const paused = await setEnabled(enabled.version, false);
-  await setEnabled(paused.version, true);
+  const resumed = await setEnabled(paused.version, true);
   const ordinary = await runScheduled();
   assert.equal(ordinary.errorCode, "turn_failed");
   assert.notEqual(ordinary.id, occurrenceId);
   assert.equal(inspected, 5, "retired injection cannot project a personal read failure");
   assert.equal(modelTurns, 1);
+
+  const calendarScope = { ...grantScope, definitionRevision: Number(resumed.version) };
+  const calendarReview = await grantCommand({ ...calendarScope, action: "prepare", binding });
+  assert.equal(calendarReview.status, "review_prepared");
+  const calendarGrant = await grantCommand({
+    ...calendarScope,
+    action: "approve",
+    epoch: calendarReview.epoch,
+  });
+  assert.equal(calendarGrant.status, "grant_recorded");
+  const continuity = new AbortController();
+  const readerSteps: string[] = [];
+  await restart({
+    localScheduledCalendarRead: {
+      registration: {
+        ...calendarScope,
+        ...binding,
+        kind: "scheduled-calendar",
+        profileId: member.profileId,
+        epoch: calendarGrant.epoch,
+      },
+      selectedCalendarIds: ["test-calendar"],
+      arguments: {
+        calendarId: "test-calendar",
+        start: "2026-03-01T00:00:00Z",
+        end: "2026-03-02T00:00:00Z",
+        limit: 3,
+      },
+      revoked: new AbortController().signal,
+      continuity: continuity.signal,
+      host: {
+        async observeStatus(requested) {
+          readerSteps.push("status");
+          return requested;
+        },
+        async admit(launch, _signal, verify) {
+          await verify();
+          readerSteps.push("admit");
+          continuity.abort();
+          return {
+            binding: launch,
+            async call() {
+              readerSteps.push("read");
+              return { content: [{ type: "text", text: "not released" }] };
+            },
+          };
+        },
+        async retire(launch) {
+          readerSteps.push("retire");
+          return launch;
+        },
+      },
+    },
+  });
+  assert.equal((await runScheduled()).errorCode, "turn_failed");
+  assert.deepEqual(readerSteps, ["status", "admit", "retire"]);
+  assert.equal(modelTurns, 1, "lost Calendar continuity must not fall through to a model turn");
   t.diagnostic(
     `scheduled-personal-read-http ${JSON.stringify({
       runs: [missing, unavailable, reconnect],

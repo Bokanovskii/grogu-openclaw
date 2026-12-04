@@ -33,6 +33,16 @@ import { ProtectedError } from "./errors.js";
 import type { SyntheticScheduledPersonalReadOwner } from "./personal-mcp-scheduled-grant.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
+type SyntheticPatch = NonNullable<ReturnType<SyntheticScheduledPersonalReadOwner["beginPatch"]>>;
+type ScheduledReadPatchOwner = {
+  beginPatch(
+    profileId: string,
+    id: string,
+  ):
+    | (Pick<SyntheticPatch, "retire" | "finish"> &
+        Partial<Pick<SyntheticPatch, "prepareEnable">> & { onCommitted?(): void })
+    | undefined;
+};
 function context(stateDir: string) {
   return captureProtectedStateWorkerContext(stateDir);
 }
@@ -341,7 +351,7 @@ async function patchProtectedAutomationRecord(
     StorageAdmission,
     "chargeAutomationPatch" | "settleAutomationPatch" | "assertResult"
   >,
-  scheduledRead?: SyntheticScheduledPersonalReadOwner,
+  scheduledRead?: ScheduledReadPatchOwner,
 ) {
   const patch = scheduledRead?.beginPatch(input.profileId, input.automationId);
   let native:
@@ -366,7 +376,7 @@ async function patchProtectedAutomationRecord(
     const workerContext = context(stateDir);
     const review =
       input.enabled === true && !input.definition
-        ? patch?.prepareEnable(current, input.now)
+        ? patch?.prepareEnable?.(current, input.now)
         : undefined;
     const result = await patchProtectedAutomationWithAdmission(
       workerContext,
@@ -376,6 +386,7 @@ async function patchProtectedAutomationRecord(
         admitStorage: ({ currentStoredBytes, nextStoredBytes }) =>
           storage.chargeAutomationPatch(currentStoredBytes, nextStoredBytes),
         onStorageCommitted: ({ currentStoredBytes, committedStoredBytes }) => {
+          patch?.onCommitted?.();
           if (input.enabled === false) {
             patch?.retire();
           }
@@ -451,7 +462,7 @@ export async function saveProtectedAutomationPatch(
   authority: ProtectedAutomationMutationAuthority,
   deps: {
     revalidate: () => Promise<void>;
-    scheduledRead?: SyntheticScheduledPersonalReadOwner;
+    scheduledRead?: ScheduledReadPatchOwner;
     schedulerAvailable?: boolean;
     provision?: () => Promise<void>;
     admitStorage?: () => Promise<

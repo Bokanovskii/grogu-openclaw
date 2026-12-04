@@ -3555,7 +3555,8 @@ the slot and change its token in the same transaction. Resume cannot restore
 permission, even if the revision and timestamp did not change. Deletion
 removes the slot. The private check returns `needs_review` for absent or
 retired grants and `binding_mismatch` for a different token or read binding.
-It has no HTTP, UI, or runner caller, and it does not authorize an occurrence.
+It has no review or revoke route or UI. A matching record alone does not
+authorize an occurrence.
 
 The worker installs the table on first review. No global schema version changes.
 Existing databases receive no grants, and startup and ordinary job patches do
@@ -3587,6 +3588,25 @@ definition edit generation, and connector lifetime. The private test sink
 receives only the broker's text projection, up to 32 KiB. No production
 connector, model input, transcript, notification, or result store receives it.
 This fixture does not admit unattended Gmail reads.
+
+The separate source-only Calendar seam accepts one trusted process binding:
+owner profile, automation and revision, connection and generation, approved
+grant epoch, and immutable policy ID for a fixed, bounded event-list request.
+It is off without an injected host and independent revocation continuity.
+Restored grant rows cannot supply that continuity. The runner checks the exact
+grant and live occurrence before launch, dispatch, and completion. Readiness is
+observation only. An attempted launch always requires an exact retirement
+receipt; uncertain retirement fences the process slot. The broker bounds the
+reply and discards it. If a selected run loses authority, it stops before the
+model and uses the ordinary failure outcome. No Calendar data goes to a model,
+chat, result store, or notification.
+
+The installed helper still accepts only its pinned foreground login. It cannot
+back the scheduled seam. Activation requires a separate reviewed native
+registration and durable run/retirement fence, fixed mTLS and console/TCC
+qualification, and independent continuity proof after release, restart, or
+restore. The seam does not change host configuration, native permissions, or
+release readiness.
 
 The configured owner can negotiate `scheduled-personal-read-failures-v1`
 alongside `automation-runs-v1` on `GET /automations/:id/run-history`. A run chat

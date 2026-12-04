@@ -350,6 +350,10 @@ import {
 } from "./models.js";
 import type { createOwnerGmail } from "./owner-gmail.js";
 import {
+  createScheduledCalendarRead,
+  type ScheduledCalendarRead,
+} from "./personal-mcp-scheduled-calendar.js";
+import {
   createSyntheticScheduledPersonalRead,
   type SyntheticScheduledPersonalRead,
 } from "./personal-mcp-scheduled-grant.js";
@@ -718,6 +722,7 @@ export function createProtectedHttp(options: {
   syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
   ownerGmail?: ReturnType<typeof createOwnerGmail>;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
+  localScheduledCalendarRead?: ScheduledCalendarRead;
   /** Off unless the host injects a reader; unchanged sources skip scheduled model runs. */
   readAutomationSourceCursor?: ProtectedAutomationSourceCursorReader;
   readPersonalConnectionsStatus?: (
@@ -1140,10 +1145,20 @@ export function createProtectedHttp(options: {
       complete: PrivatePersonalRead["complete"];
     }
   >();
-  const scheduledPersonalRead = createSyntheticScheduledPersonalRead(
-    options.stateDir,
-    options.syntheticScheduledPersonalRead,
-  );
+  const { localScheduledCalendarRead, syntheticScheduledPersonalRead } = options;
+  if (localScheduledCalendarRead && (!options.ownerSubject || syntheticScheduledPersonalRead)) {
+    throw new Error(
+      "Scheduled Calendar requires a configured owner and an exclusive host binding.",
+    );
+  }
+  const scheduledPersonalRead =
+    localScheduledCalendarRead && options.ownerSubject
+      ? createScheduledCalendarRead(
+          options.stateDir,
+          { issuer: options.accessIssuer, subject: options.ownerSubject },
+          localScheduledCalendarRead,
+        )
+      : createSyntheticScheduledPersonalRead(options.stateDir, syntheticScheduledPersonalRead);
   const releaseMaintenance = createProtectedMaintenance();
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
@@ -5254,17 +5269,17 @@ export function createProtectedHttp(options: {
               protectedAutomationAgentId,
             );
           }
-          if (
-            "inspectScheduledReadFailure" in start &&
-            start.inspectScheduledReadFailure &&
-            isDeepStrictEqual(automationOperator, member)
-          ) {
-            const failure = await start.inspectScheduledReadFailure();
-            if (failure) {
-              await runAuthority.revalidate();
-              failure.assertCurrent();
-              scheduledReadFailure = failure;
-              throw new Error("The scheduled personal read could not run.");
+          if ("inspectScheduledReadFailure" in start && start.inspectScheduledReadFailure) {
+            if (isDeepStrictEqual(automationOperator, member)) {
+              const failure = await start.inspectScheduledReadFailure();
+              if (failure) {
+                await runAuthority.revalidate();
+                failure.assertCurrent();
+                scheduledReadFailure = failure;
+                throw new Error("The scheduled personal read could not run.");
+              }
+            } else if (localScheduledCalendarRead) {
+              throw new Error("The scheduled Calendar owner changed.");
             }
           }
           const turn = await executeProtectedAutomationTurn(

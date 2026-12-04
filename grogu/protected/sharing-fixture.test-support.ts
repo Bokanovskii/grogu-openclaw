@@ -262,10 +262,13 @@ export async function createSharingFixture(
     },
     stop: () => app.shutdown(),
     restart: async (
-      syntheticScheduledPersonalRead?: typeof httpOptions.syntheticScheduledPersonalRead,
+      scheduledRead?: Pick<
+        typeof httpOptions,
+        "syntheticScheduledPersonalRead" | "localScheduledCalendarRead"
+      >,
     ) => {
       await app.shutdown();
-      app = createProtectedHttp({ ...httpOptions, syntheticScheduledPersonalRead });
+      app = createProtectedHttp({ ...httpOptions, ...scheduledRead });
       await app.startAutomations(() => {});
     },
   };

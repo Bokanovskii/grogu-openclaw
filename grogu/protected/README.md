@@ -271,6 +271,9 @@ Clients negotiate `member-scripts-v1` through `X-Alcove-Capabilities`.
 The `/me` response then includes `capabilities.scripts` with `available` and `reason`.
 The reason is `disabled`, `unavailable`, or `ready`.
 Only `ready` permits the host to bind temporary tools to an admitted turn.
+Main, ordinary chats, automation chats, and scheduled runs use the same script
+broker. Each turn gets its own scratch space and input grants; isolated
+automations still have no member-library or saved-memory access.
 Older clients receive neither this capability nor the optional script activity details.
 
 Cold preparation waits at most 120 seconds for native boot admission. It repeats
@@ -4189,14 +4192,12 @@ such as image, PDF, speech, video, and music generation, stay off.
 
 Protected turns restrict their tools, so OpenClaw builds its minimal system
 prompt and puts the shared Alcove header in its `## Subagent Context` section.
-Then it adds `## Current agent:` with the agent's intent and short skill
-descriptions. Full skill guidance enters the conversation only when read.
-Main-turn requests with the same date and reasoning level
-have the same tool list and the same system text up to `## Current agent:`, for
-every member and agent. That makes the header part of a shared prefix that
-providers can cache. A shared prefix does not guarantee a cache hit; check
-provider usage metrics for that. Mentioned and routed agents run as native
-children with fewer tools, so their prefix differs from main turns.
+Main, ordinary chats, and automations share the same Alcove text up to
+`## Context access`. Then they get the access guidance for their scope and
+`## Current agent:` with the agent's intent and short skill descriptions. Full
+skill guidance enters the conversation only when read. Available tool schemas
+can differ by grant; a shared prompt prefix does not guarantee a provider cache
+hit. Mentioned and routed agents still run as native children with fewer tools.
 
 The service sets `agents.defaults.skipBootstrap`, so child runs do not create
 `BOOTSTRAP.md` in the shared workspace. Members cannot finish that onboarding.

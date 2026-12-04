@@ -1,4 +1,5 @@
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
+import type { ExistingOrdinaryChatPrivacyTarget } from "./deployment-control.js";
 import {
   createForegroundPersonalReadSlot,
   type ForegroundPersonalReadOperator,
@@ -21,6 +22,7 @@ type Connector = Readonly<{
 type MainRegistration = Readonly<{
   admission: Pick<ProtectedAdmissionIdentity, "id" | "revision">;
   model: string;
+  ordinary?: ExistingOrdinaryChatPrivacyTarget;
 }>;
 
 type FixedReader = Omit<Connector, "operator"> &
@@ -101,8 +103,9 @@ export function composeProtectedPersonalConnectionHost(
   }
   const { profileId, sessionId } = host;
   const slot = createForegroundPersonalReadSlot();
-  const bindMain = ({ admission, model }: MainRegistration) => ({
+  const bindMain = ({ admission, model, ordinary }: MainRegistration) => ({
     model,
+    ...(ordinary && { ordinary: { ...ordinary, sessionHash: sessionId } }),
     owner: {
       id: admission.id,
       revision: admission.revision,

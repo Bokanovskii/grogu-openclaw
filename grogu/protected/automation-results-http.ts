@@ -1,3 +1,4 @@
+import { withoutAutomationNoticeMarkers } from "./automation-notification-text.js";
 import {
   listProtectedAutomationRunRecords,
   readProtectedAutomationRunRecord,
@@ -22,21 +23,21 @@ export async function handleProtectedAutomationResultsRoute(
   }
   const list = runsPath.exec(request.pathname);
   if (list) {
-    return {
-      status: 200,
-      body: await listProtectedAutomationRunRecords(stateDir, list[1]!, authority),
-    };
+    const result = await listProtectedAutomationRunRecords(stateDir, list[1]!, authority);
+    for (const run of result.runs) {
+      run.text = withoutAutomationNoticeMarkers(run.text);
+    }
+    return { status: 200, body: result };
   }
   const detail = runPath.exec(request.pathname);
   if (detail) {
-    return {
-      status: 200,
-      body: await readProtectedAutomationRunRecord(
-        stateDir,
-        { automationId: detail[1]!, id: detail[2]! },
-        authority,
-      ),
-    };
+    const result = await readProtectedAutomationRunRecord(
+      stateDir,
+      { automationId: detail[1]!, id: detail[2]! },
+      authority,
+    );
+    result.run.text = withoutAutomationNoticeMarkers(result.run.text);
+    return { status: 200, body: result };
   }
   return undefined;
 }

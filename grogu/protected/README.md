@@ -2824,13 +2824,20 @@ The run prompt, including managed Research, asks for the final report and any
 and a short headline, two to four short bullets with the key fact in bold, an
 optional action or source link, under about 70 words of plain Markdown, and no
 preamble, signoff, or audit footer.
+When an automation notifies, the final answer encloses one report between
+`[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`. Each marker is on its own
+line. The same rule applies to the message in an automation's staged Main post.
+Main and push previews use only the marked report. Missing, empty, or duplicate
+markers prevent a new Main post. The markers do not appear in the visible report
+or run history. Text outside the markers stays in run history.
 Runs of an automation with `doneWhen` also get the run-bound `automation_complete`
 tool, which takes only a `reason` of at most 500 characters. The call records the
 intent for the running automation only. After the run saves its result, the host
 rechecks ownership and the active run, then pauses the automation with the same
 enabled-only patch as a member pause, before the run finish plans another check.
-That result starts with `✅ Done: <doneWhen> — paused.` and the reason, and
-always alerts. A run that fails or is interrupted after the call does not pause;
+The completed watch alerts with its saved report, not the completion condition
+or the tool's reason. The automation record shows that it paused.
+A run that fails or is interrupted after the call does not pause;
 the automation keeps its schedule and shows the failed run. Repeat calls in a run are idempotent.
 Ordinary, setup, managed Research, and follower contexts never receive the tool.
 

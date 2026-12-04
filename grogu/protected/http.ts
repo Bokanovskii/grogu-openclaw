@@ -221,6 +221,11 @@ import {
   type ProtectedAutomationLifecycleAuthority,
   type ProtectedAutomationLifecycleOwnerAuthority,
 } from "./automation-lifecycle-store.js";
+import {
+  automationNoticeClose,
+  automationNoticeOpen,
+  withoutAutomationNoticeMarkers,
+} from "./automation-notification-text.js";
 import { handleProtectedAutomationResultsRoute } from "./automation-results-http.js";
 import {
   listProtectedPublicAutomationRunRecords,
@@ -4914,11 +4919,11 @@ export function createProtectedHttp(options: {
       isolated: admission.contextAccess === "isolated",
     });
     const completable = Boolean(definition.doneWhen) && !researchLane && !managed;
-    let completedReason: string | undefined;
+    let completed = false;
     // Only the intent is recorded here. The host pauses after this run saves its result, so a
     // failed or interrupted run keeps its schedule instead of pausing without a report.
-    const completeAutomation = async (reason: string): Promise<AutomationCompleteResult> => {
-      completedReason ??= reason;
+    const completeAutomation = async (): Promise<AutomationCompleteResult> => {
+      completed = true;
       return { status: "recorded" };
     };
     const prompt = [
@@ -4929,7 +4934,8 @@ export function createProtectedHttp(options: {
         ? "A successful scheduled report alerts by default, even with no change. Call notification_decision with notify:false only if this member's explicit notification intent says not to alert on this result. Never suppress a report simply because it is routine. The host enforces quiet hours."
         : "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main.",
       "Record a positive decision before calling sessions_send mode=post to Main.",
-      'Write any Main post or alert as short, self-contained Markdown. Lead with the specific subject and what happened, so it makes sense without previous chats. State why it matters to the member. Use a short paragraph, and use bullets only for distinct supporting facts. Explain unfamiliar names or acronyms on first use and distinguish confirmed facts from reported claims. Add a useful source or next action when available. The host labels the automation and Research topic; don\'t repeat that label. Omit internal budgets, retry schedules, access rules, staging, and delivery failures. Never use a generic heading like "Result ready".',
+      `When notifying, enclose only the member-facing report in your final answer between ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line. Use the same markers around the message argument of any Main post. Include one nonempty marked report, never a second pair. Text outside the pair is not delivered. Keep run summaries, completion status, scheduling, source budgets, and notification or delivery decisions out of that report.`,
+      'Write any Main post or alert as short, self-contained Markdown. Start with one emoji and a short headline that names the specific subject and what happened. Make it clear without previous chats. State why it matters to the member. Use a short paragraph, and use bullets only for distinct supporting facts. Explain unfamiliar names or acronyms on first use and distinguish confirmed facts from reported claims. Add a useful source or next action when available. The host labels the automation and Research topic; don\'t repeat that label. Omit internal budgets, retry schedules, access rules, staging, and delivery failures. Never use a generic heading like "Result ready".',
       ...(definition.doneWhen
         ? [
             `Completion intent: ${definition.doneWhen}`,
@@ -4991,19 +4997,19 @@ export function createProtectedHttp(options: {
         }
         notify = decision;
       },
-      authorizeAutomationMainPost: (text) => {
-        if ((notificationsDisabled || notify !== true) && completedReason === undefined) {
+      authorizeAutomationMainPost: (message) => {
+        if ((notificationsDisabled || notify !== true) && !completed) {
           throw new ProtectedError(
             409,
             "notification_not_requested",
             "Post to Main only after notification_decision confirms a useful update.",
           );
         }
-        if (!hasMemberFacingMainAlert(text)) {
+        if (!hasMemberFacingMainAlert(message)) {
           throw new ProtectedError(
             409,
             "notification_not_useful",
-            "Keep routine checks and placeholder results in run history.",
+            "Use one marked, member-facing report. Keep internal or placeholder results in run history.",
           );
         }
         // A staged write can settle after a lost reply. Do not reverse its notification intent.
@@ -5024,21 +5030,17 @@ export function createProtectedHttp(options: {
     releaseChatCreation?.();
     await turn.response.body?.cancel();
     const result = await turn.completion;
-    if (result.outcome === "complete" && notify === undefined && !alertByDefault) {
+    if (result.outcome === "complete" && notify === undefined && !alertByDefault && !completed) {
       process.stderr.write(
         "Protected automation completed without a notification decision; no alert sent.\n",
       );
     }
     return {
-      // A completed watch always tells the member that it paused.
-      notify:
-        completedReason !== undefined || (!notificationsDisabled && (notify ?? alertByDefault)),
+      notify: completed || (!notificationsDisabled && (notify ?? alertByDefault)),
+      completed,
       mainPostStaged,
       ...result,
       proposedDelayMs: result.outcome === "complete" ? proposedDelayMs : undefined,
-      ...(completedReason !== undefined
-        ? { completed: { doneWhen: definition.doneWhen ?? "", reason: completedReason } }
-        : {}),
     };
   };
   type AutomationMember = Parameters<typeof automationAuthority>[0];
@@ -6087,15 +6089,15 @@ export function createProtectedHttp(options: {
               runId,
               completedAtMs: Date.now(),
               automationName: automation.definition.name,
-              privateFinalText: turn.completed
-                ? `✅ Done: ${turn.completed.doneWhen} — paused. ${turn.completed.reason}\n\n${reply.text}`
-                : reply.text,
+              privateFinalText: reply.text,
               notify:
                 turn.notify &&
-                (turn.completed !== undefined ||
-                  turn.mainPostStaged ||
+                (turn.mainPostStaged ||
                   (!isManagedResearchAutomation(member.profileId, automation.id) &&
-                    (trigger === "scheduled" || hasMemberFacingMainAlert(reply.text)))),
+                    hasMemberFacingMainAlert(
+                      reply.text,
+                      turn.completed || trigger === "scheduled",
+                    ))),
               ...(turn.mainPostStaged ? { mainPostStaged: true as const } : {}),
               transcript: {
                 sessionKey: chats.scope(runAuthority.authority, chatId).sessionKey,
@@ -8170,6 +8172,11 @@ export function createProtectedHttp(options: {
         const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, id, owner, sharedCheck);
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
+        if (chat.automationRun) {
+          for (const message of chat.messages) {
+            message.text = withoutAutomationNoticeMarkers(message.text);
+          }
+        }
         if (!hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)) {
           for (const message of chat.messages) {
             if (message.answeringModel) {
@@ -10336,6 +10343,9 @@ export function createProtectedHttp(options: {
           { automationId: publicRuns[1]!, id: publicRuns[2] },
           { ...authority, revalidate },
         );
+        for (const run of publicResults) {
+          run.text = withoutAutomationNoticeMarkers(run.text);
+        }
         if (publicRuns[2]) {
           if (!publicResults[0]) {
             return notFound();

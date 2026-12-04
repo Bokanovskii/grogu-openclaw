@@ -10,6 +10,7 @@ import type {
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import type { CompletionReceipt, ResearchPublication } from "../plugins/research-topics/schema.js";
+import { withoutAutomationNoticeMarkers } from "./automation-notification-text.js";
 import type {
   createProtectedChatDisclosures,
   ProtectedChatWriteAdmission,
@@ -274,7 +275,7 @@ export function createProtectedAutomationConversations(input: {
     mainMessageId?: string,
   ): Result => {
     if (!source.messages) {
-      return source.result;
+      return { ...source.result, text: withoutAutomationNoticeMarkers(source.result.text) };
     }
     const selected = mainMessageId
       ? source.messages.filter((message) => message.id === mainMessageId)

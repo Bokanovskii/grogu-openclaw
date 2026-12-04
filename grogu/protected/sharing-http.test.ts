@@ -1370,7 +1370,7 @@ void test("a detached automation reply holds its Main source and a marked source
   const topicId = "synthetic-topic";
   const card = await chats.appendConversationMessage(authority, chatId, {
     operationId: "synthetic-main-reply-card",
-    text: "Selected Main-only text.",
+    text: "[[GROGU_NOTIFICATION]]\nSelected Main-only text.\n[[/GROGU_NOTIFICATION]]",
     alert: { automationId: automation.id, resultId: result.id, topicId, runId, audience: "owner" },
   });
   const route = `/automations/${automation.id}/replies`;
@@ -1671,7 +1671,10 @@ void test("chat publications drain exact ordinary recovery and refuse marked sou
   const conversations = createProtectedAutomationConversations({
     chats,
     chatDisclosures: createProtectedChatDisclosures(),
-    readResult: async () => ({ text: "Synthetic ordinary notification.", alert }),
+    readResult: async () => ({
+      text: "[[GROGU_NOTIFICATION]]\nSynthetic ordinary notification.\n[[/GROGU_NOTIFICATION]]",
+      alert,
+    }),
     assertPublicationSource: async () => assert.fail("This is a standalone inbox notification."),
     withStorage: (_authority, _kind, operation) => operation(),
     assertIdle() {},
@@ -10028,7 +10031,7 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
       main.chatId,
       {
         operationId: `synthetic-main-report:${alertRunId}`,
-        text: "A synthetic Research finding.",
+        text: "[[GROGU_NOTIFICATION]]\nA synthetic Research finding.\n[[/GROGU_NOTIFICATION]]",
         alert: { ...source, resultId: randomUUID(), audience: "owner" },
       },
     );

@@ -4661,6 +4661,182 @@ void test("deleting a published automation unpublishes it and removes its follow
   }
 });
 
+void test("private artifact provenance fences shared files and widgets after restart", async (t) => {
+  const { call, ok, id, chats, restart, usersRoot, encryption, databasePath } =
+    await createSharingFixture(t, undefined, undefined, {
+      maxFileBytes: null,
+      proxyDisclosures: (request) =>
+        request.headers.has("x-test-mark-source-during-hold")
+          ? async (target) => markSourceDuringHold(target)
+          : undefined,
+    });
+  const caps = "sharing-v1,files-v1";
+  const authority = { profileId: id("owner"), assertCurrent() {} };
+  const source = await chats.create(authority);
+  const destination = await chats.create(authority);
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId: authority.profileId,
+    assertCurrent() {},
+    maxBytes: null,
+    encryption,
+  });
+  t.after(() => files.dispose());
+  const widget = await createCanvasDocument(
+    { title: "Synthetic widget", html: "<p>Private widget bytes</p>" },
+    { storage: { files, directory: `chats/${source.id}/widgets` } },
+  );
+  const action = (chatId: string, body: object, member: Member = "owner") =>
+    call(member, `/chats/${chatId}/files`, { method: "POST", body }, caps);
+  const create = (chatId: string, content: string, member?: Member) =>
+    action(chatId, { action: "create", filename: "notes.txt", encoding: "utf8", content }, member);
+  const { artifact: file } = await ok(await create(source.id, "Private file bytes"));
+  const { artifact: publicFile } = await ok(await create(destination.id, "Public file bytes"));
+  const library = await ok(await call("owner", "/artifacts", {}, caps));
+  const widgetArtifact = library.artifacts.find(
+    (artifact: { widgetId?: string }) => artifact.widgetId === widget.id,
+  );
+  assert.ok(widgetArtifact);
+  const link = (chatId: string, artifact: { id: string; version: string }, actionName = "attach") =>
+    action(chatId, { action: actionName, id: artifact.id, expectedVersion: artifact.version });
+  await ok(await link(destination.id, file));
+  await ok(await link(destination.id, widgetArtifact));
+  const { share } = await ok(
+    await call("owner", `/chats/${destination.id}/share`, { method: "POST" }),
+  );
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const shared = `/shared/chats/${authority.profileId}/${destination.id}`;
+  assert.equal(
+    await (await call("recipient", `${shared}/artifacts/${file.id}/download`, {}, caps)).text(),
+    "Private file bytes",
+  );
+
+  // Model a marker commit just before the entry confirms its source disclosure hold.
+  const held: string[] = [];
+  function markSourceDuringHold({
+    ownerProfileId,
+    chatId,
+  }: {
+    ownerProfileId: string;
+    chatId: string;
+  }) {
+    assert.equal(ownerProfileId, authority.profileId);
+    held.push(chatId);
+    if (chatId === source.id) {
+      const db = new DatabaseSync(databasePath);
+      try {
+        db.prepare(
+          "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+        ).run(ownerProfileId, chatId);
+      } finally {
+        db.close();
+      }
+    }
+  }
+  assert.equal(
+    (
+      await call(
+        "recipient",
+        `${shared}/artifacts/${file.id}/download`,
+        { headers: { "x-test-mark-source-during-hold": "1" } },
+        caps,
+      )
+    ).status,
+    404,
+  );
+  assert.deepEqual(held, [destination.id, source.id]);
+  await restart();
+
+  const fresh = await chats.create(
+    authority,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "owner-private",
+  );
+  const { artifact: freshFile } = await ok(await create(fresh.id, "Fresh private bytes"));
+  const update = (chatId: string, artifact: { id: string; version: string }) =>
+    action(chatId, {
+      action: "update",
+      id: artifact.id,
+      expectedVersion: artifact.version,
+      encoding: "utf8",
+      content: "Updated private bytes",
+    });
+  const responses = await Promise.all([
+    link(destination.id, freshFile),
+    update(fresh.id, publicFile),
+  ]);
+  assert.deepEqual(
+    responses.map((response) => response.status),
+    [404, 409],
+  );
+  for (const version of [freshFile.version, "stale"]) {
+    const refused = await link(destination.id, { ...freshFile, version }, "detach");
+    assert.equal(refused.status, 404);
+  }
+  const { artifact: updated } = await ok(await update(fresh.id, freshFile));
+  const { artifact: detached } = await ok(await link(fresh.id, updated, "detach"));
+  assert.deepEqual(detached.chatIds, []);
+  await ok(await link(fresh.id, detached));
+  const privateRead = await ok(await action(fresh.id, { action: "read", id: updated.id }));
+  assert.equal(Buffer.from(privateRead.content, "base64").toString(), "Updated private bytes");
+  assert.match(
+    (await ok(await call("owner", `/chats/${source.id}/widgets/${widget.id}`))).html,
+    /Private widget bytes/u,
+  );
+  const listed = await ok(await call("recipient", `${shared}/artifacts`, {}, caps));
+  assert.deepEqual(
+    listed.artifacts.map((artifact: { id: string }) => artifact.id),
+    [publicFile.id],
+  );
+  const legacy = await ok(await call("recipient", `${shared}/artifacts`));
+  assert.equal(legacy.artifacts.length, 1);
+  for (const route of [
+    `artifacts/${file.id}`,
+    `artifacts/${file.id}/download`,
+    `artifacts/${widgetArtifact.id}/widget`,
+    `widgets/${widget.id}`,
+  ]) {
+    assert.equal((await call("recipient", `${shared}/${route}`, {}, caps)).status, 404);
+  }
+  const { artifact: currentWidget } = await ok(
+    await call("owner", `/artifacts/${widgetArtifact.id}`, {}, caps),
+  );
+  assert.equal((await link(destination.id, currentWidget, "detach")).status, 404);
+  const ordinary = await chats.create(authority);
+  assert.equal((await link(ordinary.id, currentWidget)).status, 404);
+  const { chat: freshSummary } = await ok(await call("owner", `/chats/${fresh.id}`));
+  await ok(
+    await call("owner", `/chats/${fresh.id}`, {
+      method: "DELETE",
+      headers: { "if-match": freshSummary.version },
+    }),
+    204,
+  );
+  const { artifact: retained } = await ok(
+    await call("owner", `/artifacts/${updated.id}`, {}, caps),
+  );
+  assert.deepEqual(retained.chatIds, []);
+  assert.equal((await link(destination.id, retained)).status, 404);
+  assert.equal(
+    await (
+      await call("recipient", `${shared}/artifacts/${publicFile.id}/download`, {}, caps)
+    ).text(),
+    "Public file bytes",
+  );
+  const other = await chats.create({ profileId: id("recipient"), assertCurrent() {} });
+  const { artifact: otherFile } = await ok(
+    await create(other.id, "Other member bytes", "recipient"),
+  );
+  assert.equal(
+    await (await call("recipient", `/artifacts/${otherFile.id}/download`, {}, caps)).text(),
+    "Other member bytes",
+  );
+});
+
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);
   const authority = { profileId: id("owner"), assertCurrent() {} };

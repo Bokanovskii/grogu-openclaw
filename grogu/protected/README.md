@@ -1306,6 +1306,12 @@ outcomes without token or report text.
 To revoke access, stop the listener, run `report-reader revoke`, then restart
 the listener. Issuing another grant replaces the old token.
 
+New reports on Main automation alerts retain the automation ID and run ID
+from the alert. The report links telemetry only for the same member's exact
+run. Main alert reports do not capture a full chat or a preceding user prompt.
+For older reports, the owner can see the source when the exact original
+alert remains available; the service does not backfill old rows.
+
 ### Import the owner's personal Research topics
 
 `run research-import --json` copies the owner's own personal-Gateway Research
@@ -3019,7 +3025,7 @@ valid key and encryption marker. It refuses a missing or plaintext database
 instead of creating or migrating it. Stop the listener and use the maintenance
 command below to provision or migrate plaintext state.
 Protected encrypted agent databases use schema version 26 so older builds
-refuse them. Protected shared-state databases use schema version 25. Ordinary
+refuse them. Protected shared-state databases use schema version 26. Ordinary
 personal Grogu databases keep the upstream schemas and versions. When merging
 this fork with upstream, select unused protected versions above the updated
 upstream versions. Update the protected-version contracts, migration checks,

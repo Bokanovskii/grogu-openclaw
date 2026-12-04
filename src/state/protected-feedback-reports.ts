@@ -242,6 +242,7 @@ export function submitProtectedFeedbackReport(
     description: string;
     now: number;
     storageOverheadBytes: number;
+    automation?: ProtectedReportRecord["automation"];
     chatReference?: ProtectedReportChatReference;
   },
 ):
@@ -311,16 +312,19 @@ export function submitProtectedFeedbackReport(
       const reportId = randomUUID();
       const context = reportDescriptionContext(reportId);
       const storedDescription = sealSqliteStorageText(db, input.description, context);
+      const telemetry = queries
+        .selectFrom("protected_feedback_runs")
+        .select(["id", "provider", "model", "agent_id"])
+        .where("profile_id", "=", input.profileId);
       const run = executeSqliteQuerySync(
         db,
-        queries
-          .selectFrom("protected_feedback_runs")
-          .select(["id", "provider", "model", "agent_id"])
-          .where("profile_id", "=", input.profileId)
-          .where("chat_id", "=", input.chatId)
-          .where("response_id", "=", input.responseId)
-          .orderBy("created_at", "desc")
-          .limit(1),
+        (input.automation
+          ? telemetry.where("id", "=", input.automation.runId).where("origin", "=", "automation")
+          : telemetry
+              .where("chat_id", "=", input.chatId)
+              .where("response_id", "=", input.responseId)
+              .orderBy("created_at", "desc")
+        ).limit(1),
       ).rows[0];
       executeSqliteQuerySync(
         db,
@@ -331,6 +335,8 @@ export function submitProtectedFeedbackReport(
           chat_id: input.chatId,
           response_id: input.responseId,
           run_id: run?.id ?? null,
+          automation_id: input.automation?.automationId ?? null,
+          automation_run_id: input.automation?.runId ?? null,
           provider: run?.provider ?? null,
           model: run?.model ?? null,
           agent_id: run?.agent_id ?? null,
@@ -471,6 +477,9 @@ function reportRecord(
     chatId: row.chat_id,
     responseId: row.response_id,
     runId: row.run_id,
+    ...(row.automation_id && row.automation_run_id
+      ? { automation: { automationId: row.automation_id, runId: row.automation_run_id } }
+      : {}),
     metrics: run ? toRun(run) : null,
     files: evidence === "available" && run ? parseProducedFiles(run.files_json) : [],
   };
@@ -487,6 +496,8 @@ const reportSelect = (queries: Db) =>
       "r.chat_id",
       "r.response_id",
       "r.run_id",
+      "r.automation_id",
+      "r.automation_run_id",
       "r.provider",
       "r.model",
       "r.agent_id",

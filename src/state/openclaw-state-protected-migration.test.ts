@@ -23,6 +23,7 @@ import {
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
@@ -375,6 +376,7 @@ const predecessors = [
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
+  PROTECTED_INBOX_READ_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -461,7 +463,13 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
             ? "DROP TABLE protected_owner_private_chats;"
             : ""
         }
-        ALTER TABLE protected_automation_owner_inbox DROP COLUMN read_at_ms;
+        ${
+          previousVersion < PROTECTED_INBOX_READ_SCHEMA_VERSION
+            ? "ALTER TABLE protected_automation_owner_inbox DROP COLUMN read_at_ms;"
+            : ""
+        }
+        ALTER TABLE protected_feedback_reports DROP COLUMN automation_id;
+        ALTER TABLE protected_feedback_reports DROP COLUMN automation_run_id;
         INSERT INTO protected_automation_owner_inbox
           (run_id, automation_id, profile_id, result_id, created_at_ms, charged_bytes)
           VALUES ('kept-run', 'automation', 'member', 'kept-result', 13, 1);
@@ -534,6 +542,11 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       expect(
         reader.prepare("SELECT run_id, read_at_ms FROM protected_automation_owner_inbox").all(),
       ).toEqual([{ run_id: "kept-run", read_at_ms: null }]);
+      expect(
+        reader
+          .prepare("SELECT automation_id, automation_run_id FROM protected_feedback_reports")
+          .all(),
+      ).toEqual([]);
       expect(
         reader
           .prepare(

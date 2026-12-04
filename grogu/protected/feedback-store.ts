@@ -81,6 +81,7 @@ export function submitProtectedFeedbackReport(
     description: string;
     now: number;
     storageOverheadBytes: number;
+    automation?: ProtectedReportRecord["automation"];
     chatReference?: ProtectedReportChatReference;
   },
 ) {

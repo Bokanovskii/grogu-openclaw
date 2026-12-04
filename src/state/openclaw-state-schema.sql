@@ -2835,6 +2835,8 @@ CREATE TABLE IF NOT EXISTS protected_feedback_reports (
   chat_id TEXT NOT NULL,
   response_id TEXT NOT NULL,
   run_id TEXT REFERENCES protected_feedback_runs(id) ON DELETE SET NULL,
+  automation_id TEXT,
+  automation_run_id TEXT,
   provider TEXT,
   model TEXT,
   agent_id TEXT,

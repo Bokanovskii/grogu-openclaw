@@ -2634,6 +2634,7 @@ export function createProtectedHttp(options: {
             chatId: id,
           });
         }
+        const ownerPrivate = !context.first && (await chats.isOwnerPrivate(authority, id));
         let firstRecorder: ProtectedTurn["userTurnTranscriptRecorder"];
         if (context.first) {
           const assertAdmission = () => {
@@ -2738,6 +2739,7 @@ export function createProtectedHttp(options: {
           retryAgent,
           storage,
           profileAuthority,
+          ownerPrivate,
           sessionEntry: currentEntry,
           parentLifecycleRevision: currentEntry.lifecycleRevision ?? null,
           parentSessionId: currentEntry.sessionId,
@@ -2768,10 +2770,14 @@ export function createProtectedHttp(options: {
       retryAgent,
       storage,
       profileAuthority,
+      ownerPrivate,
       sessionEntry,
       parentLifecycleRevision,
       parentSessionId,
     } = admission;
+    if (ownerPrivate) {
+      timing.suppressLog();
+    }
     timing.mark("admissionMs");
     // The run does not follow request.signal. A phone that sleeps or loses the tunnel only
     // detaches from the stream, and the reply still finishes and saves.
@@ -4087,7 +4093,7 @@ export function createProtectedHttp(options: {
             let telemetryReservation:
               | ReturnType<NonNullable<typeof storage>["reserveStoredData"]>
               | undefined;
-            if (storage) {
+            if (storage && !ownerPrivate) {
               try {
                 telemetryReservation = storage.reserveStoredData(telemetryBytes);
               } catch {
@@ -4098,16 +4104,19 @@ export function createProtectedHttp(options: {
               }
             }
             try {
-              const storedEntries = await recordProtectedUsage(options.stateDir, {
-                runId: run.id,
-                profileId: profile.id,
-                model: `${input.provider}/${input.model}`,
-                messages: messageCount,
-                tokens,
-                failed,
-                now: telemetry.createdAt,
-                ...(recordTelemetry ? { telemetry } : {}),
-              });
+              const storedEntries = ownerPrivate
+                ? []
+                : await recordProtectedUsage(options.stateDir, {
+                    runId: run.id,
+                    profileId: profile.id,
+                    chatId: id,
+                    model: `${input.provider}/${input.model}`,
+                    messages: messageCount,
+                    tokens,
+                    failed,
+                    now: telemetry.createdAt,
+                    ...(recordTelemetry ? { telemetry } : {}),
+                  });
               telemetryReservation?.settle({
                 created: storedEntries.length > 0,
                 entries: storedEntries,
@@ -5936,6 +5945,79 @@ export function createProtectedHttp(options: {
         await checkGrant();
         assertCurrent();
       };
+      const holdLocalChatDisclosure = (
+        target: ProtectedChatTarget,
+        kind?: ProtectedChatDisclosureKind,
+      ) => {
+        if (!chatDisclosures.tryHold(target, onSettled, kind)) {
+          unavailable("The service could not prepare this chat response. Try again shortly.");
+        }
+      };
+      const registerChatDisclosure = async (
+        target: ProtectedChatTarget,
+        kind?: ProtectedChatDisclosureKind,
+      ) => {
+        holdLocalChatDisclosure(target, kind);
+        if (holdAtEntry) {
+          try {
+            await holdAtEntry(target, kind);
+          } catch {
+            process.stderr.write("Protected entry could not confirm a chat disclosure hold.\n");
+            unavailable("The service could not prepare this chat response. Try again shortly.");
+          }
+        }
+      };
+      const holdChatDisclosure = async (
+        ownerProfileId: string,
+        chatId: string,
+        kind?: ProtectedChatDisclosureKind,
+      ) => {
+        await registerChatDisclosure({ ownerProfileId, chatId }, kind);
+        if (holdAtEntry) {
+          await revalidate();
+        }
+      };
+      const readReportForDisclosure = async (reportId: string, checkAccess = revalidate) => {
+        let report = await readProtectedFeedbackReport(options.stateDir, reportId);
+        await checkAccess();
+        if (report?.chatId) {
+          await registerChatDisclosure({
+            ownerProfileId: report.member.personId,
+            chatId: report.chatId,
+          });
+          // A marker may have committed between the first read and the hold.
+          report = await readProtectedFeedbackReport(options.stateDir, reportId);
+          await checkAccess();
+        }
+        return report;
+      };
+      const listReportsForDisclosure = async (
+        input: Parameters<typeof listProtectedFeedbackReports>[1],
+        checkAccess = revalidate,
+      ) => {
+        const key = ({ ownerProfileId, chatId }: ProtectedChatTarget) =>
+          JSON.stringify([ownerProfileId, chatId]);
+        const initial = await listProtectedFeedbackReports(options.stateDir, input);
+        await checkAccess();
+        const held = new Set<string>();
+        for (const target of initial.targets) {
+          if (target.chatId && !held.has(key(target))) {
+            await registerChatDisclosure(target);
+            held.add(key(target));
+          }
+        }
+        if (held.size === 0) {
+          return initial;
+        }
+        // Counts and the pagination lookahead disclose activity too. Never return a
+        // refreshed result contributed by a chat that was not held.
+        const current = await listProtectedFeedbackReports(options.stateDir, input);
+        await checkAccess();
+        if (current.targets.some((target) => target.chatId && !held.has(key(target)))) {
+          unavailable("The service could not prepare this report list. Try again shortly.");
+        }
+        return current;
+      };
       if (pathname === "/report-reader/reports" || pathname.startsWith("/report-reader/reports/")) {
         const reports = options.reportReader;
         const reportId = /^\/report-reader\/reports\/([^/]+)$/u.exec(pathname)?.[1];
@@ -5991,20 +6073,21 @@ export function createProtectedHttp(options: {
         try {
           await revalidateReport();
           if (listing) {
-            const result = await listProtectedFeedbackReports(options.stateDir, {
-              status: query.get("status") === "all" ? "all" : "open",
-              now: Date.now(),
-              allTime: {},
-            });
-            await revalidateReport();
+            const result = await listReportsForDisclosure(
+              {
+                status: query.get("status") === "all" ? "all" : "open",
+                now: Date.now(),
+                allTime: {},
+              },
+              revalidateReport,
+            );
             reports.audit("listed");
             return json({
               reports: result.reports.map(feedbackReportSummary),
               openCount: result.openCount,
             });
           }
-          const report = await readProtectedFeedbackReport(options.stateDir, reportId!);
-          await revalidateReport();
+          const report = await readReportForDisclosure(reportId!, revalidateReport);
           if (!report) {
             reports.audit("not-found");
             return notFound();
@@ -6024,31 +6107,6 @@ export function createProtectedHttp(options: {
           throw error;
         }
       }
-      const holdLocalChatDisclosure = (
-        target: ProtectedChatTarget,
-        kind?: ProtectedChatDisclosureKind,
-      ) => {
-        if (!chatDisclosures.tryHold(target, onSettled, kind)) {
-          unavailable("The service could not prepare this chat response. Try again shortly.");
-        }
-      };
-      const holdChatDisclosure = async (
-        ownerProfileId: string,
-        chatId: string,
-        kind?: ProtectedChatDisclosureKind,
-      ) => {
-        const target = { ownerProfileId, chatId };
-        holdLocalChatDisclosure(target, kind);
-        if (holdAtEntry) {
-          try {
-            await holdAtEntry(target, kind);
-          } catch {
-            process.stderr.write("Protected entry could not confirm a chat disclosure hold.\n");
-            unavailable("The service could not prepare this chat response. Try again shortly.");
-          }
-          await revalidate();
-        }
-      };
       if (
         pathname === "/automations/catalog" ||
         pathname === "/automations/drafts/validate" ||
@@ -6372,12 +6430,11 @@ export function createProtectedHttp(options: {
           return invalid();
         }
         await revalidate();
-        const result = await listProtectedFeedbackReports(options.stateDir, {
+        const result = await listReportsForDisclosure({
           status: statusValues[0] === "all" ? "all" : "open",
           now: Date.now(),
           ...(ownerUsage ? { allTime: cursor ? { cursor } : {} } : {}),
         });
-        await revalidate();
         return json({
           reports: result.reports.map(feedbackReportSummary),
           openCount: result.openCount,
@@ -6402,8 +6459,7 @@ export function createProtectedHttp(options: {
         }
         await revalidate();
         const reportId = adminReportChat[1]!;
-        const report = await readProtectedFeedbackReport(options.stateDir, reportId);
-        await revalidate();
+        const report = await readReportForDisclosure(reportId);
         if (!report) {
           return notFound();
         }
@@ -6416,7 +6472,6 @@ export function createProtectedHttp(options: {
         if (!report.chatReference) {
           return json({ chat: { state: "unavailable", reason: "not_retained" } });
         }
-        await holdChatDisclosure(report.member.personId, report.chatId);
         try {
           const source = await chats.readReportChatSource(
             { profileId: report.member.personId, assertCurrent },
@@ -6477,12 +6532,12 @@ export function createProtectedHttp(options: {
             return invalid();
           }
           await revalidate();
-          if (!ownerUsage) {
-            const existing = await readProtectedFeedbackReport(options.stateDir, reportId);
-            await revalidate();
-            if (!existing || existing.createdAt <= Date.now() - protectedFeedbackRetentionMs) {
-              return notFound();
-            }
+          const existing = await readReportForDisclosure(reportId);
+          if (
+            !existing ||
+            (!ownerUsage && existing.createdAt <= Date.now() - protectedFeedbackRetentionMs)
+          ) {
+            return notFound();
           }
           const updated = await setProtectedFeedbackReportStatus(
             options.stateDir,
@@ -6497,8 +6552,7 @@ export function createProtectedHttp(options: {
           return json({ report: feedbackReportSummary(updated) });
         }
         await revalidate();
-        const report = await readProtectedFeedbackReport(options.stateDir, reportId);
-        await revalidate();
+        const report = await readReportForDisclosure(reportId);
         if (
           !report ||
           (!ownerUsage && report.createdAt <= Date.now() - protectedFeedbackRetentionMs)
@@ -6523,7 +6577,6 @@ export function createProtectedHttp(options: {
         let evidenceState = report.evidence;
         let automation = report.automation;
         if (report.evidence === "available") {
-          await holdChatDisclosure(report.member.personId, report.chatId);
           try {
             const { chat } = await chats.readWithUsage(
               { profileId: report.member.personId, assertCurrent },
@@ -10650,6 +10703,10 @@ export function createProtectedHttp(options: {
           throw inputError;
         }
         await revalidate();
+        await holdChatDisclosure(profile.id, id);
+        if (await chats.isOwnerPrivate(authority, id)) {
+          throw error;
+        }
         const prior = await findProtectedFeedbackSubmission(
           options.stateDir,
           profile.id,
@@ -10763,6 +10820,7 @@ export function createProtectedHttp(options: {
         if (!feedbackCapability) {
           return notFound();
         }
+        await holdChatDisclosure(profile.id, id);
         const { chat } = await readChat(id);
         await revalidate();
         const responseIds = new Set(
@@ -10791,6 +10849,7 @@ export function createProtectedHttp(options: {
         if (Object.keys(input).length !== 1 || !isFeedbackRating(input.rating)) {
           return invalid();
         }
+        await holdChatDisclosure(profile.id, id);
         const { chat } = await readChat(id);
         if (!assistantResponse(chat.messages, responseId)) {
           return notFound();
@@ -10859,6 +10918,7 @@ export function createProtectedHttp(options: {
         if (!feedbackCapability) {
           return notFound();
         }
+        await holdChatDisclosure(profile.id, id);
         if (await chats.isOwnerPrivate(authority, id)) {
           return notFound();
         }

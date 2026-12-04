@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { sql, type SelectQueryBuilder } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { FeedbackDatabase } from "./protected-feedback.js";
+import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
 
 export const protectedUsageMaxPercentileSamples = 4096;
 
@@ -17,6 +18,7 @@ export function readProtectedProviderRequestTotals(
         k
           .selectFrom("protected_feedback_runs as run")
           .select("run.created_at")
+          .where(isNotProtectedOwnerPrivateChat(db, "run.profile_id", "run.chat_id"))
           .where("run.created_at", "<=", input.now)
           .where((eb) =>
             eb.exists(

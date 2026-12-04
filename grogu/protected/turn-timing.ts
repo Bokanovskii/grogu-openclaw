@@ -124,6 +124,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const marks: Partial<Record<ProtectedTurnMark, number>> = {};
   const notes: Partial<Record<Extra, number>> = {};
   let admittedAt: number | undefined;
+  let log = true;
   let accessChecks = 0;
   let accessValidationMs = 0;
   let toolCalls = 0;
@@ -131,13 +132,18 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   return {
+    suppressLog() {
+      log = false;
+    },
     mark: (phase: Phase) => {
       const now = performance.now();
       if (phase === "admissionMs") {
         if (admittedAt === undefined) {
           phases.admissionMs = Math.round(now - startedAt);
           admittedAt = now;
-          notes.turnOrdinal = ++admittedTurns;
+          if (log) {
+            notes.turnOrdinal = ++admittedTurns;
+          }
         }
       } else {
         phases[phase] ??= Math.round(now - (admittedAt ?? startedAt));
@@ -197,6 +203,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...phases,
         completionMs: Math.round(performance.now() - (admittedAt ?? startedAt)),
       };
+      if (!log) {
+        return result;
+      }
       notes.finishedAtSec = Math.round(Date.now() / 1000);
       const processChange = load.since(loadAtStart);
       for (const name of processLoadNotes) {

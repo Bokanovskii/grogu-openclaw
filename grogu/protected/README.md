@@ -1318,6 +1318,16 @@ run. Main alert reports do not capture a full chat or a preceding user prompt.
 For older reports, the owner can see the source when the exact original
 alert remains available; the service does not backfill old rows.
 
+Reports from permanently owner-private chats cannot be submitted or read, including
+through the report-reader grant. Existing reports with an exact owner and chat
+match are omitted from lists and counts, not deleted. New turns on those chats
+do not contribute to protected Usage. Detailed Usage omits retained runs with
+an exact match; historical daily totals and runs whose chat IDs were already
+cleared cannot be separated by chat and remain unchanged.
+Report responses hold their exact chat targets at the runtime and public entry
+until delivery finishes or is canceled. Detailed Usage reads apply the marker
+at query time; they are not a drain for an existing-chat privacy transition.
+
 ### Import the owner's personal Research topics
 
 `run research-import --json` copies the owner's own personal-Gateway Research

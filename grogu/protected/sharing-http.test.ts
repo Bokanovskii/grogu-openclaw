@@ -77,13 +77,19 @@ import { proxyDisclosureHeader } from "./chat-disclosures.js";
 import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
 import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
-import { submitProtectedFeedbackReport } from "./feedback-store.js";
+import {
+  listProtectedTelemetry,
+  readProtectedFeedbackStorageUsage,
+  readProtectedTelemetryPage,
+  submitProtectedFeedbackReport,
+} from "./feedback-store.js";
 import {
   createManagedResearchOwner,
   type ManagedResearchCadence,
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
+import { createProtectedEntryDisclosures } from "./release-entry.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import {
   createProtectedResearchStorage,
@@ -103,7 +109,7 @@ import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 import type { ProtectedTurn } from "./turns.js";
-import { recordProtectedUsage } from "./usage-store.js";
+import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
 function seedLegacyPublication(databasePath: string, automationId: string, followerId: string) {
   const db = new DatabaseSync(databasePath);
@@ -4903,33 +4909,34 @@ void test("the revocable reports grant reads only redacted reports through the a
     storageOverheadBytes: 1024,
   });
   assert.ok(seeded.kind === "created");
-  const path = "/report-reader/reports";
+  const route = "/report-reader/reports";
   const headers = { Authorization: `Bearer ${token}` };
-  assert.equal((await call("owner", path, { headers })).status, 404);
-  assert.equal((await call("development", path)).status, 404);
+  assert.equal((await call("owner", route, { headers })).status, 404);
+  assert.equal((await call("development", route)).status, 404);
   assert.equal(
-    (await call("development", `${path}/${seeded.report.id}/chat`, { headers })).status,
+    (await call("development", `${route}/${seeded.report.id}/chat`, { headers })).status,
     404,
   );
   assert.equal(
-    (await call("development", `${path}/${seeded.report.id}`, { method: "PATCH", headers })).status,
+    (await call("development", `${route}/${seeded.report.id}`, { method: "PATCH", headers }))
+      .status,
     404,
   );
   assert.equal(
     (await call("development", "/admin/reports", { headers }, "feedback-v1")).status,
     403,
   );
-  const list = await ok(await call("development", path, { headers }));
+  const list = await ok(await call("development", route, { headers }));
   assert.equal(list.reports[0]?.id, seeded.report.id);
-  const detail = await ok(await call("development", `${path}/${seeded.report.id}`, { headers }));
+  const detail = await ok(await call("development", `${route}/${seeded.report.id}`, { headers }));
   assert.equal(detail.report.description, description);
   assert.equal(detail.report.chatId, undefined);
   assert.equal(detail.report.metrics, undefined);
   assert.equal(detail.report.status, "open");
   for (let index = 0; index < 28; index++) {
-    assert.equal((await call("development", path, { headers })).status, 200);
+    assert.equal((await call("development", route, { headers })).status, 200);
   }
-  assert.equal((await call("development", path, { headers })).status, 429);
+  assert.equal((await call("development", route, { headers })).status, 429);
   const { updateCanonicalUserProfileAccess } =
     await import("../../src/state/user-profile-access.js");
   assert.equal(
@@ -4945,8 +4952,320 @@ void test("the revocable reports grant reads only redacted reports through the a
     true,
   );
   await restart({ reportReader: reportReader() });
-  assert.equal((await call("development", path, { headers })).status, 404);
+  assert.equal((await call("development", route, { headers })).status, 404);
 });
+void test("exact private markers hide retained reports and telemetry without rewriting Usage", async (t) => {
+  const { token, digest } = issueProtectedReportReader(subjects.admin, "d".repeat(32) + ".access");
+  const { call, ok, id, stateDir, databasePath, chats } = await createSharingFixture(
+    t,
+    undefined,
+    undefined,
+    {
+      reportReader: createProtectedReportReader({
+        digest,
+        ownerSubject: subjects.admin,
+        testClientId: "d".repeat(32) + ".access",
+      }),
+    },
+  );
+  const caps = "feedback-v1, report-chat-v1, owner-usage-v2";
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const chatId: string = chat.id;
+  const now = Date.now();
+  await appendTranscriptMessages(
+    { ...chats.scope({ profileId: id("owner"), assertCurrent() {} }, chatId), sessionId: chatId },
+    {
+      messages: [
+        { message: { role: "user", content: "Synthetic question" } },
+        { message: { role: "assistant", content: "Synthetic answer", stopReason: "stop" } },
+      ],
+    },
+  );
+  const owned = await ok(await call("owner", `/chats/${chatId}`));
+  const responseId: string = owned.chat.messages.at(-1).id;
+  const submissionId = randomUUID();
+  const seed = (member: "owner" | "recipient", description: string) =>
+    submitProtectedFeedbackReport(stateDir, {
+      profileId: id(member),
+      memberLabel: "Synthetic member",
+      chatId,
+      responseId,
+      submissionId,
+      category: "other",
+      description,
+      now: member === "owner" ? now - 1 : now,
+      storageOverheadBytes: 0,
+    });
+  const hidden = await seed("owner", "Synthetic hidden description");
+  const visible = await seed("recipient", "Synthetic unrelated description");
+  assert.ok(hidden.kind === "created" && visible.kind === "created");
+  const run = (member: "owner" | "recipient", createdAt: number, withTelemetry = true) => {
+    const runId = randomUUID();
+    const profileId = id(member);
+    return recordProtectedUsage(stateDir, {
+      runId,
+      profileId,
+      chatId,
+      model: "sparky/synthetic",
+      messages: 1,
+      tokens: 10,
+      failed: false,
+      now: createdAt,
+      ...(withTelemetry
+        ? {
+            telemetry: {
+              id: runId,
+              profileId,
+              memberLabel: "Synthetic member",
+              createdAt,
+              origin: "chat",
+              agentId: "grogu",
+              status: "complete",
+              chatId,
+              responseId,
+              errorCode: null,
+              reasoningSummaryChars: null,
+              admissionMs: null,
+              providerStartMs: null,
+              firstOutputMs: null,
+              firstVisibleMs: null,
+              completionMs: 1,
+              files: [],
+              requests: [
+                {
+                  requestId: randomUUID(),
+                  provider: "sparky",
+                  model: "synthetic",
+                  outcome: "complete",
+                  usageSource: "provider",
+                  wallDurationMs: 1,
+                  inputTokens: 7,
+                  outputTokens: 3,
+                  cacheReadTokens: null,
+                  cacheWriteTokens: null,
+                  reasoningTokens: null,
+                },
+              ],
+              storageOverheadBytes: 0,
+            },
+          }
+        : {}),
+    });
+  };
+  await run("owner", now - 1);
+  await run("recipient", now);
+  const oldUsage = await listProtectedUsage(stateDir, id("owner"), now);
+  const retained = await readProtectedFeedbackStorageUsage(stateDir, 0, () => {});
+
+  // Synthetic predecessor rows only: production reservations issue fresh IDs.
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.prepare(
+      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+    ).run(id("owner"), chatId);
+  } finally {
+    db.close();
+  }
+
+  const reader = { headers: { Authorization: `Bearer ${token}` } };
+  const reports = "/admin/reports";
+  const grant = "/report-reader/reports";
+  for (const [member, route, request, capabilities] of [
+    ["admin", reports, {}, caps],
+    ["admin", reports, {}, "feedback-v1"],
+    ["development", grant, reader, ""],
+  ] as const) {
+    const list = await ok(await call(member, route, request, capabilities));
+    assert.deepEqual(
+      list.reports.map((report: { id: string }) => report.id),
+      [visible.report.id],
+    );
+    assert.equal(list.openCount, 1);
+    assert.equal(
+      (await call(member, `${route}/${hidden.report.id}`, request, capabilities)).status,
+      404,
+    );
+  }
+  const cursor = Buffer.from(`${now}:${visible.report.id}`).toString("base64url");
+  const next = await ok(await call("admin", `${reports}?status=all&cursor=${cursor}`, {}, caps));
+  assert.deepEqual(next.reports, []);
+  assert.equal(next.openCount, 1);
+  assert.equal(next.nextCursor, null);
+  assert.equal((await call("admin", `${reports}/${hidden.report.id}/chat`, {}, caps)).status, 404);
+  assert.equal(
+    (
+      await call(
+        "admin",
+        `${reports}/${hidden.report.id}`,
+        {
+          method: "PATCH",
+          body: { status: "reviewed" },
+        },
+        caps,
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (await ok(await call("development", `${grant}/${visible.report.id}`, reader, ""))).report
+      .description,
+    "Synthetic unrelated description",
+  );
+  const replay = {
+    method: "POST",
+    body: {
+      submissionId,
+      category: "other",
+      description: "Synthetic retry",
+      includeEvidence: true,
+    },
+  };
+  const memberRoute = `/chats/${chatId}/responses/${responseId}/reports`;
+  const feedback = await ok(await call("owner", `/chats/${chatId}/feedback`, {}, caps));
+  assert.deepEqual(feedback.feedback, [{ responseId, rating: "down", reportId: null }]);
+  assert.equal((await call("owner", memberRoute, replay, caps)).status, 404);
+  assert.equal((await seed("owner", "Synthetic retry")).kind, "owner_private_chat");
+  const timingLines = t.mock.method(console, "info");
+  const turn = await call("owner", `/chats/${chatId}/turns`, {
+    method: "POST",
+    body: { text: "Synthetic private question", provider: "sparky", model: "synthetic" },
+  });
+  assert.match(await turn.text(), /"type":"done"/u);
+  assert.ok(
+    !timingLines.mock.calls.some((line) => line.arguments[0] === "[protected-turn-timing]"),
+  );
+  timingLines.mock.restore();
+  assert.deepEqual(await run("owner", now), []);
+  assert.deepEqual(await run("owner", now, false), []);
+  assert.deepEqual(await listProtectedUsage(stateDir, id("owner"), now), oldUsage);
+  assert.deepEqual(await readProtectedFeedbackStorageUsage(stateDir, 0, () => {}), retained);
+  const legacy = await listProtectedTelemetry(stateDir, { now, days: 7 });
+  assert.equal(legacy.totals.runs, 1);
+  assert.equal(legacy.totals.reports, 1);
+  const extended = await listProtectedTelemetry(stateDir, {
+    now,
+    days: "all",
+    includeRequestCoverage: true,
+  });
+  assert.equal(extended.totals.runs, 1);
+  assert.equal(extended.totals.reports, 1);
+  assert.ok("providerRequests" in extended);
+  assert.equal(extended.providerRequests.total, 1);
+  assert.equal(extended.providerRequests.sinceAt, now);
+  const page = await readProtectedTelemetryPage(stateDir, { now, days: "all" });
+  assert.deepEqual(
+    page.runs.map((row) => row.personId),
+    [id("recipient")],
+  );
+
+  const current = await ok(await call("owner", `/chats/${chatId}`));
+  await ok(
+    await call("owner", `/chats/${chatId}`, {
+      method: "DELETE",
+      headers: { "if-match": current.chat.version },
+    }),
+    204,
+  );
+  assert.equal((await call("owner", memberRoute, replay, caps)).status, 404);
+});
+
+void test("report lists and descriptions hold the exact chat through HTTP cancellation", async (t) => {
+  const entry = createProtectedEntryDisclosures();
+  const { app, stateDir, id } = await createSharingFixture(t, undefined, undefined, {
+    proxyDisclosures: (request) => {
+      const requestId = request.headers.get(proxyDisclosureHeader);
+      return requestId
+        ? async (target, kind) => entry.hold(requestId, "synthetic-runtime", target, kind)
+        : undefined;
+    },
+  });
+  const target = { ownerProfileId: id("owner"), chatId: randomUUID() };
+  const report = await submitProtectedFeedbackReport(stateDir, {
+    profileId: target.ownerProfileId,
+    chatId: target.chatId,
+    responseId: randomUUID(),
+    submissionId: randomUUID(),
+    memberLabel: "Synthetic member",
+    category: "other",
+    description: "Synthetic retained description",
+    now: Date.now() - 91 * 24 * 60 * 60_000,
+    storageOverheadBytes: 0,
+  });
+  assert.equal(report.kind, "created");
+  const settled = [createDeferredCore<void>(), createDeferredCore<void>()];
+  const server = createProtectedServer("https://alcove.example", async (request, onSettled) => {
+    if (!request.headers.has("x-test-pause-body")) {
+      return await app.fetch(request, onSettled);
+    }
+    const publicRequest = entry.begin(onSettled);
+    request.headers.set(proxyDisclosureHeader, publicRequest.id);
+    const response = await app.fetch(request, onSettled);
+    onSettled(() => settled[Number(request.headers.get("x-test-pause-body"))]!.resolve());
+    if (!response.ok) {
+      return response;
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes);
+          if (request.signal.aborted) {
+            controller.close();
+          } else {
+            request.signal.addEventListener("abort", () => controller.close(), { once: true });
+          }
+        },
+      }),
+      response,
+    );
+  });
+  const cancel = [new AbortController(), new AbortController()];
+  t.after(() => {
+    for (const controller of cancel) {
+      controller.abort();
+    }
+    server.closeAllConnections();
+    return new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const remote = (route: string, index?: number) =>
+    fetch(`http://127.0.0.1:${address.port}/api/protected/v1${route}`, {
+      headers: {
+        origin: "https://alcove.example",
+        "x-test-subject": subjects.admin,
+        "x-grogu-profile": id("admin"),
+        "X-Alcove-Capabilities": "feedback-v1, owner-usage-v2",
+        ...(index === undefined ? {} : { "x-test-pause-body": String(index) }),
+      },
+      signal: index === undefined ? undefined : cancel[index]!.signal,
+    });
+  const list = await remote("/admin/reports", 0);
+  assert.equal(list.status, 200);
+  const detail = await remote(`/admin/reports/${report.report.id}`, 1);
+  assert.equal(detail.status, 200);
+  assert.ok(app.chatDisclosures.hasActive(target));
+  assert.equal(entry.status(target), "active");
+  assert.equal(entry.status({ ...target, ownerProfileId: id("recipient") }), "idle");
+  const drain = app.chatDisclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000));
+  assert.equal((await remote("/admin/reports")).status, 503);
+  cancel[0]!.abort();
+  await settled[0]!.promise;
+  assert.ok(app.chatDisclosures.hasActive(target));
+  assert.equal(entry.status(target), "active");
+  cancel[1]!.abort();
+  await settled[1]!.promise;
+  const closed = await drain;
+  assert.equal(closed.status, "closed");
+  closed.reopen();
+  assert.equal(entry.status(target), "idle");
+});
+
 void test("Main reports bind the alert provenance rather than an unrelated chat prompt", async (t) => {
   const { call, ok, stateDir, id, chats } = await createSharingFixture(t);
   const profileId = id("owner");
@@ -4955,17 +5274,17 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
   const automationId = randomUUID();
   const runId = randomUUID();
   const now = Date.now();
-  const recordRun = (runId: string, origin: "automation" | "chat") =>
+  const recordRun = (telemetryRunId: string, origin: "automation" | "chat") =>
     recordProtectedUsage(stateDir, {
       profileId,
-      runId,
+      runId: telemetryRunId,
       model: "sparky/synthetic",
       messages: 1,
       tokens: 1,
       failed: false,
       now,
       telemetry: {
-        id: runId,
+        id: telemetryRunId,
         profileId,
         memberLabel: "Synthetic member",
         createdAt: now,

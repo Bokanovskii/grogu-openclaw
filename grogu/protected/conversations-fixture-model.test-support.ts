@@ -252,6 +252,7 @@ export function createConversationsFixtureModel() {
         ...(researchMode === "check"
           ? [{ name: "research_topics", arguments: { action: "get", id: topic.id } }]
           : []),
+        { name: "notification_decision", arguments: { notify: true } },
       ]);
       return;
     }
@@ -324,6 +325,27 @@ export function createConversationsFixtureModel() {
       ) {
         throw new Error("Research must stage through its actual native owner.");
       }
+    }
+    const lastDecision = previous.findLast(
+      (call) => isRecord(call.function) && call.function.name === "notification_decision",
+    );
+    if (
+      !isRecord(lastDecision?.function) ||
+      lastDecision.function.arguments !== JSON.stringify({ notify: false })
+    ) {
+      invoke(respond, "fixture-research-withdraw", [
+        { name: "notification_decision", arguments: { notify: false } },
+      ]);
+      return;
+    }
+    const withdrawalResult = history.find(
+      (message) => message.role === "tool" && message.tool_call_id === lastDecision.id,
+    )?.content;
+    if (
+      typeof withdrawalResult !== "string" ||
+      !withdrawalResult.includes("the notification decision cannot be withdrawn")
+    ) {
+      throw new Error("A staged Research update must retain its admitted notification decision.");
     }
     respond({ content: priorResearchMarker }, true);
   };

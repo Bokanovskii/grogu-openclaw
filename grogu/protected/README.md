@@ -2525,6 +2525,12 @@ always alerts. A run that fails or is interrupted after the call does not pause;
 the automation keeps its schedule and shows the failed run. Repeat calls in a run are idempotent.
 Ordinary, setup, managed Research, and follower contexts never receive the tool.
 
+Automation runs must record a positive `notification_decision` before staging
+a Main post, unless the run records completion of its watch. Once the host
+admits the staging write, the run cannot withdraw that decision. A quiet run
+keeps its final result in run history. The alert names the automation and
+explains the finding without internal scheduling or delivery details.
+
 After an eligible inbox commit, each recipient's own enabled, profile-bound Web
 Push subscriptions receive one notice for each committed Main
 alert post:

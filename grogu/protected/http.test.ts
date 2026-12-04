@@ -362,6 +362,12 @@ void test(
                 message.role === "assistant" &&
                 message.tool_calls?.some((tool) => tool.function.name === "notification_decision"),
             );
+        const tryQuietMainPost =
+          notifyAutomation === false &&
+          body.tools?.some(
+            (tool: { function: { name: string } }) => tool.function.name === "sessions_send",
+          ) &&
+          !completedScriptSteps.has("sessions_send");
         const isolatedFileProof = JSON.stringify(body.messages[lastUser]?.content).includes(
           "Isolated saved-file proof",
         );
@@ -394,7 +400,12 @@ void test(
                 },
               ],
             }
-          : readSkill || proposeCheck || decideNotification || saveFile || readAttachment
+          : readSkill ||
+              proposeCheck ||
+              decideNotification ||
+              saveFile ||
+              readAttachment ||
+              tryQuietMainPost
             ? {
                 role: "assistant",
                 tool_calls: [
@@ -406,7 +417,9 @@ void test(
                         ? "check-call"
                         : decideNotification
                           ? "notify-call"
-                          : "skill-call",
+                          : tryQuietMainPost
+                            ? "quiet-main-post"
+                            : "skill-call",
                     type: "function",
                     function: saveFile
                       ? {
@@ -444,7 +457,17 @@ void test(
                                 name: "notification_decision",
                                 arguments: JSON.stringify({ notify: notifyAutomation }),
                               }
-                            : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
+                            : tryQuietMainPost
+                              ? {
+                                  name: "sessions_send",
+                                  arguments: JSON.stringify({
+                                    mode: "post",
+                                    sessionKey: "main",
+                                    operationId: "quiet-synthetic-post",
+                                    message: "Synthetic routine check must not appear in Main.",
+                                  }),
+                                }
+                              : { name: "skills_read", arguments: '{"name":"Travel dashboard"}' },
                   },
                 ],
               }
@@ -475,7 +498,8 @@ void test(
                   proposeCheck ||
                   decideNotification ||
                   saveFile ||
-                  readAttachment
+                  readAttachment ||
+                  tryQuietMainPost
                     ? "tool_calls"
                     : "stop",
               },
@@ -1617,6 +1641,7 @@ void test(
         assert.ok(inboxRows.every((row) => row.push === "not-started"));
         const completedRuns = [...inboxRows.map((row) => row.runId), lostQueue.runId];
         for (const decision of [false, undefined]) {
+          const beforeQuiet = requests.length;
           notifyAutomation = decision;
           const quietDelivery = waitForDelivery("manual", completedRuns);
           assert.equal(
@@ -1625,6 +1650,22 @@ void test(
           );
           const quietRun = await quietDelivery;
           completedRuns.push(quietRun.id);
+          if (decision === false) {
+            assert.ok(
+              requests
+                .slice(beforeQuiet)
+                .some(({ messages }) =>
+                  messages.some(
+                    ({ role, content }) =>
+                      role === "tool" &&
+                      JSON.stringify(content).includes(
+                        "Post to Main only after notification_decision confirms a useful update.",
+                      ),
+                  ),
+                ),
+              "a quiet automation cannot bypass the notification decision through sessions_send",
+            );
+          }
           const quietResults = (
             await (await automationCall(`/automations/${automation.id}/runs`)).json()
           ).runs;

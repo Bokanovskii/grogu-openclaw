@@ -458,8 +458,8 @@ export async function startConversationsFixture(options: {
       ]);
       await setResearchEnabled("owner", true);
       const completedPass = await research("owner", "complete");
-      assert.equal(completedPass.modelRequests, 4);
-      assert.equal(completedPass.completedModelRequests, 4);
+      assert.equal(completedPass.modelRequests, 5);
+      assert.equal(completedPass.completedModelRequests, 5);
       await setResearchEnabled("owner", false);
       const retained = await fixture.ok(await invoke("owner", "/research/outcomes"));
       assert.equal(retained.outcomes.length, 1);

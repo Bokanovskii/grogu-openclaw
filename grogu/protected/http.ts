@@ -332,6 +332,7 @@ import {
   createManagedResearchOwner,
   assertMemberAutomationEditable,
   isManagedResearchAutomation,
+  managedResearchInstructions,
   managedResearchMemberPatchKeys,
   managedResearchRequestId,
 } from "./managed-research.js";
@@ -2060,6 +2061,7 @@ export function createProtectedHttp(options: {
     researchLane?: ProtectedTopicOutcomeLane;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
+    authorizeAutomationMainPost?: () => void;
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
@@ -3136,6 +3138,9 @@ export function createProtectedHttp(options: {
               if (postInput.source.kind === "chat") {
                 chatPublicationRequested = true;
               }
+              if (postInput.destination.kind === "main") {
+                context.authorizeAutomationMainPost?.();
+              }
               const staged = await researchOwner.mutate(
                 postAuthority,
                 researchLane,
@@ -4207,6 +4212,7 @@ export function createProtectedHttp(options: {
     closeScheduledPersonalRead?: () => void,
   ) => {
     const definition = automation.definition;
+    const managed = isManagedResearchAutomation(member.profileId, automation.id);
     const authority = automationAuthority(member, {
       automationId: automation.id,
       runId,
@@ -4214,10 +4220,7 @@ export function createProtectedHttp(options: {
       trigger,
       isolated: admission.contextAccess === "isolated",
     });
-    const completable =
-      Boolean(definition.doneWhen) &&
-      !researchLane &&
-      !isManagedResearchAutomation(member.profileId, automation.id);
+    const completable = Boolean(definition.doneWhen) && !researchLane && !managed;
     let completedReason: string | undefined;
     // Only the intent is recorded here. The host pauses after this run saves its result, so a
     // failed or interrupted run keeps its schedule instead of pausing without a report.
@@ -4227,10 +4230,10 @@ export function createProtectedHttp(options: {
     };
     const prompt = [
       `Automation: ${definition.name}`,
-      definition.instructions,
+      managed ? managedResearchInstructions : definition.instructions,
       `Notification intent: ${definition.whenToNotify}`,
-      "Before finishing, call notification_decision with notify:true only if this run meets the notification intent, otherwise notify:false. Save a useful final report either way. Without a decision, this run will not alert.",
-      "Write the final report, and any sessions_send mode=post text, as a short phone alert in plain Markdown: one fitting emoji and a short headline, then two to four `- ` bullets with one fact each and the key number, date, or name in bold, plus an action or source link when useful. Keep alerts under about 70 words, with no preamble, signoff, or audit footer.",
+      "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main. Decide before calling sessions_send mode=post to Main.",
+      `Write any Main post or alert as a short, self-contained update in plain Markdown. Name the automation (${definition.name}) and explain what the update is about before giving details. Use a short headline and one or two sentences or bullets that explain what changed and why it matters to this member. Include a relevant source or next action when useful. Do not mention internal budgets, tools, retry schedules, access restrictions, staging, or delivery failures. Do not use a generic heading like "Result ready".`,
       ...(definition.doneWhen
         ? [
             `Completion intent: ${definition.doneWhen}`,
@@ -4267,6 +4270,7 @@ export function createProtectedHttp(options: {
     });
     let proposedDelayMs: number | undefined;
     let notify: boolean | undefined;
+    let mainPostAdmitted = false;
     const turn = await startProtectedTurn({
       request,
       id: chatId,
@@ -4280,7 +4284,25 @@ export function createProtectedHttp(options: {
       fallbackModel: definition.fallbackModel,
       ...(researchLane ? { researchLane } : {}),
       decideNotification: (decision) => {
+        if (!decision && mainPostAdmitted) {
+          throw new ProtectedError(
+            409,
+            "notification_already_staged",
+            "A Main update is already staged; the notification decision cannot be withdrawn.",
+          );
+        }
         notify = decision;
+      },
+      authorizeAutomationMainPost: () => {
+        if (notify !== true && completedReason === undefined) {
+          throw new ProtectedError(
+            409,
+            "notification_not_requested",
+            "Post to Main only after notification_decision confirms a useful update.",
+          );
+        }
+        // A staged write can settle after a lost reply. Do not reverse its notification intent.
+        mainPostAdmitted = true;
       },
       ...(completable ? { completeAutomation } : {}),
       ...(trigger === "scheduled" && definition.pacing

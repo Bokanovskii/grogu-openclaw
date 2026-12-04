@@ -11,6 +11,23 @@ export function captureProtectedStateWorkerContext(stateDir: string) {
   });
 }
 
+/** Start the alias reader without retaining a profile snapshot for later requests. */
+export async function warmProtectedOwnerAliasReader(
+  stateDir: string,
+  profileId: string,
+  assertCurrent: () => void,
+): Promise<void> {
+  const { prepareCurrentUserProfileAliases } =
+    await import("../../src/state/user-profile-reads.js");
+  assertCurrent();
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const aliases = await prepareCurrentUserProfileAliases(profileId, {
+    env: context.environment,
+  });
+  assertCurrent();
+  aliases.assertCurrent();
+}
+
 export async function prepareProtectedSharedState(stateDir: string, assertCurrent: () => void) {
   const context = captureProtectedStateWorkerContext(stateDir);
   await runOpenClawStateWorkerOperation(

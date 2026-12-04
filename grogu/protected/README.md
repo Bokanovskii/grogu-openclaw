@@ -2905,6 +2905,9 @@ the first request for that model builds it. The log line
 `GET /healthz` answers only after the warm-up ends, so a restart takes that much longer to
 become ready. Copilot account models share the provider's prepared plugins. Each turn still uses
 the member's selected model, account credential, context window, and thinking level.
+Startup also opens the profile alias reader for the approved owner if that owner
+already has a profile. No model request or session write occurs. Turns still
+read the current aliases and verify the profile before admitting a message.
 
 `GET /api/protected/v1/chats/:id` includes `activeRun: { id }` while a turn runs,
 but only for the profile and Access session that started it. Clients can read

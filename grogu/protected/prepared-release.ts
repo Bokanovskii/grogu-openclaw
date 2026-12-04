@@ -16,7 +16,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { t as listArchive, x as extractArchive } from "tar";
-import { parsePackageMetadata } from "../release.js";
+import { parsePackageMetadata } from "../package-metadata.js";
 import { callProtectedDeploymentControl } from "./deployment-control.js";
 import { createProtectedLegacyRecovery } from "./legacy-release-recovery.js";
 import {

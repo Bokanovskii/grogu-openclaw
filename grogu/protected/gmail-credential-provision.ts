@@ -8,7 +8,8 @@ import {
   createInitialProtectedGmailAuthority,
   protectedGmailAuthorityPath,
 } from "../../src/state/protected-gmail-recovery-authority.js";
-import { parseRuntimeSettings, readSettingsJson } from "./settings.js";
+import { readSettingsJson } from "./deployment-settings.js";
+import { parseRuntimeSettings } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import {

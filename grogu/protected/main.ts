@@ -10,6 +10,7 @@ import {
   createProtectedDeploymentControl,
   createProtectedRuntimeDisclosureTransport,
 } from "./deployment-control.js";
+import { readSettingsJson } from "./deployment-settings.js";
 import { publicError } from "./errors.js";
 import { loadGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
@@ -23,7 +24,6 @@ import {
   parseRuntimeSettings,
   protectedMaxFileBytes,
   protectedOpenClawConfig,
-  readSettingsJson,
   sparky,
 } from "./settings.js";
 import { describeStartupFailure } from "./startup-failure.js";

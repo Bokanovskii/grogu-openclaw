@@ -2307,8 +2307,8 @@ launch and settlement path, and the same reviewed selection and owner login.
 The synthetic loopback proof is not that qualification. Settings keeps its
 existing calendar choices and explicit per-read approval.
 
-Apple Messages is a source-only opt-in on the existing foreground Seaglass
-registration (`recentMessages.main`). The same owner, admission, exact login,
+Apple Messages is a source-only opt-in on the sealed native Seaglass reader
+registration (`messagesReader.main`). The same owner, admission, exact login,
 model, and already-marked Main checks apply. The model may request one
 argument-free read alongside Gmail and Calendar. The worker requests up to
 10 rows for the 24 hours ending at invocation, with `offset: 0` and
@@ -2316,8 +2316,13 @@ argument-free read alongside Gmail and Calendar. The worker requests up to
 direction, and whether more rows exist. There is no paging, sender lookup,
 search, sync, or send. The shared foreground slot stays occupied if retirement
 is uncertain, and revocation or unconfirmed retirement withholds the result.
-Settings approval is unchanged. This source path does not install or qualify
-a signed macOS reader or grant Messages access.
+If the same registration also supplies a reviewed conversation, Settings can
+read it after explicit approval. Both operations use the same foreground slot
+and exact registration; neither can launch while the other is unsettled.
+Settings approval is unchanged. This source path does not install or qualify a
+signed macOS reader or grant Messages access. See the [owner-private boundary
+decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7399126061)
+and [marked Main read decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7407638606).
 
 The durable marker also limits tool execution on later turns in Main and in
 ordinary chats already reserved as owner-private, including their request-owned
@@ -3287,24 +3292,26 @@ labels. A browser refresh or sign-in that supplies a different Access assertion
 fails closed rather than rebinding. No approved durable rebind mechanism is
 provided here. Client-supplied account or source data cannot select a binding.
 
-The source `messagesReader` binding can run without Calendar. It adds the
-reviewed conversation read to the existing approved recent Messages read
-without a synthetic client. Both operations use the same registration,
-revocation signal, and helper slot. The host supplies exactly one reviewed
-conversation and a public-safe label. The client chooses its opaque,
-login-bound choice ID, not a native chat ID. Approval fixes the native chat
-and row limit. Seaglass reads text and sender handles internally for
+The source `messagesReader` binding can run without Calendar. The host opts
+into a marked Main read with `main`, a reviewed Settings conversation with
+`reviewedConversation`, or both. The existing recent Messages Settings read
+still requires explicit approval. All these reads use the same registration,
+revocation signal, and helper slot. For a reviewed conversation, the host
+supplies one native chat ID and a public-safe label. The client chooses its
+opaque, login-bound choice ID, not a native chat ID. Approval fixes the native
+chat and row limit. Seaglass reads text and sender handles internally for
 `get_conversation`; the protected reply contains only timestamps and direction.
 `recent_messages` requests no text. Search remains unavailable with the pinned
-Messages-only provider; index status, sync, writes, contact access, ordinary
+Messages-only provider; index status, sync, writes, contact access, unmarked
 chat, and scheduled runs are not part of this binding.
 
-The Messages operator must attest exact registration readiness without
-launching, bind each approved read to a dedicated local mTLS service, and
-confirm retirement before release. This source does not assign that service
-a port or path or supply a native operator. A qualified reader artifact,
-release integration, and proof that macOS grants protected reads to that
-exact artifact are still required. Live activation requires separate approval.
+The fixed Messages operator checks exact registration readiness without
+launching, binds each approved read to the one-shot service over local mTLS,
+and confirms retirement before release. The fixed controller does not report
+a legacy MCP Messages registration as ready or launch it. This source does not
+register an installed reader. A qualified reader artifact, release integration, and proof
+that macOS grants protected reads to that exact artifact are still required.
+Live activation requires separate approval.
 
 For each connector the host must observe current readiness for that registration
 without launching a helper or querying the provider. `connected` means the
@@ -3359,8 +3366,8 @@ and a fresh launch `generation`. The two request shapes cannot substitute for
 one another. Neither accepts provider paths or tool arguments on stdin.
 
 The trust principal is the whole `groguProtected` Unix account. It must enforce
-owner Settings, current human login, and exact `allow_once` approval before
-calling the command. Code under that UID can fabricate a request within the
+owner Settings, current human login, and either exact `allow_once` approval
+or current marked Main authority before admitting a read. Code under that UID can fabricate a request within the
 configured owner, connector, and rate limits. The helper does not distinguish
 processes under that UID or independently prove human presence. It also checks
 the configured login and registration fields and requires the `charlieward`
@@ -3373,6 +3380,8 @@ paths (`ca`, `cert`, `key`), and `connectors`: Calendar, optionally followed by
 a Messages registration. The sealed native Messages provider is exactly
 `{mode: "seaglass-native-one-shot-v1", stateDir}`; the controller accepts no
 command, arguments, environment, or database-source override for this mode.
+It refuses status and admission for the legacy MCP provider but can still retire
+an outstanding exact grant.
 Each registration pins `connectionId`, `registrationGeneration`, explicit `enabled`,
 and its reviewed `provider` from the existing reader manifest contract. Keep both
 disabled until qualified. Rotate registration generations when rebinding a

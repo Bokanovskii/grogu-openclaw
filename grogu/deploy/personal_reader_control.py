@@ -260,6 +260,9 @@ def control(data, directory, caller, reader, now=lambda: int(time.time() * 1000)
         if not caller(config):
             return {"status": "unavailable"}
         registration = registered(config, binding)
+        # A fixed Messages registration cannot fall back to the legacy MCP provider.
+        if action != "retire" and registration and registration["provider"]["mode"] == MODES[1]:
+            return {"status": "unavailable"}
         if action == "status":
             return observe(directory, manifest, binding, registration, reader, now)
         with closing(sqlite3.connect(directory / "settlement.sqlite", isolation_level="IMMEDIATE")) as db:

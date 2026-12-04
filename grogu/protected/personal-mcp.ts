@@ -336,9 +336,11 @@ type ReviewedMessagesConversation = Readonly<{
 export type SyntheticForegroundMessagesConversation = SyntheticForegroundRecentMessages &
   ReviewedMessagesConversation &
   Readonly<{ sessionId: string }>;
-export type LocalForegroundMessagesConversation = LocalForegroundRecentMessages &
-  ReviewedMessagesConversation &
+export type LocalForegroundMessagesReader = LocalForegroundRecentMessages &
+  Partial<ReviewedMessagesConversation> &
   Readonly<{ operator: Required<Pick<ForegroundPersonalReadOperator, "observeStatus">> }>;
+export type LocalForegroundMessagesConversation = LocalForegroundMessagesReader &
+  ReviewedMessagesConversation;
 
 export function createForegroundMessagesConversation(
   source: SyntheticForegroundMessagesConversation | LocalForegroundMessagesConversation,

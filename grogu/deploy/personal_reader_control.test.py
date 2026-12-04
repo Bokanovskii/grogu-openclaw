@@ -59,8 +59,7 @@ class ReaderControlTest(unittest.TestCase):
                 {
                     "connectionId": "messages", "registrationGeneration": "messages-generation",
                     "enabled": True, "provider": {
-                        "mode": "seaglass-messages-only", "command": "/test/messages",
-                        "stateDir": "/test/state", "env": {}, "chatDbSource": "/test/messages-db",
+                        "mode": "seaglass-native-one-shot-v1", "stateDir": "/test/state",
                     },
                 },
             ],
@@ -167,6 +166,20 @@ class ReaderControlTest(unittest.TestCase):
         registration["provider"] = provider
         self.assertEqual(self.call("admit", binding), {"status": "launched", "binding": binding})
         self.assertEqual(self.reader.launches[0]["provider"], provider)
+
+    def test_fixed_messages_does_not_fall_back_to_legacy_mcp(self):
+        registration = self.config["connectors"][1]
+        binding = self.binding("messages")
+        self.assertEqual(self.call("admit", binding)["status"], "launched")
+        registration["provider"] = {
+            "mode": "seaglass-messages-only", "command": "/test/messages",
+            "stateDir": "/test/state", "env": {}, "chatDbSource": "/test/messages-db",
+        }
+        self.assertEqual(self.status(binding), {"status": "unavailable"})
+        self.assertEqual(self.call("retire", binding)["status"], "retired")
+        self.clock += 1000
+        self.assertEqual(self.call("admit", self.binding("messages"))["status"], "unavailable")
+        self.assertEqual(len(self.reader.launches), 1)
 
     def test_calendar_only_registration_needs_no_messages_provider(self):
         self.config["connectors"].pop()

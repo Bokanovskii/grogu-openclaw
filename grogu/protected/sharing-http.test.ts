@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import {
+  PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
   PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
@@ -136,7 +137,9 @@ import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import { composeProtectedPersonalConnectionHost } from "./personal-mcp-host.js";
 import { createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
-import { seaglassRecentMessagesTool } from "./personal-mcp-seaglass-policy.js";
+import { runPersonalMcpService } from "./personal-mcp-service.js";
+import { sealedSeaglassMode, sealedSeaglassReadTools } from "./personal-reader-seaglass.js";
+import { writeSyntheticSeaglassReader } from "./personal-reader-seaglass.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import {
@@ -5912,7 +5915,13 @@ void test("cross-chat history holds every exact target through detached delivery
 
 async function proveExistingChatPrivacy(
   t: TestContext,
-  mode: "full" | "unshared" | "connectors" | "ordinary-replay" | "ordinary-transition" = "full",
+  mode:
+    | "full"
+    | "unshared"
+    | "connectors"
+    | "messages-reader"
+    | "ordinary-replay"
+    | "ordinary-transition" = "full",
 ) {
   const withGmail = mode === "connectors";
   const origin = withGmail ? "https://chat.bokanovski.com" : "https://alcove.example";
@@ -6573,7 +6582,6 @@ async function proveExistingChatPrivacy(
   const calendarTool = "calendar_list_events";
   const messagesTool = "recent_messages";
   const messagesPrompt = "Were there any incoming iMessages in the past day?";
-  const rawSender = "RAW_MESSAGES_SENDER_CANARY";
   const syntheticConnectorNames = [calendarTool, messagesTool];
   const connectorNames = new Set([...syntheticConnectorNames, gmailTool]);
   const connectorCalls: string[] = [];
@@ -6882,7 +6890,7 @@ async function proveExistingChatPrivacy(
       };
     },
   };
-  if (!gmailStore) {
+  if (!gmailStore && mode !== "messages-reader") {
     fixture.useSyntheticMainConnectors(host);
   }
   fixture.useCanonicalTurns({
@@ -7002,21 +7010,54 @@ async function proveExistingChatPrivacy(
   await expectTurn(await sendConnectorTurn());
   assertNoConnectorTools();
   assert.deepEqual(connectorCalls, []);
+  if (mode === "messages-reader") {
+    const { sendMessages, proveMessages, proveMessagesRevocation } = await prepareCalendar();
+    const restart = async () => {
+      await fixture.restart(calendarOptions);
+      bound = transport.bind(fixture.app, t.signal);
+    };
+    await restart();
+    await expectTurn(await sendMessages());
+    assertNoConnectorTools();
+    await mark();
+    assert.equal(await marker(), true);
+    await expectTurn(await sendMessages("b".repeat(64)));
+    assertNoConnectorTools();
+    const { chatId: otherMain } = await ok(
+      await call("owner", "/conversations/main", {}, capabilities),
+    );
+    await expectTurn(await sendMessages("c".repeat(64), "owner", otherMain));
+    assertNoConnectorTools();
+    await expectTurn(
+      await remote(
+        `/chats/${chatId}/turns`,
+        undefined,
+        {
+          text: ordinaryPrompt,
+          provider: "sparky",
+          model: "synthetic",
+        },
+        "admin",
+        "a".repeat(64),
+      ),
+    );
+    assert.deepEqual(offered.at(-1), [messagesTool]);
+    probe = "isolated";
+    await expectTurn(await sendMessages());
+    assertNoConnectorTools();
+    probe = "ordinary";
+    await proveMessages();
+    await restart();
+    await proveMessagesRevocation();
+    await assertPrivateDiagnostics();
+    return;
+  }
   if (connectGmail && restartGmail) {
-    const { proveCalendar, sendMessages, proveMessages, proveMessagesRevocation } =
-      await prepareCalendar();
+    const { proveCalendar, sendMessages } = await prepareCalendar();
     await connectGmail();
     await expectTurn(await sendMessages());
     assertNoConnectorTools();
-    await proveGmail(
-      connectGmail,
-      restartGmail,
-      async (connect) => {
-        await proveCalendar(connect);
-        await proveMessages();
-      },
-      proveMessagesRevocation,
-    );
+    await proveGmail(connectGmail, restartGmail, proveCalendar);
     await assertPrivateDiagnostics();
     return;
   }
@@ -7379,30 +7420,147 @@ async function proveExistingChatPrivacy(
     const grants = new Set<string>();
     let active: object | undefined;
     let dispatch: ReturnType<typeof createLocalPersonalMcpRpcDispatch> | undefined;
-    const reader = await listenLocalConnectionRpc(
-      { ...tls.server, port: 18792 },
-      async (payload, rpcContext) => {
-        assert.ok(dispatch);
-        readerTrace.push(isRecord(payload) && payload.action === "ready" ? "ready" : "read");
-        try {
-          return await dispatch(payload, rpcContext);
-        } catch (error) {
-          readerTrace.push(String(error));
-          throw error;
-        }
-      },
+    const messagesRegistration = { ...registration, connectionId: "fixture-messages" };
+    let messagesRevoked = new AbortController();
+    let messagesState: "ready" | "stale" | "revoke-at-retirement" | "unknown-retirement" = "ready";
+    let launches = 0;
+    let retirements = 0;
+    const messagesGrants = new Set<string>();
+    const messagesDir = path.join(directory, "sealed-messages");
+    await mkdir(messagesDir);
+    const command = await writeSyntheticSeaglassReader(
+      messagesDir,
+      {},
+      `
+      const { name, arguments: args } = JSON.parse(input);
+      const row = { message_id: 123, is_from_me: false, sender: null, has_attachment: true };
+      const result = name === "get_conversation"
+        ? { chat_id: 456, n_messages: 1, messages: [
+            { ...row, ts: 1, text: null, attachment_kind: "image" }
+          ] }
+        : {
+            source: "live_chat_db", observed_at_ts: args.before_ts,
+            newest_source_ts: args.before_ts - 1, since_ts: args.since_ts,
+            before_ts: args.before_ts, limit: args.limit, offset: 0,
+            has_more: false, next_offset: null,
+            messages: [{ ...row, chat_id: 456, ts: args.before_ts - 1 }]
+          };
+      process.stdout.write(JSON.stringify(result) + "\\n");
+    `,
     );
-    t.after(() => reader[Symbol.asyncDispose]());
+    let messagesService:
+      | {
+          binding: object;
+          shutdown: AbortController;
+          settled: Promise<void>;
+        }
+      | undefined;
+    const retirementEntered = createDeferredCore();
+    const allowRetirement = createDeferredCore();
+    let holdRetirement = false;
+    t.after(async () => {
+      allowRetirement.resolve();
+      messagesService?.shutdown.abort();
+      await messagesService?.settled;
+    });
+    async function messagesControl(
+      action: string,
+      binding: typeof messagesRegistration & { generation?: string; runId?: string },
+    ) {
+      const { generation, runId, ...exact } = binding;
+      assert.deepEqual(exact, messagesRegistration);
+      if (action === "status") {
+        assert.deepEqual(binding, messagesRegistration);
+        return { status: "connected" };
+      }
+      if (action === "admit") {
+        assert.equal(messagesService, undefined);
+        assert.ok(generation && runId && generation !== runId);
+        for (const grantId of [generation, runId]) {
+          assert.match(grantId, /^[\da-f-]{36}$/u);
+          assert.ok(!messagesGrants.has(grantId));
+          messagesGrants.add(grantId);
+        }
+        launches++;
+        const shutdown = new AbortController();
+        const ready = createDeferredCore();
+        const settled = runPersonalMcpService(
+          {
+            binding: {
+              profileId: exact.profileId,
+              connectionId: exact.connectionId,
+              generation,
+              runId,
+            },
+            expiresAtMs: Date.now() + 30_000,
+            rpc: { ...tls.server, port: 18792 },
+            provider: {
+              command,
+              args: [],
+              env: {},
+              stateDir: messagesDir,
+              transport: sealedSeaglassMode,
+            },
+            readTools: sealedSeaglassReadTools,
+          },
+          shutdown.signal,
+          ready.resolve,
+        );
+        messagesService = { binding, shutdown, settled };
+        await Promise.race([
+          ready.promise,
+          settled.then(() => assert.fail("Messages reader stopped before readiness.")),
+        ]);
+        return { status: "launched", binding };
+      }
+      assert.equal(action, "retire");
+      assert.ok(messagesService);
+      assert.deepEqual(binding, messagesService.binding);
+      retirements++;
+      messagesService.shutdown.abort();
+      await messagesService.settled;
+      messagesService = undefined;
+      if (holdRetirement) {
+        retirementEntered.resolve();
+        await allowRetirement.promise;
+      }
+      if (messagesState === "revoke-at-retirement") {
+        messagesRevoked.abort();
+      }
+      return {
+        status: "retired",
+        binding:
+          messagesState === "unknown-retirement" ? { ...binding, runId: randomUUID() } : binding,
+      };
+    }
+    const reader = withGmail
+      ? await listenLocalConnectionRpc(
+          { ...tls.server, port: 18792 },
+          async (payload, rpcContext) => {
+            assert.ok(dispatch);
+            readerTrace.push(isRecord(payload) && payload.action === "ready" ? "ready" : "read");
+            try {
+              return await dispatch(payload, rpcContext);
+            } catch (error) {
+              readerTrace.push(String(error));
+              throw error;
+            }
+          },
+        )
+      : undefined;
+    t.after(() => reader?.[Symbol.asyncDispose]());
     t.mock.method(
       childProcess,
       "execFile",
-      (file: unknown, argv: unknown, _options: unknown, callback: unknown) => {
+      (file: unknown, argv: unknown, options: unknown, callback: unknown) => {
         assert.equal(file, "/usr/bin/sudo");
         assert.deepEqual(argv, [
           "-n",
           "--",
           "/Library/PrivilegedHelperTools/ai.grogu.personal-reader-control",
         ]);
+        assert.ok(isRecord(options));
+        assert.deepEqual(options.env, {});
         assert.ok(typeof callback === "function");
         const child = new ChildProcess();
         child.stdin = new Writable({
@@ -7414,6 +7572,14 @@ async function proveExistingChatPrivacy(
               action: string;
               binding: typeof registration & { generation?: string; runId?: string };
             } = JSON.parse(String(chunk));
+            if (binding.connectionId === messagesRegistration.connectionId) {
+              done();
+              void messagesControl(action, binding).then(
+                (result) => callback(null, JSON.stringify(result)),
+                (error: unknown) => callback(error),
+              );
+              return;
+            }
             const { generation, runId } = binding;
             readerTrace.push(action);
             assert.deepEqual(
@@ -7503,15 +7669,7 @@ async function proveExistingChatPrivacy(
         return child;
       },
     );
-    const messagesRegistration = { ...registration, connectionId: "fixture-messages" };
-    let messagesRevoked = new AbortController();
-    let messagesState: "ready" | "stale" | "revoke-at-retirement" | "unknown-retirement" = "ready";
-    let launches = 0;
-    let retirements = 0;
-    let messagesReads = 0;
-    let returnedTs: number | undefined;
-    const messagesGrants = new Set<string>();
-    const compose = () =>
+    const compose = (includeConversation = true) =>
       composeProtectedPersonalConnectionHost(
         { localPersonalConnections: true, accessIssuer: owner.issuer, ownerSubject: owner.subject },
         {
@@ -7519,142 +7677,45 @@ async function proveExistingChatPrivacy(
           ownerSubject: owner.subject,
           profileId: owner.profileId,
           sessionId,
-          recentMessages: {
+          messagesReader: {
             id: messagesRegistration.connectionId,
+            generation: messagesRegistration.registrationGeneration,
             revoked: messagesRevoked.signal,
             main: { admission: owner, model: "synthetic" },
-            operator: {
-              generation: messagesRegistration.registrationGeneration,
-              async observeStatus(binding) {
-                const { registrationGeneration, ...expected } = messagesRegistration;
-                assert.deepEqual(binding, { ...expected, generation: registrationGeneration });
-                return {
-                  state: "connected",
-                  binding:
-                    messagesState === "stale" ? { ...binding, generation: "stale" } : binding,
-                };
-              },
-              async admit(binding, signal) {
-                signal.throwIfAborted();
-                const {
-                  generation,
-                  runId,
-                  sessionId: login,
-                  registrationGeneration,
-                  ...identity
-                } = binding;
-                assert.deepEqual(
-                  { ...identity, sessionId: login, registrationGeneration },
-                  messagesRegistration,
-                );
-                for (const grantId of [generation, runId]) {
-                  assert.match(grantId, /^[\da-f-]{36}$/u);
-                  assert.ok(!messagesGrants.has(grantId));
-                  messagesGrants.add(grantId);
-                }
-                assert.equal(active, undefined);
-                launches++;
-                active = binding;
-                const assertActive = () => assert.equal(active, binding);
-                dispatch = createLocalPersonalMcpRpcDispatch(
-                  { ...identity, generation, runId },
-                  {
-                    profileId: identity.profileId,
-                    signal: t.signal,
-                    assertCurrent: assertActive,
-                    async revalidate() {
-                      assertActive();
-                    },
-                  },
-                  {
-                    revoked: messagesRevoked.signal,
-                    readTools: [seaglassRecentMessagesTool],
-                    connector: {
-                      async call(tool, args) {
-                        messagesReads++;
-                        assert.equal(tool, messagesTool);
-                        assert.ok(await marker());
-                        const { since_ts, before_ts } = JSON.parse(args);
-                        assert.deepEqual(JSON.parse(args), {
-                          since_ts,
-                          before_ts,
-                          limit: 10,
-                          offset: 0,
-                          include_text: false,
-                        });
-                        assert.ok(Number.isInteger(before_ts));
-                        assert.ok(before_ts >= Math.floor(earliest / 1000));
-                        assert.ok(before_ts <= Math.floor(Date.now() / 1000));
-                        assert.equal(before_ts - since_ts, 86_400);
-                        returnedTs = before_ts - 1;
-                        return {
-                          content: [
-                            {
-                              type: "text",
-                              text: JSON.stringify({
-                                source: "live_chat_db",
-                                observed_at_ts: before_ts,
-                                newest_source_ts: returnedTs,
-                                since_ts,
-                                before_ts,
-                                limit: 10,
-                                offset: 0,
-                                has_more: false,
-                                next_offset: null,
-                                messages: [
-                                  {
-                                    message_id: 123,
-                                    chat_id: 456,
-                                    ts: returnedTs,
-                                    is_from_me: false,
-                                    sender: rawSender,
-                                    has_attachment: true,
-                                  },
-                                ],
-                              }),
-                            },
-                          ],
-                        };
-                      },
-                    },
-                  },
-                );
-                return { binding, rpc: { ...tls.client, port: 18792 } };
-              },
-              async retire(binding) {
-                assert.equal(active, binding);
-                retirements++;
-                if (messagesState === "unknown-retirement") {
-                  throw new Error("Synthetic retirement was not confirmed.");
-                }
-                active = dispatch = undefined;
-                if (messagesState === "revoke-at-retirement") {
-                  messagesRevoked.abort();
-                }
-              },
-            },
-          },
-          calendarReader: {
-            id: registration.connectionId,
-            generation: registration.registrationGeneration,
-            revoked: calendarRevoked.signal,
+            ...(includeConversation && {
+              reviewedConversation: { chatId: 456, label: "Reviewed chat" },
+            }),
             tls: tls.client,
-            selectedCalendars: reviewedIds.map((reviewedId, i) => ({
-              calendarId: reviewedId,
-              label: `Reviewed ${i + 1}`,
-            })),
-            main: { admission: owner, model: "synthetic" },
             async assertEnabled(binding) {
-              assert.deepEqual(binding, registration);
-              if (!enabled) {
+              assert.deepEqual(binding, messagesRegistration);
+              if (messagesState === "stale") {
                 throw new Error("Synthetic registration is stale.");
               }
             },
           },
+          ...(withGmail && {
+            calendarReader: {
+              id: registration.connectionId,
+              generation: registration.registrationGeneration,
+              revoked: calendarRevoked.signal,
+              tls: tls.client,
+              selectedCalendars: reviewedIds.map((reviewedId, i) => ({
+                calendarId: reviewedId,
+                label: `Reviewed ${i + 1}`,
+              })),
+              main: { admission: owner, model: "synthetic" },
+              async assertEnabled(binding) {
+                assert.deepEqual(binding, registration);
+                if (!enabled) {
+                  throw new Error("Synthetic registration is stale.");
+                }
+              },
+            },
+          }),
         },
       );
     calendarOptions = compose();
-    assert.ok(calendarOptions?.localForegroundCalendarList);
+    assert.ok(calendarOptions?.localForegroundMessagesReader);
     const send = (
       text = calendarPrompt,
       login = sessionId,
@@ -7744,49 +7805,116 @@ async function proveExistingChatPrivacy(
       assert.equal(launches, 0);
 
       messagesState = "ready";
+      const settings = (suffix: string, method: "GET" | "POST", body?: object) =>
+        remote(
+          `/personal-connections/messages-conversation${suffix}`,
+          undefined,
+          body,
+          "admin",
+          sessionId,
+          {
+            method,
+            headers: {
+              "x-alcove-capabilities": PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
+            },
+          },
+        );
+      const { choices } = await ok(await settings("/choices", "GET"));
+      assert.equal(choices.length, 1);
+      assert.equal(choices[0].label, "Reviewed chat");
+      const selection = { choiceId: choices[0].choiceId };
+      assert.equal(launches, 0, "Reviewed choices must not launch the reader.");
+      holdRetirement = true;
       earliest = Date.now();
-      await expectTurn(await sendMessages());
-      assert.equal(messagesReads, 1);
+      const beforeResults = toolResults.length;
+      const turn = sendMessages().then(async (response) => {
+        assert.equal(response.status, 200);
+        return response.text();
+      });
+      try {
+        await Promise.race([
+          retirementEntered.promise,
+          turn.then((text) => assert.fail(`Main did not reach retirement: ${text}`)),
+        ]);
+        assert.equal(toolResults.length, beforeResults);
+        const busy = await settings("", "POST", selection);
+        assert.equal(busy.status, 403, await busy.text());
+        assert.equal(launches, 1, "Settings cannot launch while Main retirement is unsettled.");
+      } finally {
+        holdRetirement = false;
+        allowRetirement.resolve();
+      }
+      assert.match(await turn, /"type":"done"/u, JSON.stringify(canonical.errors));
       assert.equal(retirements, 1);
-      assert.equal(active, undefined);
+      const nativeRequest = JSON.parse(
+        await readFile(path.join(messagesDir, "calendar-calls"), "utf8"),
+      );
+      const { before_ts } = nativeRequest.arguments;
+      assert.ok(Number.isInteger(before_ts));
+      assert.ok(before_ts >= Math.floor(earliest / 1000));
+      assert.ok(before_ts <= Math.floor(Date.now() / 1000));
+      assert.deepEqual(nativeRequest, {
+        name: "recent_messages",
+        arguments: {
+          since_ts: before_ts - 86_400,
+          before_ts,
+          limit: 10,
+          offset: 0,
+          include_text: false,
+        },
+      });
       const payload = JSON.stringify({
-        messages: [{ ts: returnedTs, isFromMe: false }],
+        messages: [{ ts: before_ts - 1, isFromMe: false }],
         hasMore: false,
       });
       const result = toolResults.at(-1);
       assert.ok(result);
       assert.ok(JSON.parse(result)[0].content.includes(payload), result);
-      assert.doesNotMatch(
-        toolResults.at(-1)!,
-        /RAW_MESSAGES_SENDER_CANARY|message_id|chat_id|has_attachment/u,
+      assert.doesNotMatch(toolResults.at(-1)!, /sender|message_id|chat_id|has_attachment/u);
+
+      const proposal = await ok(await settings("", "POST", selection), 201);
+      assert.equal(launches, 1, "Settings must wait for explicit approval.");
+      const approved = await settings("/approval", "POST", {
+        id: proposal.id,
+        decision: "allow_once",
+      });
+      assert.equal(approved.status, 200);
+      assert.deepEqual(await approved.json(), { messages: [{ ts: 1, isFromMe: false }] });
+      assert.deepEqual(
+        JSON.parse(await readFile(path.join(messagesDir, "calendar-calls"), "utf8")),
+        {
+          name: "get_conversation",
+          arguments: { chat_id: 456, limit: 10 },
+        },
       );
+      assert.equal(retirements, 2);
 
       messagesState = "unknown-retirement";
       await expectTurn(await sendMessages());
-      assert.equal(messagesReads, 2);
-      assert.equal(retirements, 2);
-      assert.match(toolResults.at(-1)!, /read was not released/u);
-      assert.doesNotMatch(toolResults.at(-1)!, /isFromMe/u);
-      await expectTurn(await sendMessages());
-      assert.deepEqual(offered.at(-1), [gmailTool]);
-      assert.equal(launches, 2);
-      // Only a new fixture host, after settling its old fake worker, gets a fresh slot.
-      active = dispatch = undefined;
-      messagesRevoked = new AbortController();
-      messagesRegistration.registrationGeneration = "replacement-generation";
-      calendarOptions = compose();
-    };
-    const proveMessagesRevocation = async () => {
-      messagesState = "revoke-at-retirement";
-      await expectTurn(await sendMessages());
-      assert.equal(messagesReads, 3);
       assert.equal(retirements, 3);
-      assert.equal(active, undefined);
       assert.match(toolResults.at(-1)!, /read was not released/u);
       assert.doesNotMatch(toolResults.at(-1)!, /isFromMe/u);
       await expectTurn(await sendMessages());
       assertNoConnectorTools();
       assert.equal(launches, 3);
+      // Only a new fixture host, after settling its old fake worker, gets a fresh slot.
+      messagesRevoked = new AbortController();
+      messagesRegistration.registrationGeneration = "replacement-generation";
+      calendarOptions = compose(false);
+    };
+    const proveMessagesRevocation = async () => {
+      messagesState = "revoke-at-retirement";
+      await expectTurn(await sendMessages());
+      assert.equal(retirements, 4);
+      assert.equal(
+        await readFile(path.join(messagesDir, "provider-starts"), "utf8"),
+        "start\n".repeat(4),
+      );
+      assert.match(toolResults.at(-1)!, /read was not released/u);
+      assert.doesNotMatch(toolResults.at(-1)!, /isFromMe/u);
+      await expectTurn(await sendMessages());
+      assertNoConnectorTools();
+      assert.equal(launches, 4);
     };
     return { proveCalendar, sendMessages, proveMessages, proveMessagesRevocation };
   }
@@ -7795,7 +7923,6 @@ async function proveExistingChatPrivacy(
     reconnect: () => Promise<void>,
     restart: () => Promise<void>,
     proveCalendar: (connect: () => Promise<void>) => Promise<void>,
-    proveMessagesRevocation: () => Promise<void>,
   ) {
     await expectTurn(await sendGmailTurn());
     assertNoConnectorTools();
@@ -7929,7 +8056,6 @@ async function proveExistingChatPrivacy(
     await expectTurn(await sendGmailTurn());
     assertNoConnectorTools();
     assert.equal(gmailTransportAttempts, 2, "Stored credentials cannot reopen Main after restart.");
-    await proveMessagesRevocation();
   }
 
   async function assertPrivateDiagnostics() {
@@ -7943,7 +8069,7 @@ async function proveExistingChatPrivacy(
       log.includes("[completions] tools count="),
       "Ordinary transport debug must still log.",
     );
-    if (!gmailStore) {
+    if (!gmailStore && mode !== "messages-reader") {
       assert.ok(
         captured.includes(ordinaryPrompt) && captured.includes(ordinaryReply),
         "Ordinary model requests and responses must still reach trusted diagnostic subscribers.",
@@ -7955,7 +8081,7 @@ async function proveExistingChatPrivacy(
       ["trusted diagnostic stream", captured],
     ] as const) {
       assert.ok(
-        !/SYNTHETIC_PRIVATE_|SYNTHETIC_(?:GMAIL|CALENDAR)_CANARY|RAW_MESSAGES_SENDER_CANARY|"isFromMe"|REVOKED_CALENDAR_CANARY|read was not released/u.test(
+        !/SYNTHETIC_PRIVATE_|SYNTHETIC_(?:GMAIL|CALENDAR)_CANARY|"isFromMe"|REVOKED_CALENDAR_CANARY|read was not released/u.test(
           content,
         ),
         `Owner-private content reached the ${sink}.`,
@@ -7988,6 +8114,9 @@ void test("existing ordinary chat privacy drains entry and native writes and sur
 
 void test("owner-private Main Gmail, Calendar, and iMessages read bounded results only on invocation", (t) =>
   proveExistingChatPrivacy(t, "connectors"));
+
+void test("marked Main and reviewed Settings share the sealed Messages reader", (t) =>
+  proveExistingChatPrivacy(t, "messages-reader"));
 
 void test("fresh owner-private chats block later share, export, and report evidence after restart", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);

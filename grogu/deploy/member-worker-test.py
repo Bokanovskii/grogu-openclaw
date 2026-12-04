@@ -508,23 +508,26 @@ class BootstrapTests(unittest.TestCase):
 
     def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):
-            for name, trial, tasks, shm in (
-                ("grogu-relay-ordinary", False, "64", "64"),
-                ("grogu-proof-default", False, "64", "64"),
-                ("grogu-proof-capacity", True, "128", "32"),
+            for name, trial, browser, tasks, shm in (
+                ("grogu-relay-ordinary", False, False, "64", "64"),
+                ("grogu-proof-default", False, False, "64", "64"),
+                ("grogu-proof-capacity", True, False, "128", "32"),
+                ("grogu-proof-browser", False, True, "256", "64"),
             ):
-                group = resources.create_leaf(name, capacity_trial=trial)
+                group = resources.create_leaf(name, capacity_trial=trial, browser=browser)
                 self.assertEqual((group / "pids.max").read_text(), tasks)
                 self.assertEqual((group / "memory.max").read_text(), str(512 * 1024**2))
                 self.assertEqual((group / "memory.swap.max").read_text(), "0")
                 args = resources.container_args(name, name, "fixture-image", Path("/fixture"),
-                                                capacity_trial=trial)
+                                                capacity_trial=trial, browser=browser)
                 for flag in ("--pids-limit=" + tasks, "--shm-size=" + shm + "m",
                              "--network=none", "--read-only", "--cap-drop=ALL",
                              "--memory=512m", "--memory-swap=512m"):
                     self.assertIn(flag, args)
             with self.assertRaises(ValueError):
                 resources.create_leaf("grogu-relay-forbidden", capacity_trial=True)
+            with self.assertRaises(ValueError):
+                resources.create_leaf("grogu-relay-forbidden", browser=True)
             self.assertFalse((Path(directory) / "grogu-relay-forbidden").exists())
             with self.assertRaises(ValueError):
                 resources.container_args("grogu-relay-forbidden", "grogu-proof-capacity",

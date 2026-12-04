@@ -493,11 +493,13 @@ def job(image, command, browser=False):
         ACTIVE_BROWSER |= browser
     # This fixed, trusted predeployment measurement never changes the member/default policy.
     capacity_trial = browser and OPERATION == "capacity"
-    limits, shm_mib = job_policy(name, capacity_trial)
+    browser_policy = browser and not capacity_trial
+    limits, shm_mib = job_policy(name, capacity_trial, browser=browser_policy)
     task_limit = int(limits["pids.max"])
-    group = create_leaf(name, capacity_trial)
+    group = create_leaf(name, capacity_trial, browser=browser_policy)
     args = container_args(name, name, image, ROOT / "browser-seccomp.json" if browser
-                          else ROOT / "seccomp.json", capacity_trial=capacity_trial)
+                          else ROOT / "seccomp.json", capacity_trial=capacity_trial,
+                          browser=browser_policy)
     args += [image, "bash", "-c", 'mkdir -m 700 /work/home && exec "$@"',
              "grogu-synthetic", *command]
     created = False

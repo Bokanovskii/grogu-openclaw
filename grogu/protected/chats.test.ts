@@ -67,6 +67,7 @@ async function createChats(t: TestContext) {
   return Object.assign(createProtectedChats(options), {
     disclosures: options.chatDisclosures,
     reopen: () => createProtectedChats(options),
+    usersRoot: options.usersRoot,
   });
 }
 
@@ -80,6 +81,159 @@ function holdNextNativeAppendReply(t: TestContext, chatId: string) {
       command.input.options.expectedSessionId === chatId,
   );
 }
+
+void test("Main metadata PATCH holds the native write through settlement", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "metadata-owner", assertCurrent() {} };
+  const otherAuthority = { ...authority, profileId: "other-metadata-owner" };
+  const main = (owner: typeof authority) =>
+    chats.create(owner, "Main", "grogu", undefined, undefined, {
+      chatId: protectedConversationId(owner.profileId, "main"),
+      kind: "main",
+    });
+  const chat = await main(authority);
+  const other = await main(otherAuthority);
+  const ordinary = await chats.create(authority, "Ordinary");
+  const heldReply = holdNextNativeReply(
+    t,
+    (command) =>
+      command.type === "session.entry.patch.commit" &&
+      isRecord(command.input) &&
+      command.input.sessionKey === chats.scope(authority, chat.id).sessionKey,
+  );
+  const rename = chats.rename(authority, chat.id, chat.version, "Renamed Main");
+  const releaseReply = await Promise.race([
+    heldReply,
+    rename.then(() => assert.fail("Expected the real native metadata write")),
+  ]);
+  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
+  let drained = false;
+  const closing = chats.disclosures
+    .closeTrackedAdmission(target, AbortSignal.timeout(10_000))
+    .then((closure) => {
+      drained = true;
+      return closure;
+    });
+  const [renamed, closed] = await Promise.all([
+    (async () => {
+      try {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        assert.equal(drained, false);
+      } finally {
+        releaseReply();
+      }
+      return rename;
+    })(),
+    closing,
+  ]);
+  assert.equal(closed.status, "closed");
+  try {
+    assert.equal((await chats.read(authority, chat.id)).title, "Renamed Main");
+    await assert.rejects(chats.rename(authority, chat.id, renamed.version, "Refused"), {
+      status: 503,
+    });
+    await assert.rejects(chats.selectAgent(authority, chat.id, renamed.version, "research"), {
+      status: 503,
+    });
+    assert.equal(
+      (await chats.selectAgent(otherAuthority, other.id, other.version, "research"))
+        .selectedAgentId,
+      "research",
+    );
+    assert.equal(
+      (await chats.rename(authority, ordinary.id, ordinary.version, "Still open")).title,
+      "Still open",
+    );
+  } finally {
+    closed.reopen();
+  }
+});
+
+void test("Main file actions drain under the lifecycle lock and reuse the admitted turn", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "file-owner", assertCurrent() {} };
+  const main = await chats.create(authority, "Main", "grogu", undefined, undefined, {
+    chatId: protectedConversationId(authority.profileId, "main"),
+    kind: "main",
+  });
+  const ordinary = await chats.create(authority, "Ordinary");
+  const files = await createAuthorizedUserFiles({
+    usersRoot: chats.usersRoot,
+    profileId: authority.profileId,
+    assertCurrent: authority.assertCurrent,
+    maxBytes: 64_000,
+  });
+  t.after(() => files.dispose());
+  const target = { ownerProfileId: authority.profileId, chatId: main.id };
+  const location = `chats/${main.id}/report.txt`;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const running = chats.withFileAction(authority, main.id, async () => {
+    entered.resolve();
+    await release.promise;
+    await files.create(location, "Synthetic report");
+  });
+  await Promise.race([
+    entered.promise,
+    running.then(() => assert.fail("Expected held file action")),
+  ]);
+  let drained = false;
+  const closing = chats.disclosures
+    .closeTrackedAdmission(target, AbortSignal.timeout(10_000))
+    .then((closure) => {
+      drained = true;
+      return closure;
+    });
+  try {
+    assert.equal(await chats.withFileAction(authority, ordinary.id, async () => "open"), "open");
+    assert.equal(drained, false);
+  } finally {
+    release.resolve();
+  }
+  await running;
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    assert.equal((await files.read(location)).toString(), "Synthetic report");
+    await assert.rejects(
+      chats.withFileAction(authority, main.id, async () => assert.fail("No new file action")),
+      { status: 503 },
+    );
+  } finally {
+    closed.reopen();
+  }
+
+  const turn = chats.disclosures.admitTranscriptWrite(target);
+  const closeDuringTurn = chats.disclosures.closeTrackedAdmission(
+    target,
+    AbortSignal.timeout(10_000),
+  );
+  const refused = assert.rejects(closeDuringTurn, { status: 503 });
+  const unknown = new SqliteWorkerError("Synthetic lost file write outcome", "outcome-unknown");
+  const nested = chats.withFileAction(
+    authority,
+    main.id,
+    async () => {
+      turn.release();
+      throw unknown;
+    },
+    turn,
+  );
+  try {
+    await assert.rejects(nested, (error) => error === unknown);
+  } finally {
+    turn.release();
+  }
+  await refused;
+  await assert.rejects(
+    chats.disclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000)),
+    {
+      status: 503,
+    },
+  );
+});
 
 void test("the exact Main fence waits for a specialist reply's native writer settlement", async (t) => {
   const chats = await createChats(t);

@@ -2260,7 +2260,7 @@ can use them, including proof for existing follower access.
 
 The real entry and worker must finish marking the existing Main before a
 connector grant can open. The canonical runner offers only fixed reads for the
-exact turn. Calendar and Messages still use synthetic sources in the proof.
+exact turn. Messages still uses only a synthetic source in this proof.
 Gmail uses the same foreground read broker, credential custody, and Gmail MCP
 adapter as Settings. On a normal turn, the model decides whether to call the
 argument-free Gmail tool. A call reads at most 10 inbox threads from the past
@@ -2278,6 +2278,28 @@ not grant Main access after a restart: the current Gmail owner must have
 verified it during online sign-in. Settings retains its existing behavior. If
 Google requests more approval, Main refuses the read because it has no
 owner-bound prompt. No grant passes to a specialist or automation.
+
+Calendar is a separate source-only opt-in on the existing native foreground
+Calendar registration (`calendarReader.main`). It binds the exact configured
+human owner admission and revision, profile, registered login, and loopback
+Sparky model to a normal turn in the already-marked existing Main. It can be
+offered alongside Gmail. The model decides whether to call the argument-free
+tool. It reads once from the first calendar in the host's reviewed selection,
+from invocation time through the next seven days, with at most 10 events.
+The native operation accepts one calendar ID per read; Main does not enumerate
+calendars, fan out across the selection, or choose another calendar on failure.
+The provider sees only the reviewed ID, fixed window, and limit. The model
+receives the foreground projection without native IDs, notes, or raw provider
+output and can filter it privately.
+
+The read uses the same approval broker, fresh grant generation, and shared
+foreground reader slot as Settings. It checks current registration and turn
+authority before dispatch and after retirement; an ignored tool never launches
+the reader. Revocation or loss of authority withholds the result. A future host
+caller must separately qualify the exact installed native reader, its signed
+launch and settlement path, and the same reviewed selection and owner login.
+The synthetic loopback proof is not that qualification. Settings keeps its
+existing calendar choices and explicit per-read approval.
 
 The durable marker also limits tool execution on every later Main turn and on
 request-owned specialists started from Main, including retries. The runner can
@@ -2303,16 +2325,11 @@ and summaries still save in the private transcript. Ordinary turns keep their
 normal diagnostics.
 
 The installed service does not call the marker operation, load the connector
-tool plugin, or invoke the internal Gmail entry. The public turn request has no
-contract for selecting and approving a Gmail operation. An authenticated
-operation owner must capture the owner's explicit query and limit separately
-from the chat prompt and pass that approval to the internal entry.
-An ordinary turn cannot enable a read through its text, request ID, or tool
-arguments. The runner still requires a loopback model for connector proof.
-The local fixture uses fake Google and a fake model. This does not grant
-permanent connector permission or promise browser or script parity in private
-Main. Other chats, stored run chats, scheduled grants, automation runs
-(including isolated runs), and browser/profile access are not enabled.
+tool plugin, or supply either Main host binding. No public turn field selects
+or approves a provider operation. Text, request IDs, and tool arguments cannot
+grant access. The local fixtures use a loopback model, fake Google, and a fake
+native Calendar reader. They grant no permanent connector permission or access
+in other chats, stored run chats, specialists, or automations.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads

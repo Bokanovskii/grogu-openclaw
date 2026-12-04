@@ -345,7 +345,7 @@ import {
 } from "./identity.js";
 import {
   createMainConnectorGrant,
-  type LocalMainGmailHost,
+  type LocalMainConnectorHost,
   type SyntheticMainConnectorHost,
 } from "./main-connector-grant.js";
 import {
@@ -752,7 +752,7 @@ export function createProtectedHttp(options: {
   syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
   syntheticMainConnectors?: SyntheticMainConnectorHost;
   // Source composition only. The installed runtime does not admit this host.
-  localMainGmail?: LocalMainGmailHost;
+  localMainGmail?: LocalMainConnectorHost;
   ownerGmail?: ReturnType<typeof createOwnerGmail>;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   localScheduledCalendarRead?: ScheduledCalendarRead;
@@ -2137,7 +2137,8 @@ export function createProtectedHttp(options: {
     };
     profile: { id: string; displayName?: string | null };
     personalMcpEligible?: boolean;
-    mainConnectorOwner?: LocalMainGmailHost["owner"];
+    mainConnectorOwner?: LocalMainConnectorHost["owner"];
+    mainCalendar?: { model: string; sessionHash: string };
     mainGmail?: { model: string; sessionHash: string; expiresAt: number };
     closeScheduledPersonalRead?: () => void;
     sessionHash?: string;
@@ -2884,11 +2885,11 @@ export function createProtectedHttp(options: {
       run.controller.signal,
       AbortSignal.timeout(protectedTurnTimeoutMs + 5000),
     ]);
-    const mainGmailReader = context.mainGmail ? new AbortController() : undefined;
-    const mainGmailSignal =
-      context.mainGmail && mainGmailReader
-        ? AbortSignal.any([signal, request.signal, mainGmailReader.signal])
-        : undefined;
+    const mainConnectorReader =
+      context.mainGmail || context.mainCalendar ? new AbortController() : undefined;
+    const mainConnectorSignal = mainConnectorReader
+      ? AbortSignal.any([signal, request.signal, mainConnectorReader.signal])
+      : undefined;
     let activeModelAccount = serverAccount;
     const assertRun = () => {
       assertGrant();
@@ -3649,7 +3650,10 @@ export function createProtectedHttp(options: {
                   }
                 }
                 const connectorHost = options.syntheticMainConnectors;
-                const mainGmail = context.mainGmail;
+                const mainGmail =
+                  context.mainGmail?.model === input.model ? context.mainGmail : undefined;
+                const mainCalendar =
+                  context.mainCalendar?.model === input.model ? context.mainCalendar : undefined;
                 const connectorOwner = context.mainConnectorOwner;
                 const requestId = input.requestId;
                 let mainConnectorGrant: ProtectedTurn["mainConnectorGrant"];
@@ -3658,9 +3662,13 @@ export function createProtectedHttp(options: {
                   assertStorageHostCurrent &&
                   privateMain &&
                   parentLifecycleRevision &&
-                  (mainGmail || requestId) &&
+                  (mainGmail ||
+                    mainCalendar ||
+                    (!context.mainGmail &&
+                      !context.mainCalendar &&
+                      requestId &&
+                      input.model === connectorHost?.model)) &&
                   input.provider === "sparky" &&
-                  input.model === (mainGmail?.model ?? connectorHost?.model) &&
                   !input.fallback &&
                   !context.first &&
                   !context.automationId &&
@@ -3671,7 +3679,7 @@ export function createProtectedHttp(options: {
                   const assertCurrent = () => {
                     assertRun();
                     assertStorageHostCurrent();
-                    mainGmailSignal?.throwIfAborted();
+                    mainConnectorSignal?.throwIfAborted();
                     if (
                       connectorOwner.subject !== options.ownerSubject ||
                       connectorOwner.issuer !== options.accessIssuer ||
@@ -3699,21 +3707,32 @@ export function createProtectedHttp(options: {
                     assertCurrent();
                   };
                   const operations =
-                    !mainGmail && requestId
+                    !context.mainGmail && !context.mainCalendar && requestId
                       ? connectorHost?.operationsForRequest(requestId)
                       : undefined;
-                  if (mainGmail || operations) {
+                  if (mainGmail || mainCalendar || operations) {
                     await revalidateConnector();
                     const gmail =
-                      mainGmail && mainGmailSignal && ownerGmail
+                      mainGmail && mainConnectorSignal && ownerGmail
                         ? await ownerGmail.prepareMainInboxRead({
                             ...connectorAuthority,
                             sessionHash: mainGmail.sessionHash,
                             expiresAt: mainGmail.expiresAt,
                             runId: run.id,
-                            signal: mainGmailSignal,
+                            signal: mainConnectorSignal,
                             revalidate: revalidateConnector,
                           })
+                        : undefined;
+                    const calendar =
+                      mainCalendar && mainConnectorSignal
+                        ? foregroundCalendar?.prepareMainRead(
+                            {
+                              ...connectorAuthority,
+                              signal: mainConnectorSignal,
+                              revalidate: revalidateConnector,
+                            },
+                            mainCalendar.sessionHash,
+                          )
                         : undefined;
                     const { sessionKey, storePath } = chats.scope(runAuthority, id);
                     mainConnectorGrant = createMainConnectorGrant(
@@ -3730,6 +3749,7 @@ export function createProtectedHttp(options: {
                       },
                       operations,
                       gmail,
+                      calendar,
                     );
                   }
                 }
@@ -4440,7 +4460,7 @@ export function createProtectedHttp(options: {
         // Stop is an explicit route. A closed connection only detaches the reader.
         // A private read, unlike a turn, cannot outlive its foreground reader.
         closePrivatePersonalRead();
-        mainGmailReader?.abort();
+        mainConnectorReader?.abort();
         attached = false;
       },
     });
@@ -10509,11 +10529,14 @@ export function createProtectedHttp(options: {
         first?: Parameters<typeof startProtectedTurn>[0]["first"],
       ) => {
         requireProfile();
-        const gmailHost =
-          ownerGmail && !first && id === protectedConversationId(profile.id, "main")
-            ? options.localMainGmail
+        const existingMain = !first && id === protectedConversationId(profile.id, "main");
+        const gmailHost = ownerGmail && existingMain ? options.localMainGmail : undefined;
+        const calendarHost =
+          existingMain && foregroundCalendar?.available(profile.id, session.sessionHash)
+            ? localForegroundCalendarList?.main
             : undefined;
-        const configuredOwner = (gmailHost ?? options.syntheticMainConnectors)?.owner;
+        const configuredOwner = (gmailHost ?? calendarHost ?? options.syntheticMainConnectors)
+          ?.owner;
         const connectorOwner =
           configuredOwner &&
           isOwner &&
@@ -10537,6 +10560,15 @@ export function createProtectedHttp(options: {
                   expiresAt: session.expiresAt,
                 },
               }
+            : {}),
+          ...(calendarHost &&
+          connectorOwner &&
+          calendarHost.owner.id === connectorOwner.id &&
+          calendarHost.owner.revision === connectorOwner.revision &&
+          calendarHost.owner.profileId === connectorOwner.profileId &&
+          calendarHost.owner.issuer === connectorOwner.issuer &&
+          calendarHost.owner.subject === connectorOwner.subject
+            ? { mainCalendar: { model: calendarHost.model, sessionHash: session.sessionHash } }
             : {}),
           ...(connectorOwner
             ? {

@@ -43,13 +43,26 @@ try {
   try {
     const sdkSession = await client.createSession({
       workingDirectory: scratch,
+      model: "image-smoke",
       github: { capi: { enabled: false }, telemetryEnabled: false },
+      inference: {
+        defaultProvider: "image-smoke",
+        providers: [
+          {
+            name: "image-smoke",
+            type: "openai",
+            baseUrl: "http://127.0.0.1:1/v1",
+            wireApi: "completions",
+          },
+        ],
+      },
       tools: { availableTools: [] },
     });
     await sdkSession.disconnect();
   } finally {
     await client.stop();
   }
+  console.log(JSON.stringify({ stage: "copilot-sdk-startup", ok: true }));
   process.stdout.write(
     execFileSync("python3", ["/opt/member-runtime/smoke.py"], {
       encoding: "utf8",
@@ -96,7 +109,6 @@ try {
       ok: true,
       mcp: mcpVersion,
       playwright: require("playwright/package.json").version,
-      copilotSdkStarted: true,
       chromium: version.product,
       browserProcess,
       userAgent,

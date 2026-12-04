@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import selectors
+import shutil
 import signal
 import socket
 import stat
@@ -453,6 +454,8 @@ def build():
                "--opt", f"target={target}", "--output", exporter]
     _, log = execute(command, seconds=900)
     EVIDENCE["buildLog"] = log[-16000:].decode(errors="replace")
+    # BuildKit has finished reading the context. Reclaim it before image unpack.
+    shutil.rmtree(context)
     if target == "apt-plan":
         plan = output / "apt-plan.txt"
         require(0 < plan.stat().st_size <= TEXT_LIMIT, "APT plan exceeds its bounded text contract.")
@@ -462,6 +465,7 @@ def build():
     layout = ROOT / "runtime-layout"
     extract(output, layout)
     image_digest = inspect_oci(layout)
+    shutil.rmtree(layout)
     EVIDENCE["imageDigest"] = image_digest
     EVIDENCE["artifactSHA256"] = sha(output)
     return output

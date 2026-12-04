@@ -3657,6 +3657,7 @@ export function createProtectedHttp(options: {
                     markTiming: timing.mark,
                     markStep: timing.at,
                     toolTiming: timing.tool,
+                    scriptEvidence: timing.scripts,
                     saveUserMessage,
                     saveChildResult,
                     cleanupChildFiles: (sessionId) =>

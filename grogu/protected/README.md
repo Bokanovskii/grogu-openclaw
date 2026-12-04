@@ -2916,7 +2916,7 @@ run side by side overlap, so a total can exceed the turn's wall time. When a mem
 flush makes a model request of its own, these fields do not include it. `toolCalls` and
 `toolMs` count the tool calls that finished, from their start to their result, across the turn
 and its specialists; calls that run in parallel overlap. `searchMs` and `fetchMs` are the
-parts spent in web search and web fetch. Tool names, arguments, and results are not recorded.
+parts spent in web search and web fetch. These totals do not include arguments or results.
 `loopBusyMs` is the time the server's main thread spent running code during the turn, and
 `loopMaxStallMs` is the longest delay of a 50 ms timer on it (delays under 100 ms count as
 zero, and a stall that began before the turn counts from the turn's start). `sqliteWrites`,
@@ -2936,6 +2936,14 @@ The record has no content, credentials, provider/model names, or user/session/ru
 identifiers. Protected model-request telemetry remains disabled. Reasoning and
 provider startup are separate from publication overhead; these timings do not
 change the model or its reasoning defaults.
+
+The optional `scripts` timing field records only fixed script tool names.
+`offered` lists names seen in prepared provider requests during the turn.
+An empty list means no script tools were present. `null` means no request was
+observed. `called` lists script tools with a result that confirms execution
+started. `workerOutcome` records the last observed execution status. Without
+one, it can record a tool rejection, a tool error, or `not-observed`.
+The field does not contain prompts, arguments, output, or user identifiers.
 
 On the macOS host, the operator can read up to 20 recent timing records with
 `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run turn-timings`.

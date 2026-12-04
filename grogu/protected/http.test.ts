@@ -2318,16 +2318,36 @@ async function proveOrdinaryScriptOutput() {
   });
   assert.equal(selectedTravel.status, 200, await selectedTravel.clone().text());
   const scriptRequestStart = requests.length;
-  const scriptRun = await call(`/chats/${chat.id}/turns`, {
-    method: "POST",
-    headers: {
-      "x-grogu-profile": user.id,
-      "x-alcove-capabilities": "member-scripts-v1,files-v1",
-    },
-    body: '{"provider":"sparky","text":"Prove temporary script delivery and save the requested binary output"}',
-  });
-  assert.equal(scriptRun.status, 200, scriptRun.status === 200 ? "" : await scriptRun.text());
-  const scriptEvents = (await scriptRun.text())
+  let scriptLog: string | undefined;
+  const info = console.info;
+  console.info = (...args) => {
+    if (args[0] === "[protected-turn-timing]" && typeof args[1] === "string") {
+      scriptLog = args[1];
+    }
+    info(...args);
+  };
+  let scriptStream: string;
+  try {
+    const scriptRun = await call(`/chats/${chat.id}/turns`, {
+      method: "POST",
+      headers: {
+        "x-grogu-profile": user.id,
+        "x-alcove-capabilities": "member-scripts-v1,files-v1",
+      },
+      body: '{"provider":"sparky","text":"Prove temporary script delivery and save the requested binary output"}',
+    });
+    assert.equal(scriptRun.status, 200, scriptRun.status === 200 ? "" : await scriptRun.text());
+    scriptStream = await scriptRun.text();
+  } finally {
+    console.info = info;
+  }
+  assert.ok(scriptLog);
+  const scriptEvidence = JSON.parse(scriptLog).scripts;
+  assert.ok(scriptEvidence?.offered.includes("script_execute"));
+  assert.ok(scriptEvidence?.called.includes("script_execute"));
+  assert.equal(scriptEvidence?.workerOutcome, "exited");
+  assert.doesNotMatch(scriptLog, /calc\.py|print\(6 \* 7\)|<script>|requested binary output/u);
+  const scriptEvents = scriptStream
     .trim()
     .split("\n")
     .filter(Boolean)

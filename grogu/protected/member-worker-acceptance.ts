@@ -336,24 +336,35 @@ function probeSource(nonce: string) {
 }
 
 function parseProbe(text: string, nonce: string, start: bigint, end: bigint): Probe {
-  const value: unknown = JSON.parse(text);
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
+    fail("probe-format");
+  }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    fail("invalid-probe");
+    fail("probe-format");
   }
   if (JSON.stringify(value) !== text.trim()) {
-    fail("invalid-probe");
+    fail("probe-format");
   }
   const fields = Object.keys(value);
   if (
     fields.length !== 4 ||
     !fields.every((field) => ["nonce", "timeNs", "monotonicNs", "kernelBootId"].includes(field)) ||
     !("nonce" in value) ||
-    value.nonce !== nonce ||
+    typeof value.nonce !== "string" ||
     !("timeNs" in value) ||
     !("monotonicNs" in value) ||
     !("kernelBootId" in value)
   ) {
-    fail("invalid-probe");
+    fail("probe-fields");
+  }
+  if (value.nonce !== nonce) {
+    fail("probe-nonce");
   }
   const { timeNs, monotonicNs, kernelBootId } = value;
   if (
@@ -365,12 +376,18 @@ function parseProbe(text: string, nonce: string, start: bigint, end: bigint): Pr
     BigInt(timeNs) > 9223372036854775807n ||
     BigInt(monotonicNs) > 9223372036854775807n ||
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(kernelBootId) ||
-    kernelBootId === "00000000-0000-0000-0000-000000000000" ||
-    end < start ||
-    BigInt(timeNs) < start ||
-    BigInt(timeNs) >= end
+    kernelBootId === "00000000-0000-0000-0000-000000000000"
   ) {
-    fail("invalid-probe");
+    fail("probe-fields");
+  }
+  if (end < start) {
+    fail("probe-host-clock-reversed");
+  }
+  if (BigInt(timeNs) < start) {
+    fail("probe-clock-before-window");
+  }
+  if (BigInt(timeNs) >= end) {
+    fail("probe-clock-after-window");
   }
   return {
     nonce,

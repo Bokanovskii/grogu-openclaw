@@ -38,6 +38,7 @@ export const managedResearchInstructions = [
   "Keep member-private topics and isolated topics in their separately admitted passes.",
   "Use this fresh Grogu automation turn directly; do not delegate Research to child agents.",
   "Save evidence, findings, and uncertainty in the existing topic owner.",
+  "Read each topic's observations before checking it. Reuse earlier work from chats or automations and record only the new check, finding, or next useful step. Do not query unrelated automation definitions.",
   "Set or revise a topic's expiresAtMs when its usefulness has a natural deadline. Leave open-ended goals without one. Never keep a one-day favor waiting forever.",
   "Record routine checks in topic notes; do not send them to Main. For a useful finding or completed goal, call notification_decision with notify:true before posting to Main.",
   "Use sessions_send mode=post for useful findings, with the topic's current deliveryContextId, a stable operationId, and a permitted linked reference or main.",

@@ -329,6 +329,17 @@ export default definePluginEntry({
                           request,
                           now: Date.now(),
                           caller,
+                          observationSource:
+                            member?.observationSource ??
+                            (caller
+                              ? {
+                                  kind:
+                                    !member && isCronSessionKey(caller.sessionKey)
+                                      ? "scheduled-session"
+                                      : "chat",
+                                  sessionId: caller.sessionId,
+                                }
+                              : undefined),
                           mainSession,
                           ...input,
                         },

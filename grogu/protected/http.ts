@@ -2071,6 +2071,7 @@ export function createProtectedHttp(options: {
     textLimit?: number;
     automationId?: string;
     automationRunId?: string;
+    automationName?: string;
     automationContextAccess?: "isolated" | "member";
     researchLane?: ProtectedTopicOutcomeLane;
     proposeNextCheck?: (delayMs: number) => void;
@@ -2925,6 +2926,15 @@ export function createProtectedHttp(options: {
       researchOwner && replyResearchAllowed
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
+            observationSource:
+              context.automationId && context.automationRunId
+                ? {
+                    kind: "automation",
+                    automationId: context.automationId,
+                    runId: context.automationRunId,
+                    ...(context.automationName ? { automationName: context.automationName } : {}),
+                  }
+                : { kind: "chat", sessionId: parentSessionId },
             ...(producerPass ? { producer: true as const } : {}),
             ...(!producerPass
               ? {
@@ -4293,6 +4303,7 @@ export function createProtectedHttp(options: {
       textLimit: 32_000,
       automationId: automation.id,
       automationRunId: runId,
+      automationName: definition.name,
       closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,

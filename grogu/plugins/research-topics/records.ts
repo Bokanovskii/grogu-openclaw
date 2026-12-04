@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { topicDeliveryContextId } from "./member-publication.schema.js";
 import type { LedgerDatabase, SessionRef, Topic } from "./schema.js";
-import { requireResearchTopic } from "./schema.js";
+import { readTopicObservations, requireResearchTopic } from "./schema.js";
 
 type TopicLinks = {
   aliases: string[];
@@ -160,9 +160,10 @@ export class Records {
   }
 
   get(id: string) {
-    const topic = this.topic(id);
+    const { observationsJson, ...topic } = this.topic(id);
     return {
       ...topic,
+      observations: readTopicObservations(observationsJson),
       deliveryContextId: topicDeliveryContextId(topic),
       ...this.links(id),
       sources: this.sources(id),

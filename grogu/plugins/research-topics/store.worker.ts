@@ -26,6 +26,8 @@ import {
   parseLedgerRequest,
   researchReadActions,
   researchReadResult,
+  readTopicObservations,
+  recordTopicObservations,
   type LedgerOperations,
   type Request,
   type SessionRef,
@@ -460,6 +462,11 @@ class Ledger {
           status: "active",
           completionRule: request.completionRule ?? null,
           expiresAtMs: request.expiresAtMs ?? null,
+          observationsJson: recordTopicObservations(
+            now,
+            evidence.observationSource,
+            request.observation ?? "Created the topic.",
+          ),
           origin: request.origin ?? "owner",
           notifyBar: request.notifyBar ?? "",
           revision: 1,
@@ -493,7 +500,7 @@ class Ledger {
         const topic = r.topic(request.id);
         r.expectRevision(topic, request.expectedRevision);
         r.active(topic);
-        const { aliases, tags, sourceIds, sessionRefs, ...changes } = request.changes;
+        const { aliases, tags, sourceIds, sessionRefs, observation, ...changes } = request.changes;
         const existing = r.links(topic.id);
         let links = { aliases, tags, sourceIds, sessionRefs };
         let merged: Topic | undefined;
@@ -523,6 +530,17 @@ class Ledger {
         const result = r.bump(topic, now, {
           ...changes,
           ...scheduling,
+          ...(observation || merged
+            ? {
+                observationsJson: recordTopicObservations(
+                  now,
+                  evidence.observationSource,
+                  observation,
+                  readTopicObservations(topic.observationsJson),
+                  ...(merged ? [readTopicObservations(merged.observationsJson)] : []),
+                ),
+              }
+            : {}),
           waitingSinceMs: scheduling.workState !== topic.workState ? now : topic.waitingSinceMs,
           ...(merged ? { serviceCount: Math.max(topic.serviceCount, merged.serviceCount) } : {}),
         });
@@ -599,6 +617,7 @@ class Ledger {
           request.workState ?? null,
           request.monitoringReason ?? null,
           request.nextDueAtMs === undefined ? "unset" : request.nextDueAtMs,
+          ...(request.observation ? [request.observation] : []),
         ]);
         if (topic.lastCheckOperationId === request.operationId) {
           if (topic.lastCheckFingerprint !== signature) {
@@ -620,6 +639,16 @@ class Ledger {
             .updateTable("topics")
             .set({
               ...next,
+              ...(request.observation
+                ? {
+                    observationsJson: recordTopicObservations(
+                      now,
+                      evidence.observationSource,
+                      request.observation,
+                      readTopicObservations(topic.observationsJson),
+                    ),
+                  }
+                : {}),
               lastCheckedAtMs: now,
               serviceCount: topic.serviceCount + 1,
               waitingSinceMs: now,

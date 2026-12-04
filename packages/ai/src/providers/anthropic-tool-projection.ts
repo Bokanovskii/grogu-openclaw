@@ -2,6 +2,7 @@ import type { Tool as AnthropicTool } from "@anthropic-ai/sdk/resources/messages
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AnthropicOptions } from "../provider-options.js";
 import { sortPromptCacheToolsByName } from "../utils/prompt-cache-stability.js";
+import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js";
 import { SCHEMA_MAP_KEYS } from "./schema-walk.js";
 import { projectRuntimeToolInputSchema } from "./tool-schema-json-projection.js";
 
@@ -151,10 +152,42 @@ function normalizeAnthropicJsonSchema(schema: unknown): boolean {
   return changed;
 }
 
+function projectCopilotObjectUnion(schema: Record<string, unknown>) {
+  const branches = schema.allOf;
+  if (
+    schema.type === "object" &&
+    Object.keys(schema).length === 2 &&
+    Array.isArray(branches) &&
+    branches.length === 2
+  ) {
+    const [objectRoot, union] = branches;
+    if (
+      isRecord(objectRoot) &&
+      objectRoot.type === "object" &&
+      isRecord(objectRoot.properties) &&
+      Object.keys(objectRoot).length === 2 &&
+      Object.keys(objectRoot.properties).length === 0 &&
+      isRecord(union) &&
+      Object.keys(union).length === 1 &&
+      Array.isArray(union.anyOf) &&
+      union.anyOf.every((variant) => isRecord(variant) && variant.type === "object")
+    ) {
+      // Copilot rejects root combinators. Only unwrap the empty object envelope;
+      // the original tool still owns validation of its action-specific arguments.
+      const flattened: unknown = normalizeToolParameterSchema(union);
+      if (isRecord(flattened)) {
+        return flattened;
+      }
+    }
+  }
+  return schema;
+}
+
 /** Snapshots direct/custom tool descriptors before Anthropic payload construction. */
 export function projectAnthropicTools(
   tools: readonly AnthropicToolDescriptor[],
   toWireName: (name: string) => string,
+  options?: { copilot?: boolean },
 ): AnthropicToolProjection {
   const projectedTools: AnthropicProjectedTool[] = [];
   const originalNameByWireName = new Map<string, string>();
@@ -176,7 +209,9 @@ export function projectAnthropicTools(
         unavailableOriginalNames.add(name);
         continue;
       }
-      const anthropicSchema = schemaProjection.schema;
+      const anthropicSchema = options?.copilot
+        ? projectCopilotObjectUnion(schemaProjection.schema)
+        : schemaProjection.schema;
       normalizeAnthropicJsonSchema(anthropicSchema);
       const properties = anthropicSchema.properties;
       const required = anthropicSchema.required;

@@ -27,6 +27,9 @@ SEAGLASS_NATIVE = {
     SEAGLASS_ENTRY, "lib/libpython3.13.dylib", "lib/python3.13/lib-dynload/_sqlite3.so",
 }
 SEAGLASS_HOST = {"deps/grogu_seaglass_reader.py", "deps/reader_host.py"}
+SEAGLASS_DRY_TEAM = "32NXR5CK7C"
+# Seaglass #7's tools/reader/host.py, copied byte for byte into the inventory.
+SEAGLASS_DRY_HOST_SHA256 = "4a5c6f4a8355f63f8c224d51e3310ec075c12c1042a941d904223d0158cebfb1"
 MACHO_MAGIC = {
     bytes.fromhex(value) for value in (
         "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
@@ -208,8 +211,11 @@ def check_signed_seaglass(payload, manifest, release_pins, *, dry=None):
         for key, pattern in patterns.items()
     ):
         raise ValueError("Seaglass requires reviewed Apple Development release pins.")
-    if dry is not None and pins["manifestSha256"] != dry:
-        raise ValueError("Dry launch requires the separately reviewed signed EOF witness inventory.")
+    if dry is not None:
+        if pins["manifestSha256"] != dry:
+            raise ValueError("Dry launch requires the separately reviewed signed EOF witness inventory.")
+        if pins["team"] != SEAGLASS_DRY_TEAM:
+            raise ValueError("Dry launch requires the approved Apple Development team.")
     identifiers = pins["identifiers"]
     if (
         not isinstance(identifiers, dict) or identifiers.keys() != SEAGLASS_NATIVE
@@ -220,6 +226,8 @@ def check_signed_seaglass(payload, manifest, release_pins, *, dry=None):
     ):
         raise ValueError("Seaglass requires exact identifiers for all three native components.")
     files = check_seaglass_payload(payload, manifest, pins["manifestSha256"], signed=True)
+    if dry is not None and files["deps/reader_host.py"] != SEAGLASS_DRY_HOST_SHA256:
+        raise ValueError("Dry launch requires the approved EOF witness host, not the stock payload.")
     # Match the reviewed Apple Development leaf and WWDR chain, not Calendar's Developer ID rule.
     requirements = {
         name: (
@@ -319,8 +327,8 @@ def sign(path, identifier, identity, timestamp, requirement):
 def package(stage, pins, identity=None, team=None, *, signing="developer-id", seaglass=None, dry=False):
     if sys.platform != "darwin" or os.uname().machine != "arm64" or os.getuid() == 0:
         raise ValueError("Build on arm64 macOS without sudo.")
-    if dry and (signing != "developer-id" or not seaglass):
-        raise ValueError("Dry launch requires the separately reviewed signed EOF witness inventory.")
+    if dry and (signing != "local" or not seaglass):
+        raise ValueError("Dry launch requires --signing local and the separately reviewed signed EOF witness inventory.")
     if signing == "local":
         if identity is not None or team is not None:
             raise ValueError("Local signing does not accept a Developer ID identity or team.")
@@ -404,7 +412,7 @@ def main():
     parser.add_argument("--seaglass-manifest", type=Path)
     parser.add_argument("--seaglass-release-pins", type=Path)
     parser.add_argument("--seaglass-dry-manifest-sha256",
-                        help="Separately reviewed signed inventory that implements the EOF witness")
+                        help="Separately reviewed post-sign EOF witness inventory; requires --signing local")
     options = parser.parse_args()
     try:
         os.umask(0o077)
@@ -413,9 +421,9 @@ def main():
             raise ValueError("Sealing Seaglass requires the payload, manifest, and reviewed release pins.")
         dry = options.seaglass_dry_manifest_sha256
         if dry is not None and (
-            not all(seaglass_inputs) or options.signing != "developer-id" or not SHA256.fullmatch(dry)
+            not all(seaglass_inputs) or options.signing != "local" or not SHA256.fullmatch(dry)
         ):
-            raise ValueError("Dry launch requires the separately reviewed signed EOF witness inventory.")
+            raise ValueError("Dry launch requires --signing local and the separately reviewed signed EOF witness inventory.")
         seaglass = check_signed_seaglass(*seaglass_inputs, dry=dry) if all(seaglass_inputs) else None
         print(package(options.stage, read_pins(options.pins), options.identity, options.team,
                       signing=options.signing, seaglass=seaglass, dry=dry is not None))

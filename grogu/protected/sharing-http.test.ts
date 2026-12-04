@@ -6199,6 +6199,7 @@ async function proveExistingChatPrivacy(
   const readSettled = createDeferredCore();
   const closing = createDeferredCore();
   let closingRead = false;
+  let publicReadSettled = false;
   const entry = createProtectedReleaseEntry({
     origin,
     runtimeUrl,
@@ -6251,7 +6252,10 @@ async function proveExistingChatPrivacy(
           onSettled(exportSettled.resolve);
           break;
         case "read":
-          onSettled(readSettled.resolve);
+          onSettled(() => {
+            publicReadSettled = true;
+            readSettled.resolve();
+          });
           break;
       }
       return entry.fetch(request, onSettled);
@@ -6565,13 +6569,10 @@ async function proveExistingChatPrivacy(
     assert.ok(!(await chats.list(owner)).some((chat) => chat.id === chatId));
   }
   assert.equal(await marker(), false);
-  assert.equal(
-    (await ok(await call("admin", "/conversations/main", {}, capabilities))).chatId,
-    chatId,
-  );
+  assert.equal((await ok(await remote("/conversations/main"))).chatId, chatId);
   const entryRow = await chats.readEntry(owner, chatId);
-  const mainLifecycleRevision = entryRow.lifecycleRevision;
-  assert.ok(mainLifecycleRevision);
+  const mainLifecycleRevision =
+    entryRow.lifecycleRevision ?? assert.fail("The native Main has no lifecycle revision.");
   const cacheTrace = path.join(directory, "cache-trace.jsonl");
   const runtimeLog = path.join(directory, "runtime.jsonl");
   const debugEnv = {
@@ -7112,197 +7113,241 @@ async function proveExistingChatPrivacy(
     await assertPrivateDiagnostics();
     return;
   }
-  await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), {
-    status: 403,
-    code: "owner_required",
-  });
-  assert.equal(await marker(), false);
-  const { chat: ordinary } = await ok(
-    await call("owner", "/chats", { method: "POST", body: { title: "Synthetic share" } }),
-  );
-  await ok(await call("owner", `/chats/${ordinary.id}/share`, { method: "POST" }));
-  const heldExport = await remote("/export", "export");
-  try {
-    assert.equal(heldExport.status, 200);
-    assert.equal(disclosures.status(target), "active");
-    await assert.rejects(mark(), shared);
-    assert.equal(await marker(), false);
-  } finally {
-    finishExport.resolve();
-  }
-  assert.ok((await heldExport.json()).chats.some((chat: { id: string }) => chat.id === chatId));
-  await exportSettled.promise;
-
-  const shareId = randomBytes(32).toString("base64url");
-  fixtureSql((db) => {
-    db.prepare("INSERT INTO protected_chat_shares VALUES (?, ?, ?, ?)").run(
-      owner.profileId,
-      chatId,
-      shareId,
-      Date.now(),
-    );
-  });
-  await assert.rejects(mark(), shared);
-  fixtureSql((db) => {
-    assert.equal(
-      db.prepare("SELECT share_id FROM protected_chat_shares WHERE chat_id = ?").get(chatId)
-        ?.share_id,
-      shareId,
-    );
-    db.prepare("DELETE FROM protected_chat_shares WHERE chat_id = ?").run(chatId);
-    db.prepare("INSERT INTO protected_chat_share_grants VALUES (?, ?, ?, ?)").run(
-      owner.profileId,
-      chatId,
-      id("recipient"),
-      Date.now(),
-    );
-  });
-  await assert.rejects(mark(), shared);
-  fixtureSql((db) => {
-    assert.equal(
-      db
-        .prepare("SELECT recipient_profile_id FROM protected_chat_share_grants WHERE chat_id = ?")
-        .get(chatId)?.recipient_profile_id,
-      id("recipient"),
-    );
-    db.prepare("DELETE FROM protected_chat_share_grants WHERE chat_id = ?").run(chatId);
-  });
-
-  const artifact = {
-    profileId: owner.profileId,
-    id: `artifact-${randomUUID()}`,
-    generation: randomUUID(),
-  };
-  const journal = await runProtectedArtifacts(
-    stateDir,
-    "protectedArtifacts.commit",
-    {
-      ...artifact,
-      expectedGeneration: null,
-      current: null,
-      pending: {
-        kind: "create",
-        next: {
-          artifact: {
-            id: artifact.id,
-            version: randomUUID(),
-            updatedAt: Date.now(),
-            chatIds: [chatId],
-            source: { chatId },
-            kind: "file",
-            name: "synthetic.txt",
-            size: 12,
-          },
-          location: `artifacts/${artifact.id}/${randomUUID()}`,
-          layout: "chunks",
-          aliases: [],
-          payloadBytes: 8192,
-        },
-      },
-    },
-    owner.assertCurrent,
-  );
-  await assert.rejects(mark(), { status: 409, code: "artifact_custody_unconfirmed" });
-  assert.deepEqual(
-    (
-      await runProtectedArtifacts(
-        stateDir,
-        "protectedArtifacts.list",
-        owner.profileId,
-        owner.assertCurrent,
-      )
-    ).find((row) => row.id === artifact.id),
-    journal,
-  );
-  await runProtectedArtifacts(
-    stateDir,
-    "protectedArtifacts.commit",
-    {
-      ...artifact,
-      expectedGeneration: artifact.generation,
-      generation: randomUUID(),
-      current: null,
-      pending: null,
-    },
-    owner.assertCurrent,
-  );
-
-  const context = captureProtectedStateWorkerContext(stateDir);
-  const input = {
-    ...target,
-    owner: {
-      id: owner.id,
-      profileId: owner.profileId,
-      issuer: owner.issuer,
-      subject: owner.subject,
-      revision: owner.revision,
-    },
-    lifecycleRevision: mainLifecycleRevision,
-  };
-  let refusedCommit = false;
-  await assert.rejects(
-    runOpenClawStateWorkerOperation(
-      context,
-      (worker) => worker.execute({ type: "protectedSharing.markExistingChatPrivate", input }),
-      {
-        createAdmission: () => ({
-          nativeLocations: [databasePath],
-          admission: createSqliteWorkerOperationAdmission(({ stage }, grant) => {
-            if (stage === "commit") {
-              refusedCommit = true;
-              throw new Error("Synthetic refusal before native commit");
-            }
-            assert.ok(grant());
-          }),
-        }),
-      },
-    ),
-    /refusal before native commit/u,
-  );
-  assert.ok(refusedCommit);
-  assert.equal(await marker(), false);
-
-  const feedback = `/chats/${chatId}/feedback`;
-  const heldRead = await remote(feedback, "read");
-  assert.equal(heldRead.status, 200);
-  assert.equal(disclosures.status(target), "active");
-  closingRead = true;
-  const nativeReply = holdNextNativeReply(
-    t,
-    (command) => command.type === "protectedSharing.markExistingChatPrivate",
-  );
-  const marking = mark();
-  void marking.catch(() => {});
-  const beforeMarked = marking.then(() => assert.fail("Main marked before its holds settled."));
-  void beforeMarked.catch(() => {});
-  try {
-    await Promise.race([closing.promise, beforeMarked]);
-    assert.equal((await remote(feedback)).status, 503);
-    assert.equal(await marker(), false);
-    const requestsBefore = canonical.requests.length;
-    const closedTurn = await sendConnectorTurn();
-    assert.equal(closedTurn.status, 503, await closedTurn.text());
-    assert.equal(canonical.requests.length, requestsBefore);
-    assert.deepEqual(connectorCalls, []);
-  } finally {
-    finishRead.resolve();
-  }
-  await heldRead.text();
-  await readSettled.promise;
-  const releaseReply = await Promise.race([nativeReply, beforeMarked]);
-  try {
-    assert.ok(disclosures.generation(), "The real public entry is still pinned.");
-    assert.equal(
-      (await fixture.app.chatDisclosures.closeTrackedAdmission(target, t.signal)).status,
-      "already_closed",
-    );
-  } finally {
-    releaseReply();
-  }
-  await marking;
-  assert.equal(await marker(), true);
+  await proveMainTransition(sendConnectorTurn, () => assert.deepEqual(connectorCalls, []));
   await mark();
   await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), { status: 403 });
+
+  async function proveMainTransition(
+    sendTurn: () => Promise<Response>,
+    assertNoEffect: () => void,
+    proveUnmarked?: () => Promise<void>,
+  ) {
+    await assert.rejects(mark({ ...owner, revision: owner.revision + 1 }), {
+      status: 403,
+      code: "owner_required",
+    });
+    assert.equal(await marker(), false);
+    const { chat: ordinary } = await ok(
+      await call("owner", "/chats", { method: "POST", body: { title: "Synthetic share" } }),
+    );
+    await ok(await call("owner", `/chats/${ordinary.id}/share`, { method: "POST" }));
+    const heldExport = await remote("/export", "export");
+    try {
+      assert.equal(heldExport.status, 200);
+      assert.equal(disclosures.status(target), "active");
+      await assert.rejects(mark(), shared);
+      assert.equal(await marker(), false);
+      await proveUnmarked?.();
+    } finally {
+      finishExport.resolve();
+    }
+    assert.ok((await heldExport.json()).chats.some((chat: { id: string }) => chat.id === chatId));
+    await exportSettled.promise;
+
+    const shareId = randomBytes(32).toString("base64url");
+    fixtureSql((db) => {
+      db.prepare("INSERT INTO protected_chat_shares VALUES (?, ?, ?, ?)").run(
+        owner.profileId,
+        chatId,
+        shareId,
+        Date.now(),
+      );
+    });
+    await assert.rejects(mark(), shared);
+    assert.equal(await marker(), false);
+    await proveUnmarked?.();
+    fixtureSql((db) => {
+      assert.equal(
+        db.prepare("SELECT share_id FROM protected_chat_shares WHERE chat_id = ?").get(chatId)
+          ?.share_id,
+        shareId,
+      );
+      db.prepare("DELETE FROM protected_chat_shares WHERE chat_id = ?").run(chatId);
+      db.prepare("INSERT INTO protected_chat_share_grants VALUES (?, ?, ?, ?)").run(
+        owner.profileId,
+        chatId,
+        id("recipient"),
+        Date.now(),
+      );
+    });
+    await assert.rejects(mark(), shared);
+    assert.equal(await marker(), false);
+    await proveUnmarked?.();
+    fixtureSql((db) => {
+      assert.equal(
+        db
+          .prepare("SELECT recipient_profile_id FROM protected_chat_share_grants WHERE chat_id = ?")
+          .get(chatId)?.recipient_profile_id,
+        id("recipient"),
+      );
+      db.prepare("DELETE FROM protected_chat_share_grants WHERE chat_id = ?").run(chatId);
+    });
+
+    const artifact = {
+      profileId: owner.profileId,
+      id: `artifact-${randomUUID()}`,
+      generation: randomUUID(),
+    };
+    const journal = await runProtectedArtifacts(
+      stateDir,
+      "protectedArtifacts.commit",
+      {
+        ...artifact,
+        expectedGeneration: null,
+        current: null,
+        pending: {
+          kind: "create",
+          next: {
+            artifact: {
+              id: artifact.id,
+              version: randomUUID(),
+              updatedAt: Date.now(),
+              chatIds: [chatId],
+              source: { chatId },
+              kind: "file",
+              name: "synthetic.txt",
+              size: 12,
+            },
+            location: `artifacts/${artifact.id}/${randomUUID()}`,
+            layout: "chunks",
+            aliases: [],
+            payloadBytes: 8192,
+          },
+        },
+      },
+      owner.assertCurrent,
+    );
+    await assert.rejects(mark(), { status: 409, code: "artifact_custody_unconfirmed" });
+    assert.equal(await marker(), false);
+    const pendingJournal = async () =>
+      (
+        await runProtectedArtifacts(
+          stateDir,
+          "protectedArtifacts.list",
+          owner.profileId,
+          owner.assertCurrent,
+        )
+      ).find((row) => row.id === artifact.id);
+    assert.deepEqual(await pendingJournal(), journal);
+    await proveUnmarked?.();
+    assert.equal(await marker(), false);
+    // An ordinary turn can reconcile this synthetic journal while loading attachments.
+    if (await pendingJournal()) {
+      await runProtectedArtifacts(
+        stateDir,
+        "protectedArtifacts.commit",
+        {
+          ...artifact,
+          expectedGeneration: artifact.generation,
+          generation: randomUUID(),
+          current: null,
+          pending: null,
+        },
+        owner.assertCurrent,
+      );
+    }
+
+    const context = captureProtectedStateWorkerContext(stateDir);
+    const input = {
+      ...target,
+      owner: {
+        id: owner.id,
+        profileId: owner.profileId,
+        issuer: owner.issuer,
+        subject: owner.subject,
+        revision: owner.revision,
+      },
+      lifecycleRevision: mainLifecycleRevision,
+    };
+    let refusedCommit = false;
+    await assert.rejects(
+      runOpenClawStateWorkerOperation(
+        context,
+        (worker) => worker.execute({ type: "protectedSharing.markExistingChatPrivate", input }),
+        {
+          createAdmission: () => ({
+            nativeLocations: [databasePath],
+            admission: createSqliteWorkerOperationAdmission(({ stage }, grant) => {
+              if (stage === "commit") {
+                refusedCommit = true;
+                throw new Error("Synthetic refusal before native commit");
+              }
+              assert.ok(grant());
+            }),
+          }),
+        },
+      ),
+      /refusal before native commit/u,
+    );
+    assert.ok(refusedCommit);
+    assert.equal(await marker(), false);
+    await proveUnmarked?.();
+
+    const feedback = `/chats/${chatId}/feedback`;
+    const heldRead = await remote(feedback, "read");
+    assert.equal(heldRead.status, 200);
+    assert.equal(disclosures.status(target), "active");
+    closingRead = true;
+    const nativeReply = holdNextNativeReply(
+      t,
+      (command) =>
+        command.type === "protectedSharing.markExistingChatPrivate" &&
+        isRecord(command.input) &&
+        command.input.ownerProfileId === owner.profileId &&
+        command.input.chatId === chatId &&
+        command.input.lifecycleRevision === mainLifecycleRevision,
+      () =>
+        assert.ok(
+          publicReadSettled,
+          "The marker writer dispatched before the public response settled.",
+        ),
+    );
+    const marking = mark();
+    void marking.catch(() => {});
+    const beforeMarked = marking.then(() => assert.fail("Main marked before its holds settled."));
+    void beforeMarked.catch(() => {});
+    const assertTurnClosed = async () => {
+      const requestsBefore = canonical.requests.length;
+      const closedTurn = await sendTurn();
+      assert.equal(closedTurn.status, 503, await closedTurn.text());
+      assert.equal(canonical.requests.length, requestsBefore);
+      assertNoEffect();
+    };
+    try {
+      await Promise.race([closing.promise, beforeMarked]);
+      assert.equal((await remote(feedback)).status, 503);
+      assert.equal(await marker(), false);
+      await assertTurnClosed();
+    } finally {
+      finishRead.resolve();
+    }
+    await heldRead.text();
+    await readSettled.promise;
+    const releaseReply = await Promise.race([nativeReply, beforeMarked]);
+    try {
+      assert.ok(disclosures.generation(), "The real public entry is still pinned.");
+      fixtureSql((db) => {
+        assert.ok(
+          db
+            .prepare(
+              "SELECT 1 FROM protected_owner_private_chats WHERE owner_profile_id = ? AND chat_id = ?",
+            )
+            .get(owner.profileId, chatId),
+          "The exact marker must be committed even though the native reply is still held.",
+        );
+      });
+      assert.equal(
+        (await fixture.app.chatDisclosures.closeTrackedAdmission(target, t.signal)).status,
+        "already_closed",
+      );
+      assertNoEffect();
+    } finally {
+      releaseReply();
+    }
+    await marking;
+    assert.equal(await marker(), true);
+    assert.equal((await chats.readEntry(owner, chatId)).lifecycleRevision, mainLifecycleRevision);
+  }
 
   await expectTurn(await sendConnectorTurn("admin", chatId, false));
   assertNoConnectorTools();
@@ -7529,6 +7574,16 @@ async function proveExistingChatPrivacy(
         };
       }
       if (action === "admit") {
+        if (installedSeaglass) {
+          assert.ok(
+            await marker(),
+            "The first Messages admission must see committed Main privacy.",
+          );
+          assert.equal(
+            (await chats.readEntry(owner, chatId)).lifecycleRevision,
+            mainLifecycleRevision,
+          );
+        }
         assert.equal(messagesService, undefined);
         assert.ok(generation && runId && generation !== runId);
         for (const grantId of [generation, runId]) {
@@ -7899,11 +7954,14 @@ async function proveExistingChatPrivacy(
       assert.ok(calendarOptions?.localForegroundMessagesReader);
       await restart();
 
-      await expectTurn(await sendMessages());
-      assertNoConnectorTools();
-      assert.equal(await marker(), false);
-      await mark();
-      assert.equal(await marker(), true);
+      const assertNoMessagesEffect = () => assert.deepEqual(messagesActions, []);
+      const proveUnmarkedMessages = async () => {
+        await expectTurn(await sendMessages());
+        assertNoConnectorTools();
+        assertNoMessagesEffect();
+      };
+      await proveUnmarkedMessages();
+      await proveMainTransition(sendMessages, assertNoMessagesEffect, proveUnmarkedMessages);
       await expectTurn(await sendMessages("b".repeat(64)));
       assertNoConnectorTools();
       const { chatId: otherMembersMain } = await ok(
@@ -7956,6 +8014,7 @@ async function proveExistingChatPrivacy(
       assert.match(toolResults.at(-1)!, /isFromMe/u);
       assert.doesNotMatch(toolResults.at(-1)!, /sender|message_id|chat_id|has_attachment/u);
       assert.deepEqual([launches, retirements], [1, 1]);
+      assert.equal(await readFile(path.join(messagesDir, "provider-starts"), "utf8"), "start\n");
       await writePin({ registrationGeneration: "rotated" });
       const actions = messagesActions.length;
       await expectTurn(await sendMessages());

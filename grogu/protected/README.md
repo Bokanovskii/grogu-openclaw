@@ -3481,8 +3481,14 @@ disabled Messages registration. It checks the macOS console login and the
 installed registration pins. The stored Access hash does not prove a fresh login.
 
 Dry acceptance uses its own launchd label and Unix socket. It starts the same
-sealed launcher and requires both pinned TLS roles to authenticate. The signed
-reader receives EOF with no arguments or environment. After the reader exits,
+sealed launcher and requires both pinned TLS roles to authenticate. For dry
+launches, the reader-side CA and certificate must remain root-owned. Only the
+pinned reader-side key must belong to UID `501`, with mode `0400`. All three
+files must be regular files with one link, no symlinks, and no extended ACLs.
+Their parent directories must be root-owned, with no group or other write
+permission and no extended ACLs. The runtime-side TLS rules do not change.
+
+The signed reader receives EOF with no arguments or environment. After the reader exits,
 the dry service accepts only `SEAGLASS_NO_READ_V1\n` on stdout, empty stderr,
 and exit 0. The release helper matches the socket peer to the launchd process
 and confirms its retirement before reporting success.

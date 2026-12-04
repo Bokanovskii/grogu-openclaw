@@ -87,9 +87,11 @@ private func checkTrustedParents(_ path: String, noACL: Bool) throws {
   }
 }
 
-private func trustedFile(_ path: String, mode: mode_t? = nil, noACL: Bool = false) throws -> FileHandle {
+private func trustedFile(
+  _ path: String, mode: mode_t? = nil, noACL: Bool = false, owner: uid_t = 0
+) throws -> FileHandle {
   try checkTrustedParents(path, noACL: noACL)
-  return try openTrustedFile(path, mode: mode, noACL: noACL, owner: 0)
+  return try openTrustedFile(path, mode: mode, noACL: noACL, owner: owner)
 }
 
 private func openTrustedFile(_ path: String, mode: mode_t?, noACL: Bool, owner: uid_t) throws -> FileHandle {
@@ -97,11 +99,24 @@ private func openTrustedFile(_ path: String, mode: mode_t?, noACL: Bool, owner: 
   guard fd >= 0 else { throw ReaderLaunchError.refused }
   let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
   var info = stat()
-  guard fstat(fd, &info) == 0, info.st_uid == owner, info.st_mode & S_IFMT == S_IFREG,
-    info.st_nlink == 1, info.st_mode & 0o7022 == 0, mode == nil || info.st_mode & 0o7777 == mode
-  else { throw ReaderLaunchError.refused }
+  guard fstat(fd, &info) == 0 else { throw ReaderLaunchError.refused }
+  try checkTrustedFileMetadata(info, mode: mode, owner: owner)
   if noACL { try requireNoACL(acl_get_fd_np(fd, ACL_TYPE_EXTENDED)) }
   return handle
+}
+
+func checkTrustedFileMetadata(_ info: stat, mode: mode_t?, owner: uid_t) throws {
+  guard info.st_uid == owner, info.st_mode & S_IFMT == S_IFREG,
+    info.st_nlink == 1, info.st_mode & 0o7022 == 0, mode == nil || info.st_mode & 0o7777 == mode
+  else { throw ReaderLaunchError.refused }
+}
+
+func dryReaderTLSCustody(_ role: String) throws -> (owner: uid_t, mode: mode_t?) {
+  switch role {
+  case "ca", "cert": return (0, nil)
+  case "key": return (501, 0o400)
+  default: throw ReaderLaunchError.refused
+  }
 }
 
 private func checkDigest(_ handle: FileHandle, _ expected: String) throws {
@@ -210,8 +225,9 @@ func launchPersonalReader() throws {
     _ = try trustedFile(launcher, mode: 0o755, noACL: true)
     try checkDigest(trustedFile(ReaderPins.node, noACL: true), ReaderPins.nodeDigest)
     try checkDigest(trustedFile(seaglassDryEntry, mode: 0o644, noACL: true), digest)
-    for path in ReaderPins.tls.values {
-      _ = try trustedFile(path, noACL: true)
+    for (role, path) in ReaderPins.tls {
+      let custody = try dryReaderTLSCustody(role)
+      _ = try trustedFile(path, mode: custody.mode, noACL: true, owner: custody.owner)
     }
     try execute([ReaderPins.node, seaglassDryEntry, "reader"])
   }

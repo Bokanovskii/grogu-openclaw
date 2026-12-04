@@ -1,5 +1,7 @@
 import type { Context } from "@openclaw/llm-core";
+import { APIError } from "openai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getAiTransportHost } from "../host.js";
 import { projectSparkyImageHistory, retrySparkyAdmission } from "./sparky-policy.js";
 
 beforeEach(() => {
@@ -16,6 +18,42 @@ const rejected = (ms: number) =>
   });
 
 describe("Sparky rejected-admission retries", () => {
+  it("logs only bounded fields for each protected Sparky refusal, including attempts that recover", async () => {
+    vi.stubEnv("OPENCLAW_PROTECTED_RELEASE_ENTRY", "1");
+    const log = vi.spyOn(getAiTransportHost(), "logInfo").mockImplementation(() => {});
+    try {
+      const refusal = new APIError(
+        429,
+        {
+          message: "Concurrency limit: synthetic private body",
+          code: "synthetic-private-code",
+          type: "invalid_request_error",
+        },
+        undefined,
+        new Headers({
+          "retry-after-ms": "625",
+          "x-should-retry": "true",
+          authorization: "synthetic-private-header",
+        }),
+      );
+      const open = vi
+        .fn<() => Promise<string>>()
+        .mockRejectedValueOnce(refusal)
+        .mockResolvedValue("accepted");
+      await expect(
+        retrySparkyAdmission({ provider: "sparky" }, open, { sleep: async () => {} }),
+      ).resolves.toBe("accepted");
+      expect(log.mock.calls).toEqual([
+        [
+          "sparky-refusal",
+          '{"status":429,"retryAfterSeconds":0.625,"shouldRetry":true,"errorCode":"other","errorType":"invalid_request_error"}',
+        ],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("retries protected concurrency refusals without a personal profile and caps retries", async () => {
     vi.stubEnv("GROGU_PROFILE_FILE", "");
     vi.stubEnv("OPENCLAW_PROTECTED_RELEASE_ENTRY", "1");

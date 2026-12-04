@@ -13,6 +13,7 @@ import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encrypti
 import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
 import {
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
+  PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
@@ -56,7 +57,20 @@ CREATE TABLE IF NOT EXISTS protected_owner_private_chats (
   PRIMARY KEY (owner_profile_id, chat_id)
 ) STRICT;
 `;
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${runFailureSchema}\n${PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA}`;
+export const PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_main_messages_consent (
+  owner_profile_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  admission_id TEXT NOT NULL,
+  admission_revision INTEGER NOT NULL,
+  lifecycle_revision TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  generation TEXT NOT NULL,
+  PRIMARY KEY (owner_profile_id, chat_id)
+) STRICT;
+`;
+const feedbackAutomationSchema = `${runFailureSchema}\n${PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA}`;
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${feedbackAutomationSchema}\n${PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA}`;
 
 export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (!isSqliteStorageValueEncryptionStrict(db)) {
@@ -65,6 +79,9 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   const version = getAdmittedStateSchemaVersion(db);
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
+  }
+  if (version === PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION) {
+    return feedbackAutomationSchema;
   }
   return version === PROTECTED_RUN_FAILURE_SCHEMA_VERSION ? runFailureSchema : predecessorSchema;
 }

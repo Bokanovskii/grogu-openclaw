@@ -212,7 +212,12 @@ export type ProtectedTurn = {
   privateReplay?: true;
   privateReplayDestination?:
     | "loopback"
-    | { baseUrl: string; assertCurrent: () => void; revalidate: () => Promise<void> };
+    | {
+        baseUrl: string;
+        turnOnlyToolResults?: readonly string[];
+        assertCurrent: () => void;
+        revalidate: () => Promise<void>;
+      };
   automationContextAccess?: "isolated" | "member";
   mainConnectorGrant?: MainConnectorGrant;
   target: {
@@ -1403,6 +1408,7 @@ export function createCanonicalProtectedTurns(options: {
                   requestUrl: `${pilot.baseUrl}/responses`,
                   authorization: `Bearer ${parseGithubCopilotBoundToken(accessToken)?.token ?? accessToken}`,
                   revalidate: pilot.revalidate,
+                  turnOnlyToolResults: pilot.turnOnlyToolResults,
                 },
               }
             : {}),

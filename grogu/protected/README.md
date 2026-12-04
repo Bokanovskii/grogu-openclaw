@@ -2385,17 +2385,19 @@ compaction. Replies and summaries still save in the private transcript.
 Unmarked chats keep their normal diagnostics. This does not mark existing
 ordinary chats or grant them connector access.
 
-The installed service does not call the marker operation or qualify a Copilot
-pilot destination. It can supply only
-the [Seaglass Main binding](#stage-the-installed-seaglass-registration), which
-is off by default. Before enabling the pilot, verify the exact installed
-server account, admission and login, Copilot Responses request path and
-diagnostic suppression, native reader settlement, and privacy/disclosure fence
-for the chosen existing chat. The synthetic Copilot fixture proves the source
-request path, not installed qualification. No public turn field selects or approves a provider operation.
-Text, request IDs, and tool arguments cannot grant access. The local fixtures
-use a loopback model, fake Google, and fake Calendar and Seaglass readers.
-They grant no access in other chats, stored run chats, specialists, or automations.
+The installed route can supply only the
+[Seaglass Main binding](#stage-the-installed-seaglass-registration). Its durable
+consent starts off. The first enable and the privacy marker commit together.
+Turning consent off retires outstanding Messages grants before the worker writes.
+It does not remove the marker or stop later private replay. A replacement
+admission or native Main lifecycle does not inherit consent.
+The model can use the Messages preview in that turn, but later replay does not
+include the preview. The private transcript still saves the conversation.
+
+This is source-only qualification. Synthetic tests exercise the pinned Copilot
+Responses transport and sealed reader settlement. They do not prove installed
+host readiness or grant Apple Messages access. No Settings route or public turn
+field controls consent. Text, request IDs, and tool arguments cannot grant access.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads
@@ -3413,15 +3415,16 @@ Keep both gates off until the release owner qualifies the exact signed payload,
 native privacy attribution, TLS roles, and launch and retirement on the installed host.
 The fixed, no-argument controller and existing sudo rule remain unchanged.
 Enabled startup validates the runtime pins. Missing or unsafe pins prevent enabled startup.
-The installed model endpoint is not loopback, so the binding stays dormant even with valid pins.
-Only a controlled loopback fixture can use the enabled binding in this revision.
-Do not change the model endpoint or remove this guard to activate the reader.
+Valid pins alone do not enable reads. The installed route requires the exact
+private Copilot origin, the owner's own server account, and `github-copilot/gpt-6-luna`.
+The separate synthetic route still requires a loopback model.
 Changed pins invalidate a running binding.
 Rotate the registration generation when the login or TLS files change.
 
 The runtime derives issuer, subject, profile, and revision from the configured human owner's admission.
-Only that owner's pinned login can use a pre-existing, durably marked Main.
-The runtime does not mark a chat, rebind a login, or expose an installed Settings read.
+Only that owner's pinned login can read from a pre-existing, durably marked Main.
+The read requires current consent for that admission and native Main lifecycle.
+The runtime does not rebind a login or expose an installed Settings control.
 The controller must report readiness before a marked Main turn receives the tool.
 Readiness does not launch a reader. A read still requires exact launch and retirement receipts.
 

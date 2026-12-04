@@ -261,6 +261,7 @@ import {
   type StorageAdmission,
   type StorageLimits,
 } from "./capacity.js";
+import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import {
   chatArtifactsDirectory,
   chatWidgetsDirectory,
@@ -378,6 +379,7 @@ import {
   readProtectedResearchTopic,
   readProtectedResearchTopics,
 } from "./research-storage.js";
+import type { OnProtectedResponseSettled } from "./server.js";
 import { protectedTurnTimeoutMs, subjectPattern } from "./settings.js";
 import {
   authorizeProtectedChatRead,
@@ -749,6 +751,7 @@ export function createProtectedHttp(options: {
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
   const chats = createProtectedChats({ ...options, agentCatalog });
+  const chatDisclosures = createProtectedChatDisclosures();
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
   const admitStorage = options.storageLimits
@@ -5517,7 +5520,15 @@ export function createProtectedHttp(options: {
     });
     return { runId, completion };
   }
-  const handle = async (request: Request): Promise<Response> => {
+  const handle = async (
+    request: Request,
+    onSettled?: OnProtectedResponseSettled,
+  ): Promise<Response> => {
+    const holdChatDisclosure = (ownerProfileId: string, chatId: string) => {
+      if (onSettled) {
+        chatDisclosures.hold({ ownerProfileId, chatId }, onSettled);
+      }
+    };
     let automationCatalog = catalogFor(request);
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
@@ -6211,6 +6222,7 @@ export function createProtectedHttp(options: {
         if (!report.chatReference) {
           return json({ chat: { state: "unavailable", reason: "not_retained" } });
         }
+        holdChatDisclosure(report.member.personId, report.chatId);
         try {
           const source = await chats.readReportChatSource(
             { profileId: report.member.personId, assertCurrent },
@@ -6316,6 +6328,7 @@ export function createProtectedHttp(options: {
           | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
         if (report.evidence === "available") {
+          holdChatDisclosure(report.member.personId, report.chatId);
           try {
             const { chat } = await chats.readWithUsage(
               { profileId: report.member.personId, assertCurrent },
@@ -9967,6 +9980,7 @@ export function createProtectedHttp(options: {
         const result = [];
         for (const chat of await visibleChats()) {
           await revalidate();
+          holdChatDisclosure(profile.id, chat.id);
           if (await chats.isOwnerPrivate(authority, chat.id)) {
             continue;
           }
@@ -10124,6 +10138,7 @@ export function createProtectedHttp(options: {
         if (!target) {
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
+        holdChatDisclosure(target.ownerProfileId, target.chatId);
         const chat = await ownerChatSummary(target.ownerProfileId, target.chatId);
         if (!chat) {
           await removeOrphanShare(target.ownerProfileId, target.chatId);
@@ -10163,6 +10178,9 @@ export function createProtectedHttp(options: {
         const owned = new Map<string, ProtectedChatSummary[]>();
         const shared: ProtectedSharedChatSummary[] = [];
         for (const grant of grants) {
+          holdChatDisclosure(grant.ownerProfileId, grant.chatId);
+        }
+        for (const grant of grants) {
           let ownerChats = owned.get(grant.ownerProfileId);
           if (!ownerChats) {
             ownerChats = await chats.list(ownerAuthority(grant.ownerProfileId));
@@ -10200,6 +10218,7 @@ export function createProtectedHttp(options: {
         if (!access) {
           notFound();
         }
+        holdChatDisclosure(ownerProfileId, chatId);
         const owner = ownerAuthority(ownerProfileId);
         const check = async () => {
           if (
@@ -11316,13 +11335,14 @@ export function createProtectedHttp(options: {
     }
   };
   return {
-    fetch(this: void, request: Request) {
+    chatDisclosures,
+    fetch(this: void, request: Request, onSettled?: OnProtectedResponseSettled) {
       const pathname = new URL(request.url).pathname;
       const release =
         !releaseMaintenance.active && isProtectedUserMutation(request, pathname)
           ? releaseMaintenance.trackUser()
           : () => {};
-      const response = handle(request).finally(release);
+      const response = handle(request, onSettled).finally(release);
       return track(
         pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH
           ? response.then((value) => {

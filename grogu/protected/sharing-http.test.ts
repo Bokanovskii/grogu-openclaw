@@ -2474,6 +2474,138 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
   };
 }
 
+void test("shared downloads and multi-chat exports hold their targets until the HTTP response settles", async (t) => {
+  const { app, call, ok, id } = await createSharingFixture(t, undefined, undefined, {
+    maxFileBytes: null,
+  });
+  const capabilities = "sharing-v1,files-v1";
+  const { chat: first } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const { chat: second } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const { artifact } = await ok(
+    await call(
+      "owner",
+      `/chats/${first.id}/files`,
+      {
+        method: "POST",
+        body: { action: "create", filename: "sample.txt", encoding: "utf8", content: "sample" },
+      },
+      capabilities,
+    ),
+  );
+  const { share } = await ok(await call("owner", `/chats/${first.id}/share`, { method: "POST" }));
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const { chats: visible } = await ok(await call("owner", "/chats", {}, capabilities));
+  const exportTargets: string[] = visible.map((chat: { id: string }) => chat.id);
+  const ownerProfileId = id("owner");
+  const active = (chatId: string, owner = ownerProfileId) =>
+    app.chatDisclosures.hasActive({ ownerProfileId: owner, chatId });
+  const exportReady = createDeferredCore<void>();
+  const releaseExport = createDeferredCore<void>();
+  const exportSettled = createDeferredCore<void>();
+  const abortedDownloadSettled = createDeferredCore<void>();
+  const errorSettled = createDeferredCore<void>();
+  const downloadSettled = createDeferredCore<void>();
+  const server = createProtectedServer("https://alcove.example", async (request, onSettled) => {
+    const response = await app.fetch(request, onSettled);
+    if (new URL(request.url).pathname.endsWith("/export")) {
+      onSettled(() => exportSettled.resolve());
+      exportReady.resolve();
+      await releaseExport.promise;
+    } else if (request.headers.has("if-match")) {
+      onSettled(() => errorSettled.resolve());
+    } else if (request.headers.has("x-test-pause-body") && response.body) {
+      onSettled(() => abortedDownloadSettled.resolve());
+      const disconnected = request.signal.aborted
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            request.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+      return new Response(
+        response.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            async transform(bytes, controller) {
+              controller.enqueue(bytes.subarray(0, 1));
+              await disconnected;
+            },
+          }),
+        ),
+        response,
+      );
+    } else {
+      onSettled(() => downloadSettled.resolve());
+    }
+    return response;
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const abort = new AbortController();
+  t.after(() => {
+    releaseExport.resolve();
+    abort.abort();
+    server.closeAllConnections();
+    return new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  });
+  const remote = (
+    member: "owner" | "recipient",
+    route: string,
+    headers: Record<string, string> = {},
+    signal?: AbortSignal,
+  ) =>
+    fetch(`http://127.0.0.1:${address.port}/api/protected/v1${route}`, {
+      headers: {
+        origin: "https://alcove.example",
+        "x-test-subject": subjects[member],
+        "x-grogu-profile": id(member),
+        "X-Alcove-Capabilities": capabilities,
+        ...headers,
+      },
+      signal,
+    });
+  const route = `/shared/chats/${ownerProfileId}/${first.id}/artifacts/${artifact.id}/download`;
+  const download = await remote("recipient", route, { "x-test-pause-body": "1" }, abort.signal);
+  assert.equal(download.status, 200);
+  const reader = download.body!.getReader();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), "s");
+  assert.equal(active(first.id), true);
+  assert.equal(active(second.id), false);
+  assert.equal(active(first.id, id("recipient")), false);
+
+  const exporting = remote("owner", "/export");
+  await exportReady.promise;
+  assert.ok(exportTargets.every((target) => active(target)));
+  abort.abort();
+  await assert.rejects(reader.read(), { name: "AbortError" });
+  await abortedDownloadSettled.promise;
+  assert.equal(active(first.id), true);
+  assert.equal(active(second.id), true);
+
+  releaseExport.resolve();
+  const exported = await ok(await exporting);
+  assert.deepEqual(
+    new Set(exported.chats.map((chat: { id: string }) => chat.id)),
+    new Set(exportTargets),
+  );
+  await exportSettled.promise;
+  assert.ok(exportTargets.every((target) => !active(target)));
+
+  const stale = await remote("recipient", route, { "if-match": "stale" });
+  assert.equal(stale.status, 412);
+  await stale.text();
+  await errorSettled.promise;
+  assert.equal(active(first.id), false);
+
+  const complete = await remote("recipient", route);
+  assert.equal(complete.status, 200);
+  assert.equal(await complete.text(), "sample");
+  await downloadSettled.promise;
+  assert.equal(active(first.id), false);
+});
+
 void test("requested files negotiate independent ownership, exact downloads, and surviving sharing grants", async (t) => {
   const { call, ok, id, removeMember, usersRoot, encryption } = await createSharingFixture(
     t,

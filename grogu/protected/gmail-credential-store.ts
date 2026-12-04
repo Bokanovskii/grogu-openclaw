@@ -9,6 +9,8 @@ import {
   runOpenClawStateWorkerOperation,
 } from "../../src/state/openclaw-state-worker-store.js";
 import type {
+  ProtectedGmailOfflineOwner,
+  ProtectedGmailOfflineState,
   ProtectedGmailSlot,
   ProtectedGmailWrite,
 } from "../../src/state/protected-gmail-credentials.js";
@@ -22,6 +24,13 @@ import type { createGmailCredentialCustody } from "./gmail-credential-custody.js
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 type Store = Parameters<typeof createGmailCredentialCustody>[0]["store"];
+type OfflineWrite = {
+  slot: ProtectedGmailSlot;
+  expectedVersion: string | null;
+  state: ProtectedGmailOfflineState;
+  signal: AbortSignal;
+  assertCurrent: () => undefined;
+};
 type Fact = { version: string | null; retiredGrantVersion: string | null; generation: string };
 type Slot = { fact?: Fact; pending?: string };
 type Member = { slots: Map<string, Slot>; removing: boolean };
@@ -64,7 +73,14 @@ export function beginProtectedGmailMemberRetirement(databasePath: string, profil
 export function createProtectedGmailCredentialStore(
   stateDir: string,
   assertOwnerCurrent: () => void,
-): Store & { close: () => void } {
+  offline?: {
+    owner: ProtectedGmailOfflineOwner;
+    assertContinuity: () => undefined;
+  },
+): Store & {
+  compareAndSetOffline: (input: OfflineWrite) => Promise<string | null>;
+  close: () => void;
+} {
   const context = captureProtectedStateWorkerContext(stateDir);
   const databasePath = context.admission.databasePath;
   assertOwnerCurrent();
@@ -72,6 +88,9 @@ export function createProtectedGmailCredentialStore(
     throw new Error("Protected Gmail credential store already has an owner.");
   }
   const owner: StoreOwner = { members: new Map() };
+  const offlineOwner = offline && Object.freeze({ ...offline.owner });
+  const assertContinuity = offline?.assertContinuity;
+  let offlineVersion: string | undefined;
   const { members } = owner;
   owners.set(databasePath, owner);
 
@@ -128,6 +147,80 @@ export function createProtectedGmailCredentialStore(
     fileStamp: protectedGmailFileStamp(databasePath),
   });
 
+  async function compareAndSet(write: ProtectedGmailWrite, assertCurrent: () => undefined) {
+    const entry = locate(write.slot);
+    const { generation } = readAuthority();
+    let published = false;
+    const assertWrite = () => {
+      if (
+        locate(write.slot) !== entry ||
+        entry.pending ||
+        readAuthority().generation !== generation ||
+        assertCurrent() !== undefined
+      ) {
+        throw new Error("Protected Gmail write authority is no longer current.");
+      }
+    };
+    const result = await runOpenClawStateWorkerOperation(
+      context,
+      (scope) => scope.execute({ type: "protectedGmailCredentials.compareAndSet", input: write }),
+      {
+        assertCurrent: assertOpen,
+        createAdmission: () => {
+          const admission = createSqliteWorkerOperationAdmission(({ stage, facts }, grant) => {
+            if ((stage !== "transaction" && stage !== "commit") || facts !== write.version) {
+              throw new Error("Protected Gmail write admission is invalid.");
+            }
+            assertWrite();
+            if (
+              !grant(
+                stage === "commit"
+                  ? () => {
+                      entry.pending = write.version;
+                    }
+                  : undefined,
+              )
+            ) {
+              if (entry.pending === write.version) {
+                entry.pending = undefined;
+              }
+              throw new Error("Protected Gmail write admission expired.");
+            }
+          });
+          observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
+            const verified = readAuthority();
+            if (
+              !isRecord(facts) ||
+              facts.version !== write.version ||
+              facts.head !== verified.head ||
+              generation !== verified.generation ||
+              entry.pending !== write.version
+            ) {
+              throw new Error("Protected Gmail commit receipt does not match.");
+            }
+            owner.verified = verified;
+            entry.fact = {
+              version: write.version,
+              retiredGrantVersion:
+                write.state.credential === null ? write.state.retiredGrantVersion : null,
+              generation,
+            };
+            if (write.offlineOwner) {
+              offlineVersion = write.state.credential === null ? undefined : write.version;
+            }
+            entry.pending = undefined;
+            published = true;
+          });
+          return { admission, nativeLocations: [databasePath] };
+        },
+      },
+    );
+    if (result !== null && (result !== write.version || !published)) {
+      throw new Error("Protected Gmail write has no verified commit receipt.");
+    }
+    return result;
+  }
+
   return {
     close() {
       if (owners.get(databasePath) === owner) {
@@ -176,81 +269,52 @@ export function createProtectedGmailCredentialStore(
       };
       return snapshot;
     },
-    async compareAndSet(input) {
-      const write: ProtectedGmailWrite = {
-        slot: { profileId: input.slot.profileId, connectionId: input.slot.connectionId },
-        expectedVersion: input.expectedVersion,
-        state: structuredClone(input.state),
-        version: randomUUID(),
-      };
-      const entry = locate(write.slot);
-      const { generation } = readAuthority();
-      let published = false;
-      const assertWrite = () => {
-        if (
-          locate(write.slot) !== entry ||
-          entry.pending ||
-          readAuthority().generation !== generation ||
-          input.assertCurrent() !== undefined
-        ) {
-          throw new Error("Protected Gmail write authority is no longer current.");
-        }
-      };
-      const result = await runOpenClawStateWorkerOperation(
-        context,
-        (scope) => scope.execute({ type: "protectedGmailCredentials.compareAndSet", input: write }),
+    compareAndSet(input) {
+      return compareAndSet(
         {
-          assertCurrent: assertOpen,
-          createAdmission: () => {
-            const admission = createSqliteWorkerOperationAdmission(({ stage, facts }, grant) => {
-              if ((stage !== "transaction" && stage !== "commit") || facts !== write.version) {
-                throw new Error("Protected Gmail write admission is invalid.");
-              }
-              assertWrite();
-              if (
-                !grant(
-                  stage === "commit"
-                    ? () => {
-                        entry.pending = write.version;
-                      }
-                    : undefined,
-                )
-              ) {
-                if (entry.pending === write.version) {
-                  entry.pending = undefined;
-                }
-                throw new Error("Protected Gmail write admission expired.");
-              }
-            });
-            observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
-              const verified = readAuthority();
-              if (
-                !isRecord(facts) ||
-                facts.version !== write.version ||
-                facts.head !== verified.head ||
-                generation !== verified.generation ||
-                entry.pending !== write.version
-              ) {
-                throw new Error("Protected Gmail commit receipt does not match.");
-              }
-              owner.verified = verified;
-              entry.fact = {
-                version: write.version,
-                retiredGrantVersion:
-                  write.state.credential === null ? write.state.retiredGrantVersion : null,
-                generation,
-              };
-              entry.pending = undefined;
-              published = true;
-            });
-            return { admission, nativeLocations: [databasePath] };
+          slot: { profileId: input.slot.profileId, connectionId: input.slot.connectionId },
+          expectedVersion: input.expectedVersion,
+          state: structuredClone(input.state),
+          version: randomUUID(),
+        },
+        input.assertCurrent,
+      );
+    },
+    async compareAndSetOffline({ slot, expectedVersion, state: received, signal, assertCurrent }) {
+      if (!offlineOwner || !assertContinuity) {
+        throw new Error("Protected owner Gmail offline custody is disabled.");
+      }
+      const state = structuredClone(received);
+      const assertWrite = () => {
+        try {
+          signal.throwIfAborted();
+          if (
+            assertContinuity() === undefined &&
+            assertCurrent() === undefined &&
+            (!state.credential || state.credential.expiresAt > Date.now())
+          ) {
+            signal.throwIfAborted();
+            return undefined;
+          }
+        } catch {
+          // Neither an abort reason nor an authority diagnostic belongs in the worker reply.
+        }
+        throw new Error("Protected owner Gmail offline write is no longer authorized.");
+      };
+      assertWrite();
+      return compareAndSet(
+        {
+          slot: { profileId: slot.profileId, connectionId: slot.connectionId },
+          expectedVersion,
+          version: randomUUID(),
+          state,
+          offlineOwner: {
+            ...offlineOwner,
+            continuing: expectedVersion !== null && expectedVersion === offlineVersion,
           },
         },
+        assertWrite,
       );
-      if (result !== null && (result !== write.version || !published)) {
-        throw new Error("Protected Gmail write has no verified commit receipt.");
-      }
-      return result;
     },
     assertCurrent(slot, version) {
       if (current(slot).version !== version) {

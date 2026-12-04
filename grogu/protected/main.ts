@@ -1,9 +1,11 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createGatewayStartupTrace } from "../../src/gateway/server-startup-trace.js";
 import {
   migrateAuthorizedUserFiles,
   verifyAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
+import { createSubsystemLogger } from "../../src/logging/subsystem.js";
 import { protectedResearchAgent } from "./agents.js";
 import { createProtectedBrowserBroker } from "./browser/broker.js";
 import {
@@ -53,6 +55,13 @@ let releaseStateOwner = () => {};
 class ProtectedStartupError extends Error {}
 
 export async function startProtectedRuntime(configPath: string | undefined) {
+  const startupTrace = createGatewayStartupTrace(
+    createSubsystemLogger("protected-startup"),
+    0,
+    false,
+    { logPhases: true },
+  );
+  startupTrace.mark("process.bootstrap");
   if (!configPath || !path.isAbsolute(configPath)) {
     throw new Error("Missing absolute runtime configuration path");
   }
@@ -85,6 +94,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
   }
   releaseStateOwner = () => stateOwner.release();
   const settings = parseRuntimeSettings(await readSettingsJson(configPath));
+  startupTrace.mark("protected.distribution-and-state-owner");
   if (settings.stateDir !== stateDir) {
     throw new ProtectedStartupError(
       "Protected runtime settings do not match the admitted state directory.",
@@ -115,16 +125,19 @@ export async function startProtectedRuntime(configPath: string | undefined) {
       maxBytes: protectedMaxFileBytes,
       encryption: storageEncryption,
     });
+    startupTrace.mark("protected.file-verification");
     const { prepareProtectedSharedState } = await import("./state-worker-context.js");
     await prepareProtectedSharedState(stateDir, () => stateOwner.assertCurrent());
     const { admitProtectedPhysicalAgentStorage } = await import("./agent-storage.js");
     admitProtectedPhysicalAgentStorage(() => stateOwner.assertCurrent());
+    startupTrace.mark("protected.state-admission");
     await migrateAuthorizedUserFiles({
       usersRoot,
       assertCurrent: () => stateOwner.assertCurrent(),
       maxBytes: protectedMaxFileBytes,
       encryption: storageEncryption,
     });
+    startupTrace.mark("protected.file-migration");
   } finally {
     storageEncryption.dispose();
   }
@@ -147,6 +160,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
   const { startProtectedUsageRetention } = await import("./usage-retention.js");
   const { createProtectedInviteAwarePolicySync, supportsProtectedInvitePolicy } =
     await import("./policy-sync.js");
+  startupTrace.mark("protected.runtime-imports");
   await admissionStore.migrateProtectedSubjects(stateDir, {
     subjects: allowedSubjects,
     issuer: accessIssuer,
@@ -165,6 +179,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     );
   }
   const admissions = await admissionStore.listProtectedAdmissions(stateDir);
+  startupTrace.mark("protected.member-admission");
   const runtimeLifetime = new AbortController();
   const baseConfig = protectedOpenClawConfig(
     stateRoot.rootReal,
@@ -192,6 +207,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     : baseConfig;
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");
+  startupTrace.mark("protected.provider-config");
   await publishConfiguredModelRuntimeSnapshots({
     cfg: config,
     isCurrent: () => {
@@ -199,7 +215,9 @@ export async function startProtectedRuntime(configPath: string | undefined) {
       return true;
     },
     workspaceDir,
+    startupTrace,
   });
+  startupTrace.mark("sidecars.model-runtime");
   const allowed = new Set(
     admissions
       .filter((admission) => admission.status === "approved" && admission.subject)
@@ -251,11 +269,13 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     )
     .flatMap(({ profileId }) => (profileId ? [profileId] : []));
   const warmupModels = await readProtectedWarmupModels(memberProfileIds, [sparky, copilot, openai]);
+  startupTrace.mark("protected.catalog-and-warmup-selection");
   stateOwner.assertCurrent();
   await warmProtectedTurnRuntimes(
     { config, agentId: "protected", agentDir, workspaceDir },
     warmupModels,
   );
+  startupTrace.mark("protected.model-warmup");
   const ownerProfileId = admissions.find(
     ({ status, issuer, subject, profileId }) =>
       status === "approved" &&
@@ -280,6 +300,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     }
   }
   const memberMemory = createProtectedMemberMemory();
+  startupTrace.mark("protected.owner-alias-reader");
   const browser = settings.browser === "fresh" ? createProtectedBrowserBroker() : undefined;
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
@@ -395,6 +416,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
       resolveSparkyKey: () => resolveSecretRefString(sparkySecret, { config }),
     }),
   });
+  startupTrace.mark("protected.runtime-composition");
   const recovered = await app.recoverTransient(stateOwner.assertCurrent);
   if (recovered.skipped) {
     throw new ProtectedStartupError(
@@ -402,6 +424,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     );
   }
   await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
+  startupTrace.mark("protected.recovery");
   await app.startAutomations(stateOwner.assertCurrent).catch((error: unknown) => {
     throw new ProtectedStartupError(
       `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
@@ -409,6 +432,7 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     );
   });
   const retention = await startProtectedUsageRetention(stateDir);
+  startupTrace.mark("protected.scheduler-and-retention");
   policySync.trigger();
   const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
   const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);
@@ -433,7 +457,9 @@ export async function startProtectedRuntime(configPath: string | undefined) {
     },
   );
   const stopKeyRefresh = verifyIdentity.startKeyRefresh();
+  startupTrace.mark("protected.deployment-control");
   server.on("error", () => {
+    startupTrace.close();
     process.stderr.write("Protected listener failed.\n");
     process.exitCode = 1;
   });
@@ -474,7 +500,9 @@ export async function startProtectedRuntime(configPath: string | undefined) {
       })
       .finally(() => clearTimeout(deadline));
   });
-  server.listen(behindReleaseEntry ? port + 2 : port, "127.0.0.1");
+  server.listen(behindReleaseEntry ? port + 2 : port, "127.0.0.1", () => {
+    startupTrace.mark("ready");
+  });
 }
 
 function failProtectedStartup(error: unknown): never {

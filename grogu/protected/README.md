@@ -3227,6 +3227,10 @@ pair is built at most once. These builds use the static catalog and do not wait 
 endpoints. The runtime checks a 60 second budget between builds. If a build fails or is skipped,
 the first request for that model builds it. The log line
 `[protected-runtime-warmup] {"warmed":3,"failed":0,"skipped":0,"ms":…}` reports the result.
+The private runtime stdout logs `protected-startup` timings for each stage and a final
+`ready` mark. The totals start at process launch and include source loading. Model
+runtime publication also logs build counts and timings. These records contain fixed
+stage names and measurements, not member identities, credentials, or request content.
 `GET /healthz` answers only after the warm-up ends, so a restart takes that much longer to
 become ready. Copilot account models share the provider's prepared plugins. Each turn still uses
 the member's selected model, account credential, context window, and thinking level.

@@ -45,6 +45,22 @@ describe("gateway startup trace", () => {
     vi.restoreAllMocks();
   });
 
+  it("reports caller-enabled phase durations and build details with trace env disabled", () => {
+    vi.stubEnv("OPENCLAW_GATEWAY_STARTUP_TRACE", "0");
+    const info = vi.fn();
+    const trace = createGatewayStartupTrace({ info } as never, 0, false, { logPhases: true });
+
+    trace.mark("protected.state-admission");
+    trace.detail("sidecars.model-runtime-build", [["runtimePluginMs", 123]]);
+    trace.mark("ready");
+
+    expect(info.mock.calls.map(([message]) => message)).toEqual([
+      expect.stringMatching(/^startup trace: protected\.state-admission \d+\.\dms total=/),
+      "startup trace: sidecars.model-runtime-build runtimePluginMs=123.0",
+      expect.stringMatching(/^startup trace: ready \d+\.\dms total=/),
+    ]);
+  });
+
   it.each([
     { updateCanary: false, markers: 2 },
     { updateCanary: true, markers: 0 },

@@ -213,6 +213,7 @@ void test(
     let blockedAutomation: { entered: () => void; wait: Promise<void> } | undefined;
     let proposedNextCheck = false;
     let notifyAutomation: boolean | undefined = true;
+    let routineAutomationReport = false;
     const pushDeliveries: Array<{ subscription: unknown; payload: string }> = [];
     setup.mock.method(
       webPushRuntime,
@@ -471,7 +472,14 @@ void test(
                   },
                 ],
               }
-            : { role: "assistant", content: summary ? "Synthetic summary." : "Synthetic answer." };
+            : {
+                role: "assistant",
+                content: summary
+                  ? "Synthetic summary."
+                  : routineAutomationReport
+                    ? "No new updates. Check complete."
+                    : "Synthetic answer.",
+              };
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.write(
           `data: ${JSON.stringify({
@@ -1675,9 +1683,10 @@ void test(
         assert.equal(inboxRows.filter((row) => row.runId === manualRun.id).length, 1);
         assert.ok(inboxRows.every((row) => row.push === "not-started"));
         const completedRuns = [...inboxRows.map((row) => row.runId), lostQueue.runId];
-        for (const decision of [false, undefined]) {
+        for (const decision of [false, undefined, true]) {
           const beforeQuiet = requests.length;
           notifyAutomation = decision;
+          routineAutomationReport = decision === true;
           const quietDelivery = waitForDelivery("manual", completedRuns);
           assert.equal(
             (await automationCall(`/automations/${automation.id}/run`, { method: "POST" })).status,
@@ -1706,7 +1715,7 @@ void test(
           ).runs;
           assert.equal(
             quietResults.find((row: { runId: string }) => row.runId === quietRun.id)?.text,
-            "Synthetic answer.",
+            routineAutomationReport ? "No new updates. Check complete." : "Synthetic answer.",
           );
           assert.equal(
             (await (await automationCall("/automations/inbox")).json()).entries.some(
@@ -1715,6 +1724,7 @@ void test(
             false,
           );
         }
+        routineAutomationReport = false;
         notifyAutomation = true;
         await scripts.shutdown();
         const unavailableRequestStart = requests.length;

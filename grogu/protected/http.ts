@@ -286,6 +286,7 @@ import {
   chatTitleFromFirstInput,
   createProtectedChats,
   firstTurnChatId,
+  hasMemberFacingMainAlert,
   isOrdinaryProtectedChat,
   draftMismatch,
   readAuthoringDraft,
@@ -2079,7 +2080,7 @@ export function createProtectedHttp(options: {
     researchLane?: ProtectedTopicOutcomeLane;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
-    authorizeAutomationMainPost?: () => void;
+    authorizeAutomationMainPost?: (text: string) => () => void;
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
@@ -2984,6 +2985,7 @@ export function createProtectedHttp(options: {
                       );
                     },
                     resolveSession: resolveResearchSession,
+                    authorizeMainPost: context.authorizeAutomationMainPost,
                   },
                 }
               : {}),
@@ -3187,9 +3189,10 @@ export function createProtectedHttp(options: {
               if (postInput.source.kind === "chat") {
                 chatPublicationRequested = true;
               }
-              if (postInput.destination.kind === "main") {
-                context.authorizeAutomationMainPost?.();
-              }
+              const recordMainPost =
+                postInput.destination.kind === "main"
+                  ? context.authorizeAutomationMainPost?.(post.message)
+                  : undefined;
               const staged = await researchOwner.mutate(
                 postAuthority,
                 researchLane,
@@ -3213,6 +3216,7 @@ export function createProtectedHttp(options: {
                   "The result intent was not confirmed.",
                 );
               }
+              recordMainPost?.();
               return {
                 status: "staged" as const,
                 state: "pending-source-commit" as const,
@@ -4333,6 +4337,7 @@ export function createProtectedHttp(options: {
     let proposedDelayMs: number | undefined;
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
+    let mainPostStaged = false;
     const turn = await startProtectedTurn({
       request,
       id: chatId,
@@ -4356,7 +4361,7 @@ export function createProtectedHttp(options: {
         }
         notify = decision;
       },
-      authorizeAutomationMainPost: () => {
+      authorizeAutomationMainPost: (text) => {
         if (notify !== true && completedReason === undefined) {
           throw new ProtectedError(
             409,
@@ -4364,8 +4369,18 @@ export function createProtectedHttp(options: {
             "Post to Main only after notification_decision confirms a useful update.",
           );
         }
+        if (!hasMemberFacingMainAlert(text)) {
+          throw new ProtectedError(
+            409,
+            "notification_not_useful",
+            "Keep routine checks and placeholder results in run history.",
+          );
+        }
         // A staged write can settle after a lost reply. Do not reverse its notification intent.
         mainPostAdmitted = true;
+        return () => {
+          mainPostStaged = true;
+        };
       },
       ...(completable ? { completeAutomation } : {}),
       ...(trigger === "scheduled" && definition.pacing
@@ -4387,6 +4402,7 @@ export function createProtectedHttp(options: {
     return {
       // A completed watch always tells the member that it paused.
       notify: completedReason !== undefined || (notify ?? false),
+      mainPostStaged,
       ...result,
       proposedDelayMs: result.outcome === "complete" ? proposedDelayMs : undefined,
       ...(completedReason !== undefined
@@ -5420,7 +5436,12 @@ export function createProtectedHttp(options: {
               privateFinalText: turn.completed
                 ? `✅ Done: ${turn.completed.doneWhen} — paused. ${turn.completed.reason}\n\n${reply.text}`
                 : reply.text,
-              notify: turn.notify,
+              notify:
+                turn.notify &&
+                (turn.completed !== undefined ||
+                  turn.mainPostStaged ||
+                  hasMemberFacingMainAlert(reply.text)),
+              ...(turn.mainPostStaged ? { mainPostStaged: true as const } : {}),
               transcript: {
                 sessionKey: chats.scope(runAuthority.authority, chatId).sessionKey,
                 sessionId: entry.sessionId,

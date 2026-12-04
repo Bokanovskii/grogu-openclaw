@@ -90,6 +90,7 @@ function privatePayload(input: PreparedProtectedAutomationFinishedResult) {
     automationName: input.automationName,
     privateFinalText: input.privateFinalText,
     ...(input.notify === undefined ? {} : { notify: input.notify }),
+    ...(input.mainPostStaged ? { mainPostStaged: true } : {}),
     transcript: input.transcript,
   };
 }
@@ -98,6 +99,7 @@ function isPrivatePayload(value: unknown): value is {
   automationName: string;
   privateFinalText: string;
   notify?: boolean;
+  mainPostStaged?: true;
   transcript: { sessionKey: string; sessionId: string };
 } {
   return (
@@ -105,6 +107,7 @@ function isPrivatePayload(value: unknown): value is {
     typeof value.automationName === "string" &&
     typeof value.privateFinalText === "string" &&
     (value.notify === undefined || typeof value.notify === "boolean") &&
+    (value.mainPostStaged === undefined || value.mainPostStaged === true) &&
     isRecord(value.transcript) &&
     typeof value.transcript.sessionKey === "string" &&
     typeof value.transcript.sessionId === "string"
@@ -134,9 +137,10 @@ export function protectedAutomationResultNotification(
 ): { automationName: string } | undefined {
   const payload = openPayload(db, row);
   return payload.notify === true &&
-    payload.privateFinalText.trim().length > 0 &&
-    !isSilentReplyText(payload.privateFinalText) &&
-    !isSilentReplyText(payload.privateFinalText, HEARTBEAT_TOKEN)
+    (payload.mainPostStaged === true ||
+      (payload.privateFinalText.trim().length > 0 &&
+        !isSilentReplyText(payload.privateFinalText) &&
+        !isSilentReplyText(payload.privateFinalText, HEARTBEAT_TOKEN)))
     ? { automationName: payload.automationName }
     : undefined;
 }

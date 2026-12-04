@@ -3684,6 +3684,15 @@ Main, side chats, or automation run chats. An unknown reservation outcome does
 not create a native chat. Older protected builds refuse schema 24; use a
 compatible build for forward recovery. Personal/global schema 20 is unchanged.
 
+The protected runtime tracks active chat disclosures by owner and chat.
+Each shared chat read, export, and admin feedback evidence read holds its
+targets until the runtime response finishes or its body is canceled. The public
+release-entry proxy can still hold buffered bytes after the runtime finishes.
+Do not use this count alone to make an existing chat permanently private.
+That requires the runtime to also wait for the public proxy to finish or
+cancel its response. Access rules stay the same. Automation follower reads
+and delivery use separate paths.
+
 The owner can read a reserved chat normally. The chat cannot be shared,
 exported, forked into a side chat, or submitted as feedback evidence. This
 storage boundary does not register connectors or enable delivery to memory,

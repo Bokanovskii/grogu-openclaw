@@ -7342,18 +7342,37 @@ export function createProtectedHttp(options: {
         signal = request.signal,
         profileId = profile.id,
       ) => withProtectedFiles(profileId, use, assert, signal);
+      const artifactSourceHolds = new Map<string, Promise<void>>();
       const artifactScope = (
         owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>,
         chatId?: string,
         owner = authority,
-        check = revalidate,
+        sharedCheck?: () => Promise<void>,
       ) => ({
         profileId: owner.profileId,
         ...(chatId ? { chatId } : {}),
-        ...(owner.profileId !== authority.profileId && chatId ? { readChatId: chatId } : {}),
+        ...(sharedCheck && chatId
+          ? {
+              shared: {
+                chatId,
+                holdSource(source: string) {
+                  const key = JSON.stringify([owner.profileId, source]);
+                  let hold = artifactSourceHolds.get(key);
+                  if (!hold) {
+                    hold = registerChatDisclosure({
+                      ownerProfileId: owner.profileId,
+                      chatId: source,
+                    });
+                    artifactSourceHolds.set(key, hold);
+                  }
+                  return hold;
+                },
+              },
+            }
+          : {}),
         files: owned,
         assertCurrent: owner.assertCurrent,
-        revalidate: check,
+        revalidate: sharedCheck ?? revalidate,
         storageLimit: async () => {
           if (owner.profileId === authority.profileId) {
             return await storageLimit(owner.assertCurrent);
@@ -7383,7 +7402,14 @@ export function createProtectedHttp(options: {
         }
         return visible;
       };
-      const readChat = async (id: string, owner = authority, pageRequest?: ChatPageRequest) => {
+      const readChat = async (
+        id: string,
+        owner = authority,
+        pageRequest?: ChatPageRequest,
+        sharedCheck?: () => Promise<void>,
+      ) => {
+        const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
+          artifactScope(owned, id, owner, sharedCheck);
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
         if (!hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)) {
           for (const message of chat.messages) {
@@ -7467,7 +7493,7 @@ export function createProtectedHttp(options: {
                 for (const { activity, fileId } of named) {
                   if (!present.has(fileId)) {
                     try {
-                      await memberArtifacts.resolve(artifactScope(owned, id, owner), fileId);
+                      await memberArtifacts.resolve(artifactReadScope(owned), fileId);
                       present.set(fileId, true);
                     } catch (error) {
                       if (!(error instanceof ProtectedError && error.status === 404)) {
@@ -7510,13 +7536,15 @@ export function createProtectedHttp(options: {
             }
           }
         }
-        if (
+        const stripSpecialistIds =
           !hasClientCapability(request.headers, "specialist-stream-v1") &&
-          !hasClientCapability(request.headers, "specialist-retry-v1")
-        ) {
+          !hasClientCapability(request.headers, "specialist-retry-v1");
+        if (stripSpecialistIds) {
           for (const message of chat.messages) {
             delete message.runId;
           }
+        }
+        if (stripSpecialistIds || sharedCheck) {
           if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
             for (const message of chat.messages) {
               delete message.files;
@@ -7529,7 +7557,7 @@ export function createProtectedHttp(options: {
                   for (const file of message.files ?? []) {
                     try {
                       const record = await memberArtifacts.resolve(
-                        artifactScope(owned, id, owner),
+                        artifactReadScope(owned),
                         file.id,
                       );
                       if (record.artifact.chatIds.includes(id)) {
@@ -7593,7 +7621,7 @@ export function createProtectedHttp(options: {
                 for (const widget of message.widgets ?? []) {
                   try {
                     const record = await memberArtifacts.resolve(
-                      artifactScope(owned, id, owner),
+                      artifactReadScope(owned),
                       `${message.sideNote?.chatId ?? id}~${widget.id}`,
                     );
                     if (record.artifact.chatIds.includes(message.sideNote?.chatId ?? id)) {
@@ -7620,20 +7648,19 @@ export function createProtectedHttp(options: {
       const artifactDownload = async (
         artifactId: string,
         owner = authority,
-        check = revalidate,
+        sharedCheck?: () => Promise<void>,
         sharedChatId?: string,
       ) => {
+        const check = sharedCheck ?? revalidate;
+        const scope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
+          artifactScope(owned, sharedChatId, owner, sharedCheck);
         const record = await files(
-          (owned) =>
-            memberArtifacts.resolve(artifactScope(owned, sharedChatId, owner, check), artifactId),
+          (owned) => memberArtifacts.resolve(scope(owned), artifactId),
           owner.assertCurrent,
           request.signal,
           owner.profileId,
         );
-        if (
-          record.artifact.kind !== "file" ||
-          (sharedChatId && !record.artifact.chatIds.includes(sharedChatId))
-        ) {
+        if (record.artifact.kind !== "file") {
           return notFound();
         }
         const file = record.artifact;
@@ -7655,7 +7682,7 @@ export function createProtectedHttp(options: {
             try {
               const result = await files(
                 (owned) =>
-                  memberArtifacts.execute(artifactScope(owned, sharedChatId, owner, check), {
+                  memberArtifacts.execute(scope(owned), {
                     action: "read",
                     id: file.id,
                     expectedVersion: file.version,
@@ -7696,14 +7723,14 @@ export function createProtectedHttp(options: {
         filename: string,
         generated: boolean,
         owner = authority,
-        check = revalidate,
+        sharedCheck?: () => Promise<void>,
       ) => {
         if (generated || !isChatAttachmentFilename(filename)) {
           return await artifactDownload(
             generated ? `generated~${chatId}~${filename}` : `${chatId}~${filename}`,
             owner,
-            check,
-            owner.profileId === authority.profileId ? undefined : chatId,
+            sharedCheck,
+            sharedCheck ? chatId : undefined,
           );
         }
         return await files(
@@ -7722,7 +7749,7 @@ export function createProtectedHttp(options: {
               }
               contentType = mime;
             }
-            await check();
+            await (sharedCheck ?? revalidate)();
             return new Response(new Uint8Array(bytes), {
               headers: {
                 ...commonHeaders,
@@ -7740,18 +7767,15 @@ export function createProtectedHttp(options: {
         chatId: string,
         widgetId: string,
         owner = authority,
-        check = revalidate,
+        sharedCheck?: () => Promise<void>,
       ) =>
         files(
           async (owned) => {
             const record = await memberArtifacts.resolve(
-              artifactScope(owned, chatId, owner, check),
+              artifactScope(owned, chatId, owner, sharedCheck),
               `${chatId}~${widgetId}`,
             );
-            if (
-              record.layout !== "widget" ||
-              (owner.profileId !== authority.profileId && !record.artifact.chatIds.includes(chatId))
-            ) {
+            if (record.layout !== "widget") {
               return notFound();
             }
             const { html } = await readCanvasDocumentHtmlSource(widgetId, {
@@ -7763,7 +7787,7 @@ export function createProtectedHttp(options: {
             const manifest: unknown = JSON.parse(
               await owned.readText(`${record.location}/manifest.json`),
             );
-            await check();
+            await (sharedCheck ?? revalidate)();
             const title =
               isRecord(manifest) && typeof manifest.title === "string" ? manifest.title : "Widget";
             return json({ id: widgetId, title, html, version: widgetId });
@@ -10549,14 +10573,16 @@ export function createProtectedHttp(options: {
         const owner = ownerAuthority(ownerProfileId);
         const check = async () => {
           if (
-            !(await sharing("protectedSharing.chatAccess", { profileId: profile.id, ...target }))
+            !(await sharing("protectedSharing.chatAccess", { profileId: profile.id, ...target })) ||
+            (profile.id === ownerProfileId && (await chats.isOwnerPrivate(owner, chatId)))
           ) {
             notFound();
           }
           await revalidate();
         };
+        await check();
         if (!sharedRest) {
-          const { chat } = await readChat(chatId, owner);
+          const { chat } = await readChat(chatId, owner, undefined, check);
           delete chat.activeRun;
           delete chat.authoring;
           delete chat.side;

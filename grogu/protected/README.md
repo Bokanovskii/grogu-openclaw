@@ -1018,6 +1018,12 @@ artifact reference to that chat. Shared metadata exposes no other chat reference
 or private source identifiers. Standalone artifacts are owner-private.
 Deleted-chat grants and aliases never authorize shared reads of retained content.
 
+Files and widgets from a permanently owner-private chat keep that source even
+if the owner deletes the chat and retains its artifacts. They cannot be attached
+to an unmarked chat or served through shared chat lists, downloads, or widget
+views. A private chat can replace or rename a file only if the file has a
+private source and all of its chat links are private.
+
 With `artifacts-retention-v1`, `GET /chats/:id/delete-preview` returns the
 parent and side-chat versions, an opaque preview version, and affected counts.
 The delete body selects `artifactRetention: "retain"` or `"delete-exclusive"`.

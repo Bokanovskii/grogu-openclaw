@@ -20,6 +20,7 @@ test("confined owner turn reads caller input and uses only the job inference soc
   const skillArgs = { name: "travel-dashboard" };
   const browserPrompt = "Read a public page through the host.";
   const fetchPrompt = "Fetch a public page through the host.";
+  const connectorPrompt = "Read a synthetic inbox through the host.";
   const browserResult = "The host read the public page.";
   const browserArgs = { url: "https://example.test/" };
   const scriptArgs = { path: "proof.py", text: "print(42)" };
@@ -61,7 +62,7 @@ test("confined owner turn reads caller input and uses only the job inference soc
       });
       const requestBody = JSON.parse(body);
       if (requestBody.type === "alcove.tool") {
-        if (requestBody.name === "browser_open" || requestBody.name === "web_fetch") {
+        if (["browser_open", "web_fetch", "gmail_search_threads"].includes(requestBody.name)) {
           browserRounds.push(requestBody);
           response.end(
             `data: ${JSON.stringify({ resultType: "success", textResultForLlm: browserResult })}\n\n`,
@@ -90,14 +91,15 @@ test("confined owner turn reads caller input and uses only the job inference soc
       if (body.includes(skillPrompt)) {
         skillRounds.push(requestBody);
       }
-      if (body.includes(browserPrompt) || body.includes(fetchPrompt)) {
+      const usePublicPage = body.includes(browserPrompt) || body.includes(fetchPrompt);
+      const useConnector = body.includes(connectorPrompt);
+      if (usePublicPage || useConnector) {
         browserRounds.push(requestBody);
       }
       const callSearch = body.includes(searchPrompt) && searchRounds.length === 1;
       const callScript = body.includes(scriptPrompt) && scriptRounds.length === 1;
       const callSkill = body.includes(skillPrompt) && skillRounds.length === 1;
-      const callBrowser =
-        (body.includes(browserPrompt) || body.includes(fetchPrompt)) && browserRounds.length === 1;
+      const callBrowser = (usePublicPage || useConnector) && browserRounds.length === 1;
       for (const [choices, usage] of callSearch || callScript || callSkill || callBrowser
         ? [
             [
@@ -119,16 +121,18 @@ test("confined owner turn reads caller input and uses only the job inference soc
                         type: "function",
                         function: {
                           name: callBrowser
-                            ? body.includes(fetchPrompt)
-                              ? "web_fetch"
-                              : "browser_open"
+                            ? useConnector
+                              ? "gmail_search_threads"
+                              : body.includes(fetchPrompt)
+                                ? "web_fetch"
+                                : "browser_open"
                             : callScript
                               ? "temporary_file_write"
                               : callSkill
                                 ? "skills_read"
                                 : "web_search",
                           arguments: callBrowser
-                            ? JSON.stringify(browserArgs)
+                            ? JSON.stringify(useConnector ? {} : browserArgs)
                             : callScript
                               ? JSON.stringify(scriptArgs)
                               : callSkill
@@ -282,6 +286,7 @@ test("confined owner turn reads caller input and uses only the job inference soc
     for (const [name, webPrompt] of [
       ["browser_open", browserPrompt],
       ["web_fetch", fetchPrompt],
+      ["gmail_search_threads", connectorPrompt],
     ]) {
       browserRounds.length = 0;
       await writeFile(
@@ -292,12 +297,15 @@ test("confined owner turn reads caller input and uses only the job inference soc
           automationTools: [
             {
               name,
-              description: "Read a public page.",
-              parameters: {
-                type: "object",
-                properties: { url: { type: "string" } },
-                required: ["url"],
-              },
+              description: "Read a synthetic result from the host.",
+              parameters:
+                name === "gmail_search_threads"
+                  ? { type: "object", properties: {}, additionalProperties: false }
+                  : {
+                      type: "object",
+                      properties: { url: { type: "string" } },
+                      required: ["url"],
+                    },
             },
           ],
         }),
@@ -312,7 +320,7 @@ test("confined owner turn reads caller input and uses only the job inference soc
         type: "alcove.tool",
         id: "call_open",
         name,
-        arguments: browserArgs,
+        arguments: name === "gmail_search_threads" ? {} : browserArgs,
       });
       const browserMessage = browserContinuation.messages.findLast(({ role }) => role === "tool");
       assert.equal(browserMessage.tool_call_id, "call_open");

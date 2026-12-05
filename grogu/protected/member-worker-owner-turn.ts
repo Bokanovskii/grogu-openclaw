@@ -16,6 +16,7 @@ import {
 type OwnerCommand = <T extends TProperties>(
   operation: WorkspaceRequest,
   fields: T,
+  assertReleaseCurrent?: () => void,
 ) => Promise<Static<TObject<T>>>;
 
 const requestBytes = 96 * 1024;
@@ -65,7 +66,9 @@ export async function exchangeOwnerWorkerTurn(options: {
   scriptTools?: Extract<WorkspaceRequest, { op: "owner.start" }>["scriptTools"];
   automationTools?: Extract<WorkspaceRequest, { op: "owner.start" }>["automationTools"];
   signal: AbortSignal;
-  infer: (request: Uint8Array, signal: AbortSignal) => OwnerInferenceStream;
+  infer: ((request: Uint8Array, signal: AbortSignal) => OwnerInferenceStream) & {
+    assertReleasedConnectorsCurrent?: () => void;
+  };
   onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void | Promise<void>;
 }) {
   const { command, jobId, model, prompt, signal, infer, onEvent } = options;
@@ -73,7 +76,11 @@ export async function exchangeOwnerWorkerTurn(options: {
   const abort = new AbortController();
   const lifetime = AbortSignal.any([signal, abort.signal]);
   const inference = <T extends TProperties>(action: InferenceAction, fields: T) =>
-    command({ op: "owner.inference", jobId, action }, fields);
+    command(
+      { op: "owner.inference", jobId, action },
+      fields,
+      action.phase === "data" ? infer.assertReleasedConnectorsCurrent : undefined,
+    );
 
   await command(
     {

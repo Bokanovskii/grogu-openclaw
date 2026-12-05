@@ -130,7 +130,8 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       | "readiness.orchestration"
       | "readiness.owner"
       | "readiness.ownerScripts"
-      | "readiness.ownerSkills",
+      | "readiness.ownerSkills"
+      | "readiness.ownerAutomations",
     assertCurrent: () => void,
     signal: AbortSignal,
   ) {
@@ -159,6 +160,8 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       supports("readiness.ownerScripts", assertCurrent, signal),
     supportsOwnerSkills: (assertCurrent, signal) =>
       supports("readiness.ownerSkills", assertCurrent, signal),
+    supportsOwnerAutomations: (assertCurrent, signal) =>
+      supports("readiness.ownerAutomations", assertCurrent, signal),
     async exchange(request, assertCurrent, signal) {
       const admitted = () => {
         signal?.throwIfAborted();

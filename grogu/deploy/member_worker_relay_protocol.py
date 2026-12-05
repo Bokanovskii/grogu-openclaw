@@ -51,6 +51,7 @@ FIELDS = {
     "orchestration.exchange": {"workspaceId", "jobId", "afterSequence"},
     "readiness.ownerScripts": set(),
     "readiness.ownerSkills": set(),
+    "readiness.ownerAutomations": set(),
     "owner.start": {"workspaceId", "jobId", "prompt", "model"},
     "owner.inference": {"workspaceId", "jobId", "action"},
     "workspace.status": {"workspaceId", "jobId"},
@@ -124,6 +125,16 @@ def validate_request(value):
                            for tool in tools)
                 or [tool["name"] for tool in tools] != ["temporary_file_write", "script_execute"]):
             raise Refused("invalid-request")
+    if op == "owner.start" and "automationTools" in value:
+        optional.add("automationTools")
+        tools = value["automationTools"]
+        if (not isinstance(tools, list) or not 1 <= len(tools) <= 3
+                or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
+                           and tool["name"] in ("notification_decision", "next_check", "automation_complete")
+                           and isinstance(tool["description"], str) and isinstance(tool["parameters"], dict)
+                           for tool in tools)
+                or len({tool["name"] for tool in tools}) != len(tools)):
+            raise Refused("invalid-request")
     if op == "workspace.open" and "parentWorkspaceId" in value:
         optional.add("parentWorkspaceId")
         if value["parentWorkspaceId"] == value.get("workspaceId"):
@@ -189,7 +200,7 @@ def validate_request(value):
 
 def owner_input(request):
     try:
-        keys = ("model", "prompt", "webSearch", "skillsRead", "scriptTools")
+        keys = ("model", "prompt", "webSearch", "skillsRead", "scriptTools", "automationTools")
         body = json.dumps({key: request[key] for key in keys if key in request},
                           ensure_ascii=False, separators=(",", ":")).encode()
     except UnicodeEncodeError:

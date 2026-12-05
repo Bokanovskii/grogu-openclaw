@@ -1,12 +1,18 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Stream } from "openai/streaming";
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { sanitizeCopilotReplayResponsePayload } from "../../extensions/github-copilot/connection-bound-ids.js";
 import { buildCopilotRuntimeHeaders } from "../../extensions/github-copilot/runtime-identity.js";
+import { collectTextContentBlocks } from "../../src/agents/content-blocks.js";
 import { normalizeUsage, type NormalizedUsage } from "../../src/agents/usage.js";
 import { formatProtectedSkillDirectory, type ProtectedAgentDefinition } from "./agents.js";
+import {
+  AUTOMATION_COMPLETE_TOOL_NAME,
+  NEXT_CHECK_TOOL_NAME,
+  NOTIFICATION_DECISION_TOOL_NAME,
+} from "./automations-chat/contract.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
@@ -16,6 +22,20 @@ import { ownerScriptTools, type OwnerScriptToolName } from "./script-tools/contr
 const requestLimit = 96 * 1024;
 const responseLimit = 4 * 1024 * 1024;
 const toolLimit = 3;
+const ownerAutomationNames = new Set<string>([
+  AUTOMATION_COMPLETE_TOOL_NAME,
+  NEXT_CHECK_TOOL_NAME,
+  NOTIFICATION_DECISION_TOOL_NAME,
+]);
+export type OwnerAutomationTool = {
+  name: string;
+  description: string;
+  parameters: TSchema;
+  execute: (
+    callId: string,
+    args: unknown,
+  ) => Promise<{ content: readonly { type: string; text?: string }[] }>;
+};
 const webSearchTool = {
   name: "web_search",
   description: "Search the public web for current information.",
@@ -347,6 +367,7 @@ export function createOwnerWorkerInference(options: {
     args: unknown,
     signal: AbortSignal,
   ) => Promise<string>;
+  automationTools?: readonly OwnerAutomationTool[];
   fetch?: typeof globalThis.fetch;
 }) {
   const { authority, model, reasoningEffort, resolveCredential } = options;
@@ -355,10 +376,22 @@ export function createOwnerWorkerInference(options: {
   const skills = copilot ? options.skills : undefined;
   const skillDirectory = skills && formatProtectedSkillDirectory(skills.catalog);
   const scriptTool = copilot ? options.scriptTool : undefined;
+  const automationTools = copilot ? (options.automationTools ?? []) : [];
+  if (
+    automationTools.some(({ name }) => !ownerAutomationNames.has(name)) ||
+    new Set(automationTools.map(({ name }) => name)).size !== automationTools.length
+  ) {
+    throw new Error("Invalid owner automation tool binding.");
+  }
   const definitions = [
     ...(webSearch ? [webSearchTool] : []),
     ...(skills ? [skillsReadTool] : []),
     ...(scriptTool ? ownerScriptTools : []),
+    ...automationTools.map(({ name, description, parameters }) => ({
+      name,
+      description,
+      parameters,
+    })),
   ];
   const destination = new URL(options.baseUrl);
   if (
@@ -422,6 +455,7 @@ export function createOwnerWorkerInference(options: {
       signal.throwIfAborted();
       const query = call.name === "web_search" ? readWebSearchQuery(args) : undefined;
       const script = ownerScriptTools.find(({ name }) => name === call.name);
+      const automation = automationTools.find(({ name }) => name === call.name);
       let output: string;
       if (webSearch && query !== undefined) {
         output = await webSearch(call.call_id, query, signal);
@@ -438,6 +472,9 @@ export function createOwnerWorkerInference(options: {
         output = skill.guidance;
       } else if (script && scriptTool) {
         output = await scriptTool(script.name, call.call_id, args, signal);
+      } else if (automation) {
+        const result = await automation.execute(call.call_id, args);
+        output = collectTextContentBlocks(result.content).join("\n");
       } else {
         throw invalidRequest();
       }

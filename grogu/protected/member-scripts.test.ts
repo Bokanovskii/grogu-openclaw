@@ -5,6 +5,8 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
+import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
+import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { loadGuestBrowserModule, validateGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
@@ -144,6 +146,36 @@ test("owner Copilot refuses old worker media before sending input or resolving c
       baseUrl: "https://provider.test/v1",
       resolveCredential: async () => assert.fail("Unadmitted worker requested a credential"),
       onEvent: () => assert.fail("Unadmitted worker emitted output"),
+    }),
+    { code: "script_unavailable" },
+  );
+  assert.deepEqual(
+    calls.map(({ op }) => op),
+    ["readiness"],
+  );
+});
+
+test("owner automation decisions require matching media before opening a workspace", async () => {
+  const { broker, calls } = fixture(undefined, undefined, undefined, { ready: true });
+  const { scope } = invocation();
+  const tool = createNotificationDecisionTool({
+    assertInvocationCurrent: scope.assertCurrent,
+    toolRuntimeBindings: {
+      [AUTOMATIONS_CHAT_PLUGIN_ID]: {
+        decideNotification: () => assert.fail("Unexpected decision"),
+      },
+    },
+  });
+  assert.ok(tool);
+  await assert.rejects(
+    broker.runOwnerCopilotTurn(scope, {
+      provider: "github-copilot",
+      model: "fixture-model",
+      prompt: "Record an automation decision.",
+      baseUrl: "https://api.individual.githubcopilot.com",
+      resolveCredential: async () => assert.fail("Unexpected credential request"),
+      onEvent: () => assert.fail("Unexpected worker event"),
+      automationTools: [tool],
     }),
     { code: "script_unavailable" },
   );

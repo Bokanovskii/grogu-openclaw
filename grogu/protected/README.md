@@ -917,6 +917,12 @@ account credential. Leave the owner-wide switch off until the matching runtime
 and worker media are qualified. Turning it on does not enable additional tools
 or grant access to any connector.
 
+The worker protocol can carry host-bound decision tools for future Copilot
+automation runs: `notification_decision`, `next_check`, and
+`automation_complete`. Only the host can apply their results. The broker
+requires matching worker media before sending the job. This does not change
+automation or research routing, delivery, or connector access.
+
 When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.
 The test account stays out of the people directory. It can use the confined

@@ -1113,6 +1113,7 @@ export function createProtectedScriptBroker(options: {
           | "resolveCredential"
           | "webSearch"
           | "skills"
+          | "automationTools"
         > & {
           scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
         },
@@ -1121,8 +1122,8 @@ export function createProtectedScriptBroker(options: {
         unavailable();
       }
       const { signal, assertCurrent } = invocation;
-      const { webSearch, skills, scripts, ...turnInput } = input;
-      if ((webSearch || skills) && input.provider !== "github-copilot") {
+      const { webSearch, skills, scripts, automationTools, ...turnInput } = input;
+      if ((webSearch || skills || automationTools) && input.provider !== "github-copilot") {
         invalid();
       }
       if (closed || failure) {
@@ -1144,6 +1145,17 @@ export function createProtectedScriptBroker(options: {
       signal.throwIfAborted();
       if (!admitted || testAdmission) {
         unavailable();
+      }
+      if (automationTools?.length) {
+        const supported = await options.control?.supportsOwnerAutomations?.(
+          assertCurrent,
+          AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        );
+        assertCurrent();
+        signal.throwIfAborted();
+        if (!supported || testAdmission) {
+          unavailable();
+        }
       }
       const scope = openScope({
         ...invocation,
@@ -1239,12 +1251,20 @@ export function createProtectedScriptBroker(options: {
           webSearch,
           skills: admittedSkills,
           scriptTool,
+          automationTools,
         });
         return await exchangeOwnerWorkerTurn({
           ...turnInput,
           ...(webSearch && { webSearch: true }),
           ...(admittedSkills && { skillsRead: true }),
           ...(scriptTool && { scriptTools: ownerScriptTools }),
+          ...(automationTools?.length && {
+            automationTools: automationTools.map(({ name, description, parameters }) => ({
+              name,
+              description,
+              parameters,
+            })),
+          }),
           infer,
           jobId: randomUUID(),
           signal: scope.lifetime.signal,

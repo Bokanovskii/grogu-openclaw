@@ -1100,6 +1100,18 @@ export function createProtectedScriptBroker(options: {
       }
       return openSession(invocation);
     },
+    async supportsOwnerScheduled(assertCurrent: () => void, signal: AbortSignal) {
+      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
+        return false;
+      }
+      const supported = await options.control?.supportsOwnerScheduled?.(
+        assertCurrent,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      );
+      assertCurrent();
+      signal.throwIfAborted();
+      return supported === true && !closed && !failure && !testAdmission;
+    },
     async runOwnerCopilotTurn(
       invocation: ScriptInvocation,
       input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
@@ -1147,13 +1159,7 @@ export function createProtectedScriptBroker(options: {
         unavailable();
       }
       if (automationTools?.length) {
-        const supported = await options.control?.supportsOwnerAutomations?.(
-          assertCurrent,
-          AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        );
-        assertCurrent();
-        signal.throwIfAborted();
-        if (!supported || testAdmission) {
+        if (!(await broker.supportsOwnerScheduled(assertCurrent, signal))) {
           unavailable();
         }
       }

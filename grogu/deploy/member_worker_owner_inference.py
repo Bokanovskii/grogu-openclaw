@@ -18,7 +18,7 @@ MAX_CONTINUATIONS = 7
 
 
 class OwnerInference:
-    def __init__(self, path, deadline):
+    def __init__(self, path, deadline, *, scheduled=False):
         self.path = path
         self.deadline = deadline
         self.condition = threading.Condition()
@@ -29,6 +29,7 @@ class OwnerInference:
         self.transferred = 0
         self.eof = False
         self.continuations = 0
+        self.max_continuations = 8 if scheduled else MAX_CONTINUATIONS
         self.rearm = False
         self.closed = False
         self.connection = None
@@ -176,7 +177,7 @@ class OwnerInference:
                 self.chunk = data
             elif phase in ("finish", "continue"):
                 if phase == "continue":
-                    if self.continuations >= MAX_CONTINUATIONS:
+                    if self.continuations >= self.max_continuations:
                         raise Refused("conflict")
                     self.continuations += 1
                     self.rearm = True

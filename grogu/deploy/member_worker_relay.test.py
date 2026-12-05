@@ -50,13 +50,13 @@ class FramingTest(unittest.TestCase):
                         automationTools=[definition])
         self.assertEqual(protocol.validate_request(start), start)
         for definitions in (
-            [{**definition, "name": "sessions_send"}],
+            [{**definition, "name": "sessions_spawn"}],
             [definition, definition],
             [{**definition, "credential": "not a tool definition"}],
         ):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**start, "automationTools": definitions})
-        readiness = request("readiness.ownerAutomations")
+        readiness = request("readiness.ownerScheduled")
         for available in (True, False):
             relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)
             self.assertEqual(relay.dispatch(readiness),
@@ -182,6 +182,11 @@ class FramingTest(unittest.TestCase):
                     server.settle()
 
     def test_owner_inference_rearms_only_when_the_host_explicitly_continues(self):
+        for scheduled, limit in ((False, 7), (True, 8)):
+            with self.subTest(scheduled=scheduled):
+                self.check_owner_inference_continuations(scheduled, limit)
+
+    def check_owner_inference_continuations(self, scheduled, limit):
         adapter = sys.modules["member_worker_owner_inference"]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "inference" / "sock"
@@ -189,9 +194,9 @@ class FramingTest(unittest.TestCase):
                     patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
                     patch.object(socket.socket, "getsockopt",
                                  return_value=struct.pack("3i", 1, 10001, 10001)):
-                server = adapter.OwnerInference(path, time.monotonic() + 5)
+                server = adapter.OwnerInference(path, time.monotonic() + 5, scheduled=scheduled)
                 try:
-                    for index in range(8):
+                    for index in range(limit + 1):
                         body = f"request {index}".encode()
                         with socket.socket(socket.AF_UNIX) as client:
                             client.settimeout(2)
@@ -205,7 +210,7 @@ class FramingTest(unittest.TestCase):
                             })
                             server.exchange({"phase": "status", "status": 200})
                             server.exchange({"phase": "data", "data": "b2s="})
-                            if index < 7:
+                            if index < limit:
                                 server.exchange({"phase": "continue"})
                             else:
                                 with self.assertRaisesRegex(protocol.Refused, "conflict"):

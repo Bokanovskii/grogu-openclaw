@@ -44,10 +44,15 @@ function readTurn(path) {
       ("automationTools" in turn &&
         (!Array.isArray(turn.automationTools) ||
           turn.automationTools.length < 1 ||
-          turn.automationTools.length > 3 ||
+          turn.automationTools.length > 4 ||
           !turn.automationTools.every(
             (tool) =>
-              ["notification_decision", "next_check", "automation_complete"].includes(tool?.name) &&
+              [
+                "notification_decision",
+                "next_check",
+                "automation_complete",
+                "sessions_send",
+              ].includes(tool?.name) &&
               typeof tool.description === "string" &&
               tool.parameters &&
               typeof tool.parameters === "object" &&

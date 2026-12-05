@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, watch } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
+import {
+  PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+  PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
+} from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { captureEnv } from "../../src/test-utils/env.js";
@@ -101,6 +105,47 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} },
     { accessToken: token },
   );
+  const automationCapabilities = `automation-conversations-v1, automations-context-v1, automation-runs-v1, automation-results-v1, automations-pacing-v1, ${PROTECTED_AUTOMATION_MODELS_CAPABILITY}, ${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;
+  const automationCall = (route: string, init?: Parameters<typeof call>[2]) =>
+    call("admin", route, init, automationCapabilities);
+  await fixture.restart();
+  const { automation } = await ok(
+    await automationCall("/automations", {
+      method: "POST",
+      body: {
+        name: "Scheduled SDK pilot",
+        instructions: "Report the synthetic lighthouse result.",
+        whenToNotify: "Report a confirmed result.",
+        doneWhen: "The synthetic result is confirmed.",
+        agentId: "grogu",
+        model: { provider: "github-copilot", id: luna },
+        contextAccess: "isolated",
+        schedule: { kind: "every", everyMs: 60_000 },
+        pacing: { minMs: 60_000, maxMs: 180_000 },
+      },
+    }),
+    201,
+  );
+  async function waitForRun(trigger: "manual" | "scheduled") {
+    for await (const _ of watch(stateDir, { recursive: true, signal: t.signal })) {
+      const { runs } = await ok(await automationCall(`/automations/${automation.id}/run-history`));
+      const run = runs.find((entry: { trigger: string }) => entry.trigger === trigger);
+      assert.notEqual(run?.status, "failed", run?.errorCode);
+      if (run?.delivery === "delivered") {
+        assert.equal(run.status, "succeeded");
+        return run;
+      }
+    }
+    return assert.fail("The scheduler stopped before result delivery.");
+  }
+  const manual = waitForRun("manual");
+  await ok(await automationCall(`/automations/${automation.id}/run`, { method: "POST" }), 202);
+  const { runChatId } = await manual;
+  assert.ok(runChatId);
+  const { chatId: mainChatId } = await ok(await automationCall("/conversations/main"));
+  const stagedReport =
+    "[[GROGU_NOTIFICATION]]\n💡 Lighthouse signal confirmed\n\nThe synthetic lighthouse is visible again.\n[[/GROGU_NOTIFICATION]]";
+  accountChecks = 0;
   const prompts: string[] = [];
   const embeddedProviders: string[] = [];
   const broker = createProtectedScriptBroker({
@@ -114,7 +159,14 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     },
     workspaceDir: path.join(stateDir, "workspace"),
     agentDir: path.join(stateDir, "agent"),
-    models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+    models: [
+      {
+        provider: "sparky",
+        id: "synthetic",
+        label: "Synthetic",
+        thinking: { levels: ["off", "low", "medium"], default: "off" },
+      },
+    ],
     resolveSparkyKey: async () => assert.fail("Credentials are resolved by the real broker only."),
     sharedTurnRuntime: {
       async warm() {},
@@ -125,8 +177,43 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     },
     scripts: {
       ...broker,
+      async supportsOwnerScheduled() {
+        return true;
+      },
       async runOwnerCopilotTurn(invocation, input) {
         await invocation.revalidate();
+        if (input.automationTools) {
+          assert.equal(invocation.sessionId, runChatId);
+          assert.doesNotMatch(input.prompt, /Synthetic reply for the automation/u);
+          assert.deepEqual(
+            input.automationTools.map((tool) => tool.name),
+            ["notification_decision", "next_check", "automation_complete", "sessions_send"],
+          );
+          const execute = async (name: string, args: unknown) => {
+            const tool = input.automationTools?.find((candidate) => candidate.name === name);
+            assert.ok(tool);
+            return JSON.stringify(
+              await tool.execute(`call_${name}`, args, invocation.assertCurrent),
+            );
+          };
+          assert.match(await execute("notification_decision", { notify: true }), /decided/u);
+          assert.match(await execute("next_check", { in: "2m" }), /proposed/u);
+          assert.match(
+            await execute("automation_complete", { reason: "Signal verified." }),
+            /recorded/u,
+          );
+          assert.match(
+            await execute("sessions_send", {
+              mode: "post",
+              sessionKey: "main",
+              message: stagedReport,
+            }),
+            /pending-source-commit/u,
+          );
+          assert.ok(input.onProviderUsage);
+          input.onProviderUsage({ input: 7, output: 2 });
+          return "The run finished. The full report was staged separately.";
+        }
         prompts.push(input.prompt);
         if (input.prompt.includes("Fail delegated search.")) {
           assert.ok(input.webSearch);
@@ -245,7 +332,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       },
       f15Capabilities,
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 200, await response.clone().text());
     const events = (await response.text())
       .split("\n")
       .filter((line) => line.trim())
@@ -557,5 +644,35 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     /"type":"delta","text":"First-turn owner-wide reply\."/,
   );
   assert.equal(prompts.length, 8);
+  assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
+  await fixture.restart({ ownerCopilotChat: runChatId });
+  t.after(() => t.mock.timers.reset());
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const { automation: beforeEnable } = await ok(
+    await automationCall(`/automations/${automation.id}`),
+  );
+  await ok(
+    await automationCall(`/automations/${automation.id}`, {
+      method: "PATCH",
+      headers: { "if-match": beforeEnable.version },
+      body: { enabled: true },
+    }),
+  );
+  const scheduled = waitForRun("scheduled");
+  t.mock.timers.tick(60_000);
+  const wake = Date.now();
+  t.mock.timers.reset();
+  t.mock.timers.enable({ apis: ["Date"], now: wake });
+  const run = await scheduled;
+  const { chat: main } = await ok(await automationCall(`/chats/${mainChatId}`));
+  assert.equal(
+    main.messages.filter((message: { text: string }) =>
+      message.text.includes("The synthetic lighthouse is visible again."),
+    ).length,
+    1,
+  );
+  assert.equal(run.runChatId, runChatId);
+  const { automation: completed } = await ok(await automationCall(`/automations/${automation.id}`));
+  assert.equal(completed.enabled, false);
   assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
 });

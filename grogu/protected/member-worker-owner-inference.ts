@@ -26,6 +26,7 @@ const ownerAutomationNames = new Set<string>([
   AUTOMATION_COMPLETE_TOOL_NAME,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
+  "sessions_send",
 ]);
 export type OwnerAutomationTool = {
   name: string;
@@ -34,6 +35,7 @@ export type OwnerAutomationTool = {
   execute: (
     callId: string,
     args: unknown,
+    assertCurrent: () => void,
   ) => Promise<{ content: readonly { type: string; text?: string }[] }>;
 };
 const webSearchTool = {
@@ -473,7 +475,10 @@ export function createOwnerWorkerInference(options: {
       } else if (script && scriptTool) {
         output = await scriptTool(script.name, call.call_id, args, signal);
       } else if (automation) {
-        const result = await automation.execute(call.call_id, args);
+        const result = await automation.execute(call.call_id, args, () => {
+          check();
+          signal.throwIfAborted();
+        });
         output = collectTextContentBlocks(result.content).join("\n");
       } else {
         throw invalidRequest();
@@ -541,7 +546,7 @@ export function createOwnerWorkerInference(options: {
     const preserveReasoning = Boolean(
       definitions.length && reasoningEffort && reasoningEffort !== "none",
     );
-    const offered = toolCalls < toolLimit ? definitions : [];
+    const offered = toolCalls < toolLimit + Number(automationTools.length > 0) ? definitions : [];
     const body = JSON.stringify(
       copilot
         ? {

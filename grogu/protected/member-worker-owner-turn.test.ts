@@ -15,12 +15,15 @@ test(
     const exchange = exchangeOwnerWorkerTurn({
       jobId: "job",
       model: "synthetic",
-      prompt: "Check two rounds.",
+      prompt: "Record decisions and stage the result.",
+      automationTools: [
+        { name: "notification_decision", description: "Record intent.", parameters: {} },
+      ],
       signal: t.signal,
       async *infer(request) {
         assert.equal(Buffer.from(request).toString(), String(round));
         yield Buffer.from(`response ${round}`);
-        return round === 0 ? "continue" : undefined;
+        return round < 8 ? "continue" : undefined;
       },
       onEvent() {
         assert.fail("This fixture emits only the terminal result.");
@@ -75,15 +78,14 @@ test(
     });
     t.signal.addEventListener("abort", () => finish(), { once: true });
     assert.equal(await exchange, "Done");
-    assert.deepEqual(phases, [
-      "poll",
-      "status",
-      "data",
-      "continue",
-      "poll",
-      "status",
-      "data",
-      "finish",
-    ]);
+    assert.deepEqual(
+      phases,
+      Array.from({ length: 9 }, (_, index) => [
+        "poll",
+        "status",
+        "data",
+        index < 8 ? "continue" : "finish",
+      ]).flat(),
+    );
   },
 );

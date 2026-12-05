@@ -521,19 +521,25 @@ export async function saveProtectedAutomationPatch(
           schedule: { ...input.catalog.schedule, pacing: protectedAutomationPacingLimits },
         }
       : input.catalog;
-  // Older clients can pause a stored intraday schedule, but cannot resubmit it.
   const pauseOnly = input.patch.enabled === false && Object.keys(input.patch).length === 1;
-  const retainedAgent = input.retainedAgent(current.agentId);
-  // An old automation whose agent was removed already runs as Grogu. Keep its controls usable.
-  const definition = applyProtectedAutomationPatch(
-    retainedAgent ? current : { ...current, agentId: protectedAutomationAgentId },
-    input.patch,
-  );
-  const validation = validateProtectedAutomationDraft(definition, catalog, retainedAgent, {
-    intraday: pauseOnly,
-  });
-  if (!validation.valid) {
-    return { status: "invalid", validation };
+  let definition: ProtectedAutomationDraft | undefined;
+  // Pausing preserves the stored definition, even if its model or schedule is no longer selectable.
+  if (!pauseOnly) {
+    const retainedAgent = input.retainedAgent(current.agentId);
+    const candidate = applyProtectedAutomationPatch(
+      retainedAgent ? current : { ...current, agentId: protectedAutomationAgentId },
+      input.patch,
+    );
+    const validation = validateProtectedAutomationDraft(candidate, catalog, retainedAgent);
+    if (!validation.valid) {
+      return { status: "invalid", validation };
+    }
+    if (Object.keys(input.patch).some((key) => key !== "enabled")) {
+      definition = {
+        ...validation.draft,
+        schedule: input.patch.schedule ? validation.draft.schedule : current.schedule,
+      };
+    }
   }
   if (!deps.admitStorage) {
     return { status: "storage_unavailable" };
@@ -549,15 +555,7 @@ export async function saveProtectedAutomationPatch(
         profileId: authority.profileId,
         automationId: input.automationId,
         expectedRevision: Number(input.expectedVersion),
-        // Pause and resume leave the stored definition untouched and are accepted during a run.
-        ...(Object.keys(input.patch).every((key) => key === "enabled")
-          ? {}
-          : {
-              definition: {
-                ...validation.draft,
-                schedule: input.patch.schedule ? validation.draft.schedule : current.schedule,
-              },
-            }),
+        ...(definition ? { definition } : {}),
         enabled: input.patch.enabled ?? current.enabled,
         now: Date.now(),
       },

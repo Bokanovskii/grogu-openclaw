@@ -917,11 +917,18 @@ account credential. Leave the owner-wide switch off until the matching runtime
 and worker media are qualified. Turning it on does not enable additional tools
 or grant access to any connector.
 
-The worker protocol can carry host-bound decision tools for future Copilot
-automation runs: `notification_decision`, `next_check`, and
-`automation_complete`. Only the host can apply their results. The broker
-requires matching worker media before sending the job. This does not change
-automation or research routing, delivery, or connector access.
+The single-chat `ownerCopilotChat` pilot can also name one existing isolated
+owner automation run chat. Only a scheduled occurrence using the owner's own
+Copilot account and matching worker media is eligible. Manual runs, member
+context, research, scheduled private reads, delegated accounts, and configured
+fallbacks stay on the embedded runner. The owner-wide chat switch never
+selects automation runs.
+
+The pilot has fresh context, a 60-second worker limit, and up to four tool calls.
+The host applies notification, pacing, and completion decisions. The worker
+can request one marked post to Main; the host must confirm staging, and the
+existing scheduler delivers only after the run result commits. This grants
+no connector, cross-chat read, or linked-chat write access.
 
 When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.

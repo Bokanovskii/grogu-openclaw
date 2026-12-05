@@ -2384,7 +2384,7 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
-    ownerCopilot?: "owner" | "owner-wide" | "test-grant";
+    ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled-pilot";
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -2617,7 +2617,8 @@ export function createProtectedHttp(options: {
     }
     const ownerCopilot =
       context.ownerCopilot === "owner" ||
-      (context.ownerCopilot === "owner-wide" && data.accountGrantId === undefined) ||
+      ((context.ownerCopilot === "owner-wide" || context.ownerCopilot === "scheduled-pilot") &&
+        data.accountGrantId === undefined) ||
       testCopilot;
     const pilot = context.privateConnectorCopilotPilot;
     if (
@@ -4300,7 +4301,11 @@ export function createProtectedHttp(options: {
                     ...(ownerCopilot && !ownerPrivate
                       ? {
                           ownerCopilot: {
-                            history: before.messages,
+                            history:
+                              context.ownerCopilot === "scheduled-pilot" ? [] : before.messages,
+                            ...(context.ownerCopilot === "scheduled-pilot"
+                              ? { scheduled: true as const }
+                              : {}),
                             ...(testCopilot
                               ? {
                                   testGrantId: serverAccount?.grant?.id,
@@ -5213,11 +5218,24 @@ export function createProtectedHttp(options: {
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
+    const scheduledPilot =
+      trigger === "scheduled" &&
+      admission.contextAccess === "isolated" &&
+      !managed &&
+      !researchLane &&
+      !closeScheduledPersonalRead &&
+      definition.model.provider === "github-copilot" &&
+      !definition.model.accountGrantId &&
+      !definition.fallbackModel &&
+      options.ownerCopilotChat === chatId &&
+      member.issuer === options.accessIssuer &&
+      member.subject === options.ownerSubject;
     const turn = await startProtectedTurn({
       request,
       id: chatId,
       ...authority,
       timing: createProtectedTurnTiming(performance.now()),
+      ...(scheduledPilot ? { ownerCopilot: "scheduled-pilot" as const } : {}),
       textLimit: 32_000,
       automationId: automation.id,
       automationRunId: runId,

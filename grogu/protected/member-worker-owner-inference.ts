@@ -1,8 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Stream } from "openai/streaming";
+import { sanitizeCopilotReplayResponsePayload } from "../../extensions/github-copilot/connection-bound-ids.js";
 import { buildCopilotRuntimeHeaders } from "../../extensions/github-copilot/runtime-identity.js";
+import { normalizeUsage, type NormalizedUsage } from "../../src/agents/usage.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
+import { MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES } from "./member-worker-contract.js";
 import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.js";
 
 const requestLimit = 96 * 1024;
@@ -26,9 +29,22 @@ type WebSearchCall = {
   name: "web_search";
   arguments: string;
 };
-type PendingSearch = { call: WebSearchCall; query: string; output?: string };
+type CopilotReasoning = {
+  type: "reasoning";
+  id?: string;
+  status?: "completed";
+  encrypted_content: string;
+  summary: [];
+};
+type PendingSearch = {
+  call: WebSearchCall;
+  query: string;
+  reasoning: CopilotReasoning[];
+  output?: string;
+};
 type CopilotInput =
   | { role: TextMessage["role"]; content: string }
+  | CopilotReasoning
   | WebSearchCall
   | { type: "function_call_output"; call_id: string; output: string };
 
@@ -45,7 +61,10 @@ function readWebSearchQuery(value: unknown): string | undefined {
   return value.query;
 }
 
-function completedWebSearch(output: unknown): Omit<PendingSearch, "output"> | undefined {
+function completedWebSearch(
+  output: unknown,
+  preserveReasoning: boolean,
+): Omit<PendingSearch, "output"> | undefined {
   if (!Array.isArray(output)) {
     return undefined;
   }
@@ -76,6 +95,36 @@ function completedWebSearch(output: unknown): Omit<PendingSearch, "output"> | un
   if (query === undefined) {
     throw responseFailure();
   }
+  const reasoning: CopilotReasoning[] = [];
+  if (preserveReasoning) {
+    const candidates: (Omit<CopilotReasoning, "id" | "status"> & {
+      id?: unknown;
+      status?: unknown;
+    })[] = [];
+    for (const item of output) {
+      if (!isRecord(item) || item.type !== "reasoning") {
+        continue;
+      }
+      if (typeof item.encrypted_content !== "string" || !item.encrypted_content) {
+        continue;
+      }
+      candidates.push({
+        type: "reasoning",
+        id: item.id,
+        status: item.status,
+        encrypted_content: item.encrypted_content,
+        summary: [],
+      });
+    }
+    sanitizeCopilotReplayResponsePayload({ input: candidates });
+    for (const { id, status, ...item } of candidates) {
+      reasoning.push({
+        ...item,
+        ...(typeof id === "string" && { id }),
+        ...(status === "completed" && { status }),
+      });
+    }
+  }
   return {
     call: {
       type: "function_call",
@@ -84,6 +133,7 @@ function completedWebSearch(output: unknown): Omit<PendingSearch, "output"> | un
       arguments: call.arguments,
     },
     query,
+    reasoning,
   };
 }
 
@@ -136,8 +186,10 @@ async function* copilotCompletionFrames(
   body: ReadableStream<Uint8Array>,
   model: string,
   signal: AbortSignal,
+  preserveReasoning: boolean,
   onReasoningSummary?: (text: string) => Promise<void>,
   onToolCall?: (tool: Omit<PendingSearch, "output">) => void,
+  onProviderUsage?: (usage: NormalizedUsage) => void,
 ) {
   const controller = new AbortController();
   const projectSummary = onReasoningSummary && createOwnerReasoningSummary(onReasoningSummary);
@@ -166,7 +218,9 @@ async function* copilotCompletionFrames(
           throw responseFailure();
         }
         await projectSummary?.(event);
-        const tool = onToolCall ? completedWebSearch(event.response.output) : undefined;
+        const tool = onToolCall
+          ? completedWebSearch(event.response.output, preserveReasoning)
+          : undefined;
         if (tool && onToolCall) {
           onToolCall(tool);
           const { call } = tool;
@@ -188,6 +242,31 @@ async function* copilotCompletionFrames(
         yield choice({}, tool ? "tool_calls" : "stop");
         const usage = event.response.usage;
         if (isRecord(usage)) {
+          if (onProviderUsage) {
+            const count = (value: unknown) =>
+              typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+                ? value
+                : undefined;
+            const input = count(usage.input_tokens);
+            const output = count(usage.output_tokens);
+            if (input === undefined || output === undefined) {
+              throw responseFailure();
+            }
+            const cacheRead = isRecord(usage.input_tokens_details)
+              ? count(usage.input_tokens_details.cached_tokens)
+              : undefined;
+            const normalized = normalizeUsage({
+              input_tokens: input,
+              output_tokens: output,
+              ...(cacheRead !== undefined && {
+                input_tokens_details: { cached_tokens: cacheRead },
+              }),
+            });
+            if (!normalized || (cacheRead !== undefined && cacheRead > input)) {
+              throw responseFailure();
+            }
+            onProviderUsage(normalized);
+          }
           yield chunk({
             choices: [],
             usage: {
@@ -229,10 +308,11 @@ export function createOwnerWorkerInference(options: {
   provider?: "sparky" | "github-copilot";
   reasoningEffort?: string;
   onReasoningSummary?: (text: string) => Promise<void>;
+  onProviderUsage?: (usage: NormalizedUsage) => void;
   baseUrl: string;
   model: string;
   resolveCredential: (signal: AbortSignal) => Promise<string>;
-  webSearch?: (query: string, signal: AbortSignal) => Promise<string>;
+  webSearch?: (callId: string, query: string, signal: AbortSignal) => Promise<string>;
   fetch?: typeof globalThis.fetch;
 }) {
   const { authority, model, reasoningEffort, resolveCredential } = options;
@@ -284,7 +364,7 @@ export function createOwnerWorkerInference(options: {
       if (!webSearch || !pending || pending.output !== undefined) {
         throw invalidRequest();
       }
-      const { call, query } = pending;
+      const { call, query, reasoning } = pending;
       if (
         Object.keys(request).length !== 4 ||
         request.id !== call.call_id ||
@@ -298,17 +378,17 @@ export function createOwnerWorkerInference(options: {
       await authority.revalidate();
       check();
       signal.throwIfAborted();
-      const output = await webSearch(query, signal);
+      const output = await webSearch(call.call_id, query, signal);
       await authority.revalidate();
       check();
       signal.throwIfAborted();
-      if (!output || Buffer.byteLength(output) > 24 * 1024) {
+      if (!output || Buffer.byteLength(output) > MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES) {
         throw responseFailure();
       }
       yield Buffer.from(
         `data: ${JSON.stringify({ textResultForLlm: output, resultType: "success" })}\n\n`,
       );
-      pending = { call, query, output };
+      pending = { call, query, reasoning, output };
       return "continue" as const;
     }
     const continuation = dispatchAttempted ? pending : undefined;
@@ -337,6 +417,9 @@ export function createOwnerWorkerInference(options: {
         throw invalidRequest();
       }
       pending = undefined;
+      for (const item of continuation.reasoning) {
+        previousInput.push(item);
+      }
       previousInput.push(continuation.call, {
         type: "function_call_output",
         call_id: continuation.call.call_id,
@@ -350,6 +433,7 @@ export function createOwnerWorkerInference(options: {
     }
     const onReasoningSummary =
       reasoningEffort && reasoningEffort !== "none" ? options.onReasoningSummary : undefined;
+    const preserveReasoning = Boolean(webSearch && reasoningEffort && reasoningEffort !== "none");
     const body = JSON.stringify(
       copilot
         ? {
@@ -357,6 +441,7 @@ export function createOwnerWorkerInference(options: {
             input: previousInput,
             stream: true,
             store: false,
+            ...(preserveReasoning && { include: ["reasoning.encrypted_content"] }),
             ...(webSearch && searchCalls < searchLimit
               ? {
                   parallel_tool_calls: false,
@@ -486,6 +571,7 @@ export function createOwnerWorkerInference(options: {
           ),
           model,
           signal,
+          preserveReasoning,
           onReasoningSummary
             ? async (text) => {
                 check();
@@ -505,6 +591,7 @@ export function createOwnerWorkerInference(options: {
                 nextTool = tool;
               }
             : undefined,
+          options.onProviderUsage,
         )
       : raw;
     for await (const frame of frames) {

@@ -1088,6 +1088,7 @@ export function createProtectedScriptBroker(options: {
           | "baseUrl"
           | "reasoningEffort"
           | "onReasoningSummary"
+          | "onProviderUsage"
           | "resolveCredential"
           | "webSearch"
         >,
@@ -1138,6 +1139,7 @@ export function createProtectedScriptBroker(options: {
           baseUrl: input.baseUrl,
           reasoningEffort: input.reasoningEffort,
           onReasoningSummary: input.onReasoningSummary,
+          onProviderUsage: input.onProviderUsage,
           resolveCredential: input.resolveCredential,
           webSearch,
         });

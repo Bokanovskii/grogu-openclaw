@@ -8,6 +8,7 @@ export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
 export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
+export const MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES = 24 * 1024;
 export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
 
 const acceptanceSettlementSchema = Type.Object(

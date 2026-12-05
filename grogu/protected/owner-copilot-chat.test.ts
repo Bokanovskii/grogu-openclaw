@@ -15,6 +15,7 @@ import { createSharingFixture, subjects } from "./sharing-fixture.test-support.j
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
+import { listProtectedUsage } from "./usage-store.js";
 
 test("the configured owner chat uses the worker for Sparky and its own Copilot account", async (t) => {
   const luna = "gpt-6-luna";
@@ -22,6 +23,29 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const token = "synthetic-owner-oauth";
   const accessIssuer = "https://synthetic.cloudflareaccess.com";
   let accountChecks = 0;
+  const searchCalls: unknown[] = [];
+  t.mock.module(new URL("../../src/agents/tools/web-search.ts", import.meta.url).href, {
+    namedExports: {
+      createWebSearchTool() {
+        return {
+          async execute(id: string, args: unknown, signal: AbortSignal) {
+            signal.throwIfAborted();
+            searchCalls.push({ id, args });
+            if (id === "call_failed_search") {
+              return {
+                content: [{ type: "text", text: "Synthetic search failure." }],
+                details: { kind: "error" },
+              };
+            }
+            return {
+              content: [{ type: "text", text: "Synthetic search result." }],
+              details: { results: [{ title: "Test", url: "https://example.com/" }] },
+            };
+          },
+        };
+      },
+    },
+  });
   t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
     namedExports: {
       ...copilotApi,
@@ -82,7 +106,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       throw new Error("Unexpected broker cleanup failure.", { cause: error });
     },
   });
-  const canonical = createCanonicalProtectedTurns({
+  const canonicalOptions = {
     config: {
       models: { providers: { sparky: { baseUrl: "https://provider.test/v1", models: [] } } },
     },
@@ -95,6 +119,24 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       async runOwnerCopilotTurn(invocation, input) {
         await invocation.revalidate();
         prompts.push(input.prompt);
+        if (input.prompt.includes("Fail delegated search.")) {
+          assert.ok(input.webSearch);
+          assert.ok(input.onProviderUsage);
+          input.onProviderUsage({ input: 11, output: 3 });
+          await input.webSearch("call_failed_search", "synthetic failure", invocation.signal);
+          assert.fail("A failed search must not continue inference.");
+        }
+        if (input.prompt === "Delegated Luna proof.") {
+          assert.ok(input.webSearch);
+          assert.ok(input.onProviderUsage);
+          input.onProviderUsage({ input: 11, output: 3 });
+          assert.equal(
+            await input.webSearch("call_search", "synthetic weather", invocation.signal),
+            "Synthetic search result.",
+          );
+        } else {
+          assert.equal(input.webSearch, undefined);
+        }
         if (input.model === luna) {
           assert.equal(input.provider, "github-copilot");
           assert.equal(input.baseUrl, copilotBase);
@@ -103,17 +145,26 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
           assert.ok(input.onReasoningSummary);
           await input.onReasoningSummary("Checking the answer.");
         }
-        const reply = ["First reply.", "Second reply.", "Luna reply.", "Delegated reply."][
-          prompts.length - 1
-        ];
+        const reply = [
+          "First reply.",
+          "Second reply.",
+          "Luna reply.",
+          "Plain delegated reply.",
+          "Delegated reply.",
+        ][prompts.length - 1];
         assert.ok(reply);
         await input.onEvent({ type: "delta", text: reply });
-        await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
+        if (input.onProviderUsage) {
+          input.onProviderUsage({ input: 7, output: 2 });
+          await input.onEvent({ type: "usage", inputTokens: 700, outputTokens: 200 });
+        } else {
+          await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
+        }
         return reply;
       },
     },
-  });
-  fixture.useCanonicalTurns(canonical);
+  } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
+  fixture.useCanonicalTurns(createCanonicalProtectedTurns(canonicalOptions));
   await fixture.restart({
     ownerCopilotChat: chat.id,
     copilotTestSubject: subjects.development,
@@ -337,6 +388,21 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.equal(unconfigured.status, 403);
   assert.equal(await fixture.errorCode(unconfigured), "model_account_grant_unavailable");
   await fixture.restart({ ownerCopilotChat: chat.id, copilotTestSubject: subjects.development });
+  const { chat: plainTestChat } = await ok(
+    await call("development", "/chats", { method: "POST", body: {} }),
+  );
+  const plainDelegatedTurn = await call(
+    "development",
+    `/chats/${plainTestChat.id}/turns`,
+    { ...delegated, body: { ...delegated.body, text: "Plain delegated Luna proof." } },
+    delegation,
+  );
+  assert.equal(plainDelegatedTurn.status, 200);
+  assert.match(await plainDelegatedTurn.text(), /"type":"delta","text":"Plain delegated reply\."/);
+  assert.deepEqual(searchCalls, []);
+  fixture.useCanonicalTurns(
+    createCanonicalProtectedTurns({ ...canonicalOptions, copilotTestWebSearch: true }),
+  );
   const delegatedTurn = await call(
     "development",
     `/chats/${testChat.id}/turns`,
@@ -347,6 +413,30 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const stream = await delegatedTurn.text();
   assert.match(stream, /"type":"reasoning","text":"Checking the answer\."/);
   assert.match(stream, /"type":"delta","text":"Delegated reply\."/);
+  assert.deepEqual(searchCalls, [
+    { id: "call_search", args: { query: "synthetic weather", count: 3 } },
+  ]);
+  const delegatedEvents = stream
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const contextUsage = delegatedEvents.find(({ type }) => type === "usage");
+  assert.equal(contextUsage?.inputTokens, 7);
+  assert.equal(contextUsage?.outputTokens, 2);
+  const usage = await listProtectedUsage(stateDir, fixture.id("development"), Date.now());
+  assert.equal(usage.find(({ models }) => models.includes(`github-copilot/${luna}`))?.tokens, 32);
+  assert.deepEqual(
+    delegatedEvents
+      .filter((event) => event.type === "activity")
+      .map(({ id, status }) => [id, status]),
+    [
+      ["call_search", "running"],
+      ["call_search", "done"],
+    ],
+  );
+  assert.deepEqual(delegatedEvents.find(({ type }) => type === "sources")?.sources, [
+    { url: "https://example.com/", title: "Test" },
+  ]);
   const { chat: delegatedSaved } = await ok(await call("development", `/chats/${testChat.id}`));
   assert.deepEqual(
     delegatedSaved.messages.map(({ role, text }: { role: string; text: string }) => [role, text]),
@@ -354,6 +444,34 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       ["user", "Delegated Luna proof."],
       ["assistant", "Delegated reply."],
     ],
+  );
+  assert.deepEqual(delegatedSaved.messages[1].sources, [
+    { url: "https://example.com/", title: "Test" },
+  ]);
+  assert.deepEqual(
+    delegatedSaved.messages[1].activity.map(({ id, status }: { id: string; status: string }) => [
+      id,
+      status,
+    ]),
+    [["call_search", "done"]],
+  );
+  const failedSearch = await call(
+    "development",
+    `/chats/${testChat.id}/turns`,
+    { ...delegated, body: { ...delegated.body, text: "Fail delegated search." } },
+    delegation,
+  );
+  assert.equal(failedSearch.status, 200);
+  const failedEvents = (await failedSearch.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(failedEvents.some(({ type, status }) => type === "activity" && status === "failed"));
+  assert.ok(!failedEvents.some(({ type }) => type === "sources" || type === "delta"));
+  const failedUsage = await listProtectedUsage(stateDir, fixture.id("development"), Date.now());
+  assert.equal(
+    failedUsage.find(({ models }) => models.includes(`github-copilot/${luna}`))?.tokens,
+    46,
   );
   await stopListener();
   assert.deepEqual(await maintainLunaTestGrant(settings, "revoke"), {
@@ -368,5 +486,5 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const revoked = await call("development", `/chats/${testChat.id}/turns`, delegated, delegation);
   assert.equal(revoked.status, 403);
   assert.equal(await fixture.errorCode(revoked), "model_account_grant_unavailable");
-  assert.equal(prompts.length, 4);
+  assert.equal(prompts.length, 6);
 });

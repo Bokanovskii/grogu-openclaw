@@ -1,15 +1,30 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] && [ "${2-}" = "" -o "${2-}" = --tests -o "${2-}" = --service ] &&
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] &&
+  [ "${2-}" = "" -o "${2-}" = --tests -o "${2-}" = --service -o "${2-}" = --retained-proof ] &&
   [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] && [ "$(id -u)" -ne 0 ] || {
-  echo "Usage: bash member-worker-build.sh /absolute/private/stage [--tests|--service] (arm64 operator, no sudo)" >&2
+  echo "Usage: bash member-worker-build.sh /absolute/private/stage [--tests|--service|--retained-proof] (arm64 operator, no sudo)" >&2
   exit 64
 }
 stage="$1"
 [[ "$stage" = /* ]] && [ -d "$stage" ] && [ ! -L "$stage" ] &&
   [ "$(stat -f '%u:%Lp' "$stage")" = "$(id -u):700" ] || exit 77
 source_dir="$(cd "$(dirname "$0")" && pwd)"
+if [ "${2-}" = --retained-proof ]; then
+  [ ! -e "$stage/member-worker-retained-proof" ] &&
+    [ ! -L "$stage/member-worker-retained-proof" ] || exit 73
+  xcrun swiftc -warnings-as-errors -parse-as-library -D MEMBER_WORKER_TEST \
+    "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
+    "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" \
+    "$source_dir/member-worker-boot.swift" "$source_dir/member-worker-retained-proof.swift" \
+    -o "$stage/member-worker-retained-proof"
+  /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" \
+    "$stage/member-worker-retained-proof"
+  /usr/bin/codesign --verify --strict "$stage/member-worker-retained-proof"
+  chmod 700 "$stage/member-worker-retained-proof"
+  exit 0
+fi
 if [ "${2-}" = --tests ]; then
   [ ! -e "$stage/member-worker-tests" ] && [ ! -L "$stage/member-worker-tests" ] &&
     [ ! -e "$stage/main.swift" ] && [ ! -L "$stage/main.swift" ] || exit 73

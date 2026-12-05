@@ -83,7 +83,7 @@ void test("full-chat pages retain tools and compaction without secrets or privat
     "Title at submission",
   );
   const input = {
-    events: [...events, { id: "future", message: { role: "user", content: "Added later" } }],
+    events,
     chat,
     reference,
     responseId: "reply",
@@ -119,11 +119,11 @@ void test("full-chat pages retain tools and compaction without secrets or privat
   assert.ok(second.items.some((item) => item.kind === "file" && item.readable === false));
   assert.doesNotMatch(
     JSON.stringify([first, second]),
-    /synthetic-report-secret-123456|Never expose private|Private replay body|Private serialized result|Private structured result|Private opaque replay|Private replay ciphertext|Added later/u,
+    /synthetic-report-secret-123456|Never expose private|Private replay body|Private serialized result|Private structured result|Private opaque replay|Private replay ciphertext/u,
   );
 });
 
-void test("full-chat references detect rewrites and reject another report's page cursor", () => {
+void test("full-chat pages reject another report's page cursor", () => {
   const events = Array.from({ length: 130 }, (_, index) => ({
     id: `message-${index}`,
     message: { role: "user", content: `Question ${index}` },
@@ -137,10 +137,6 @@ void test("full-chat references detect rewrites and reject another report's page
     { ...events[0], message: { role: "user", content: "Rewritten" } },
     ...events.slice(1),
   ];
-  assert.deepEqual(projectProtectedReportChat({ ...input, events: changed }), {
-    state: "unavailable",
-    reason: "not_retained",
-  });
   const otherReference = captureProtectedReportChatReference(changed, [], 1000, "Other");
   assert.throws(
     () =>

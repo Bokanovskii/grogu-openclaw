@@ -13,6 +13,7 @@ import {
   createSessionEntryWithTranscript,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
+  replaceTranscriptEvents,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
@@ -38,6 +39,7 @@ import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatTitleFromFirstInput, createProtectedChats, protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
+import { captureProtectedReportChatReference } from "./report-chat.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { projectActivity } from "./tool-events.js";
@@ -1580,7 +1582,13 @@ void test("a side chat forks the parent's completed prefix and projects only its
     ["user", "assistant"],
   );
   assert.deepEqual(
-    (await chats.readReportChatSource(authority, side.id, 1)).chat.messages.map(({ text }) => text),
+    (
+      await chats.readRetainedReportChatSource(
+        authority,
+        side.id,
+        captureProtectedReportChatReference(report.events.slice(0, 1), [], 0, "Detour"),
+      )
+    )?.chat.messages.map(({ text }) => text),
     ["A side question"],
     "a retained report bound counts only the side chat's own events",
   );
@@ -1598,6 +1606,60 @@ void test("a side chat forks the parent's completed prefix and projects only its
       { id: parent.id, parentId: undefined },
       { id: side.id, parentId: parent.id },
     ].toSorted((a, b) => a.id.localeCompare(b.id)),
+  );
+});
+
+void test("a retained chat projection excludes an overlapping append and refuses a rewritten prefix", async (t) => {
+  const { chats, authority, parent, append, user, assistant, rawEvents } = await seedSideParent(t);
+  await append(parent.id, [user("Original question"), assistant("Original answer")]);
+  const source = await chats.readReportChatSource(authority, parent.id);
+  const reference = captureProtectedReportChatReference(source.events, [], 0, source.chat.title);
+  await chats.rename(authority, parent.id, source.chat.version, "Later title");
+  const heldReply = holdNextNativeAppendReply(t, parent.id);
+  const writing = append(parent.id, [user("Later question"), assistant("Later derived answer")]);
+  const releaseReply = await Promise.race([
+    heldReply,
+    writing.then(() => assert.fail("Expected the native append receipt")),
+  ]);
+  try {
+    const retained = await chats
+      .reopen()
+      .readRetainedReportChatSource(authority, parent.id, reference);
+    assert.deepEqual(
+      retained?.chat.messages.map(({ text }) => text),
+      ["Original question", "Original answer"],
+    );
+    assert.equal(retained?.chat.title, source.chat.title);
+    assert.equal(
+      (await chats.read(authority, parent.id)).messages.at(-1)?.text,
+      "Later derived answer",
+    );
+  } finally {
+    releaseReply();
+    await writing;
+  }
+
+  const events = await rawEvents(parent.id);
+  const replacedIndex = events.findIndex(
+    (event) =>
+      isRecord(event) &&
+      event.type === "message" &&
+      isRecord(event.message) &&
+      event.message.role === "user",
+  );
+  const original = events[replacedIndex];
+  assert.ok(isRecord(original) && original.type === "message" && isRecord(original.message));
+  events[replacedIndex] = {
+    ...original,
+    message: { ...original.message, content: "Rewritten question" },
+  };
+  await replaceTranscriptEvents(
+    { ...chats.scope(authority, parent.id), sessionId: parent.id },
+    events,
+  );
+  assert.equal(
+    await chats.reopen().readRetainedReportChatSource(authority, parent.id, reference),
+    undefined,
   );
 });
 

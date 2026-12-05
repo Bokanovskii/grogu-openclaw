@@ -134,6 +134,7 @@ import {
   withActivityFile,
   type Widget,
 } from "./tool-events.js";
+import { readVerifiedTranscriptPrefix, type TranscriptPrefix } from "./transcript-prefix.js";
 
 export type ProtectedChatAuthority = { profileId: string; assertCurrent: () => void };
 
@@ -1319,6 +1320,14 @@ export function createProtectedChats(options: {
     const { entry, events } = await readTranscriptSource(authority, id);
     return { ...projectTranscriptSource(entry, events), entry };
   };
+  const readReportTranscript = async (authority: ProtectedChatAuthority, id: string) => {
+    if (await isOwnerPrivate(authority, id)) {
+      return missing();
+    }
+    const source = await readTranscriptSource(authority, id);
+    // Report evidence for a side chat excludes the inherited parent events.
+    return { ...source, inherited: source.entry.protectedSideForkedAt?.eventCount ?? 0 };
+  };
   return {
     env,
     agentId,
@@ -1809,20 +1818,26 @@ export function createProtectedChats(options: {
       authority.assertCurrent();
       return { responseId: response.id };
     },
-    async readReportChatSource(authority: ProtectedChatAuthority, id: string, eventCount?: number) {
-      if (await isOwnerPrivate(authority, id)) {
-        return missing();
+    async readReportChatSource(authority: ProtectedChatAuthority, id: string) {
+      const { entry, events, inherited } = await readReportTranscript(authority, id);
+      return { ...projectTranscriptSource(entry, events), events: events.slice(inherited) };
+    },
+    async readRetainedReportChatSource(
+      authority: ProtectedChatAuthority,
+      id: string,
+      reference: TranscriptPrefix & { title: string },
+    ) {
+      const { entry, events, inherited } = await readReportTranscript(authority, id);
+      const verified = readVerifiedTranscriptPrefix(events, reference, inherited);
+      if (!verified) {
+        return undefined;
       }
-      const { entry, events } = await readTranscriptSource(authority, id);
-      // Report evidence for a side chat is its own events; the parent's prefix is not part of it.
-      const inherited = entry.protectedSideForkedAt?.eventCount ?? 0;
-      const own = events.slice(inherited);
       return {
         ...projectTranscriptSource(
-          entry,
-          eventCount === undefined ? events : events.slice(0, inherited + eventCount),
+          { ...entry, displayName: reference.title },
+          events.slice(0, inherited + verified.length),
         ),
-        events: own,
+        events: verified,
       };
     },
     capacityEntries,

@@ -19,14 +19,10 @@ import {
 import type { ClientToolDefinition } from "../../src/agents/command/shared-types.js";
 import type { EmbeddedAgentExecutionPhase } from "../../src/agents/embedded-agent-runner/execution-phase.js";
 import { withProviderPromptToolObserver } from "../../src/agents/embedded-agent-runner/provider-prompt-state.js";
-import { classifyEmbeddedAgentRunResultForModelFallback } from "../../src/agents/embedded-agent-runner/result-fallback-classifier.js";
-import {
-  runEmbeddedAgentEntry,
-  type RunEntryCandidateOptions,
-} from "../../src/agents/embedded-agent-runner/run-entry.js";
+import type { RunEntryCandidateOptions } from "../../src/agents/embedded-agent-runner/run-entry.js";
 import { runEmbeddedAgent } from "../../src/agents/embedded-agent-runner/run.js";
 import { queueGuardedEmbeddedAgentMessageWithOutcomeAsync } from "../../src/agents/embedded-agent-runner/runs.js";
-import { FailoverError } from "../../src/agents/failover-error.js";
+import { FailoverError } from "../../src/agents/failover/error.js";
 import {
   withoutModelRequestTelemetry,
   type TerminalModelRequestMetadata,
@@ -48,7 +44,6 @@ import {
   type HostSessionAccess,
 } from "../../src/agents/tools/scoped-session-access.js";
 import { makeZeroUsageSnapshot, type NormalizedUsage } from "../../src/agents/usage.js";
-import { runMemoryFlushIfNeeded } from "../../src/auto-reply/reply/agent-runner-memory.js";
 import type { FollowupRun } from "../../src/auto-reply/reply/queue.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { createDefaultDeps } from "../../src/cli/deps.js";
@@ -1637,8 +1632,11 @@ export function createCanonicalProtectedTurns(options: {
             ) {
               throw new Error("Member memory flush session changed.");
             }
-            const { acquireAgentRunPreparedModelRuntime } =
-              await import("../../src/agents/prepared-model-runtime.js");
+            const [{ acquireAgentRunPreparedModelRuntime }, { runMemoryFlushIfNeeded }] =
+              await Promise.all([
+                import("../../src/agents/prepared-model-runtime.js"),
+                import("../../src/auto-reply/reply/agent-runner-memory.js"),
+              ]);
             await using runtime = await acquireAgentRunPreparedModelRuntime(
               protectedTurnRuntimeInput(
                 {
@@ -2008,39 +2006,46 @@ export function createCanonicalProtectedTurns(options: {
             ? options.sharedTurnRuntime.run(turn.target.agentId, args[0], turn.signal, execute)
             : execute();
         };
-        const routed = turn.input.fallback
-          ? await runEmbeddedAgentEntry({
-              preparedRunAdmission: admission,
-              selection: {
-                cfg: config,
-                provider,
-                model,
-                requestedRouteResolution: "resolved",
-                fallbacksOverride: [`${turn.input.fallback.provider}/${turn.input.fallback.model}`],
-              },
-              identity: {
-                runId: turn.runId,
-                lane: protectedTurnExecutionLane,
-                agentId: turn.target.agentId,
-                sessionId: turn.id,
-                sessionKey: turn.target.sessionKey,
-              },
-              harness: {
-                workspaceDir: options.workspaceDir,
-                sessionKey: turn.target.sessionKey,
-                preparation: { kind: "direct" },
-                resolveRuntimeOverride: () => "openclaw",
-              },
-              behavior: { kind: "command-rpc", hasCommittedSideEffect: () => !replaySafe },
-              fallbackPolicy: {
-                allowedReasons: ["rate_limit", "server_error", "overloaded", "timeout"],
-                requestOwnedCredentials: true,
-              },
-              sessionOverride: { kind: "preserve" },
-              abortSignal: turn.signal,
-              runCandidate,
-            })
-          : { result: await runCandidate(provider, model), attempts: [] };
+        const fallbackEntry = turn.input.fallback
+          ? await import("../../src/agents/embedded-agent-runner/run-entry.js")
+          : undefined;
+        turn.assertCurrent();
+        const routed =
+          fallbackEntry && turn.input.fallback
+            ? await fallbackEntry.runEmbeddedAgentEntry({
+                preparedRunAdmission: admission,
+                selection: {
+                  cfg: config,
+                  provider,
+                  model,
+                  requestedRouteResolution: "resolved",
+                  fallbacksOverride: [
+                    `${turn.input.fallback.provider}/${turn.input.fallback.model}`,
+                  ],
+                },
+                identity: {
+                  runId: turn.runId,
+                  lane: protectedTurnExecutionLane,
+                  agentId: turn.target.agentId,
+                  sessionId: turn.id,
+                  sessionKey: turn.target.sessionKey,
+                },
+                harness: {
+                  workspaceDir: options.workspaceDir,
+                  sessionKey: turn.target.sessionKey,
+                  preparation: { kind: "direct" },
+                  resolveRuntimeOverride: () => "openclaw",
+                },
+                behavior: { kind: "command-rpc", hasCommittedSideEffect: () => !replaySafe },
+                fallbackPolicy: {
+                  allowedReasons: ["rate_limit", "server_error", "overloaded", "timeout"],
+                  requestOwnedCredentials: true,
+                },
+                sessionOverride: { kind: "preserve" },
+                abortSignal: turn.signal,
+                runCandidate,
+              })
+            : { result: await runCandidate(provider, model), attempts: [] };
         const result = routed.result;
         turn.markStep("runnerReturned");
         recordUsage(result.meta.agentMeta?.usage);
@@ -2061,6 +2066,9 @@ export function createCanonicalProtectedTurns(options: {
           result.meta.error
         ) {
           if (turn.input.account === "server" || turn.input.fallback) {
+            const { classifyEmbeddedAgentRunResultForModelFallback } =
+              await import("../../src/agents/embedded-agent-runner/result-fallback-classifier.js");
+            turn.assertCurrent();
             const classification = classifyEmbeddedAgentRunResultForModelFallback({
               provider,
               model,

@@ -3261,6 +3261,9 @@ member's account credentials. Private turns keep their existing isolated path.
 The build uses the static catalog and does not wait for provider endpoints.
 If the shared generation is unavailable, turns prepare the selected model on demand.
 The `protected.model-warmup` startup trace measures this preparation.
+Protected chat loads its common runner during startup so the first reply does
+not wait for it. Fallback routing, failure classification, and memory flush code
+load at their respective call sites.
 The private runtime stdout logs `protected-startup` timings for each stage and a final
 `ready` mark. The totals start at process launch and include source loading. Model
 runtime publication also logs build counts and timings. These records contain fixed

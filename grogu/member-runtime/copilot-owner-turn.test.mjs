@@ -12,6 +12,9 @@ test("confined owner turn reads caller input and uses only the job inference soc
   const socketPath = join(workPath, "inference.sock");
   const prompt = "Use this exact owner request.";
   const cancelPrompt = "Hold this owner request until cancellation.";
+  const searchPrompt = "Use web search for synthetic weather.";
+  const searchResult = "Only the host supplies this search result.";
+  const searchRounds = [];
   let observed;
   const broker = createServer((request, response) => {
     request.setEncoding("utf8");
@@ -24,17 +27,55 @@ test("confined owner turn reads caller input and uses only the job inference soc
       response.writeHead(200, {
         "content-type": "text/event-stream",
       });
+      const requestBody = JSON.parse(body);
+      if (requestBody.type === "alcove.tool") {
+        searchRounds.push(requestBody);
+        response.end(
+          `data: ${JSON.stringify({ resultType: "success", textResultForLlm: searchResult })}\n\n`,
+        );
+        return;
+      }
       if (body.includes(cancelPrompt)) {
         response.flushHeaders();
         broker.emit("held-request", response);
         return;
       }
-      for (const [choices, usage] of [
-        [[{ index: 0, delta: { role: "assistant", content: "From " }, finish_reason: null }]],
-        [[{ index: 0, delta: { content: "the broker." }, finish_reason: null }]],
-        [[{ index: 0, delta: {}, finish_reason: "stop" }]],
-        [[], { prompt_tokens: 17, completion_tokens: 4, total_tokens: 21 }],
-      ]) {
+      if (body.includes(searchPrompt)) {
+        searchRounds.push(requestBody);
+      }
+      const callSearch = body.includes(searchPrompt) && searchRounds.length === 1;
+      for (const [choices, usage] of callSearch
+        ? [
+            [
+              [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_weather",
+                        type: "function",
+                        function: {
+                          name: "web_search",
+                          arguments: '{"query":"synthetic weather"}',
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            ],
+            [[{ index: 0, delta: {}, finish_reason: "tool_calls" }]],
+          ]
+        : [
+            [[{ index: 0, delta: { role: "assistant", content: "From " }, finish_reason: null }]],
+            [[{ index: 0, delta: { content: "the broker." }, finish_reason: null }]],
+            [[{ index: 0, delta: {}, finish_reason: "stop" }]],
+            [[], { prompt_tokens: 17, completion_tokens: 4, total_tokens: 21 }],
+          ]) {
         response.write(
           `data: ${JSON.stringify({ id: "owner-proof", object: "chat.completion.chunk", created: 1, model: "owner-proof", choices, usage })}\n\n`,
         );
@@ -94,6 +135,26 @@ test("confined owner turn reads caller input and uses only the job inference soc
     controller.abort();
     await Promise.all([closedResponse, cancelled]);
     assert.deepEqual(receipts, []);
+    await writeFile(
+      inputPath,
+      JSON.stringify({ model: "owner-proof", prompt: searchPrompt, webSearch: true }),
+    );
+    await run();
+    assert.equal(searchRounds.length, 3);
+    assert.deepEqual(
+      searchRounds[0].tools.map(({ function: tool }) => tool.name),
+      ["web_search"],
+    );
+    assert.deepEqual(searchRounds[1], {
+      type: "alcove.tool",
+      id: "call_weather",
+      name: "web_search",
+      arguments: { query: "synthetic weather" },
+    });
+    const result = searchRounds[2].messages.findLast(({ role }) => role === "tool");
+    assert.equal(result.tool_call_id, "call_weather");
+    assert.ok(JSON.stringify(result.content).includes(searchResult));
+    assert.deepEqual(receipts.at(-1), { type: "complete", text: "From the broker." });
   } finally {
     const closed = new Promise((resolve) => {
       broker.close(resolve);

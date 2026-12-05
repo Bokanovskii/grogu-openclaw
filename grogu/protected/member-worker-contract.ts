@@ -80,7 +80,7 @@ export type WorkspaceRequest =
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "orchestration.start"; jobId: string }
   | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
-  | { op: "owner.start"; jobId: string; model: string; prompt: string }
+  | { op: "owner.start"; jobId: string; model: string; prompt: string; webSearch?: true }
   | {
       op: "owner.inference";
       jobId: string;

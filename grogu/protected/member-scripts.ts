@@ -1084,13 +1084,22 @@ export function createProtectedScriptBroker(options: {
       input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
         Pick<
           Parameters<typeof createOwnerWorkerInference>[0],
-          "provider" | "baseUrl" | "reasoningEffort" | "onReasoningSummary" | "resolveCredential"
+          | "provider"
+          | "baseUrl"
+          | "reasoningEffort"
+          | "onReasoningSummary"
+          | "resolveCredential"
+          | "webSearch"
         >,
     ) {
       if (!options.ownerCopilotEnabled || testAdmission) {
         unavailable();
       }
       const { signal, assertCurrent } = invocation;
+      const { webSearch, ...turnInput } = input;
+      if (webSearch && input.provider !== "github-copilot") {
+        invalid();
+      }
       if (closed || failure) {
         unavailable();
       }
@@ -1130,9 +1139,11 @@ export function createProtectedScriptBroker(options: {
           reasoningEffort: input.reasoningEffort,
           onReasoningSummary: input.onReasoningSummary,
           resolveCredential: input.resolveCredential,
+          webSearch,
         });
         return await exchangeOwnerWorkerTurn({
-          ...input,
+          ...turnInput,
+          ...(webSearch && { webSearch: true }),
           infer,
           jobId: randomUUID(),
           signal: scope.lifetime.signal,

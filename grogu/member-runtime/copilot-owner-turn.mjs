@@ -28,7 +28,8 @@ function readTurn(path) {
     if (
       !turn ||
       typeof turn !== "object" ||
-      Object.keys(turn).length !== 2 ||
+      Object.keys(turn).length !== (turn.webSearch === true ? 3 : 2) ||
+      ("webSearch" in turn && turn.webSearch !== true) ||
       typeof turn.prompt !== "string" ||
       !turn.prompt.trim() ||
       typeof turn.model !== "string" ||
@@ -40,6 +41,53 @@ function readTurn(path) {
   } finally {
     closeSync(fd);
   }
+}
+
+function webSearchTool(endpoint, signal) {
+  return {
+    name: "web_search",
+    description: "Search the public web for current information.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string" } },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    async handler(args, invocation) {
+      const requestSignal = invocation.signal
+        ? AbortSignal.any([signal, invocation.signal])
+        : signal;
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "alcove.tool",
+          id: invocation.toolCallId,
+          name: invocation.toolName,
+          arguments: args,
+        }),
+        redirect: "error",
+        signal: requestSignal,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error("The host did not complete web search.");
+      }
+      const frame = await response.text();
+      if (!frame.startsWith("data: ") || !frame.endsWith("\n\n")) {
+        throw new Error("Invalid host web search response.");
+      }
+      const result = JSON.parse(frame.slice(6, -2));
+      if (result?.resultType !== "success" || typeof result.textResultForLlm !== "string") {
+        throw new Error("Invalid host web search response.");
+      }
+      return {
+        resultType: "success",
+        textResultForLlm: result.textResultForLlm,
+        skipLargeOutputProcessing: true,
+      };
+    },
+  };
 }
 
 async function relayInference(input, output, socketPath, signal) {
@@ -136,10 +184,13 @@ export async function runOwnerCopilotTurn({ inputPath, socketPath, workPath, sig
   try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening", { signal });
+    const origin = `http://127.0.0.1:${server.address().port}`;
     const text = await runCopilotTurn({
-      ...turn,
+      model: turn.model,
+      prompt: turn.prompt,
       directory,
-      baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+      baseUrl: `${origin}/v1`,
+      tools: turn.webSearch ? [webSearchTool(`${origin}${completionPath}`, signal)] : [],
       timeoutMs: 60_000,
       signal,
       onDelta: (delta) => send({ type: "delta", text: delta }),

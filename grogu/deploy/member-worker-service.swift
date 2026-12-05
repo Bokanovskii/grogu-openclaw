@@ -300,6 +300,10 @@ struct ControlRequest {
       _ = try boundedInteger(object["afterSequence"], maximum: Self.copilotEventLimit)
     case "owner.start":
       keys.formUnion(["jobId", "model", "prompt"])
+      if let webSearch = object["webSearch"] {
+        keys.insert("webSearch")
+        try require(try boolean(webSearch), "Invalid owner search capability.")
+      }
       guard let model = object["model"] as? String, (1...128).contains(model.utf8.count),
         model.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-".contains($0) }),
         let prompt = object["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

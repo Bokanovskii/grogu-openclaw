@@ -60,6 +60,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   jobId: string;
   model: string;
   prompt: string;
+  webSearch?: true;
   signal: AbortSignal;
   infer: (request: Uint8Array, signal: AbortSignal) => OwnerInferenceStream;
   onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void | Promise<void>;
@@ -70,7 +71,10 @@ export async function exchangeOwnerWorkerTurn(options: {
   const inference = <T extends TProperties>(action: InferenceAction, fields: T) =>
     command({ op: "owner.inference", jobId, action }, fields);
 
-  await command({ op: "owner.start", jobId, model, prompt }, acceptFields);
+  await command(
+    { op: "owner.start", jobId, model, prompt, ...(options.webSearch && { webSearch: true }) },
+    acceptFields,
+  );
   const readInferenceRequest = async () => {
     const parts: Buffer[] = [];
     let offset = 0;

@@ -20,6 +20,7 @@ import time
 from member_worker_relay_files import UID, GID, browser_paths
 from member_worker_relay_protocol import Refused, SCRATCH_BYTES, TEXT_BYTES, receive_exact
 from member_worker_relay_protocol import handle
+from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, unique_object
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
     CGROUP, GUEST_ROOT, EXECUTION_SECONDS, container_args, create_leaf, docker, verify_aggregate,
@@ -268,6 +269,7 @@ class Job:
         self.cancel = threading.Event()
         self.copilot_proof = request.get("op") == "orchestration.start"
         self.activate = threading.Event() if self.copilot_proof else None
+        self.copilot_events = []
         self.state = "running"
         self.settled = False
         self.exit_code = None
@@ -387,6 +389,29 @@ class Job:
         process = None
         failed = False
         create_attempted = False
+        event_path = None
+        event_fd = None
+        pending_events = bytearray()
+
+        def capture_events(data):
+            pending_events.extend(data)
+            while (end := pending_events.find(b"\n")) != -1:
+                if end >= 4096:
+                    raise Refused("execution-failed")
+                record = json.loads(pending_events[:end].decode("utf-8"),
+                                    object_pairs_hook=unique_object)
+                del pending_events[:end + 1]
+                if (not isinstance(record, dict) or set(record) != {"text"}
+                        or not isinstance(record["text"], str)
+                        or not 0 < len(record["text"].encode()) <= COPILOT_TEXT_BYTES):
+                    raise Refused("execution-failed")
+                with self.lock:
+                    if len(self.copilot_events) >= COPILOT_EVENT_LIMIT:
+                        raise Refused("execution-failed")
+                    self.copilot_events.append(record["text"])
+            if len(pending_events) >= 4096:
+                raise Refused("execution-failed")
+
         try:
             browser = self.request.get("language") == "browser"
             if self.copilot_proof:
@@ -407,6 +432,14 @@ class Job:
             script = ("/opt/member-runtime/copilot-control-proof.mjs" if self.copilot_proof
                       else "/work/" + self.request["path"])
             args = self._container_args()
+            if self.copilot_proof:
+                path = self.workspace.mount / "stage" / "copilot-events"
+                os.mkfifo(path, 0o600)
+                event_path = path
+                event_fd = os.open(event_path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+                os.fchown(event_fd, UID, GID)
+                os.fchmod(event_fd, 0o200)
+                args += ["--mount", f"type=bind,src={event_path},dst=/run/copilot-events,readonly"]
             wall = time.time()
             remaining = max(0, self.started + EXECUTION_SECONDS - time.monotonic())
             deadline_ms = int((wall + remaining) * 1000)
@@ -426,12 +459,17 @@ class Job:
                                            env=ENVIRONMENT)
                 with selectors.DefaultSelector() as selector:
                     selector.register(process.stdout, selectors.EVENT_READ)
-                    while selector.get_map():
+                    if event_fd is not None:
+                        selector.register(event_fd, selectors.EVENT_READ)
+                    while process.stdout.fileno() in selector.get_map():
                         if self.cancel.is_set() or time.monotonic() - self.started >= EXECUTION_SECONDS:
                             failed = not self.cancel.is_set()
                             break
                         for key, _ in selector.select(0.05):
                             data = os.read(key.fd, 4096)
+                            if key.fd == event_fd:
+                                capture_events(data)
+                                continue
                             if not data:
                                 selector.unregister(key.fileobj)
                                 continue
@@ -446,6 +484,12 @@ class Job:
                         if failed:
                             break
                 if not failed and not self.cancel.is_set():
+                    if event_fd is not None:
+                        # The FIFO's write end is retained by the supervisor until Docker settles.
+                        while select.select([event_fd], [], [], 0)[0]:
+                            capture_events(os.read(event_fd, 4096))
+                        if pending_events or not self.copilot_events:
+                            raise Refused("execution-failed")
                     state = json.loads(command(docker("inspect", "--format={{json .State}}",
                                                        self.name)))
                     if self.copilot_proof and (state.get("Status") != "exited" or state.get("Error") != ""):
@@ -464,6 +508,8 @@ class Job:
                 # Removal owns the complete container tree, including detached descendants.
                 if create_attempted:
                     command(docker("rm", "--force", self.name))
+                if event_path is not None:
+                    event_path.unlink(missing_ok=True)
                 if self.network is not None:
                     self.network.settle()
                 if process is not None:
@@ -490,6 +536,9 @@ class Job:
                 with self.lock:
                     self.state = "failed"
                 self.engine.available = False
+            finally:
+                if event_fd is not None:
+                    os.close(event_fd)
 
     def status(self):
         with self.lock:

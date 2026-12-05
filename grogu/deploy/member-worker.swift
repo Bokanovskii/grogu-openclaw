@@ -220,17 +220,19 @@ final class Prototype: VMOwner {
   let deadline: Int
   let console: Pipe
   let operation: String?
+  let copilotProof: Bool
   var consoleTail = Data()
   var connection: VZVirtioSocketConnection?
 
   init(
     configuration: VZVirtualMachineConfiguration, stage: URL, deadline: Int, console: Pipe,
-    operation: String? = nil
+    operation: String? = nil, copilotProof: Bool = false
   ) {
     self.stage = stage
     self.deadline = deadline
     self.console = console
     self.operation = operation
+    self.copilotProof = copilotProof
     super.init(configuration: configuration)
   }
 
@@ -276,7 +278,7 @@ final class Prototype: VMOwner {
             self.operation.map {
               exchangeControl(
                 fd: connection.fileDescriptor, stage: self.stage, operation: $0,
-                seconds: self.deadline)
+                seconds: self.deadline, copilotProof: self.copilotProof)
             } ?? exchangeHealth(fd: connection.fileDescriptor)
           DispatchQueue.main.async {
             self.finish(
@@ -385,12 +387,44 @@ struct VirtioFrames {
   }
 }
 
-func exchangeControl(fd: Int32, stage: URL, operation: String, seconds: Int) -> Bool {
+func exchangeControl(
+  fd: Int32, stage: URL, operation: String, seconds: Int, copilotProof: Bool = false
+) -> Bool {
   do {
     let frames = try VirtioFrames(fd: fd, seconds: seconds)
-    let request = Data("grogu-trusted-build-v1:\(operation)\n".utf8)
+    let mode = copilotProof ? "\(operation):copilot-control" : operation
+    let request = Data("grogu-trusted-build-v1:\(mode)\n".utf8)
     try frames.send(request)
-    let report = try frames.receive(limit: 65536)
+    var report = try frames.receive(limit: 65536)
+    var forwardedText = ""
+    var sequence = 0
+    var streamScope: [String]?
+    let eventMarker = Data("grogu-copilot-proof-event-v1\n".utf8)
+    while copilotProof && report == eventMarker {
+      let request = try ControlRequest(frames.receive(limit: 4096))
+      let response = try frames.receive(limit: 4096)
+      let scope = ["workspaceId", "jobId"].compactMap { request.object[$0] as? String }
+      try require(
+        request.op == "orchestration.exchange" && scope.count == 2
+          && (streamScope == nil || streamScope == scope)
+          && boundedInteger(request.object["afterSequence"], maximum: 32) == sequence,
+        "Unexpected native stream proof request.")
+      streamScope = scope
+      var pair = [Int32](repeating: -1, count: 2)
+      try require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0, "Proof receiver is unavailable.")
+      defer { close(pair[0]); close(pair[1]) }
+      let sender = try FramedSocket(pair[0], seconds: 2)
+      let receiver = try FramedSocket(pair[1], seconds: 2)
+      try request.forwardResponse(response, to: sender)
+      let delivered = try privateJSONObject(receiver.readFrame(maximum: 4096))
+      guard let event = delivered["event"] as? [String: Any],
+        let text = event["text"] as? String
+      else { return false }
+      forwardedText += text
+      sequence += 1
+      try frames.send(eventMarker)
+      report = try frames.receive(limit: 65536)
+    }
     guard let object = try JSONSerialization.jsonObject(with: report) as? [String: Any],
       let value = object["ok"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID(),
       let ok = object["ok"] as? Bool, object["operation"] as? String == operation,
@@ -399,6 +433,15 @@ func exchangeControl(fd: Int32, stage: URL, operation: String, seconds: Int) -> 
       Set(object.keys)
         == (ok ? ["ok", "operation", "evidence"] : ["ok", "operation", "evidence", "error"])
     else { return false }
+    if ok && copilotProof {
+      guard let evidence = object["evidence"] as? [String: Any],
+        let relay = evidence["relay"] as? [String: Any]
+      else { return false }
+      let count = try boundedInteger(relay["hostEventsForwarded"], maximum: 32, minimum: 1)
+      try require(
+        count == sequence && forwardedText == "Worker complete.",
+        "Swift did not forward the complete SDK proof stream.")
+    }
     let reportURL = stage.appendingPathComponent("run/control-report.json")
     let artifactURL = stage.appendingPathComponent("run/runtime.oci.tar")
     let fd = open(artifactURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
@@ -451,8 +494,11 @@ func exchangeHealth(fd: Int32) -> Bool {
   enum MemberWorker {
     static func main() {
       let arguments = CommandLine.arguments
-      let operation = arguments.count == 5 && arguments[3] == "--control" ? arguments[4] : nil
+      let copilotProof = arguments.count == 6 && arguments[5] == "--copilot-control-proof"
+      let operation = (arguments.count == 5 || copilotProof) && arguments[3] == "--control"
+        ? arguments[4] : nil
       guard arguments.count == 3 || operation != nil,
+        !copilotProof || operation == "relay-proof",
         operation == nil
           || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof"]
             .contains(
@@ -461,7 +507,7 @@ func exchangeHealth(fd: Int32) -> Bool {
       else {
         FileHandle.standardError.write(
           Data(
-            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof]\n"
+            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof [--copilot-control-proof]]\n"
               .utf8))
         exit(64)
       }
@@ -528,7 +574,7 @@ func exchangeHealth(fd: Int32) -> Bool {
           fflush(stdout)
           let prototype = Prototype(
             configuration: configuration, stage: stage, deadline: deadline, console: console,
-            operation: operation)
+            operation: operation, copilotProof: copilotProof)
           activePrototype = prototype
           prototype.run()
           if let pendingSignal {

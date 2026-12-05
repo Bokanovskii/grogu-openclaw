@@ -23,6 +23,8 @@ function fixture() {
     hidden: false,
     denyAccount: false,
     denyCatalog: false,
+    accountFailures: [] as Error[],
+    catalogFailures: [] as Error[],
     accountReady: Promise.resolve(),
   };
   const lookup = createProtectedCopilotModelLookup(async () => ({
@@ -30,6 +32,10 @@ function fixture() {
     async resolveCopilotRuntimeAuth({ githubToken }) {
       calls.push("account");
       await state.accountReady;
+      const failure = state.accountFailures.shift();
+      if (failure) {
+        throw failure;
+      }
       if (state.denyAccount) {
         throw new CopilotRuntimeAuthError({ reason: "http_error", status: 403 });
       }
@@ -37,6 +43,10 @@ function fixture() {
     },
     async fetchCopilotModelCatalog({ baseUrl }) {
       calls.push(baseUrl);
+      const failure = state.catalogFailures.shift();
+      if (failure) {
+        throw failure;
+      }
       if (state.denyCatalog) {
         throw new LiveModelCatalogHttpError("github-copilot", 401);
       }
@@ -59,6 +69,50 @@ function fixture() {
   }));
   return { lookup, state, calls };
 }
+
+void test("a failed catalog probe retries only after account confirmation and logs no provider text", async (t) => {
+  const warn = t.mock.method(console, "warn", (_tag: string, _value: string) => {});
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const { lookup, state, calls } = fixture();
+  await lookup(credential, member);
+  calls.length = 0;
+  t.mock.timers.tick(60_001);
+  state.catalogFailures.push(
+    new TypeError("fetch failed", { cause: new Error("ECONNRESET sensitive content") }),
+  );
+  assert.equal((await lookup(credential, member))[0]?.model.id, "first");
+  assert.deepEqual(calls, [individual, "account", individual]);
+  assert.deepEqual(
+    warn.mock.calls.map(({ arguments: args }) => args),
+    [
+      [
+        "[protected-copilot-model-lookup]",
+        '{"stage":"catalog","errorClass":"network","retry":true}',
+      ],
+    ],
+  );
+});
+
+void test("account and catalog failures share one retry, and HTTP denials are not retried", async (t) => {
+  const warn = t.mock.method(console, "warn", (_tag: string, _value: string) => {});
+  const { lookup, state, calls } = fixture();
+  state.accountFailures.push(new CopilotRuntimeAuthError({ reason: "http_error", status: 503 }));
+  state.catalogFailures.push(new LiveModelCatalogHttpError("github-copilot", 502));
+  await assert.rejects(lookup(credential, member), { code: "provider_failed" });
+  assert.deepEqual(calls.splice(0), ["account", "account", individual]);
+
+  state.catalogFailures.push(new LiveModelCatalogHttpError("github-copilot", 403));
+  await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
+  assert.deepEqual(calls, ["account", individual]);
+  assert.deepEqual(
+    warn.mock.calls.map(({ arguments: args }) => JSON.parse(args[1])),
+    [
+      { stage: "account", errorClass: "http", status: 503, retry: true },
+      { stage: "catalog", errorClass: "http", status: 502, retry: false },
+      { stage: "catalog", errorClass: "http", status: 403, retry: false },
+    ],
+  );
+});
 
 void test("a later lookup overlaps both live checks and keeps no stale model or grant", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000 });

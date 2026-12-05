@@ -14,6 +14,7 @@ import { LruCache } from "../../src/infra/lru-cache.js";
 import { fetchWithSsrFGuard, isManagedProxyActive } from "../../src/infra/net/fetch-guard.js";
 import { responseWithRelease } from "../../src/infra/net/guarded-body-stream.js";
 import { hasEnvHttpProxyAgentConfigured } from "../../src/infra/net/proxy-env.js";
+import { isTransientNetworkError } from "../../src/infra/retryable-network-errors.js";
 import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
   normalizeGithubCopilotDomain,
@@ -45,6 +46,7 @@ export type ProtectedCopilotModel = {
 // Only GitHub's public account-tier endpoints can receive a parallel probe. Tenant-specific
 // credentials and alternate endpoints always wait for fresh GitHub account discovery.
 const recentAccountMs = 60_000;
+const catalogRetryTimeoutMs = 5_000;
 
 function pinnedCopilotQualificationFetch(
   expectedUrl: string,
@@ -193,6 +195,53 @@ export function createProtectedCopilotModelLookup(
       const domain =
         bound?.githubDomain ?? normalizeGithubCopilotDomain(process.env.COPILOT_GITHUB_DOMAIN);
       const pinnedEndpoint = options?.freshPublicAccountEndpoint;
+      let retried = false;
+      const readWithRetry = async <T>(
+        stage: "account" | "catalog",
+        read: (retrySignal?: AbortSignal) => Promise<T>,
+      ): Promise<T> => {
+        let retrySignal: AbortSignal | undefined;
+        for (;;) {
+          try {
+            return await read(retrySignal);
+          } catch (error) {
+            assertCredential();
+            if (pinnedEndpoint !== undefined || error instanceof ProtectedError) {
+              throw error;
+            }
+            const status =
+              error instanceof api.CopilotRuntimeAuthError ||
+              error instanceof LiveModelCatalogHttpError
+                ? error.status
+                : undefined;
+            const errorClass =
+              status !== undefined
+                ? "http"
+                : error instanceof api.CopilotRuntimeAuthError || retrySignal?.aborted
+                  ? "timeout"
+                  : isTransientNetworkError(error)
+                    ? "network"
+                    : "other";
+            const retry =
+              !retried &&
+              (errorClass === "network" || (status !== undefined && status >= 500 && status < 600));
+            console.warn(
+              "[protected-copilot-model-lookup]",
+              JSON.stringify({ stage, errorClass, status, retry }),
+            );
+            if (!retry) {
+              throw error;
+            }
+            retried = true;
+            await authority.revalidate();
+            assertCredential();
+            retrySignal = AbortSignal.any([
+              authority.signal,
+              AbortSignal.timeout(catalogRetryTimeoutMs),
+            ]);
+          }
+        }
+      };
       if (
         pinnedEndpoint !== undefined &&
         (domain !== DEFAULT_GITHUB_COPILOT_DOMAIN ||
@@ -248,11 +297,11 @@ export function createProtectedCopilotModelLookup(
                 assertCredential,
                 authority.revalidate,
               );
-        const auth = await api
-          .resolveCopilotRuntimeAuth({
+        const auth = await readWithRetry("account", (retrySignal) =>
+          api.resolveCopilotRuntimeAuth({
             githubToken,
             ...(bound && { boundGithubDomain: bound.githubDomain }),
-            signal: authority.signal,
+            signal: retrySignal ?? authority.signal,
             ...(accountFetch
               ? {
                   onQualified(scope, explicitEndpoint) {
@@ -281,8 +330,8 @@ export function createProtectedCopilotModelLookup(
                   },
                 }
               : {}),
-          })
-          .finally(() => options?.note?.("copilotAccountMs", performance.now() - authStart));
+          }),
+        ).finally(() => options?.note?.("copilotAccountMs", performance.now() - authStart));
         await authority.revalidate();
         assertCredential();
         if (pinnedEndpoint !== undefined && auth.baseUrl !== pinnedEndpoint) {
@@ -296,9 +345,11 @@ export function createProtectedCopilotModelLookup(
         if (!matched) {
           probe.abort();
         }
-        const { catalog, ms } = await (matched
-          ? early
-          : readCatalog(auth.baseUrl, auth.apiKey, authority.signal));
+        const { catalog, ms } = await readWithRetry("catalog", (retrySignal) =>
+          !retrySignal && matched
+            ? early
+            : readCatalog(auth.baseUrl, auth.apiKey, retrySignal ?? authority.signal),
+        );
         options?.note?.("copilotCatalogMs", ms);
         await authority.revalidate();
         assertCredential();

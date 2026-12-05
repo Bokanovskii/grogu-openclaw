@@ -242,6 +242,8 @@ def main(stage, inputs, pin):
             "The replacement did not boot on the original disposable disk.")
     disk.unlink()
     run.rmdir()
+    for phase in ("old", "next"):
+        Path(f"{phase}-console.log").unlink()
     print(json.dumps({"oldBoot": True, "sameDisk": True, "events": count, "diskRemoved": True}))
 
 

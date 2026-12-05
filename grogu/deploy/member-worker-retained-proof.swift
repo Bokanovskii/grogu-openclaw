@@ -2,6 +2,32 @@ import Darwin
 import Foundation
 import Virtualization
 
+private final class ProofConsole: @unchecked Sendable {
+  private let file: FileHandle
+  private let lock = NSLock()
+  private var remaining = 128 * 1024
+
+  init(path: String) throws {
+    let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    try require(fd >= 0, "Cannot create the private diagnostic console log.")
+    file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+  }
+
+  func append(_ bytes: Data) {
+    lock.lock()
+    defer { lock.unlock() }
+    guard remaining > 0 else { return }
+    let bounded = bytes.prefix(remaining)
+    do {
+      try file.write(contentsOf: bounded)
+      remaining -= bounded.count
+    } catch {
+      remaining = 0
+      FileHandle.standardError.write(Data("Disposable console capture failed.\n".utf8))
+    }
+  }
+}
+
 // This entry point is not linked into either shipped worker.
 @main
 enum RetainedWorkerProof {
@@ -42,17 +68,22 @@ enum RetainedWorkerProof {
       let console = Pipe()
       let configuration = try makeConfiguration(stage: media,
         disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true, production: true)
+      guard let boot = configuration.bootLoader as? VZLinuxBootLoader else {
+        throw WorkerError.refused("The retained boot configuration changed.")
+      }
       if phase == "old" {
         // The admitted old guest still starts the legacy unit.
         let legacyMask = " systemd.mask=grogu-member-worker.service"
-        guard let boot = configuration.bootLoader as? VZLinuxBootLoader,
-          boot.commandLine.hasSuffix(legacyMask)
-        else { throw WorkerError.refused("The retained boot configuration changed.") }
+        try require(boot.commandLine.hasSuffix(legacyMask), "The retained boot configuration changed.")
         boot.commandLine = String(boot.commandLine.dropLast(legacyMask.count))
-        try validateIsolation(configuration, control: true)
+      } else {
+        boot.commandLine += " systemd.journald.forward_to_console=1"
       }
+      try validateIsolation(configuration, control: true)
       let service = WorkerService(configuration: configuration, listener: listener, disk: disk,
         peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+      let capture = try ProofConsole(path: stage.appendingPathComponent("\(phase)-console.log").path)
+      service.proofConsole = { capture.append($0) }
       signal(SIGTERM, SIG_IGN)
       let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
       stop.setEventHandler { service.finish(code: 143, message: "Disposable diagnostic ended.") }

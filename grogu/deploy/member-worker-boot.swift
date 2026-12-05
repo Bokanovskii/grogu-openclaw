@@ -245,6 +245,12 @@ extension WorkerService {
                 if !self.finishing,
                   self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
                 {
+                  #if MEMBER_WORKER_TEST
+                  if self.proofConsole != nil {
+                    FileHandle.standardError.write(
+                      Data("Disposable boot \(exchange.op) refused: \(error.localizedDescription)\n".utf8))
+                  }
+                  #endif
                   self.finish(code: 70, message: "Guest boot clock or readiness is unconfirmed.")
                 } else { connection.close() }
               }

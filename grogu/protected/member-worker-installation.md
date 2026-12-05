@@ -656,6 +656,11 @@ and VM settlement, and disk removal for a passing receipt. Do not retry or remov
 the proof disk if shutdown or ownership is uncertain. This is not installed
 acceptance.
 
+The disposable launcher retains up to 128 KiB of serial output per boot in its
+private run stage on failure and names the boot handshake phase if it refused.
+Inspect only the synthetic proof logs; the installed worker still discards its
+console. A passing run deletes both logs.
+
 The installer validates the existing custody and stages the candidate before
 stopping launchd. It checks disk headroom again after staging and persistently
 disables the fixed launchd job so a host reboot cannot boot unverified media.

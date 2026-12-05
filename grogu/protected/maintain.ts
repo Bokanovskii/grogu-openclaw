@@ -615,26 +615,37 @@ async function main() {
     }
     return;
   }
+  const booleanSetting =
+    action === "member-scripts"
+      ? ({ key: "memberScripts", label: "member scripts", refusal: "member script" } as const)
+      : action === "personal-connections"
+        ? ({
+            key: "localPersonalConnections",
+            label: "personal connections",
+            refusal: "personal connection",
+          } as const)
+        : undefined;
   if (
-    action === "member-scripts" &&
+    booleanSetting &&
     (arg === "status" || arg === "true" || arg === "false" || arg === "none") &&
     rest.length === 0
   ) {
+    const { key, label, refusal } = booleanSetting;
     const { acquireProtectedStateOwner } = await import("./state-owner.js");
     const owner = await acquireProtectedStateOwner(stateDir);
     if (!owner) {
-      throw new MaintenanceRefused("Stop the listener before changing member script settings.");
+      throw new MaintenanceRefused(`Stop the listener before changing ${refusal} settings.`);
     }
     let previous: boolean | undefined;
     try {
-      await updateSettings(({ memberScripts }, original) => {
+      await updateSettings((parsed, original) => {
         owner.assertCurrent();
-        previous = memberScripts;
+        previous = parsed[key];
         if (arg === "status") {
           return undefined;
         }
-        const { memberScripts: _previous, ...settings } = original;
-        return arg === "none" ? settings : { ...settings, memberScripts: arg === "true" };
+        const { [key]: _previous, ...settings } = original;
+        return arg === "none" ? settings : { ...settings, [key]: arg === "true" };
       });
     } finally {
       owner.release();
@@ -642,7 +653,7 @@ async function main() {
     process.stdout.write(
       arg === "status"
         ? `${previous === undefined ? "none" : String(previous)}\n`
-        : `Alcove member scripts set to ${arg}. Restart the listener.\n`,
+        : `Alcove ${label} set to ${arg}. Restart the listener.\n`,
     );
     return;
   }
@@ -989,7 +1000,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, qualify-owner-copilot, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, qualify-owner-copilot, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

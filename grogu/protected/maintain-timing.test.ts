@@ -320,10 +320,10 @@ void test("member script maintenance reports only its setting and restores each 
     otherOwnerSetting: { value: "synthetic-preserved" },
     storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
   };
-  const run = (setting: string) =>
+  const run = (setting: string, command = "member-scripts") =>
     spawnSync(
       process.execPath,
-      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "member-scripts", setting],
+      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", command, setting],
       {
         env: {
           ...process.env,
@@ -353,6 +353,26 @@ void test("member script maintenance reports only its setting and restores each 
     assert.equal(restored.status, 0, restored.stderr);
     assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), original);
   }
+  for (const previous of [undefined, false, true]) {
+    const original = {
+      ...configuration,
+      ...(previous === undefined ? {} : { localPersonalConnections: previous }),
+    };
+    await writeFile(configPath, `${JSON.stringify(original)}\n`, { mode: 0o600 });
+    const status = run("status", "personal-connections");
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(status.stdout, `${previous === undefined ? "none" : String(previous)}\n`);
+    const enabled = run("true", "personal-connections");
+    assert.equal(enabled.status, 0, enabled.stderr);
+    assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), {
+      ...configuration,
+      localPersonalConnections: true,
+    });
+    const restored = run(status.stdout.trim(), "personal-connections");
+    assert.equal(restored.status, 0, restored.stderr);
+    assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), original);
+  }
+  await writeFile(configPath, `${JSON.stringify(configuration)}\n`, { mode: 0o600 });
   const original = await readFile(configPath, "utf8");
   const invalid = run("yes");
   assert.notEqual(invalid.status, 0);

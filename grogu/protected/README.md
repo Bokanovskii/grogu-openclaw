@@ -3446,6 +3446,9 @@ automation authoring and run chats, side chats, and specialist retries are ineli
 ### Owner-only host registration (off by default)
 
 Leave `localPersonalConnections` absent or `false` in protected settings.
+With the listener stopped, change it through the maintenance helper:
+`sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run personal-connections status|true|false|none`.
+It follows the `member-scripts` setter rules and prints only the setting.
 Enabled startup requires the
 [fixed Seaglass registration pins](#stage-the-installed-seaglass-registration).
 It does not install or activate Calendar. The source `calendarReader` binding composes Calendar alone, without

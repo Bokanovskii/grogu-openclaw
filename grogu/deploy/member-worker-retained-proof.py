@@ -220,6 +220,7 @@ def owner_fixture(web_search=False):
         require([item["function"]["name"] for item in body.get("tools", [])] == expected_tools,
                 "The disposable SDK did not negotiate the expected tools.")
 
+        expected_usage = [(17, 4)]
         if web_search:
             call_id = "call_retained_weather"
             query = "synthetic weather"
@@ -231,7 +232,10 @@ def owner_fixture(web_search=False):
                     }},
                 ]}, "finish_reason": None}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                {"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 3,
+                                           "total_tokens": 14}},
             )), "continue")
+            expected_usage.insert(0, (11, 3))
             require(read_request() == {
                 "type": "alcove.tool", "id": call_id, "name": "web_search",
                 "arguments": {"query": query},
@@ -277,8 +281,8 @@ def owner_fixture(web_search=False):
                 and all(event["type"] in ("delta", "usage") for event in events[:-1])
                 and "".join(event["text"] for event in events if event["type"] == "delta")
                 == OWNER_REPLY
-                and [(event["inputTokens"], event["outputTokens"])
-                     for event in events if event["type"] == "usage"] == [(17, 4)],
+                and [(event.get("inputTokens"), event.get("outputTokens"))
+                     for event in events if event["type"] == "usage"] == expected_usage,
                 "The disposable SDK lost ordered text, usage, or completion.")
         status = exchange("workspace.status", **job)
         require(status.get("state") == "exited" and status.get("executionSettled") is True

@@ -3,6 +3,7 @@ import type { ProtectedAutomationRunError } from "../../packages/gateway-protoco
 import type { SqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import type { KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
+import type { ProtectedAdmissionIdentity } from "./protected-admission-current.js";
 import type {
   ProtectedAutomationCheckColumns,
   ProtectedAutomationCheckDecision,
@@ -37,6 +38,8 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       result_id: string | null;
       delivered_at_ms: number | null;
       charged_bytes: number;
+      disclosure_class: Generated<string>;
+      private_target_json: Generated<string | null>;
     };
     protected_automation_owner_inbox: {
       sequence: Generated<number>;
@@ -106,6 +109,22 @@ export type ProtectedAutomationLifecycleCommand = {
       errorCode: "quota_exceeded" | "member_inactive";
     }
   | { kind: "start"; runId: string; chatId: string; now: number }
+  | {
+      kind: "reserve-private" | "claim-private";
+      runId: string;
+      definitionRevision: number;
+      scheduledAtMs: number;
+      member: ProtectedAdmissionIdentity;
+      target: { chatId: string; sessionKey: string; lifecycleRevision: string };
+      now: number;
+    }
+  | {
+      kind: "recover-private-interrupted";
+      runId: string;
+      definitionRevision: number;
+      scheduledAtMs: number;
+      now: number;
+    }
   | {
       kind: "finish";
       runId: string;

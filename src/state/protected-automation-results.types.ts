@@ -32,6 +32,8 @@ export type ProtectedAutomationResultSealedWrite = {
   runAtMs: number;
   runId: string;
   completedAtMs: number;
+  disclosureClass: "normal" | "owner-private";
+  privateTarget?: { chatId: string; sessionKey: string; lifecycleRevision: string };
   payload: { value: string; storedBytes: number };
 };
 
@@ -56,6 +58,7 @@ export type ProtectedAutomationResultCommitReceipt = {
   runId: string;
   id: string;
   version: string;
+  disclosureClass: ProtectedAutomationResultSealedWrite["disclosureClass"];
   entries: ProtectedAutomationResultStorageEntry[];
 };
 

@@ -1388,7 +1388,7 @@ void test("scheduled Calendar discloses a bounded result only at an exact fresh 
     };
   };
   const inspect = async (result: Awaited<ReturnType<typeof write>>) => {
-    assert.ok("runScheduledRead" in result && result.runScheduledRead);
+    assert.ok("runScheduledRead" in result && typeof result.runScheduledRead === "function");
     const outcome = await result.runScheduledRead();
     return outcome === "private-consumed" ? outcome : outcome?.code;
   };
@@ -2969,6 +2969,15 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
         await readProtectedAutomationInterruptedRunForOwner(f.stateDir, f.automationId, control),
         { runId: active, queuedAtMs: 1_005, startedAtMs: 1_006 },
       );
+      const privateRecovery = {
+        kind: "recover-private-interrupted" as const,
+        runId: active,
+        definitionRevision: f.revision,
+        scheduledAtMs: 1_005,
+        now: 2_050,
+      };
+      assert.deepEqual(await write(privateRecovery), { status: "not-owner" });
+      assert.deepEqual(await writeAsOwner(privateRecovery), { status: "conflict" });
       control.assertRunStopped = () => {
         throw new Error("Synthetic run still owns native work.");
       };

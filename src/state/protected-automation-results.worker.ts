@@ -20,9 +20,12 @@ import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operati
 
 export const protectedAutomationResultOperations = {
   "protectedAutomationResults.prepare": (
-    input: Parameters<typeof prepareProtectedAutomationResult>[1],
+    input: {
+      result: Parameters<typeof prepareProtectedAutomationResult>[1];
+      privateTarget?: Parameters<typeof prepareProtectedAutomationResult>[2];
+    },
     { open },
-  ) => prepareProtectedAutomationResult(open(), input),
+  ) => prepareProtectedAutomationResult(open(), input.result, input.privateTarget),
   "protectedAutomationResults.commit": (
     input: Parameters<typeof commitProtectedAutomationResult>[1],
     { open },

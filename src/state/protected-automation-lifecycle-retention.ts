@@ -4,6 +4,7 @@ import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/s
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
+import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
 import type {
   ProtectedAutomationLifecycleDatabase,
   ProtectedAutomationLifecycleWrite,
@@ -257,12 +258,27 @@ export function protectedAutomationResultLifecycleCurrent(
   if (!tables) {
     throw new Error("Protected automation publication requires admitted schema facts.");
   }
-  if (!tables.has("protected_automation_run_chats")) {
-    return !input.isolated;
-  }
   const k = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase & ProtectedAutomationDatabase>(
     database.db,
   );
+  if (
+    hasProtectedScheduledDisclosure(database.db) &&
+    tables.has("protected_automation_run_lifecycle")
+  ) {
+    const occurrence = executeSqliteQuerySync(
+      database.db,
+      k
+        .selectFrom("protected_automation_run_lifecycle")
+        .select("disclosure_class")
+        .where("id", "=", input.runId),
+    ).rows[0];
+    if (occurrence && occurrence.disclosure_class !== "normal") {
+      return false;
+    }
+  }
+  if (!tables.has("protected_automation_run_chats")) {
+    return !input.isolated;
+  }
   const pool = executeSqliteQuerySync(
     database.db,
     k

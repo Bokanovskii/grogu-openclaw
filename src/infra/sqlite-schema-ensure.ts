@@ -4,7 +4,7 @@ import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 /** Install missing additive objects using the connection's admitted schema lifecycle. */
 export function createSqliteSchemaEnsurer(
-  schemaSql: () => string,
+  schemaSql: (database: DatabaseSync) => string,
   objects: { tables: readonly string[]; indexes?: readonly string[] },
 ): (database: DatabaseSync) => void {
   const present = (database: DatabaseSync): boolean => {
@@ -23,7 +23,7 @@ export function createSqliteSchemaEnsurer(
       const install = () => {
         // A standalone ensure refreshes again after acquiring its writer transaction.
         if (!present(database)) {
-          database.exec(schemaSql()); // sqlite-allow-raw -- Canonical additive DDL only.
+          database.exec(schemaSql(database)); // sqlite-allow-raw -- Canonical additive DDL only.
         }
       };
       if (database.isTransaction) {

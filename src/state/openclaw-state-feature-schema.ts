@@ -7,6 +7,7 @@ import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabaseOptions,
 } from "./openclaw-state-db.js";
+import { getAdmittedSharedStateSchema } from "./openclaw-state-protected-schema.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 /** Prepare canonical DDL without opening a database; each feature keeps its own handle cache. */
@@ -19,16 +20,24 @@ export function createOpenClawStateSchemaEnsurer(params: {
   endMarker?: string;
   operationLabel: string;
 }): (options?: OpenClawStateDatabaseOptions) => void {
-  const schema = extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, params.table, {
-    endMarker: params.endMarker ?? "\n) STRICT;\n",
-    errorMessage: `Canonical state schema markers are missing for ${params.table}`,
-  });
+  const extract = (schema: string) =>
+    extractSqliteTableSchema(schema, params.table, {
+      endMarker: params.endMarker ?? "\n) STRICT;\n",
+      errorMessage: `Canonical state schema markers are missing for ${params.table}`,
+    });
+  const schema = extract(OPENCLAW_STATE_SCHEMA_SQL);
   // Redundant DDL still revokes shared integrity proof, including an exec launch
   // guard retained while a sibling feature performs its first native read.
-  const ensure = createSqliteSchemaEnsurer(() => schema, {
-    tables: [params.table, ...(params.additionalTables ?? [])],
-    indexes: params.indexes,
-  });
+  const ensure = createSqliteSchemaEnsurer(
+    (db) => {
+      const admittedSchema = getAdmittedSharedStateSchema(db);
+      return admittedSchema === OPENCLAW_STATE_SCHEMA_SQL ? schema : extract(admittedSchema);
+    },
+    {
+      tables: [params.table, ...(params.additionalTables ?? [])],
+      indexes: params.indexes,
+    },
+  );
   const ensuredDatabases = new WeakSet<DatabaseSync>();
   return (options = {}) => {
     const database = openOpenClawStateDatabase(options);

@@ -15,7 +15,7 @@ export type ProtectedAutomationResultReadAuthority = ProtectedAutomationMutation
 
 async function readRuns(
   stateDir: string,
-  input: { profileId: string; automationId: string; id?: string },
+  input: { profileId: string; automationId: string; id?: string; ordinaryOnly?: true },
   authority: ProtectedAutomationResultReadAuthority,
 ): Promise<ProtectedAutomationFinishedRun[]> {
   const context = captureProtectedStateWorkerContext(stateDir);
@@ -50,7 +50,7 @@ export async function listProtectedAutomationRunRecords(
 
 export async function readProtectedAutomationRunRecord(
   stateDir: string,
-  input: { automationId: string; id: string },
+  input: { automationId: string; id: string; ordinaryOnly?: true },
   authority: ProtectedAutomationResultReadAuthority,
 ): Promise<ProtectedAutomationRunResponse> {
   const [run] = await readRuns(stateDir, { profileId: authority.profileId, ...input }, authority);

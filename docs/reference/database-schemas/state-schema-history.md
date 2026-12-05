@@ -47,6 +47,7 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 25      | Grogu protected only: device-independent read receipts for automation inbox entries                                                                                                                                                                                                                                             | `Unreleased`        |
 | 26      | Grogu protected only: native automation provenance on Main feedback reports                                                                                                                                                                                                                                                     | `Unreleased`        |
 | 27      | Grogu protected only: owner consent for Messages reads in Main                                                                                                                                                                                                                                                                  | `Unreleased`        |
+| 28      | Grogu protected only: scheduled run and result disclosure fields                                                                                                                                                                                                                                                                | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
@@ -98,6 +99,27 @@ The row contains no Messages data, and repeated changes do not add history rows.
 Schema 26 and older builds refuse schema 27. Use a compatible build for forward
 recovery. Reinstalling an older build does not roll back this migration. The
 [accepted design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7422687708)
+does not authorize live migration or backup creation.
+
+### Grogu protected state schema 28
+
+The unpublished storage slice adds `disclosure_class` to protected automation
+run lifecycle and result rows. Existing rows keep normal delivery. The columns
+and version markers change in one transaction. Schema 27 Main Messages consent
+stays intact. The ordinary Gateway schema does not change.
+
+The scheduled runner records the exact private target before native chat
+creation. It records an interrupted handoff after it confirms the chat.
+Recovery leaves an unconfirmed target pending and does not retry the run.
+The result writer copies the disclosure class from the exact scheduled run.
+No connector dispatch is enabled. Ordinary result, inbox, and recovery paths
+reject private results. Do not
+release this layout on its own. Complete and verify the private write and read
+boundaries before freezing schema 28.
+
+Schema 27 builds refuse schema 28. Reinstalling an older build does not roll back
+the migration. The
+[accepted design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7430198262)
 does not authorize live migration or backup creation.
 
 ### Grogu protected state schema 21

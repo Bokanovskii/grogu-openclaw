@@ -19,7 +19,7 @@ import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
-import type { ProtectedTurn } from "./turns.js";
+import type { ProtectedTurns } from "./turns.js";
 
 export const subjects = {
   admin: "00000000-0000-4000-8000-000000000001",
@@ -37,7 +37,7 @@ export type FixtureCleanup = {
 
 export async function createSharingFixture(
   t: FixtureCleanup,
-  onTurn?: (turn: ProtectedTurn) => Promise<void>,
+  onTurn?: ProtectedTurns["run"],
   deferredMember?: Member,
   options: {
     origin?: string;
@@ -72,7 +72,7 @@ export async function createSharingFixture(
   const encryption = createStorageValueEncryption(randomBytes(32));
   const usersRoot = await root(usersDir);
   const storageLimits = { globalBytes: 50_000_000, userBytes: 10_000_000, freeFloorBytes: 1 };
-  let canonicalResearchRun: ((turn: ProtectedTurn) => Promise<void>) | undefined;
+  let canonicalResearchRun: ProtectedTurns["run"] | undefined;
   const httpOptions: Parameters<typeof createProtectedHttp>[0] = {
     origin,
     accessIssuer: issuer,
@@ -122,10 +122,12 @@ export async function createSharingFixture(
         },
       ],
       async run(turn) {
-        await onTurn?.(turn);
+        const intent = await onTurn?.(turn);
+        if (intent) {
+          return intent;
+        }
         if (turn.researchPass && canonicalResearchRun) {
-          await canonicalResearchRun(turn);
-          return;
+          return await canonicalResearchRun(turn);
         }
         if (turn.input.requestId) {
           await turn.saveUserMessage();
@@ -256,7 +258,7 @@ export async function createSharingFixture(
     errorCode,
     id,
     removeMember,
-    useCanonicalResearchRun: (run: (turn: ProtectedTurn) => Promise<void>) => {
+    useCanonicalResearchRun: (run: ProtectedTurns["run"]) => {
       canonicalResearchRun = run;
     },
     useCanonicalTurns: (turns: typeof httpOptions.turns) => {

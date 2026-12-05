@@ -2,12 +2,19 @@ import { isProtectedScheduledPersonalReadFailure } from "../../packages/gateway-
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
+import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
 import {
   selectCurrentProtectedAdmission,
   type ProtectedAdmissionIdentity,
 } from "./protected-admission-current.js";
 import { readProtectedAutomationLifecycleForOwner } from "./protected-automation-lifecycle-access.js";
-import { admit, typed, runRows, chatRow } from "./protected-automation-lifecycle.js";
+import {
+  admit,
+  typed,
+  runRows,
+  chatRow,
+  readPrivateScheduledTarget,
+} from "./protected-automation-lifecycle.js";
 import type {
   ProtectedAutomationLifecycleAccess,
   ProtectedAutomationLifecycleRun,
@@ -205,7 +212,11 @@ function dto(
     errorCode: row.error_code,
     resultId: row.result_id,
     delivery:
-      row.status === "succeeded" ? (row.delivered_at_ms === null ? "pending" : "delivered") : null,
+      row.status === "succeeded" && (row.disclosure_class ?? "normal") === "normal"
+        ? row.delivered_at_ms === null
+          ? "pending"
+          : "delivered"
+        : null,
   };
 }
 
@@ -263,29 +274,34 @@ export function readProtectedAutomationOwnerInbox(
   input: { profileId: string },
 ): ProtectedAutomationOwnerInboxEntry[] {
   admit(database);
+  const query = typed(database.db)
+    .selectFrom("protected_automation_owner_inbox as inbox")
+    .innerJoin("protected_automation_run_lifecycle as run", "run.id", "inbox.run_id")
+    .innerJoin("protected_automation_runs as result", "result.id", "inbox.result_id")
+    .select([
+      "inbox.run_id as runId",
+      "inbox.automation_id as automationId",
+      "inbox.result_id as resultId",
+      "inbox.created_at_ms as createdAtMs",
+      "inbox.read_at_ms as readAtMs",
+      "run.profile_id as ownerProfileId",
+      "result.payload_json as payload_json",
+    ])
+    .where("inbox.profile_id", "=", input.profileId)
+    .where("run.status", "=", "succeeded")
+    .whereRef("result.central_owner_profile_id", "=", "run.profile_id")
+    .whereRef("run.automation_id", "=", "inbox.automation_id")
+    .whereRef("run.result_id", "=", "inbox.result_id")
+    .whereRef("result.automation_id", "=", "inbox.automation_id")
+    .orderBy("inbox.sequence", "desc")
+    .limit(200);
   const rows = executeSqliteQuerySync(
     database.db,
-    typed(database.db)
-      .selectFrom("protected_automation_owner_inbox as inbox")
-      .innerJoin("protected_automation_run_lifecycle as run", "run.id", "inbox.run_id")
-      .innerJoin("protected_automation_runs as result", "result.id", "inbox.result_id")
-      .select([
-        "inbox.run_id as runId",
-        "inbox.automation_id as automationId",
-        "inbox.result_id as resultId",
-        "inbox.created_at_ms as createdAtMs",
-        "inbox.read_at_ms as readAtMs",
-        "run.profile_id as ownerProfileId",
-        "result.payload_json as payload_json",
-      ])
-      .where("inbox.profile_id", "=", input.profileId)
-      .where("run.status", "=", "succeeded")
-      .whereRef("result.central_owner_profile_id", "=", "run.profile_id")
-      .whereRef("run.automation_id", "=", "inbox.automation_id")
-      .whereRef("run.result_id", "=", "inbox.result_id")
-      .whereRef("result.automation_id", "=", "inbox.automation_id")
-      .orderBy("inbox.sequence", "desc")
-      .limit(200),
+    hasProtectedScheduledDisclosure(database.db)
+      ? query
+          .where("run.disclosure_class", "=", "normal")
+          .where("result.disclosure_class", "=", "normal")
+      : query,
   ).rows;
   // A member's own receipts are visible while they own the automation or follow it as a current
   // member of its published audience; leaving or revocation hides them at once.
@@ -390,6 +406,23 @@ export function readProtectedAutomationInterruptedRun(
     (run) =>
       run.profile_id === input.profileId && (run.status === "queued" || run.status === "running"),
   );
+  if (row && hasProtectedScheduledDisclosure(database.db) && row.disclosure_class !== "normal") {
+    const target = readPrivateScheduledTarget(row.private_target_json);
+    if (
+      row.disclosure_class !== "owner-private" ||
+      row.status !== "running" ||
+      row.trigger !== "scheduled" ||
+      !target
+    ) {
+      throw new Error("Protected automation recovery found invalid private custody.");
+    }
+    return {
+      kind: target.phase === "pending" ? ("private-pending" as const) : ("private" as const),
+      runId: row.id,
+      definitionRevision: row.definition_revision,
+      scheduledAtMs: row.scheduled_at_ms,
+    };
+  }
   return row
     ? { runId: row.id, queuedAtMs: row.queued_at_ms, startedAtMs: row.started_at_ms }
     : null;

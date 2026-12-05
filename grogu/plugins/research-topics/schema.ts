@@ -446,8 +446,8 @@ export type LedgerOperations = {
     output: { operations: ResearchPublication[]; hasMore: boolean };
   };
   hostDiscardPublications: {
-    input: { automationId: string | null; runId: string };
-    output: { discarded: number };
+    input: { automationId: string | null; runId: string; requireUnbound?: true };
+    output: { status: "discarded"; discarded: number } | { status: "bound" };
   };
   hostConfirmPublication: {
     input: { operationId: string; resultId: string; receipt: CompletionReceipt };

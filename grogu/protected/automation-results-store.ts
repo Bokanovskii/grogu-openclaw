@@ -22,8 +22,25 @@ export async function commitProtectedAutomationFinishedResult(
   stateDir: string,
   original: PreparedProtectedAutomationFinishedResult,
   authority: ProtectedAutomationResultAdmission,
+  privateCustody?: {
+    target: NonNullable<
+      Parameters<typeof prepareProtectedAutomationResultWriteAdmission>[1]["privateTarget"]
+    >;
+    assertNativeCurrent(): void;
+  },
 ) {
   const input = captureProtectedAutomationFinishedResult(original);
+  const privateTarget = privateCustody && structuredClone(privateCustody.target);
+  if (privateCustody) {
+    const originalAuthority = authority;
+    authority = {
+      ...originalAuthority,
+      assertCurrent() {
+        originalAuthority.assertCurrent();
+        privateCustody.assertNativeCurrent();
+      },
+    };
+  }
   if (authority.profileId !== input.centralOwnerProfileId) {
     throw new Error("Protected automation result authority does not match the owner.");
   }
@@ -70,7 +87,11 @@ export async function commitProtectedAutomationFinishedResult(
     const prepare = () =>
       runOpenClawStateWorkerOperation(
         context,
-        (scope) => scope.execute({ type: "protectedAutomationResults.prepare", input }),
+        (scope) =>
+          scope.execute({
+            type: "protectedAutomationResults.prepare",
+            input: { result: input, privateTarget },
+          }),
         { assertCurrent: () => authority.assertCurrent() },
       );
     const prepared = await prepare();
@@ -104,6 +125,7 @@ export async function commitProtectedAutomationFinishedResult(
       runId: input.runId,
       id: prepared.input.id,
       version: prepared.input.version,
+      disclosureClass: prepared.input.disclosureClass,
       entries,
     };
     const operation = write;

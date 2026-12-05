@@ -779,7 +779,7 @@ describe("encrypted MEMBER research owner", () => {
           input: { automationId: host.automationId, runId: host.runId },
         }),
       ),
-    ).resolves.toEqual({ discarded: 0 });
+    ).resolves.toEqual({ status: "discarded", discarded: 0 });
     expect((await page()).operations).toHaveLength(3);
     await expect(
       write((scope) =>
@@ -788,7 +788,7 @@ describe("encrypted MEMBER research owner", () => {
           input: { automationId: host.automationId, runId: "fixture-failed-run" },
         }),
       ),
-    ).resolves.toEqual({ discarded: 1 });
+    ).resolves.toEqual({ status: "discarded", discarded: 1 });
     expect((await page()).operations).toHaveLength(2);
     await write((scope) =>
       scope.execute({
@@ -874,6 +874,99 @@ describe("encrypted MEMBER research owner", () => {
         scope.execute({ type: "hostStagePublication", input: { ...host, request: post } }),
       ),
     ).rejects.toThrow("closing or closed");
+  });
+
+  it("refuses to drain a run with a bound Research publication without deleting its unbound work", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "publication-drain.sqlite"));
+    const source = { kind: "automation" as const, automationId: "fixture", runId: "run" };
+    const stage = (operationId: string, runId = source.runId) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostStagePublication",
+            input: {
+              source: { ...source, runId },
+              destination: { kind: "main", ...mainSession, lifecycleRevision: "main-generation" },
+              mainSession,
+              operationId,
+              message: "Synthetic scheduled finding",
+              now,
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    const discard = (runId: string, requireUnbound?: true) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostDiscardPublications",
+            input: { automationId: source.automationId, runId, requireUnbound },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    const bound = await stage("to-bind");
+    const unbound = await stage("to-keep");
+    expect(bound).toMatchObject({ status: "staged" });
+    expect(unbound).toMatchObject({ status: "staged" });
+    if (
+      typeof bound !== "object" ||
+      bound === null ||
+      !("operationId" in bound) ||
+      typeof bound.operationId !== "string" ||
+      typeof unbound !== "object" ||
+      unbound === null ||
+      !("operationId" in unbound) ||
+      typeof unbound.operationId !== "string"
+    ) {
+      throw new Error("Expected native staged publication receipts.");
+    }
+    const operationId = bound.operationId;
+    await stage("to-discard", "other-run");
+    await owner.run(
+      (scope) =>
+        scope.execute({
+          type: "hostBindPublications",
+          input: {
+            automationId: source.automationId,
+            runId: source.runId,
+            operationId,
+            resultId: "native-result",
+          },
+        }),
+      assertCurrent,
+      true,
+      admit,
+      retain,
+    );
+    const page = () =>
+      owner.run(
+        (scope) => scope.execute({ type: "memberPublications", input: { limit: 10 } }),
+        assertCurrent,
+        false,
+      );
+    await expect(discard(source.runId, true)).resolves.toEqual({ status: "bound" });
+    await expect(discard("other-run", true)).resolves.toEqual({
+      status: "discarded",
+      discarded: 1,
+    });
+    const { operations } = await page();
+    expect(operations).toHaveLength(2);
+    expect(operations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ operationId: bound.operationId, resultId: "native-result" }),
+        expect.objectContaining({ operationId: unbound.operationId, resultId: null }),
+      ]),
+    );
+    await expect(discard(source.runId)).resolves.toEqual({ status: "discarded", discarded: 1 });
+    expect((await page()).operations).toEqual([
+      expect.objectContaining({ operationId: bound.operationId, resultId: "native-result" }),
+    ]);
   });
 
   it("erases the native envelope only after host retirement admission and returns exact zero-byte facts", async () => {

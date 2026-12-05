@@ -10,10 +10,12 @@ import {
 } from "../infra/sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
 import {
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
+  PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
@@ -70,7 +72,56 @@ CREATE TABLE IF NOT EXISTS protected_main_messages_consent (
 ) STRICT;
 `;
 const feedbackAutomationSchema = `${runFailureSchema}\n${PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA}`;
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${feedbackAutomationSchema}\n${PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA}`;
+const mainMessagesConsentSchema = `${feedbackAutomationSchema}\n${PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA}`;
+
+const disclosureTables = [lifecycleTable, "protected_automation_runs"] as const;
+const disclosureClassColumn =
+  "disclosure_class TEXT NOT NULL DEFAULT 'normal' CHECK (disclosure_class IN ('normal', 'owner-private'))";
+function disclosureColumns(table: (typeof disclosureTables)[number]) {
+  return table === lifecycleTable
+    ? [
+        disclosureClassColumn,
+        `private_target_json TEXT CHECK (
+    (disclosure_class = 'normal' AND private_target_json IS NULL) OR
+    (disclosure_class = 'owner-private' AND trigger = 'scheduled' AND started_at_ms IS NOT NULL
+      AND private_target_json IS NOT NULL AND json_valid(private_target_json)
+      AND json_type(private_target_json, '$.chatId') IS 'text'
+      AND json_type(private_target_json, '$.sessionKey') IS 'text'
+      AND json_type(private_target_json, '$.lifecycleRevision') IS 'text'
+      AND (json_extract(private_target_json, '$.phase') IS 'pending'
+        OR json_extract(private_target_json, '$.phase') IS 'confirmed'))
+  )`,
+      ]
+    : [disclosureClassColumn];
+}
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = disclosureTables.reduce<string>(
+  (schema, table) => {
+    const definition = extractSqliteTableSchema(schema, table);
+    const lastColumn = "  charged_bytes INTEGER NOT NULL CHECK (charged_bytes >= 0),";
+    if (!definition.includes(lastColumn)) {
+      throw new Error(`Canonical disclosure column position is missing for ${table}.`);
+    }
+    return schema.replace(
+      definition,
+      definition.replace(lastColumn, `${lastColumn}\n  ${disclosureColumns(table).join(",\n  ")},`),
+    );
+  },
+  mainMessagesConsentSchema,
+);
+
+export function installProtectedScheduledDisclosureInTransaction(db: DatabaseSync): void {
+  if (!db.isTransaction) {
+    throw new Error("Protected scheduled disclosure migration requires a transaction.");
+  }
+  for (const table of disclosureTables) {
+    if (tableExists(db, table)) {
+      // sqlite-allow-raw -- Apply the same column definition used for canonical first-use DDL.
+      for (const column of disclosureColumns(table)) {
+        db.exec(`ALTER TABLE main.${table} ADD COLUMN ${column}`);
+      }
+    }
+  }
+}
 
 export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (!isSqliteStorageValueEncryptionStrict(db)) {
@@ -80,10 +131,17 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
+  if (version === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
+    return mainMessagesConsentSchema;
+  }
   if (version === PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION) {
     return feedbackAutomationSchema;
   }
   return version === PROTECTED_RUN_FAILURE_SCHEMA_VERSION ? runFailureSchema : predecessorSchema;
+}
+
+export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
+  return getAdmittedStateSchemaVersion(db) === PROTECTED_SHARED_STATE_SCHEMA_VERSION;
 }
 
 export function widenProtectedAutomationRunFailuresInDatabase(

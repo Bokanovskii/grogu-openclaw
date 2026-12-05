@@ -25,11 +25,15 @@ import {
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
+  PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
-import { migrateProtectedSharedStateInTransaction } from "./openclaw-state-protected-migration.js";
+import {
+  migrateExistingProtectedSharedStateInTransaction,
+  migrateProtectedSharedStateInTransaction,
+} from "./openclaw-state-protected-migration.js";
 import { inspectStateDatabaseSchema } from "./openclaw-state-schema-preflight.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { ensureProtectedFeedbackSchema } from "./protected-feedback.js";
@@ -379,6 +383,7 @@ const predecessors = [
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
+  PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -456,7 +461,15 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         )
         .all();
       migrated.exec(`
-        DROP TABLE protected_main_messages_consent;
+        ALTER TABLE protected_automation_run_lifecycle DROP COLUMN private_target_json;
+        ALTER TABLE protected_automation_run_lifecycle DROP COLUMN disclosure_class;
+        ALTER TABLE protected_automation_runs DROP COLUMN disclosure_class;
+        ${
+          previousVersion < PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
+            ? "DROP TABLE protected_main_messages_consent;"
+            : `INSERT INTO protected_main_messages_consent
+                 VALUES ('member', 'kept-main', 'admission', 1, 'lifecycle', 1, 'generation');`
+        }
         PRAGMA user_version = ${previousVersion};
         UPDATE schema_meta SET schema_version = ${previousVersion};
         UPDATE config_machine_state SET value_json = '${previousVersion}'
@@ -518,6 +531,35 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       }
       oldDefinition = migrated.prepare("SELECT * FROM protected_automations").get();
       oldChat = migrated.prepare("SELECT * FROM protected_automation_run_chats").get();
+      if (previousVersion === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
+        migrated.exec(`
+          INSERT INTO protected_automation_runs
+            (id, automation_id, central_owner_profile_id, job_id, run_at_ms, native_run_id,
+             version, definition_revision, completed_at_ms, payload_json, charged_bytes)
+            VALUES ('00000000-0000-4000-8000-000000000003', 'automation', 'member', 'job',
+                    30, 'finished-run', 'fixture', 1, 31, '"synthetic result"', 1);
+        `);
+        registerSqliteStorageValueEncryption(
+          migrated,
+          createStorageValueEncryption(Buffer.alloc(32, 7)),
+        );
+        expect(assertSupportedStateSchemaVersion(migrated, pathname)).toBe(27);
+        assertCurrentStateRuntimeSchema(migrated, pathname);
+        migrated.exec(`
+          BEGIN IMMEDIATE;
+          CREATE TEMP TRIGGER reject_version_publication BEFORE UPDATE ON schema_meta
+          BEGIN
+            SELECT RAISE(ABORT, 'synthetic publication failure');
+          END;
+        `);
+        expect(() =>
+          migrateExistingProtectedSharedStateInTransaction(migrated, previousVersion),
+        ).toThrow(/synthetic publication failure/u);
+        migrated.exec("ROLLBACK");
+        expect(assertSupportedStateSchemaVersion(migrated, pathname)).toBe(27);
+        assertCurrentStateRuntimeSchema(migrated, pathname);
+        disposeSqliteStorageValueEncryption(migrated);
+      }
     } finally {
       migrated.close();
     }
@@ -527,7 +569,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
     expect(refused.status).not.toBe(0);
     const resumed = runStartup();
     expect(resumed.status, resumed.stderr).toBe(0);
-    const reader = new DatabaseSync(pathname, { readOnly: true });
+    const reader = new DatabaseSync(pathname);
     try {
       expect(
         reader.prepare("SELECT cleanup_pending FROM grogu_protected_shared_state").get(),
@@ -546,11 +588,37 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         expect.objectContaining({ foundVersion: PROTECTED_SHARED_STATE_SCHEMA_VERSION }),
       ]);
       expect(reader.prepare("SELECT chat_id FROM protected_owner_private_chats").all()).toEqual(
-        previousVersion === PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION
+        previousVersion >= PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION
           ? [{ chat_id: "kept-main" }]
           : [],
       );
-      expect(reader.prepare("SELECT * FROM protected_main_messages_consent").all()).toEqual([]);
+      expect(reader.prepare("SELECT * FROM protected_main_messages_consent").all()).toEqual(
+        previousVersion === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
+          ? [
+              {
+                owner_profile_id: "member",
+                chat_id: "kept-main",
+                admission_id: "admission",
+                admission_revision: 1,
+                lifecycle_revision: "lifecycle",
+                enabled: 1,
+                generation: "generation",
+              },
+            ]
+          : [],
+      );
+      if (previousVersion === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
+        expect(
+          reader
+            .prepare("SELECT payload_json, disclosure_class FROM protected_automation_runs")
+            .all(),
+        ).toEqual([{ payload_json: '"synthetic result"', disclosure_class: "normal" }]);
+        for (const table of ["protected_automation_run_lifecycle", "protected_automation_runs"]) {
+          expect(() => reader.exec(`UPDATE ${table} SET disclosure_class = 'owner-only'`)).toThrow(
+            /CHECK constraint failed: disclosure_class/u,
+          );
+        }
+      }
       expect(
         reader.prepare("SELECT run_id, read_at_ms FROM protected_automation_owner_inbox").all(),
       ).toEqual([{ run_id: "kept-run", read_at_ms: null }]);
@@ -562,10 +630,18 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       expect(
         reader
           .prepare(
-            "SELECT sequence, id, status, error_code FROM protected_automation_run_lifecycle",
+            "SELECT sequence, id, status, error_code, disclosure_class FROM protected_automation_run_lifecycle",
           )
           .all(),
-      ).toEqual([{ sequence: 2, id: "old", status: "failed", error_code: "provider_busy" }]);
+      ).toEqual([
+        {
+          sequence: 2,
+          id: "old",
+          status: "failed",
+          error_code: "provider_busy",
+          disclosure_class: "normal",
+        },
+      ]);
       expect(
         reader
           .prepare(

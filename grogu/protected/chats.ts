@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   ProtectedActivitySchema,
   ProtectedAnsweringModelSchema,
@@ -2095,6 +2096,128 @@ export function createProtectedChats(options: {
     isOwnerPrivate,
     assertUnmarkedPublicationChat,
     withTrackedChatWrite,
+    async withPrivateScheduledTarget(
+      authority: ProtectedChatAuthority,
+      occurrence: {
+        profileId: string;
+        automationId: string;
+        runId: string;
+        definitionRevision: number;
+        scheduledAtMs: number;
+      },
+      signal: AbortSignal,
+      reserveTarget: (target: {
+        chatId: string;
+        sessionKey: string;
+        lifecycleRevision: string;
+      }) => Promise<void>,
+      recordCreated: (target: { chatId: string; sessionKey: string }) => void,
+      use: (
+        target: { chatId: string; sessionKey: string; lifecycleRevision: string },
+        assertNativeCurrent: () => void,
+      ) => Promise<void>,
+    ) {
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        authority.assertCurrent();
+      };
+      assertCurrent();
+      if (occurrence.profileId !== authority.profileId || !validId(occurrence.automationId)) {
+        throw new Error("Private scheduled continuation has no matching chat owner.");
+      }
+      const chatId = await runProtectedSharing(
+        options.stateDir,
+        "protectedSharing.reserveOwnerPrivateChat",
+        { ownerProfileId: authority.profileId },
+        assertCurrent,
+      );
+      const target = scope(authority, chatId);
+      await runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [chatId, target.sessionKey],
+        signal,
+        async run() {
+          const entry = await prepareNewEntry(authority, chatId, "Private automation run", "grogu");
+          if (!entry.lifecycleRevision) {
+            throw new Error("Private scheduled target has no native lifecycle revision.");
+          }
+          await reserveTarget({
+            chatId,
+            sessionKey: target.sessionKey,
+            lifecycleRevision: entry.lifecycleRevision,
+          });
+          assertCurrent();
+          const occurrenceKey = "grogu-scheduled-custody";
+          let committed = false;
+          let accountingFailure: { error: unknown } | undefined;
+          const created = await createSessionEntryWithTranscript(
+            target,
+            ({ existingEntry, targetEntry }) =>
+              existingEntry || targetEntry
+                ? { ok: false, error: "Private scheduled target already exists." }
+                : {
+                    ok: true,
+                    entry: {
+                      ...entry,
+                      protectedAutomationRunId: occurrence.automationId,
+                      pluginExtensions: { [occurrenceKey]: occurrence },
+                    },
+                  },
+            {
+              commitGuard: assertCurrent,
+              requireWriteSuccess: true,
+              onLifecycleCommitted: () => {
+                committed = true;
+                try {
+                  recordCreated({ chatId, sessionKey: target.sessionKey });
+                } catch (error) {
+                  accountingFailure = { error };
+                }
+              },
+            },
+          );
+          assertCurrent();
+          if (!created.ok || !committed || created.sessionFile !== target.sessionKey) {
+            throw new Error("Private scheduled target has no confirmed native commit.");
+          }
+          if (accountingFailure) {
+            throw accountingFailure.error;
+          }
+          await withSessionEntriesFromStoreInWorker(
+            { agentId, env, storePath, projection: "exact", sessionKeys: [target.sessionKey] },
+            async ({ result, assertCurrent: assertNativeCurrent }) => {
+              const native = check(
+                authority,
+                chatId,
+                result.entries.find(({ sessionKey }) => sessionKey === target.sessionKey)?.entry,
+              );
+              if (
+                native.archivedAt !== undefined ||
+                !native.lifecycleRevision ||
+                native.lifecycleRevision !== entry.lifecycleRevision ||
+                native.protectedAutomationRunId !== occurrence.automationId ||
+                !isDeepStrictEqual(native.pluginExtensions?.[occurrenceKey], occurrence)
+              ) {
+                throw new Error("Private scheduled target changed before its custody handoff.");
+              }
+              const assert = () => {
+                assertCurrent();
+                assertNativeCurrent();
+              };
+              assert();
+              await use(
+                {
+                  chatId,
+                  sessionKey: target.sessionKey,
+                  lifecycleRevision: native.lifecycleRevision,
+                },
+                assert,
+              );
+            },
+          );
+        },
+      });
+    },
     async create(
       authority: ProtectedChatAuthority,
       title: string | undefined = undefined,

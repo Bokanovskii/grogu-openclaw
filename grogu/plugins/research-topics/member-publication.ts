@@ -337,21 +337,37 @@ export function listPublications(
 export function discardPublications(
   r: Records,
   input: LedgerOperations["hostDiscardPublications"]["input"],
-) {
+): LedgerOperations["hostDiscardPublications"]["output"] {
   hostIdentity(input.runId);
   if (input.automationId !== null) {
     hostIdentity(input.automationId);
+  }
+  const automationComparison = input.automationId === null ? "is" : "=";
+  if (input.requireUnbound) {
+    const bound = executeSqliteQuerySync(
+      r.db,
+      r.query
+        .selectFrom("research_publications")
+        .select("operationId")
+        .where("automationId", automationComparison, input.automationId)
+        .where("runId", "=", input.runId)
+        .where("resultId", "is not", null)
+        .limit(1),
+    ).rows[0];
+    if (bound) {
+      return { status: "bound" };
+    }
   }
   const result = executeSqliteQuerySync(
     r.db,
     r.query
       .deleteFrom("research_publications")
-      .where("automationId", input.automationId === null ? "is" : "=", input.automationId)
+      .where("automationId", automationComparison, input.automationId)
       .where("runId", "=", input.runId)
       .where("resultId", "is", null)
       .returning("operationId"),
   );
-  return { discarded: result.rows.length };
+  return { status: "discarded", discarded: result.rows.length };
 }
 
 export function confirmPublication(

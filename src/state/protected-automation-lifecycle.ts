@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
 import {
   isProtectedAutomationRunError,
@@ -15,6 +16,8 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
+import { selectCurrentProtectedAdmission } from "./protected-admission-current.js";
 import {
   readProtectedAutomationLifecycleAuthority,
   isProtectedAutomationLifecycleMemberActive,
@@ -40,10 +43,45 @@ import { readProtectedAutomationSharingStorageUsage } from "./protected-automati
 import { storedDefinitionCharge } from "./protected-automation-storage-codec.js";
 import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
+import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
 
 type RunRow = Selectable<
   ProtectedAutomationLifecycleDatabase["protected_automation_run_lifecycle"]
 >;
+
+function encodePrivateScheduledTarget(
+  target: { chatId: string; sessionKey: string; lifecycleRevision: string },
+  phase: "pending" | "confirmed",
+) {
+  return JSON.stringify({
+    chatId: target.chatId,
+    sessionKey: target.sessionKey,
+    lifecycleRevision: target.lifecycleRevision,
+    phase,
+  });
+}
+
+export function readPrivateScheduledTarget(value: string | null) {
+  if (value === null) {
+    return undefined;
+  }
+  const target: unknown = JSON.parse(value);
+  if (
+    !isRecord(target) ||
+    typeof target.chatId !== "string" ||
+    typeof target.sessionKey !== "string" ||
+    typeof target.lifecycleRevision !== "string" ||
+    (target.phase !== "pending" && target.phase !== "confirmed")
+  ) {
+    return undefined;
+  }
+  return {
+    chatId: target.chatId,
+    sessionKey: target.sessionKey,
+    lifecycleRevision: target.lifecycleRevision,
+    phase: target.phase,
+  };
+}
 
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "protected_automation_run_chats",
@@ -320,6 +358,65 @@ export function prepareProtectedAutomationLifecycle(
     if (!row || row.profile_id !== command.profileId) {
       return { status: "conflict" };
     }
+    if (command.kind === "reserve-private" || command.kind === "claim-private") {
+      boundedId(command.target.chatId);
+      if (!command.target.sessionKey || Buffer.byteLength(command.target.sessionKey) > 512) {
+        return { status: "conflict" };
+      }
+      boundedId(command.target.lifecycleRevision);
+      const reserving = command.kind === "reserve-private";
+      if (
+        !hasProtectedScheduledDisclosure(database.db) ||
+        (reserving
+          ? row.disclosure_class !== "normal" || row.private_target_json !== null
+          : row.disclosure_class !== "owner-private" ||
+            row.private_target_json !== encodePrivateScheduledTarget(command.target, "pending")) ||
+        row.trigger !== "scheduled" ||
+        row.status !== "running" ||
+        row.started_at_ms === null ||
+        command.now < row.started_at_ms ||
+        command.member.profileId !== row.profile_id ||
+        row.definition_revision !== command.definitionRevision ||
+        row.scheduled_at_ms !== command.scheduledAtMs ||
+        automation.definitionRevision !== command.definitionRevision ||
+        !automation.enabled ||
+        !chat?.chat_id ||
+        chat.chat_id === command.target.chatId ||
+        !isProtectedChatOwnerPrivate(database.db, {
+          ownerProfileId: row.profile_id,
+          chatId: command.target.chatId,
+          requireUnshared: true,
+        }) ||
+        !executeSqliteQuerySync(
+          database.db,
+          selectCurrentProtectedAdmission(database, command.member),
+        ).rows[0]
+      ) {
+        return { status: "conflict" };
+      }
+      return { status: "prepared", write };
+    }
+    if (command.kind === "recover-private-interrupted") {
+      if (
+        !hasProtectedScheduledDisclosure(database.db) ||
+        row.disclosure_class !== "owner-private" ||
+        readPrivateScheduledTarget(row.private_target_json)?.phase !== "confirmed" ||
+        row.trigger !== "scheduled" ||
+        row.definition_revision !== command.definitionRevision ||
+        row.scheduled_at_ms !== command.scheduledAtMs ||
+        row.started_at_ms === null ||
+        command.now < row.started_at_ms
+      ) {
+        return { status: "conflict" };
+      }
+      if (row.status === "failed" && row.error_code === "interrupted") {
+        return { status: "unchanged" };
+      }
+      return row.status === "running" ? { status: "prepared", write } : { status: "conflict" };
+    }
+    if (hasProtectedScheduledDisclosure(database.db) && row.disclosure_class !== "normal") {
+      return { status: "conflict" };
+    }
     if (command.kind === "start") {
       boundedId(command.chatId);
       if (row.status === "running") {
@@ -463,7 +560,8 @@ function matchingResult(database: OpenClawStateDatabase, row: RunRow, id: string
     result.central_owner_profile_id === row.profile_id &&
     result.native_run_id === row.id &&
     result.definition_revision === row.definition_revision &&
-    result.run_at_ms === row.scheduled_at_ms
+    result.run_at_ms === row.scheduled_at_ms &&
+    (!hasProtectedScheduledDisclosure(database.db) || result.disclosure_class === "normal")
     ? result
     : undefined;
 }
@@ -640,6 +738,41 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
         .set({ status: "running", started_at_ms: command.now })
         .where("id", "=", command.runId),
     );
+  } else if (command.kind === "reserve-private") {
+    executeSqliteQuerySync(
+      db,
+      k
+        .updateTable("protected_automation_run_lifecycle")
+        .set({
+          disclosure_class: "owner-private",
+          private_target_json: encodePrivateScheduledTarget(command.target, "pending"),
+        })
+        .where("id", "=", command.runId),
+    );
+  } else if (command.kind === "claim-private" || command.kind === "recover-private-interrupted") {
+    executeSqliteQuerySync(
+      db,
+      k
+        .updateTable("protected_automation_run_lifecycle")
+        .set({
+          status: "failed",
+          finished_at_ms: command.now,
+          error_code: "interrupted",
+          ...(command.kind === "claim-private"
+            ? {
+                disclosure_class: "owner-private",
+                private_target_json: encodePrivateScheduledTarget(command.target, "confirmed"),
+              }
+            : {}),
+        })
+        .where("id", "=", command.runId),
+    );
+    recordProtectedAutomationUsage(db, {
+      profileId: command.profileId,
+      trigger: "scheduled",
+      status: "failed",
+      now: command.now,
+    });
   } else if (command.kind === "finish") {
     const row = runRows(database, command.automationId).find(
       (candidate) => candidate.id === command.runId,

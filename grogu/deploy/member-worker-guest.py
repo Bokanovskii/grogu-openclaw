@@ -274,11 +274,29 @@ def verify_media():
 
 def launch(args, ready):
     process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, start_new_session=True)
+                               stderr=subprocess.PIPE, start_new_session=True)
     DAEMONS.append(process)
+    tail = b""
+
+    def drain():
+        nonlocal tail
+        with process.stderr as stream:
+            while chunk := os.read(stream.fileno(), 4096):
+                tail = (tail + chunk)[-1024:]
+
+    # Keep draining after readiness so a long-lived daemon cannot block on stderr.
+    logs = threading.Thread(target=drain, daemon=True)
+    logs.start()
     deadline = min(END, time.monotonic() + 30)
     while time.monotonic() < deadline:
-        require(process.poll() is None, f"Trusted daemon exited: {args[0]}.")
+        status = process.poll()
+        if status is not None:
+            logs.join(timeout=0.25)
+            detail = " ".join(
+                "".join(chr(byte) if 32 <= byte <= 126 else " " for byte in tail).split()
+            )
+            suffix = f": {detail}" if detail else ""
+            raise ValueError(f"Trusted daemon exited: {args[0]} (status {status}){suffix}.")
         code, _ = execute(ready, seconds=2, check=False)
         if code == 0:
             return

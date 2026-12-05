@@ -3079,7 +3079,9 @@ authenticates every model request. Any denial forgets the entry.
 After that minute, a lookup can check the account and read the catalog in parallel.
 Both checks must succeed. If GitHub reports a different endpoint, Alcove reads
 that catalog instead. Enterprise tenant credentials always resolve the account
-first. The `copilotAccountMs` and `copilotCatalogMs` timing
+first. Server-account selection checks access before and after the stored
+credential read. It does not reuse that check for later provider calls.
+The `copilotAccountMs` and `copilotCatalogMs` timing
 fields can overlap; do not add them to estimate the wait.
 `thinking.nativeChoices` groups aliases for the same model effort.
 `thinking.orchestrationLevels` lists harness modes such as `ultra` separately.

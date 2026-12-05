@@ -34,14 +34,11 @@ export function createProtectedModelAccounts(
     }
     return { context: captureProtectedStateWorkerContext(stateDir) };
   };
+  const readSelected = (profileId: string, storage = options()) =>
+    readSelectedUserModelAccountAsync(profileId, "github-copilot", storage, true);
   const selected = async (authority: Authority) => {
     await authority.revalidate();
-    const account = await readSelectedUserModelAccountAsync(
-      authority.profileId,
-      "github-copilot",
-      options(),
-      true,
-    );
+    const account = await readSelected(authority.profileId);
     await authority.revalidate();
     return account;
   };
@@ -199,7 +196,10 @@ export function createProtectedModelAccounts(
         context.admission,
         accountProfileId,
       );
-      const account = delegated?.account ?? (await selected(authority));
+      const account = delegated?.account ?? (await readSelected(authority.profileId, { context }));
+      if (!grantId) {
+        await authority.revalidate();
+      }
       if (
         !account ||
         account.credential.type !== "token" ||
@@ -278,7 +278,11 @@ export function createProtectedModelAccounts(
           }
         }
       };
-      await revalidate();
+      if (grantId) {
+        await revalidate();
+      } else {
+        assertCurrent();
+      }
       return {
         requestProfileId: authority.profileId,
         authProfileId: account.id,

@@ -998,7 +998,7 @@ export function createProtectedHttp(options: {
           profileId: account.requestProfileId,
           signal: request.signal,
           revalidate: pinned ? account.revalidateOwnSelection : account.revalidate,
-          ...(pinned ? { assertCurrent: account.assertCurrent } : {}),
+          assertCurrent: account.assertCurrent,
           invalidate: account.invalidate,
         },
         presentation,
@@ -2601,6 +2601,7 @@ export function createProtectedHttp(options: {
             {
               profileId: profile.id,
               signal: request.signal,
+              assertCurrent: authority.assertCurrent,
               revalidate,
             },
             { includeContextSizes: data.contextSize !== undefined, note: timing.note },

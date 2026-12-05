@@ -175,6 +175,8 @@ def probe(phase, child):
             elif reply == {"complete": True}:
                 require(sequence > 0 and text == "Worker complete.", "Unexpected Copilot stream.")
                 break
+            elif set(reply) == {"error"}:
+                raise RuntimeError(f"The fixed Copilot job was refused: {reply['error']}.")
             else:
                 event = reply.get("event")
                 require(set(reply) == {"event"} and isinstance(event, dict)

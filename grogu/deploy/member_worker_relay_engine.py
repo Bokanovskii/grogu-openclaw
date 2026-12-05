@@ -53,7 +53,8 @@ class CommandRefused(Refused):
                            "elapsedSeconds": round(elapsed, 3)}
 
 
-def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,)):
+def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,),
+            synthetic_diagnostics=False):
     """Only trusted engine/filesystem arguments reach this bounded adapter."""
     process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=True, env=ENVIRONMENT)
@@ -77,6 +78,10 @@ def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,)):
                             raise Refused("internal-error")
         process.wait(timeout=max(0.01, deadline - time.monotonic()))
         if process.returncode not in return_codes:
+            if synthetic_diagnostics:
+                logging.getLogger(__name__).warning(
+                    "Synthetic Copilot engine command exited with %s: %r",
+                    process.returncode, bytes(output[:512]))
             raise Refused("internal-error")
         return bytes(output)
     finally:
@@ -392,6 +397,8 @@ class Job:
         event_path = None
         event_fd = None
         pending_events = bytearray()
+        phase = "prepare"
+        failure_reason = None
 
         def capture_events(data):
             pending_events.extend(data)
@@ -449,10 +456,13 @@ class Job:
             with self.lock:
                 self._require_current(self.workspace, self.identity)
             create_attempted = True
-            command(args, deadline=self.started + EXECUTION_SECONDS)
+            phase = "container-create"
+            command(args, deadline=self.started + EXECUTION_SECONDS,
+                    synthetic_diagnostics=self.copilot_proof)
             if time.monotonic() - self.started >= EXECUTION_SECONDS:
                 raise Refused("not-ready")
             if not self.cancel.is_set():
+                phase = "container-output"
                 process = subprocess.Popen(docker("start", "--attach", self.name),
                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                            stderr=subprocess.STDOUT, start_new_session=True,
@@ -490,8 +500,10 @@ class Job:
                             capture_events(os.read(event_fd, 4096))
                         if pending_events or not self.copilot_events:
                             raise Refused("execution-failed")
+                    phase = "container-inspect"
                     state = json.loads(command(docker("inspect", "--format={{json .State}}",
-                                                       self.name)))
+                                                       self.name),
+                                               synthetic_diagnostics=self.copilot_proof))
                     if self.copilot_proof and (state.get("Status") != "exited" or state.get("Error") != ""):
                         raise Refused("execution-failed")
                     self.exit_code = state["ExitCode"]
@@ -499,9 +511,17 @@ class Job:
             logging.getLogger(__name__).error("Browser task budget admission refused: %s", error)
             self.engine.available = False
             failed = True
-        except (OSError, ValueError, Refused, subprocess.SubprocessError):
+        except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
+            if self.copilot_proof:
+                failure_reason = (error.diagnostic if isinstance(error, CommandRefused)
+                                  else error.code if isinstance(error, Refused) else type(error).__name__)
             failed = True
         finally:
+            if self.copilot_proof and not self.cancel.is_set() and (failed or self.exit_code not in (0, None)):
+                logging.getLogger(__name__).warning(
+                    "Synthetic Copilot job failed at %s (%s); captured output: %r",
+                    phase, failure_reason or ("output or deadline bound" if failed else f"exit {self.exit_code}"),
+                    bytes(self.text[:512]))
             if self.network is not None:
                 self.network.close()
             try:

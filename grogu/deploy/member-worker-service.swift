@@ -634,14 +634,19 @@ final class WorkerService: VMOwner {
       _ = bytes
       #endif
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(120)) {
-      if self.starting { self.finish(code: 124, message: "Worker boot deadline expired.") }
+    DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {
+      if self.starting { self.finishBootTimeout() }
     }
     acceptControls()
     startVM()
   }
 
   override func started() { probeBoot() }
+
+  func finishBootTimeout() {
+    let phase = vmStartPending ? "vm-start" : startup.phase.rawValue
+    finish(code: 124, message: "Worker boot deadline expired (\(phase)).")
+  }
 
   func acceptControls() {
     let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .main)

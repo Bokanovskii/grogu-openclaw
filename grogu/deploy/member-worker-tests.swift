@@ -578,7 +578,7 @@ for change in [
 try require(
   try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_101),
   "Cold readiness was not recorded.")
-precondition(!startup.admitted && startup.deadline == 120_000_000_000)
+precondition(!startup.admitted)
 startup.retire(pendingToken)
 try require(
   !(try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_102)),
@@ -611,18 +611,18 @@ expectRefusal {
     received: HostClockSample(
       unixNs: epoch + 5_000_000_000, monotonicNs: clockReceived.monotonicNs))
 }
-let admissionToken = try startup.begin(now: 119_000_000_000)
+let admissionToken = try startup.begin(now: 599_000_000_000)
 expectRefusal {
-  _ = try startup.accept(admittedProof, token: admissionToken, now: 119_000_000_000)
+  _ = try startup.accept(admittedProof, token: admissionToken, now: 599_000_000_000)
 }
-let freshSent = HostClockSample(unixNs: epoch + 118_000_000_000, monotonicNs: 119_000_000_000)
+let freshSent = HostClockSample(unixNs: epoch + 598_000_000_000, monotonicNs: 599_000_000_000)
 let freshReceived = HostClockSample(
-  unixNs: epoch + 118_000_000_100, monotonicNs: 119_000_000_100)
-bootReadyReply["readbackUnixTimeNs"] = epoch + 118_000_000_000
+  unixNs: epoch + 598_000_000_100, monotonicNs: 599_000_000_100)
+bootReadyReply["readbackUnixTimeNs"] = epoch + 598_000_000_000
 let freshProof = try readyExchange.validate(
   json(bootReadyReply), sent: freshSent, received: freshReceived)
 try require(
-  try startup.accept(freshProof, token: admissionToken, now: 119_000_000_101),
+  try startup.accept(freshProof, token: admissionToken, now: 599_000_000_101),
   "Fresh readiness before deadline was not admitted.")
 precondition(startup.admitted)
 coldWorker.vmStartPending = false
@@ -644,12 +644,12 @@ try require(unqualifiedRefusal == proofStart.notReady() && !coldWorker.finishing
 close(unqualifiedPair[0])
 close(unqualifiedPair[1])
 var expiredStartup = WorkerStartup(now: 0)
-expectRefusal { _ = try expiredStartup.begin(now: 120_000_000_000) }
+expectRefusal { _ = try expiredStartup.begin(now: 600_000_000_000) }
 expiredStartup.close()
 expectRefusal { _ = try expiredStartup.exchange() }
 startup.close()
 try require(
-  !(try startup.accept(admittedProof, token: admissionToken, now: 119_999_999_999)),
+  !(try startup.accept(admittedProof, token: admissionToken, now: 599_999_999_999)),
   "Closed startup admitted a callback.")
 precondition(!startup.admitted)
 let rebooted = WorkerStartup(now: 0)

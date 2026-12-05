@@ -151,8 +151,10 @@ setting and admitting guest time. Neither the broker nor member requests can
 choose a clock, boot identity, command, or seed epoch. Production preparation
 must not embed the prototype's build-time `OPERATOR_EPOCH`.
 
-The 120-second startup bound remains active until actual guest relay-ready
-proof, not just completion of `VZ.start`. During startup, authenticated host
+The 600-second host startup bound remains active until actual guest relay-ready
+proof, not just completion of `VZ.start`. This does not extend the guest's
+120-second initialization bound or individual exchanges. An expired host
+startup logs only the last native boot phase. During startup, authenticated host
 requests receive the existing bound `not-ready` error without guest dispatch.
 Client requests are not held for boot, replayed, or forwarded to an unready guest.
 Transient startup guest connection refusal retries within that original bound.

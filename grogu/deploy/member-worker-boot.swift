@@ -149,7 +149,7 @@ struct BootExchange {
 
 // The service's startup projection; no separate VM, clock setter, or member authority.
 struct WorkerStartup {
-  enum Phase { case hello, clock, ready, admitted, closed }
+  enum Phase: String { case hello, clock, ready, admitted, closed }
   let bootId = UUID().uuidString.lowercased()
   let deadline: UInt64
   private(set) var phase = Phase.hello
@@ -158,7 +158,7 @@ struct WorkerStartup {
   private var clock: BootClock?
   var admitted: Bool { phase == .admitted }
 
-  init(now: UInt64) { deadline = now + 120_000_000_000 }
+  init(now: UInt64) { deadline = now + 600_000_000_000 }
 
   mutating func begin(now: UInt64) throws -> UInt64 {
     try require(now < deadline && phase != .closed && !admitted, "Worker startup expired.")
@@ -274,7 +274,13 @@ extension WorkerService {
           }
         }
       }
-    } catch { finish(code: 124, message: "Worker startup expired or boot transport is absent.") }
+    } catch {
+      if DispatchTime.now().uptimeNanoseconds >= startup.deadline {
+        finishBootTimeout()
+      } else {
+        finish(code: 124, message: "Worker startup expired or boot transport is absent.")
+      }
+    }
   }
 
   func retryBoot() {

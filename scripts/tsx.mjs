@@ -15,18 +15,15 @@ for (const [index, arg] of process.execArgv.entries()) {
 
 await registerToolingTsx();
 
-if (
-  process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1" &&
-  process.argv[1] &&
-  path.resolve(process.argv[1]) ===
-    fileURLToPath(new URL("../grogu/protected/main.ts", import.meta.url))
-) {
-  const { installProtectedRuntimeSourceArchive } =
-    await import("../grogu/protected/runtime-source-archive.mjs");
-  const entries = installProtectedRuntimeSourceArchive(
-    fileURLToPath(new URL("..", import.meta.url)),
-  );
-  if (entries) {
-    process.stderr.write(`Compiled protected runtime source ready: ${entries} entries.\n`);
+if (process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1" && process.argv[1]) {
+  const serviceRoot = fileURLToPath(new URL("..", import.meta.url));
+  // The runtime entry is a CLI argument, not an input of this preload.
+  if (path.resolve(process.argv[1]) === path.join(serviceRoot, "grogu", "protected", "main.ts")) {
+    const { installProtectedRuntimeSourceArchive } =
+      await import("../grogu/protected/runtime-source-archive.mjs");
+    const entries = installProtectedRuntimeSourceArchive(serviceRoot);
+    if (entries) {
+      process.stderr.write(`Compiled protected runtime source ready: ${entries} entries.\n`);
+    }
   }
 }

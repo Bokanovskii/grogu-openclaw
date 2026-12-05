@@ -11,6 +11,7 @@ import time
 
 from member_worker_relay_protocol import (
     CHUNK_BYTES, OWNER_DOCUMENT_TOOL, OWNER_MEMBER_CONTEXT_TOOL, OWNER_RESEARCH_TOOL,
+    OWNER_PUBLIC_WEB_TOOLS,
     Refused, decode_chunk, integer,
 )
 
@@ -33,7 +34,7 @@ class OwnerInference:
         self.eof = False
         self.continuations = 0
         context_tools = any(tool["name"] in (OWNER_RESEARCH_TOOL, OWNER_MEMBER_CONTEXT_TOOL,
-                                             OWNER_DOCUMENT_TOOL)
+                                             OWNER_DOCUMENT_TOOL, *OWNER_PUBLIC_WEB_TOOLS)
                             for tool in automation_tools)
         self.max_continuations = 16 if context_tools else 8 if automation_tools else MAX_CONTINUATIONS
         self.rearm = False

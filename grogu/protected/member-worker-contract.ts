@@ -1,6 +1,7 @@
 import { ProtectedScriptExecutionStatusSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import { ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import { ProtectedError } from "./errors.js";
 import type { HostNetworkExchange } from "./member-network/contract.js";
@@ -120,7 +121,8 @@ export type MemberWorkerRequest =
         | "readiness.ownerScheduled"
         | "readiness.ownerResearch"
         | "readiness.ownerMemberContext"
-        | "readiness.ownerDocuments";
+        | "readiness.ownerDocuments"
+        | "readiness.ownerWeb";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -130,13 +132,20 @@ export type MemberWorkerRequest =
 
 export const OWNER_RESEARCH_TOOL = "research_topics";
 export const OWNER_MEMBER_CONTEXT_TOOL = "member_context";
+export const OWNER_WEB_FETCH_TOOL = "web_fetch";
+const ownerPublicWebNames = new Set<string>([OWNER_WEB_FETCH_TOOL, ...ALCOVE_BROWSER_TOOL_NAMES]);
+
+export function isOwnerPublicWebTool(name: string) {
+  return ownerPublicWebNames.has(name);
+}
 
 export function ownerWorkerToolLimit(tools?: readonly { name: string }[]) {
   return tools?.some(
     ({ name }) =>
       name === OWNER_RESEARCH_TOOL ||
       name === OWNER_MEMBER_CONTEXT_TOOL ||
-      name === ATTACHMENT_TOOL_NAME,
+      name === ATTACHMENT_TOOL_NAME ||
+      isOwnerPublicWebTool(name),
   )
     ? 8
     : tools?.length
@@ -158,6 +167,7 @@ export type MemberWorkerControl = {
   supportsOwnerResearch?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerMemberContext?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerDocuments?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerWeb?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

@@ -969,8 +969,16 @@ described above. Passes on older media and passes whose first due topic is too
 large for the worker stay on the embedded runner. The SDK receives pacing and
 notification tools and can make at most eight tool calls. A finding can be
 staged for Main or an exact linked chat using the topic's current delivery context. The host
-still checks, commits, and delivers it. This does not add connector, browser,
-or public fetch access to the SDK.
+still checks, commits, and delivers it. This does not add connector access.
+
+With compatible worker software, eligible owner Copilot turns can use `web_fetch`
+where their agent already allows it. The host reads public pages with no saved
+credentials, private network access, fetch provider fallback, or file writes.
+If the runtime enables fresh browsing and admits the turn, the host also offers
+`browser_open`, `browser_snapshot`, `browser_follow_link`, and `browser_back`.
+These tools use the existing read-only browser. The browser does not share logins
+or persist after the turn. Old worker software keeps the SDK route without these
+tools. Private and delegated turns do not gain any access. Public search is unchanged.
 
 The private runtime stdout log records `[protected-owner-route-counts]` batches
 for the owner pilot and rollout. Each batch contains a UTC date and counts by

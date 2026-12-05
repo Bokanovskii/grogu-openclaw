@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createProtectedAgentCatalog } from "./agents.js";
+import { AlcoveBrowserOpenParametersSchema } from "./alcove-browser/contract.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import { OWNER_WORKER_EXTENDED_PROMPT } from "./member-worker-contract.js";
@@ -84,6 +85,66 @@ test("owner automation decisions execute only the exact completed call and canno
   assert.match(Buffer.concat(result).toString(), /decided/);
   await assert.rejects(invoke(false).next(), { code: "invalid_request" });
   assert.deepEqual(decisions, [false]);
+});
+
+test("owner inference advertises browser tools and returns the host's public page result", async (t) => {
+  const model = "fixture-model";
+  const args = { url: "https://example.test/" };
+  const tool = {
+    name: "browser_open",
+    description: "Open a public page.",
+    parameters: AlcoveBrowserOpenParametersSchema,
+    async execute(id: string, input: unknown) {
+      assert.equal(id, "call_open");
+      assert.deepEqual(input, args);
+      return { content: [{ type: "text", text: "Synthetic public page." }] };
+    },
+  };
+  const infer = createOwnerWorkerInference({
+    authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
+    provider: "github-copilot",
+    baseUrl: "https://api.individual.githubcopilot.com",
+    model,
+    resolveCredential: async () => "synthetic",
+    automationTools: [tool],
+    fetch: async (_url, init) => {
+      assert.deepEqual(
+        JSON.parse(String(init?.body)).tools.map(({ name }: { name: string }) => name),
+        ["browser_open"],
+      );
+      return new Response(
+        `data: ${JSON.stringify({
+          type: "response.completed",
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                status: "completed",
+                call_id: "call_open",
+                name: tool.name,
+                arguments: JSON.stringify(args),
+              },
+            ],
+          },
+        })}\n\n`,
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+  });
+  for await (const _ of infer(request(model), t.signal)) {
+    // Let the provider finish issuing its tool call.
+  }
+  const frames: Uint8Array[] = [];
+  for await (const frame of infer(
+    Buffer.from(
+      JSON.stringify({ type: "alcove.tool", id: "call_open", name: tool.name, arguments: args }),
+    ),
+    t.signal,
+  )) {
+    frames.push(frame);
+  }
+  assert.match(Buffer.concat(frames).toString(), /Synthetic public page\./u);
 });
 
 test("owner Copilot OAuth translates Responses into the installed SDK stream", async (t) => {

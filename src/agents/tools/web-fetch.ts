@@ -805,6 +805,8 @@ export function createWebFetchTool(
     sandboxed?: boolean;
     runtimeWebFetch?: RuntimeWebFetchMetadata;
     lateBindRuntimeConfig?: boolean;
+    allowProviderFallback?: false;
+    inlineOnly?: true;
     lookupFn?: LookupFn;
     hostnameAllowlistRef?: { value?: string[] };
   },
@@ -856,6 +858,9 @@ export function createWebFetchTool(
         { min: FETCH_MAX_RESPONSE_BYTES_MIN, max: FETCH_MAX_RESPONSE_BYTES_MAX },
       );
       const resolveProviderFallback = createLazyPromise(async () => {
+        if (options?.allowProviderFallback === false) {
+          return null;
+        }
         const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
         return resolveWebFetchDefinition({
           config,
@@ -887,23 +892,25 @@ export function createWebFetchTool(
       );
       try {
         const result = await runWebFetch({
-          artifactScope: options?.userFileScope
-            ? {
-                cacheKey: `user-files-inline-v1:${options.userFileScope.cacheKey}`,
-                inlineOnly: true,
-              }
-            : loadGroguPrivateProfile()
-              ? createWebFetchArtifactScope({
-                  workspaceDir:
-                    options?.sandboxRoot ?? options?.fsPolicy?.root ?? options?.workspaceDir,
-                  agentId: options?.artifactAgentId,
-                  readOnly: options?.execSession?.permissionMode === "read-only",
-                  sandboxed: options?.sandboxed,
-                  bridge: options?.sandboxFsBridge,
-                  signal,
-                  assertInvocationCurrent: options?.assertInvocationCurrent,
-                })
-              : undefined,
+          artifactScope: options?.inlineOnly
+            ? { cacheKey: "inline-only-v1", inlineOnly: true }
+            : options?.userFileScope
+              ? {
+                  cacheKey: `user-files-inline-v1:${options.userFileScope.cacheKey}`,
+                  inlineOnly: true,
+                }
+              : loadGroguPrivateProfile()
+                ? createWebFetchArtifactScope({
+                    workspaceDir:
+                      options?.sandboxRoot ?? options?.fsPolicy?.root ?? options?.workspaceDir,
+                    agentId: options?.artifactAgentId,
+                    readOnly: options?.execSession?.permissionMode === "read-only",
+                    sandboxed: options?.sandboxed,
+                    bridge: options?.sandboxFsBridge,
+                    signal,
+                    assertInvocationCurrent: options?.assertInvocationCurrent,
+                  })
+                : undefined,
           url,
           extractMode,
           maxChars: resolveIntegerOption(

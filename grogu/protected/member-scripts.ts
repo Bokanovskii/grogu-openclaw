@@ -20,6 +20,7 @@ import {
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
   OWNER_MEMBER_CONTEXT_TOOL,
   OWNER_RESEARCH_TOOL,
+  isOwnerPublicWebTool,
   OWNER_WORKER_EXTENDED_PROMPT,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
@@ -1138,6 +1139,16 @@ export function createProtectedScriptBroker(options: {
       signal.throwIfAborted();
       return supported === true && !closed && !failure && !testAdmission;
     },
+    async supportsOwnerWeb(assertCurrent: () => void, signal: AbortSignal) {
+      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
+        return false;
+      }
+      const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      const supported = await options.control?.supportsOwnerWeb?.(assertCurrent, readySignal);
+      assertCurrent();
+      signal.throwIfAborted();
+      return supported === true && !closed && !failure && !testAdmission;
+    },
     async runOwnerCopilotTurn(
       invocation: ScriptInvocation,
       input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
@@ -1157,6 +1168,7 @@ export function createProtectedScriptBroker(options: {
         > & {
           scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
           documentTool?: OwnerAutomationTool;
+          publicWebTools?: readonly OwnerAutomationTool[];
           extendedContext?: { size: number; maxOutputTokens: number };
         },
     ) {
@@ -1169,6 +1181,7 @@ export function createProtectedScriptBroker(options: {
         skills,
         scripts,
         documentTool,
+        publicWebTools,
         images,
         imageHistory,
         extendedContext,
@@ -1179,12 +1192,14 @@ export function createProtectedScriptBroker(options: {
         ((webSearch ||
           skills ||
           documentTool ||
+          publicWebTools?.length ||
           images?.length ||
           imageHistory ||
           extendedContext ||
           automationTools) &&
           input.provider !== "github-copilot") ||
-        (documentTool && automationTools)
+        (documentTool && automationTools) ||
+        publicWebTools?.some(({ name }) => !isOwnerPublicWebTool(name))
       ) {
         invalid();
       }
@@ -1222,7 +1237,13 @@ export function createProtectedScriptBroker(options: {
       if (documentTool && !(await broker.supportsOwnerDocuments(assertCurrent, signal))) {
         unavailable();
       }
-      const hostTools = documentTool ? [documentTool] : automationTools;
+      const hostTools = [
+        ...(documentTool ? [documentTool] : (automationTools ?? [])),
+        ...(publicWebTools ?? []),
+      ];
+      if (publicWebTools?.length && !(await broker.supportsOwnerWeb(assertCurrent, signal))) {
+        unavailable();
+      }
       const scope = openScope({
         ...invocation,
         signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),

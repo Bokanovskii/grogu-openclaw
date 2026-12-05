@@ -1111,6 +1111,8 @@ void test("standalone foreground Gmail search releases only the exact live priva
     providerHttpStatus: 403,
     providerErrorStatus: "other",
     providerErrorReason: "other",
+    providerRpcErrorCode: "other",
+    providerBadRequestFields: ["other"],
     outcome: "unavailable",
   };
   for (const [response, expected] of [
@@ -1140,6 +1142,68 @@ void test("standalone foreground Gmail search releases only the exact live priva
           headers: { "content-type": "application/json" },
         }),
       { providerHttp: "5xx", providerHttpStatus: 503 },
+    ],
+    ...[-32020, -32021, -32602, "-32020", -32099].map(
+      (code) =>
+        [
+          () =>
+            Response.json(
+              {
+                jsonrpc: "2.0",
+                id: 1,
+                error: {
+                  code,
+                  message: privateProviderDetail,
+                  data: {
+                    code: -32601,
+                    details: [
+                      {
+                        "@type": "type.googleapis.com/google.rpc.BadRequest",
+                        fieldViolations: [
+                          { field: "params.name", description: privateProviderDetail },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+              { status: 400 },
+            ),
+          {
+            providerHttpStatus: 400,
+            providerRpcErrorCode: code === "-32020" || code === -32099 ? "other" : code,
+          },
+        ] as const,
+    ),
+    [
+      () =>
+        Response.json(
+          {
+            error: {
+              code: 400,
+              status: "INVALID_ARGUMENT",
+              message: privateProviderDetail,
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.BadRequest",
+                  fieldViolations: [
+                    { field: "params.arguments.query", description: privateProviderDetail },
+                    { field: "query", description: privateProviderDetail },
+                    { field: "params._meta", description: privateProviderDetail },
+                    { field: `params.arguments.query.${privateProviderDetail}` },
+                    { field: { field: "params.name", privateProviderDetail } },
+                  ],
+                },
+              ],
+            },
+          },
+          { status: 400 },
+        ),
+      {
+        providerHttpStatus: 400,
+        providerErrorStatus: "INVALID_ARGUMENT",
+        providerBadRequestFields: ["query", "metadata", "other"],
+      },
     ],
   ] as const) {
     providerHttpError = response;
@@ -1172,7 +1236,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   await privateResponse(await cancel(revokedConnection.id), 404);
   await privateResponse(await fetch(request(route, "POST", search)), 404);
   await readMe(await fetch(meRequest()));
-  assert.equal(calls.length, 21);
+  assert.equal(calls.length, 27);
 
   const diagnosticText = searchDiagnostics.join("");
   for (const privateValue of [

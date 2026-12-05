@@ -45,19 +45,52 @@ export const gmailProviderErrorReasons = [
   "other",
 ] as const;
 
+export const gmailProviderRpcErrorCodes = [
+  -32700, -32600, -32601, -32602, -32603, -32020, -32021,
+] as const;
+
 type ProviderErrorStatus = (typeof gmailProviderErrorStatuses)[number];
 type ProviderErrorReason = (typeof gmailProviderErrorReasons)[number];
+type ProviderRpcErrorCode = (typeof gmailProviderRpcErrorCodes)[number] | "other";
+
+export type GmailBadRequestField =
+  | "method"
+  | "tool-name"
+  | "arguments"
+  | "metadata"
+  | "query"
+  | "view"
+  | "pagination"
+  | "message-id"
+  | "thread-id"
+  | "message-format"
+  | "request-state"
+  | "input-responses"
+  | "other";
+
+type ProviderError = {
+  status: ProviderErrorStatus;
+  reason: ProviderErrorReason;
+  rpcCode: ProviderRpcErrorCode;
+  badRequestFields: readonly GmailBadRequestField[];
+};
 
 export type GmailSearchProgress = {
   stage: (value: Exclude<Stage, "received">) => void;
   providerRequest: (stage: ProviderStage) => void;
   providerResponse: (status: number) => void;
-  providerError: (status: ProviderErrorStatus, reason: ProviderErrorReason) => void;
+  providerError: (value: ProviderError) => void;
   parsed: (value: "approval" | "result") => void;
   timedOut: (where: Exclude<Timeout, "none">) => void;
 };
 
 const httpClasses = ["other", "1xx", "2xx", "3xx", "4xx", "5xx"] as const;
+const unknownProviderError = {
+  status: "other",
+  reason: "other",
+  rpcCode: "other",
+  badRequestFields: ["other"],
+} as const satisfies ProviderError;
 
 export function createGmailSearchDiagnostics() {
   const refused = createFixedWindowBudget({
@@ -70,8 +103,7 @@ export function createGmailSearchDiagnostics() {
     let providerStage: ProviderStage | undefined;
     let providerHttp: HttpClass = "not-observed";
     let providerHttpStatus: number | undefined;
-    let providerErrorStatus: ProviderErrorStatus | undefined;
-    let providerErrorReason: ProviderErrorReason | undefined;
+    let providerError: ProviderError | undefined;
     let responseParse: Parse = "not-observed";
     let timeout: Timeout = "none";
     const progress: GmailSearchProgress = {
@@ -82,24 +114,21 @@ export function createGmailSearchDiagnostics() {
         providerStage = value;
         providerHttp = "not-observed";
         providerHttpStatus = undefined;
-        providerErrorStatus = undefined;
-        providerErrorReason = undefined;
+        providerError = undefined;
         responseParse = "not-observed";
       },
       providerResponse(status) {
         providerHttp = httpClasses[Math.floor(status / 100)] ?? "other";
         if (Number.isInteger(status) && status >= 400 && status <= 599) {
           providerHttpStatus = status;
-          providerErrorStatus = "other";
-          providerErrorReason = "other";
+          providerError = unknownProviderError;
         }
         if (providerHttp === "2xx") {
           responseParse = "unusable";
         }
       },
-      providerError(status, reason) {
-        providerErrorStatus = status;
-        providerErrorReason = reason;
+      providerError(value) {
+        providerError = value;
       },
       parsed(value) {
         responseParse = value;
@@ -121,8 +150,10 @@ export function createGmailSearchDiagnostics() {
               providerStage,
               providerHttp,
               providerHttpStatus,
-              providerErrorStatus,
-              providerErrorReason,
+              providerErrorStatus: providerError?.status,
+              providerErrorReason: providerError?.reason,
+              providerRpcErrorCode: providerError?.rpcCode,
+              providerBadRequestFields: providerError?.badRequestFields,
               responseParse,
               timeout,
               outcome,

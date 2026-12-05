@@ -54,7 +54,7 @@ class CommandRefused(Refused):
 
 
 def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,),
-            synthetic_diagnostics=False):
+            synthetic_diagnostics=False, cancel=None):
     """Only trusted engine/filesystem arguments reach this bounded adapter."""
     process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=True, env=ENVIRONMENT)
@@ -64,11 +64,22 @@ def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,),
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
-            while selector.get_map():
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise Refused("not-ready")
                 remaining = deadline - time.monotonic()
+                if not selector.get_map():
+                    try:
+                        process.wait(timeout=max(0.01, remaining) if cancel is None
+                                     else max(0, min(0.05, remaining)))
+                        break
+                    except subprocess.TimeoutExpired:
+                        if cancel is None or remaining <= 0:
+                            raise
+                        continue
                 if remaining <= 0:
                     raise CommandRefused(args, deadline - started, time.monotonic() - started)
-                for key, _ in selector.select(remaining):
+                for key, _ in selector.select(remaining if cancel is None else min(0.05, remaining)):
                     data = os.read(key.fd, 4096)
                     if not data:
                         selector.unregister(key.fileobj)
@@ -76,7 +87,6 @@ def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,),
                         output.extend(data)
                         if len(output) > limit:
                             raise Refused("internal-error")
-        process.wait(timeout=max(0.01, deadline - time.monotonic()))
         if process.returncode not in return_codes:
             if synthetic_diagnostics:
                 logging.getLogger(__name__).warning(
@@ -457,8 +467,13 @@ class Job:
                 self._require_current(self.workspace, self.identity)
             create_attempted = True
             phase = "container-create"
-            command(args, deadline=self.started + EXECUTION_SECONDS,
-                    synthetic_diagnostics=self.copilot_proof)
+            deadline = self.started + EXECUTION_SECONDS
+            if self.copilot_proof:
+                # First create can unpack the pinned OCI; it still spends the job's budget.
+                command(args, seconds=EXECUTION_SECONDS, deadline=deadline,
+                        synthetic_diagnostics=True, cancel=self.cancel)
+            else:
+                command(args, deadline=deadline)
             if time.monotonic() - self.started >= EXECUTION_SECONDS:
                 raise Refused("not-ready")
             if not self.cancel.is_set():

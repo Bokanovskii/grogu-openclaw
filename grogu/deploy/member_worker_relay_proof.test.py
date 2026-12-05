@@ -528,6 +528,63 @@ class OperatorDiagnosticsTest(unittest.TestCase):
         self.assertIn("x" * 512, logged.output[0])
         self.assertNotIn("hidden", logged.output[0])
 
+    def test_fixed_cold_create_can_spend_job_time_without_extending_authority(self):
+        for remaining, cancel_at, expected in (
+                (10, 5, "cancelled"), (3, None, "failed"), (30, 0.1, "cancelled")):
+            with self.subTest(remaining=remaining, cancel_at=cancel_at), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "stage").mkdir()
+                workspace = SimpleNamespace(
+                    mount=root, group=root, staging_group=root / "stage",
+                    closing=False, settled=False, job=None,
+                )
+                job = engine_module.Job(
+                    SimpleNamespace(available=True, image="fixed-test-image"), workspace,
+                    {"op": "orchestration.start", "jobId": IDENTITY}, networkless=True,
+                )
+                workspace.job = job
+                job.activate.set()
+                started = job.started + engine_module.EXECUTION_SECONDS - remaining
+                elapsed = 0
+                process = MagicMock(pid=321)
+                process.poll.return_value = None
+                selector = MagicMock()
+                selector.__enter__.return_value = selector
+                selector.get_map.return_value = True
+                commands = []
+
+                def select_for(timeout):
+                    nonlocal elapsed
+                    elapsed = round(elapsed + timeout, 3)
+                    if cancel_at is not None and elapsed >= cancel_at:
+                        job.request_cancel()
+                    return []
+
+                selector.select.side_effect = select_for
+                run_command = engine_module.command
+
+                def run_engine(args, *params, **options):
+                    commands.append(args)
+                    if "--entrypoint" in args:
+                        return run_command(args, *params, **options)
+
+                with patch.object(engine_module.time, "monotonic", side_effect=lambda: started + elapsed), \
+                        patch.object(engine_module, "command", side_effect=run_engine), \
+                        patch.object(engine_module.subprocess, "Popen", return_value=process), \
+                        patch.object(engine_module.selectors, "DefaultSelector", return_value=selector), \
+                        patch.object(engine_module.os, "killpg") as kill, \
+                        patch.object(engine_module.os, "fchown"), \
+                        patch.object(job, "_container_args", return_value=["docker", "create"]):
+                    job.run()
+                self.assertTrue(job.settled)
+                self.assertEqual(job.state, expected)
+                self.assertEqual(len(commands), 2)
+                self.assertEqual(commands[0][1], "create")
+                self.assertEqual(commands[1][-3:], ["rm", "--force", job.name])
+                self.assertAlmostEqual(elapsed, cancel_at if cancel_at is not None else remaining)
+                kill.assert_any_call(process.pid, engine_module.signal.SIGKILL)
+
     def test_direct_delayed_absence_refusal_keeps_phase_and_operation_without_reply_success(self):
         evidence = {}
         relay = proof.Relay(SimpleNamespace(available=True))

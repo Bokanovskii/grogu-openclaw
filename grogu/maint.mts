@@ -123,6 +123,11 @@ program
   .action(async (options: { apply: boolean }) => {
     const result = await cleanupGroguStorage(profile(), options.apply);
     console.log(JSON.stringify(result));
+    if (result.diskSpace.lowSpace) {
+      console.error(
+        `Grogu storage volume has ${result.diskSpace.afterBytes} bytes available after cleanup. Free space is below 20 GB.`,
+      );
+    }
     if (result.backups.deferred.length > 0 || result.updateCaptures.warnings.length > 0) {
       process.exitCode = 1;
     }

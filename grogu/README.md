@@ -603,6 +603,10 @@ no source checkout or machine-specific paths. Its run history records failures
 and deferred work. No new operating-system scheduler or model-backed watcher
 is required. Repeating bootstrap converges the same declaration-key job.
 
+Each sweep reports the available bytes on the Grogu state volume before and
+after cleanup. If less than 20 GB remains, the command writes a warning.
+Low space alone does not cause a failure or delay the next sweep.
+
 Completed Grogu backup archives, failed package builds, and completed maintenance
 receipts are eligible for the next sweep without a retention window.
 Unactivated release packages are installation candidates, not state backups.

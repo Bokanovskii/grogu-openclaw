@@ -100,7 +100,16 @@ export function createProcessLoad(deps: ProcessLoadDeps = {}) {
     }
   });
 
+  const loopStallBetween = (start: number, end: number) => {
+    let longest = 0;
+    for (const { endedAt, ms } of stalls) {
+      longest = Math.max(longest, Math.min(end, endedAt) - Math.max(start, endedAt - ms));
+    }
+    const pending = Math.min(end, now()) - Math.max(start, lastTickAt + tickMs);
+    return pending >= stallFloorMs ? Math.max(longest, pending) : longest;
+  };
   return {
+    loopStallBetween,
     mark: (): ProcessLoadMark => ({
       at: now(),
       loop: readLoop(),
@@ -111,16 +120,9 @@ export function createProcessLoad(deps: ProcessLoadDeps = {}) {
       },
     }),
     since: (start: ProcessLoadMark): Record<ProcessLoadNote, number> => {
-      let loopMaxStallMs = 0;
-      for (const stall of stalls) {
-        if (stall.endedAt > start.at) {
-          // A stall that began before the turn counts only from the turn's start.
-          loopMaxStallMs = Math.max(loopMaxStallMs, Math.min(stall.ms, stall.endedAt - start.at));
-        }
-      }
       return {
         loopBusyMs: readLoop(start.loop).active,
-        loopMaxStallMs,
+        loopMaxStallMs: loopStallBetween(start.at, now()),
         sqliteWrites: groups.writer.count - start.groups.writer.count,
         sqliteWriteQueueMs: groups.writer.queueMs - start.groups.writer.queueMs,
         sqliteWriteMs: groups.writer.ms - start.groups.writer.ms,

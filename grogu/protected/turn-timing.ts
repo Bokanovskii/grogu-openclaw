@@ -67,6 +67,23 @@ export const protectedTurnMarks = [
   "budgetSaved",
 ] as const;
 export type ProtectedTurnMark = (typeof protectedTurnMarks)[number];
+export const protectedAdmissionSteps = [
+  "identity",
+  "profile",
+  "sessionAdmission",
+  "body",
+  "storedAccount",
+  "copilotCatalog",
+  "newSessionEntry",
+  "finalAccess",
+  "aliases",
+  "storageLimit",
+  "storageReservation",
+  "sessionEntry",
+  "stagedFileSettlement",
+  "firstMessageCommit",
+] as const;
+type AdmissionStep = (typeof protectedAdmissionSteps)[number];
 
 /** Counts and durations a turn may report about the load it ran under and the work it did. */
 export const protectedTurnNotes = [
@@ -123,6 +140,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   };
   // Insertion order is the order the steps first happened.
   const marks: Partial<Record<ProtectedTurnMark, number>> = {};
+  const admissionSteps = new Map<AdmissionStep, { start: number; end: number }>();
   const notes: Partial<Record<Extra, number>> = {};
   let admittedAt: number | undefined;
   let log = true;
@@ -135,6 +153,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const scripts = createScriptTurnEvidence();
   return {
     scripts,
+    elapsedMs: () => Math.round(performance.now() - startedAt),
     suppressLog() {
       log = false;
     },
@@ -154,6 +173,14 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     at: (step: ProtectedTurnMark) => {
       marks[step] ??= Math.round(performance.now() - startedAt);
+    },
+    async admissionStep<T>(step: AdmissionStep, run: () => Promise<T>) {
+      const start = performance.now();
+      try {
+        return await run();
+      } finally {
+        admissionSteps.set(step, { start, end: performance.now() });
+      }
     },
     note: (name: ProtectedTurnNote, value: number) => {
       notes[name] = Math.round(value);
@@ -234,6 +261,15 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           outcome,
           ...notes,
           marks,
+          admissionSteps: Object.fromEntries(
+            [...admissionSteps].map(([step, { start, end }]) => [
+              step,
+              {
+                wallMs: Math.round(end - start),
+                loopStallMs: Math.round(load.loopStallBetween(start, end)),
+              },
+            ]),
+          ),
           ...(scriptReport ? { scripts: scriptReport } : {}),
         }),
       );

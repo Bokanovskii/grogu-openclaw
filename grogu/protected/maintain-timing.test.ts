@@ -167,6 +167,11 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             turnOrdinal: 7,
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
+            admissionSteps: {
+              storedAccount: { wallMs: 42, loopStallMs: 9, raw: "do-not-export" },
+              copilotCatalog: { wallMs: 3, loopStallMs: "private text" },
+              "private-step": { wallMs: 1, loopStallMs: 0 },
+            },
             scripts: {
               offered: ["script_execute", "private-tool", "temporary_file_write"],
               called: ["script_execute", "path:synthetic"],
@@ -243,6 +248,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     completionMs: 5,
     outcome: "complete",
     turnOrdinal: 7,
+    admissionSteps: { storedAccount: { wallMs: 42, loopStallMs: 9 } },
     finishedAtSec: 1_800_000_000,
     activeTurns: 2,
     marks: { identityVerified: 3, runnerStarting: 40 },
@@ -257,6 +263,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     "turnOrdinal",
     "finishedAtSec",
     "activeTurns",
+    "admissionSteps",
     "marks",
     "scripts",
   ]);

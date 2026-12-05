@@ -25,7 +25,7 @@ import {
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
-import { protectedTurnExtras, protectedTurnMarks } from "./turn-timing.js";
+import { protectedAdmissionSteps, protectedTurnExtras, protectedTurnMarks } from "./turn-timing.js";
 
 class MaintenanceRefused extends Error {}
 
@@ -389,6 +389,17 @@ async function main() {
           if (isElapsed(record[extra])) {
             printed[extra] = record[extra];
           }
+        }
+        const admissionSteps = record.admissionSteps;
+        if (isRecord(admissionSteps)) {
+          printed.admissionSteps = Object.fromEntries(
+            protectedAdmissionSteps.flatMap((step) => {
+              const sample = admissionSteps[step];
+              return isRecord(sample) && isElapsed(sample.wallMs) && isElapsed(sample.loopStallMs)
+                ? [[step, { wallMs: sample.wallMs, loopStallMs: sample.loopStallMs }]]
+                : [];
+            }),
+          );
         }
         if (record.marks && typeof record.marks === "object") {
           const marks = Object.entries(record.marks).filter(

@@ -3274,6 +3274,15 @@ The `protected.runtime-import-breakdown` line shows which sequential import firs
 loads each dependency graph. The `protected.scheduler-breakdown` line separates
 automation recovery, member and Research setup, and usage retention. Both report
 elapsed milliseconds; the aggregate phase durations remain unchanged.
+`protected.turn-module-loads` reports the ten slowest synchronous source loads,
+along with wall time, process CPU time, synchronous resolution and loader time,
+and event-loop delay. It does not measure JavaScript evaluation by module.
+`protected.member-startup-breakdown`
+sums each step across profiles, so steps that overlap can add up to more than
+the wall time. Both lines include start and end timestamps and the host's
+one-minute load average. Use the existing phase `eventLoopMax` fields for
+event-loop delay. The sidecar, model warm-up, and member setup each finish in
+sequence after the turn import.
 `GET /healthz` answers only after the warm-up ends, so a restart takes that much longer to
 become ready. Copilot account models share the provider's prepared plugins. Each turn still uses
 the member's selected model, account credential, context window, and thinking level.

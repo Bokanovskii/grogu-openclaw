@@ -1151,23 +1151,43 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   await pauseResearch();
   await seedTopic("member", "member-weather", "Synthetic member weather topic");
   memberContextReady = true;
+  const beforeMemberResearch = embeddedProviders.length;
   const memberResearch = await runScheduled(automationCall, research.automationId, {
     cadenceMs: 1_200_000,
+    expectedError: "turn_failed",
     previousRunId: researchRun.id,
     now: researchRun.finishedAtMs,
   }).catch((error: unknown) => {
     throw memberContextFailure ?? error;
   });
-  assert.equal(memberContextDispatches, 1);
-  const { chat: memberResearchMain } = await ok(await automationCall(`/chats/${mainChatId}`));
-  assert.equal(
-    memberResearchMain.messages.filter((message: { text: string }) =>
-      message.text.includes(memberResearchFinding),
-    ).length,
-    1,
-  );
+  assert.equal(memberContextDispatches, 0);
+  assert.deepEqual(embeddedProviders.slice(beforeMemberResearch), ["github-copilot"]);
   memberContextReady = false;
   await pauseResearch();
+  await storage.mutate(authority, "member", (assertCurrent, mutation) =>
+    storage.ledger(authority, "member").run(
+      (scope) =>
+        scope.execute({
+          type: "request",
+          input: {
+            request: parseRequest({
+              action: "record_check",
+              id: "member-weather",
+              expectedRevision: 1,
+              operationId: "defer-member-fixture",
+              observation: researchObservation,
+              workState: "monitoring",
+              monitoringReason: "Wait for the next forecast.",
+              nextDueAtMs: memberResearch.finishedAtMs + 86_400_000,
+            }),
+            now: Date.now(),
+          },
+        }),
+      assertCurrent,
+      true,
+      mutation,
+    ),
+  );
   await seedTopic(
     "isolated",
     "large-weather",
@@ -1220,7 +1240,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     expectedError: "turn_failed",
     now: oversizedResearch.finishedAtMs,
   });
-  assert.equal(memberContextDispatches, 1);
+  assert.equal(memberContextDispatches, 0);
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
   const { automation: oldMediaDefinition } = await ok(
     await automationCall(`/automations/${oldMedia}`),
@@ -1241,7 +1261,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   }).catch((error: unknown) => {
     throw memberContextFailure ?? error;
   });
-  assert.equal(memberContextDispatches, 2);
+  assert.equal(memberContextDispatches, 1);
   rejectMemberContext = true;
   const { automation: beforeRetry } = await ok(await automationCall(`/automations/${memberRun}`));
   await ok(
@@ -1257,7 +1277,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     previousRunId: proof.id,
     now: proof.finishedAtMs,
   });
-  assert.equal(memberContextDispatches, 3);
+  assert.equal(memberContextDispatches, 2);
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
 
   await fixture.restart({ ownerCopilotAllChats: true });

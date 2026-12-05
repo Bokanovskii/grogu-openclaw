@@ -962,10 +962,9 @@ History excludes private chats, side chats, authoring chats, and other
 automations' run chats. Older worker media uses the embedded runner.
 
 With `ownerCopilotScheduled` enabled and matching worker media installed,
-the owner's managed Research can use the same SDK runner with a compatible
+the owner's isolated managed Research can use the same SDK runner with a compatible
 Copilot model. The scheduler picks the lane and grants access only to that
-lane's topics. The member lane also gets the bounded, read-only context tool
-described above. Passes on older media and passes whose first due topic is too
+lane's topics. The member lane uses the embedded runner. Passes on older media and passes whose first due topic is too
 large for the worker stay on the embedded runner. The SDK receives pacing and
 notification tools and can make at most eight tool calls. A finding can be
 staged for Main or an exact linked chat using the topic's current delivery context. The host

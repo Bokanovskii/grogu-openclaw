@@ -84,6 +84,7 @@ export function createWebSearchTool(options?: {
   sandboxed?: boolean;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
   lateBindRuntimeConfig?: boolean;
+  onProviderFailure?: (diagnostic: ReturnType<WebSearchProviderError["failureDiagnostic"]>) => void;
 }): AnyAgentTool | null {
   if (options?.enabled === false || isWebSearchDisabled(options?.config)) {
     return null;
@@ -134,6 +135,7 @@ export function createWebSearchTool(options?: {
         if (!(error instanceof WebSearchProviderError)) {
           throw error;
         }
+        options?.onProviderFailure?.(error.failureDiagnostic());
         return error.toResult();
       });
       const normalized = normalizeWebSearchOutput({

@@ -53,6 +53,7 @@ class Relay:
         self.opening = set()
         self.lock = threading.RLock()
         self.stopping = False
+        self.maintaining_images = False
 
     def dispatch(self, request):
         validate_request(request)
@@ -266,6 +267,8 @@ class Relay:
         with self.lock:
             if self.stopping or not self.engine.available:
                 raise Refused("not-ready")
+            if self.maintaining_images:
+                raise Refused("capacity")
             if identity in self.workspaces or identity in self.closed or identity in self.opening:
                 raise Refused("conflict")
             if len(self.workspaces) + len(self.opening) >= 2:
@@ -337,6 +340,17 @@ class Relay:
                       and (workspace.job is None or workspace.job.status()["settled"])):
                     self.begin_close(workspace)
 
+    def prune_idle_images(self, prune):
+        with self.lock:
+            if self.stopping or self.maintaining_images or self.workspaces or self.opening:
+                return False
+            self.maintaining_images = True
+        try:
+            return prune()
+        finally:
+            with self.lock:
+                self.maintaining_images = False
+
     def shutdown(self):
         with self.lock:
             self.stopping = True
@@ -356,7 +370,9 @@ class Service:
             raise Refused("not-ready")
         self.relay = relay
         self.bootstrap = bootstrap
-        self.slots = threading.BoundedSemaphore(4)
+        # The native host admits four member requests and one disk probe.
+        self.connection_limit = 5 if bootstrap is not None else 4
+        self.slots = threading.BoundedSemaphore(self.connection_limit)
         self.stop = threading.Event()
 
     def connection(self, connection, peer):
@@ -406,12 +422,14 @@ class Service:
         try:
             with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
                 listener.bind((socket.VMADDR_CID_ANY, PORT))
-                listener.listen(4)
+                listener.listen(self.connection_limit)
                 listener.settimeout(1)
                 while not self.stop.is_set():
                     relay = self.relay if self.bootstrap is None else self.bootstrap.relay
                     if relay is not None:
                         relay.expire(time.monotonic())
+                    if self.bootstrap is not None:
+                        self.bootstrap.maintenance_tick()
                     try:
                         connection, peer = listener.accept()
                     except socket.timeout:

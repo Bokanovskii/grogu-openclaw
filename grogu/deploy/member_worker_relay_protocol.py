@@ -262,6 +262,18 @@ def validate_boot_response(request, value):
                 or failure["reason"] not in BOOT_FAILURE_REASONS):
             raise Refused("invalid_fields")
         fields = fields | {"failure"}
+    if (request["op"] == "ready" and not request["control"]
+            and isinstance(value, dict) and "maintenance" in value):
+        maintenance = value["maintenance"]
+        if (value.get("ready") is not True or not isinstance(maintenance, dict)
+                or set(maintenance) != {"sequence", "result", "freeBytes"}
+                or maintenance["result"] not in ("pending", "ok", "busy", "failed")):
+            raise Refused("invalid_fields")
+        integer(maintenance["sequence"], 0, 9223372036854775807)
+        integer(maintenance["freeBytes"], 0, 9223372036854775807)
+        if (maintenance["sequence"] == 0) != (maintenance["result"] == "pending"):
+            raise Refused("invalid_fields")
+        fields = fields | {"maintenance"}
     if (not isinstance(value, dict)
             or set(value) != set(request) | fields
             or any(type(value[name]) is not type(expected) or value[name] != expected

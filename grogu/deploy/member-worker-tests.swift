@@ -585,6 +585,22 @@ var bootReadyReply: [String: Any] = [
 let pendingToken = try startup.begin(now: 20_000_000_000)
 let pendingProof = try readyExchange.validate(
   json(bootReadyReply), sent: readySent, received: readyReceived)
+let maintenance: [String: Any] = ["sequence": 1, "result": "ok", "freeBytes": 900 * 1024 * 1024]
+let maintenanceReply = bootReadyReply.merging(
+  ["ready": true, "maintenance": maintenance]) { _, new in new }
+let observedMaintenance = try readyExchange.validate(
+  json(maintenanceReply), sent: readySent, received: readyReceived).maintenance
+precondition(observedMaintenance?.freeBytes == 900 * 1024 * 1024)
+for status in [
+  maintenance.merging(["result": "private text"]) { _, new in new },
+  maintenance.merging(["freeBytes": true]) { _, new in new },
+  maintenance.merging(["sequence": 0]) { _, new in new },
+] {
+  let badReply = maintenanceReply.merging(["maintenance": status]) { _, new in new }
+  expectRefusal {
+    _ = try readyExchange.validate(json(badReply), sent: readySent, received: readyReceived)
+  }
+}
 let failedBootReply = bootReadyReply.merging(
   ["failure": ["phase": "image-import", "reason": "no-space"]]) { _, new in new }
 do {

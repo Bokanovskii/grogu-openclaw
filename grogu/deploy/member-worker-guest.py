@@ -38,6 +38,7 @@ MEDIA = Path("/mnt/grogu-inputs")
 ARTIFACT_LIMIT = 2 * 1024**3
 CHUNK_LIMIT = 1024**2
 SERVICE_FREE_BYTES = 256 * 1024**2
+SERVICE_TMPFILES = "/etc/grogu-member-worker-tmpfiles.conf"
 RUNTIME_IMAGE_NAME = "docker.io/library/grogu-runtime"
 END = 0
 DAEMONS = []
@@ -933,7 +934,39 @@ class GuestBoot:
         self.lock = threading.RLock()
         self.relay = None
         self.thread = None
+        self.cleanup_due = False
+        self.cleanup_thread = None
+        self.cleanup_sequence = 0
+        self.cleanup_result = "pending"
         self.deadline = time.monotonic() + 120
+
+    def maintenance_tick(self):
+        if not self.cleanup_due or self.phase != "ready":
+            return
+        if self.cleanup_thread is not None and self.cleanup_thread.is_alive():
+            return
+        self.cleanup_due = False
+        self.cleanup_thread = threading.Thread(target=self.maintain)
+        self.cleanup_thread.start()
+
+    def maintain(self):
+        result = "ok"
+        for args in (
+                ["systemd-tmpfiles", "--clean", SERVICE_TMPFILES],
+                ["apt-get", "clean"]):
+            try:
+                execute(args, seconds=20)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                result = "failed"
+        try:
+            if not self.relay.prune_idle_images(lambda: prune_service_images(self.pins["image"])):
+                if result == "ok":
+                    result = "busy"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            result = "failed"
+        with self.lock:
+            self.cleanup_sequence += 1
+            self.cleanup_result = result
 
     def initializing(self):
         with self.lock:
@@ -985,8 +1018,12 @@ class GuestBoot:
             readback = time.time_ns()
             require(type(readback) is int and 0 < readback <= 2**63 - 1,
                     "Guest clock readback is unavailable.")
-            return {**request, "ready": self.phase == "ready",
-                    "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": readback}
+            result = {**request, "ready": self.phase == "ready",
+                      "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": readback}
+            if result["ready"] and not request["control"]:
+                result["maintenance"] = {"sequence": self.cleanup_sequence, "result": self.cleanup_result,
+                                         "freeBytes": shutil.disk_usage("/").free}
+            return result
 
     def reply_sent(self, request):
         if request["op"] != "clock":
@@ -1016,7 +1053,7 @@ class GuestBoot:
         try:
             END = self.deadline
             execute(["systemctl", "restart", "systemd-journald.service"], seconds=10)
-            execute(["journalctl", "--rotate", "--vacuum-size=64M"], seconds=10)
+            execute(["systemd-tmpfiles", "--remove", SERVICE_TMPFILES], seconds=10)
             bootstrap()
             phase = "media"
             require(IMAGE_DIGEST == self.pins["image"].split("@", 1)[1]
@@ -1049,6 +1086,7 @@ class GuestBoot:
                     self.relay = Relay(engine, copilot_proof=True)
                 else:
                     self.relay = Relay(engine)
+                END = float("inf")
                 self.phase = "ready"
                 engine = None
         except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError,
@@ -1083,6 +1121,11 @@ class GuestBoot:
             self.thread.join(timeout=15)
             if self.thread.is_alive():
                 print("Private guest initializer remains unsettled.", file=sys.stderr)
+                return False
+        if self.cleanup_thread is not None:
+            self.cleanup_thread.join(timeout=10)
+            if self.cleanup_thread.is_alive():
+                print("Private guest maintenance remains unsettled.", file=sys.stderr)
                 return False
         relay = self.relay
         if relay is not None:
@@ -1149,6 +1192,9 @@ def service():
     listener = Service(None, bootstrap=BOOT)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: listener.stop.set())
+    def request_maintenance(*_):
+        BOOT.cleanup_due = True
+    signal.signal(signal.SIGUSR1, request_maintenance)
     listener.run()
 
 

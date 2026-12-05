@@ -38,6 +38,7 @@ export async function runCopilotTurn({
   timeoutMs,
   signal,
   onDelta,
+  onUsage,
 }) {
   signal.throwIfAborted();
   return withDisposableCopilotSession({ directory, model, baseUrl }, async (session) => {
@@ -50,12 +51,17 @@ export async function runCopilotTurn({
         (error) => ({ ok: false, error }),
       );
     };
-    const unsubscribe = session.on("assistant.message_delta", (event) => {
+    const unsubscribe = session.on((event) => {
       if (event.agentId || signal.aborted || deliveryError) {
         return;
       }
       try {
-        onDelta(event.data.deltaContent);
+        if (event.type === "assistant.message_delta") {
+          onDelta(event.data.deltaContent);
+        } else if (event.type === "assistant.usage" && onUsage) {
+          const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = event.data;
+          onUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
+        }
       } catch (error) {
         deliveryError = { error };
         stop();

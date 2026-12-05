@@ -44,7 +44,15 @@ RELAY_SOURCE_PINS = {
     "member_worker_relay_ipc.py": "448b8e00f67e15eed2c1c90b9b467a73f7c1a3e9c3963590ddde49d355caaf01",
     "member_worker_relay_proof.py": "9473f76e23ec4104910401284f188dd75f568ea8de6cbda283ec68d951b2ed4a",
 }
-COPILOT_RELAY_SOURCE = None
+COPILOT_RELAY_SOURCE = (
+    "c301e50c88bc243b5bc580dda429a84e4358eae7",
+    {
+        **RELAY_SOURCE_PINS,
+        "member_worker_relay.py": "b93fbccbb0336ae4642c64d4c8dd1b521a001c6d294bfa6dd8d7370891b75811",
+        "member_worker_relay_engine.py": "abd90ed8f0cac215b8f6fea9327d85325a89bd9bef340357b5a35e84ecdb93be",
+        "member_worker_relay_protocol.py": "2d9e01bc7a355cf54b2d82a72d7e63861b50e8d86488b236a1912b2a2f40af9c",
+    },
+)
 
 
 def digest(path):
@@ -129,8 +137,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         if operation != "relay-proof":
             raise ValueError("The fixed browser artifact is only for operator relay-proof.")
         read_browser_artifact(browser_proof_artifact)
-    if copilot_control_proof and (operation != "relay-proof" or browser_proof_artifact is not None
-                                  or COPILOT_RELAY_SOURCE is None):
+    if copilot_control_proof and (operation != "relay-proof" or browser_proof_artifact is not None):
         raise ValueError("The fixed Copilot control proof requires a separate admitted relay closure.")
     production = operation == "service"
     if production:

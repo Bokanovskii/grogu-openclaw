@@ -19,7 +19,7 @@ import time
 
 from member_worker_relay_files import UID, GID, browser_paths
 from member_worker_relay_protocol import Refused, SCRATCH_BYTES, TEXT_BYTES, receive_exact
-from member_worker_relay_protocol import handle
+from member_worker_relay_protocol import handle, owner_input
 from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, unique_object
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
@@ -283,6 +283,8 @@ class Job:
         self.request = request
         self.cancel = threading.Event()
         self.copilot_proof = request.get("op") == "orchestration.start"
+        self.owner_turn = request.get("op") == "owner.start"
+        self.inference = None
         self.activate = threading.Event() if self.copilot_proof else None
         self.copilot_events = []
         self.state = "running"
@@ -306,6 +308,8 @@ class Job:
             self.activate.set()
         if self.network is not None:
             self.network.close()
+        if self.inference is not None:
+            self.inference.close()
 
     def _require_current(self, workspace, identity):
         if (workspace is not self.workspace or workspace.job is not self
@@ -406,6 +410,7 @@ class Job:
         create_attempted = False
         event_path = None
         event_fd = None
+        owner_input_path = None
         pending_events = bytearray()
         phase = "prepare"
         failure_reason = None
@@ -439,16 +444,32 @@ class Job:
             elif browser:
                 if not self._browser_inputs:
                     raise Refused("not-ready")
-            else:
+            elif not self.owner_turn:
                 self.workspace.worker.call({"op": "script-check", "path": self.request["path"]})
             if self.network is not None:
                 self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
                 self.network.start()
-            interpreter, *flags = LANGUAGES["node" if browser or self.copilot_proof
+            interpreter, *flags = LANGUAGES["node" if browser or self.copilot_proof or self.owner_turn
                                             else self.request["language"]]
             script = ("/opt/member-runtime/copilot-control-proof.mjs" if self.copilot_proof
+                      else "/opt/member-runtime/copilot-owner-turn.mjs" if self.owner_turn
                       else "/work/" + self.request["path"])
             args = self._container_args()
+            deadline = self.started + EXECUTION_SECONDS
+            if self.owner_turn:
+                from member_worker_owner_inference import OwnerInference
+
+                stage = self.workspace.mount / "stage"
+                with (stage / "owner-input").open("xb") as stream:
+                    owner_input_path = stage / "owner-input"
+                    os.fchmod(stream.fileno(), 0o444)
+                    stream.write(owner_input(self.request))
+                inference_path = ROOT / "channels" / self.identity / "owner.sock"
+                with self.lock:
+                    self._require_current(self.workspace, self.identity)
+                    self.inference = OwnerInference(inference_path, deadline)
+                args += ["--mount", f"type=bind,src={owner_input_path},dst=/run/grogu-copilot-input,readonly",
+                         "--mount", f"type=bind,src={inference_path},dst=/run/grogu-copilot-inference.sock,readonly"]
             if self.copilot_proof:
                 path = self.workspace.mount / "stage" / "copilot-events"
                 os.mkfifo(path, 0o600)
@@ -467,11 +488,10 @@ class Job:
                 self._require_current(self.workspace, self.identity)
             create_attempted = True
             phase = "container-create"
-            deadline = self.started + EXECUTION_SECONDS
-            if self.copilot_proof:
+            if self.copilot_proof or self.owner_turn:
                 # First create can unpack the pinned OCI; it still spends the job's budget.
                 command(args, seconds=EXECUTION_SECONDS, deadline=deadline,
-                        synthetic_diagnostics=True, cancel=self.cancel)
+                        synthetic_diagnostics=self.copilot_proof, cancel=self.cancel)
             else:
                 command(args, deadline=deadline)
             if time.monotonic() - self.started >= EXECUTION_SECONDS:
@@ -539,12 +559,18 @@ class Job:
                     bytes(self.text[:512]))
             if self.network is not None:
                 self.network.close()
+            if self.inference is not None:
+                self.inference.close()
             try:
                 # Removal owns the complete container tree, including detached descendants.
                 if create_attempted:
                     command(docker("rm", "--force", self.name))
                 if event_path is not None:
                     event_path.unlink(missing_ok=True)
+                if self.inference is not None:
+                    self.inference.settle()
+                if owner_input_path is not None:
+                    owner_input_path.unlink()
                 if self.network is not None:
                     self.network.settle()
                 if process is not None:
@@ -651,7 +677,7 @@ class Engine:
             handle(directory.name)
             private_directory(directory)
             entries = list(directory.iterdir())
-            if len(entries) != 1 or entries[0].name != "network.sock":
+            if len(entries) != 1 or entries[0].name not in ("network.sock", "owner.sock"):
                 raise Refused("not-ready")
             info = entries[0].lstat()
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 10001 or info.st_nlink != 1:

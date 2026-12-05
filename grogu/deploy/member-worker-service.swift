@@ -236,15 +236,18 @@ struct ControlRequest {
   private static let copilotEventLimit = 32
   private static let copilotTextBytes = 512
   private static let readinessOps: Set<String> = [
-    "readiness", "readiness.networkless", "readiness.orchestration",
+    "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
   ]
   let object: [String: Any]
   let op: String
   let bytes: Data
-  var isOptionalReadiness: Bool { op == "readiness.networkless" || op == "readiness.orchestration" }
+  var isOptionalReadiness: Bool {
+    op == "readiness.networkless" || op == "readiness.orchestration" || op == "readiness.owner"
+  }
   var requiresOrchestrationAdmission: Bool {
     op == "orchestration.start" || op == "orchestration.exchange"
   }
+  var requiresOwnerAdmission: Bool { op == "owner.start" || op == "owner.inference" }
 
   init(_ bytes: Data) throws {
     let object = try privateJSONObject(bytes)
@@ -258,7 +261,8 @@ struct ControlRequest {
       try require(canonicalUUID(object["workspaceId"]), "A canonical workspace UUID is required.")
     }
     switch op {
-    case "readiness", "readiness.networkless", "readiness.orchestration", "workspace.close": break
+    case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
+      "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -294,6 +298,29 @@ struct ControlRequest {
     case "orchestration.exchange":
       keys.formUnion(["jobId", "afterSequence"])
       _ = try boundedInteger(object["afterSequence"], maximum: Self.copilotEventLimit)
+    case "owner.start":
+      keys.formUnion(["jobId", "model", "prompt"])
+      guard let model = object["model"] as? String, (1...128).contains(model.utf8.count),
+        model.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-".contains($0) }),
+        let prompt = object["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        prompt.utf8.count <= 32 * 1024
+      else { throw WorkerError.refused("Invalid owner turn input.") }
+    case "owner.inference":
+      keys.formUnion(["jobId", "action"])
+      guard let action = object["action"] as? [String: Any],
+        let phase = action["phase"] as? String
+      else { throw WorkerError.refused("Invalid owner inference action.") }
+      switch phase {
+      case "poll", "finish":
+        try require(Set(action.keys) == ["phase"], "Unexpected owner inference fields.")
+      case "status":
+        try require(Set(action.keys) == ["phase", "status"], "Unexpected owner inference fields.")
+        _ = try boundedInteger(action["status"], maximum: 200, minimum: 200)
+      case "data":
+        try require(Set(action.keys) == ["phase", "data"], "Unexpected owner inference fields.")
+        try require(try !chunk(action["data"]).isEmpty, "Invalid owner inference data.")
+      default: throw WorkerError.refused("Unknown owner inference action.")
+      }
     case "workspace.output":
       keys.formUnion(["jobId", "offset", "limit"])
       _ = try boundedInteger(object["offset"], maximum: 65536)
@@ -354,7 +381,7 @@ struct ControlRequest {
         ].contains(error), "Unknown guest error.")
     } else {
       switch op {
-      case "readiness", "readiness.networkless", "readiness.orchestration":
+      case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":
@@ -383,7 +410,7 @@ struct ControlRequest {
       case "workspace.edit":
         keys.insert("writtenBytes")
         _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
-      case "workspace.execute", "workspace.executeLocal", "orchestration.start":
+      case "workspace.execute", "workspace.executeLocal", "orchestration.start", "owner.start":
         keys.insert("accepted")
         try require(try boolean(result["accepted"]), "Guest did not accept execution.")
       case "orchestration.exchange":
@@ -398,6 +425,23 @@ struct ControlRequest {
         } else {
           keys.insert("complete")
           _ = try boolean(result["complete"])
+        }
+      case "owner.inference":
+        let action = object["action"] as? [String: Any]
+        if action?["phase"] as? String == "poll" {
+          if result["pending"] != nil {
+            keys.insert("pending")
+            try require(try boolean(result["pending"]), "Invalid owner inference pending response.")
+          } else {
+            keys.formUnion(["data", "offset", "totalBytes"])
+            let total = try boundedInteger(result["totalBytes"], maximum: 96 * 1024, minimum: 1)
+            let offset = try boundedInteger(result["offset"], maximum: total - 1)
+            let data = try chunk(result["data"])
+            try require(!data.isEmpty && offset + data.count <= total, "Invalid owner inference chunk.")
+          }
+        } else {
+          keys.insert("accepted")
+          try require(try boolean(result["accepted"]), "Guest did not accept inference response.")
         }
       case "workspace.status":
         keys.formUnion([
@@ -556,6 +600,7 @@ final class WorkerService: VMOwner {
   var bootConnection: VZVirtioSocketConnection?
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
+  private var ownerAdmitted = false
   override var starting: Bool { super.starting || !startup.admitted }
 
   init(
@@ -630,6 +675,7 @@ final class WorkerService: VMOwner {
       return
     }
     if starting || (request.requiresOrchestrationAdmission && !orchestrationAdmitted)
+      || (request.requiresOwnerAdmission && !ownerAdmitted)
       || (request.op == "workspace.executeLocal" && !networklessAdmitted)
     {
       DispatchQueue.global().async {
@@ -697,11 +743,16 @@ final class WorkerService: VMOwner {
             }
             let host = try FramedSocket(client, seconds: 5)
             try request.forwardResponse(response, to: host) { accepted in
-              if request.isOptionalReadiness || request.requiresOrchestrationAdmission {
+              if request.isOptionalReadiness || request.requiresOrchestrationAdmission
+                || request.requiresOwnerAdmission
+              {
                 try DispatchQueue.main.sync {
                   try require(bootCurrent(), "Worker boot custody was revoked before reply.")
+                  try require(!request.requiresOwnerAdmission || self.ownerAdmitted,
+                              "Owner worker admission was revoked before reply.")
                   if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
                   if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
+                  if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
                 }
               }
             }

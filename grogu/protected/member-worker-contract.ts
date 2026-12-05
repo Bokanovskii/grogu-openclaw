@@ -80,6 +80,15 @@ export type WorkspaceRequest =
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "orchestration.start"; jobId: string }
   | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
+  | { op: "owner.start"; jobId: string; model: string; prompt: string }
+  | {
+      op: "owner.inference";
+      jobId: string;
+      action:
+        | { phase: "poll" | "finish" }
+        | { phase: "status"; status: 200 }
+        | { phase: "data"; data: string };
+    }
   | { op: "workspace.output"; jobId: string; offset: number; limit: number }
   | { op: "workspace.close" };
 
@@ -88,7 +97,7 @@ export type MemberWorkerRequest =
   | {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
-      op: "readiness" | "readiness.networkless" | "readiness.orchestration";
+      op: "readiness" | "readiness.networkless" | "readiness.orchestration" | "readiness.owner";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -103,6 +112,7 @@ export type MemberWorkerControl = {
     signal: AbortSignal,
   ) => Promise<boolean>;
   supportsOrchestrationProof?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerCopilot?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

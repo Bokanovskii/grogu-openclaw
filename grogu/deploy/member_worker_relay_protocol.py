@@ -38,6 +38,7 @@ FIELDS = {
     "readiness": set(),
     "readiness.networkless": set(),
     "readiness.orchestration": set(),
+    "readiness.owner": set(),
     "workspace.open": {"workspaceId", "memberKey"},
     "workspace.write": {
         "workspaceId", "path", "transferId", "offset", "totalBytes", "sha256", "data",
@@ -48,6 +49,8 @@ FIELDS = {
     "workspace.executeLocal": {"workspaceId", "jobId", "language", "path"},
     "orchestration.start": {"workspaceId", "jobId"},
     "orchestration.exchange": {"workspaceId", "jobId", "afterSequence"},
+    "owner.start": {"workspaceId", "jobId", "prompt", "model"},
+    "owner.inference": {"workspaceId", "jobId", "action"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
     "workspace.output": {"workspaceId", "jobId", "offset", "limit"},
@@ -138,12 +141,44 @@ def validate_request(value):
         raise Refused("invalid_language")
     if op == "orchestration.exchange":
         integer(value["afterSequence"], 0, COPILOT_EVENT_LIMIT)
+    if op == "owner.start":
+        if (not isinstance(value["prompt"], str) or not value["prompt"].strip()
+                or not isinstance(value["model"], str)
+                or not re.fullmatch(r"[a-zA-Z0-9._/-]{1,128}", value["model"])):
+            raise Refused("invalid-request")
+        owner_input(value)
+    if op == "owner.inference":
+        action = value["action"]
+        if not isinstance(action, dict):
+            raise Refused("invalid-request")
+        phase = action.get("phase")
+        if phase in ("poll", "finish") and set(action) == {"phase"}:
+            pass
+        elif phase == "status" and set(action) == {"phase", "status"}:
+            if type(action["status"]) is not int or action["status"] != 200:
+                raise Refused("invalid-request")
+        elif phase == "data" and set(action) == {"phase", "data"}:
+            if not decode_chunk(action["data"]):
+                raise Refused("invalid-request")
+        else:
+            raise Refused("invalid-request")
     if op == "network.exchange":
         if value["networkVersion"] != NETWORK_VERSION:
             raise Refused("invalid-request")
         integer(value["maxMessages"], 1, 8)
         validate_host_packets(value["messages"], handle, integer, Refused)
     return value
+
+
+def owner_input(request):
+    try:
+        body = json.dumps({key: request[key] for key in ("model", "prompt")},
+                          ensure_ascii=False, separators=(",", ":")).encode()
+    except UnicodeEncodeError:
+        raise Refused("invalid-request") from None
+    if len(body) > 32 * 1024:
+        raise Refused("invalid-request")
+    return body
 
 
 def validate_boot_request(value):

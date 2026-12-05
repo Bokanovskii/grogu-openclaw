@@ -1,6 +1,7 @@
 """Focused bootstrap tests. No VM, service, network, or real guest state."""
 
 import ast
+import base64
 import importlib.util
 import hashlib
 import io
@@ -35,9 +36,67 @@ media = load("member-worker-media")
 resources = load("member_worker_resources")
 sys.modules["member_worker_resources"] = resources
 control = load("member-worker-guest")
+retained_proof = load("member-worker-retained-proof")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_owner_proof_checks_returned_usage_and_closes_the_workspace(self):
+        body = json.dumps({
+            "model": "owner-proof", "stream": True,
+            "messages": [{"role": "user", "content": "Use this exact disposable worker proof request."}],
+        }).encode()
+
+        def encoded(data):
+            return base64.b64encode(data).decode("ascii")
+
+        for tokens in (4, 5):
+            with self.subTest(tokens=tokens):
+                output = b"\n".join(json.dumps(event).encode() for event in (
+                    {"type": "delta", "text": "From the disposable worker."},
+                    {"type": "usage", "inputTokens": 17, "outputTokens": tokens},
+                    {"type": "complete", "text": "From the disposable worker."},
+                )) + b"\n"
+                calls = []
+                provider_finished = False
+
+                def exchange(op, **fields):
+                    nonlocal provider_finished
+                    calls.append(op)
+                    if op in ("readiness", "readiness.owner"):
+                        return {"ready": True}
+                    if op == "workspace.open":
+                        return {"opened": True}
+                    if op == "owner.start":
+                        return {"accepted": True}
+                    if op == "owner.inference":
+                        action = fields["action"]
+                        if action["phase"] == "poll":
+                            return {"offset": 0, "totalBytes": len(body), "data": encoded(body)}
+                        if action["phase"] == "data":
+                            self.assertIn(b"From the disposable worker.", base64.b64decode(action["data"]))
+                        if action["phase"] == "finish":
+                            provider_finished = True
+                        return {"accepted": True}
+                    if op == "workspace.output":
+                        if not provider_finished:
+                            return {"data": "", "totalBytes": 0, "eof": False}
+                        return {"data": encoded(output), "totalBytes": len(output), "eof": True}
+                    if op == "workspace.status":
+                        return {"state": "exited", "executionSettled": True, "exitCode": 0,
+                                "textBytes": len(output), "textTruncated": False}
+                    if op == "workspace.close":
+                        return {"closing": True, "settled": True}
+                    self.fail(f"Unexpected proof operation: {op}")
+
+                with patch.object(retained_proof, "exchange", exchange):
+                    child = SimpleNamespace(poll=lambda: None)
+                    if tokens == 4:
+                        self.assertEqual(retained_proof.probe("next", child, True), 3)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "lost ordered text, usage, or completion"):
+                            retained_proof.probe("next", child, True)
+                self.assertEqual(calls[-1], "workspace.close")
+
     def test_browser_artifact_refuses_wrong_pin_size_links_and_modes_before_fetch(self):
         payload = b"a" * 29905
         pin = hashlib.sha256(payload).hexdigest()

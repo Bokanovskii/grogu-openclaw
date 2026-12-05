@@ -1,5 +1,6 @@
 """Boot admitted old and new guest media on one disposable disk. Never run as root."""
 
+import base64
 import hashlib
 import importlib.util
 import json
@@ -23,6 +24,9 @@ MEDIA = {
     "seed.iso": 16 * 1024**2, "control.iso": 1024**3,
 }
 ENDPOINT = "control.sock"
+OWNER_MODEL = "owner-proof"
+OWNER_PROMPT = "Use this exact disposable worker proof request."
+OWNER_REPLY = "From the disposable worker."
 
 
 def require(condition, message):
@@ -133,7 +137,8 @@ def exchange(op, **fields):
         client.connect(ENDPOINT)
         client.sendall(struct.pack("!I", len(encoded)) + encoded)
         size = struct.unpack("!I", receive_exact(client, 4))[0]
-        require(0 < size <= 4096, "The proof reply exceeded its frame limit.")
+        limit = 66 * 1024 if op == "owner.inference" and fields["action"]["phase"] == "poll" else 4096
+        require(0 < size <= limit, "The proof reply exceeded its frame limit.")
         reply = json.loads(receive_exact(client, size))
     for key in ("version", "requestId", "op", "workspaceId", "jobId"):
         if key in request:
@@ -141,7 +146,113 @@ def exchange(op, **fields):
     return reply
 
 
-def probe(phase, child):
+def close_workspace(workspace):
+    for _ in range(3):
+        close = exchange("workspace.close", **workspace)
+        if close == {"closing": True, "settled": True}:
+            return
+        require(close == {"closing": True, "settled": False}, "Unexpected workspace close reply.")
+        time.sleep(0.25)
+    raise RuntimeError("The disposable workspace did not settle.")
+
+
+def owner_fixture():
+    workspace = {"workspaceId": str(uuid.uuid4())}
+    job = {**workspace, "jobId": str(uuid.uuid4())}
+    require(exchange("workspace.open", **workspace, memberKey=str(uuid.uuid4())) == {"opened": True},
+            "The disposable owner workspace was not admitted.")
+
+    def inference(phase, **fields):
+        return exchange("owner.inference", **job, action={"phase": phase, **fields})
+
+    try:
+        require(exchange("owner.start", **job, model=OWNER_MODEL, prompt=OWNER_PROMPT)
+                == {"accepted": True}, "The disposable owner job was not admitted.")
+        deadline = time.monotonic() + 60
+        request = bytearray()
+        total = None
+        while time.monotonic() < deadline:
+            reply = inference("poll")
+            if reply == {"pending": True} and not request:
+                time.sleep(0.05)
+                continue
+            require(set(reply) == {"offset", "totalBytes", "data"}
+                    and reply["offset"] == len(request)
+                    and type(reply["totalBytes"]) is int and 0 < reply["totalBytes"] <= 96 * 1024
+                    and (total is None or total == reply["totalBytes"]),
+                    "The disposable SDK request was refused or unbound.")
+            total = reply["totalBytes"]
+            data = base64.b64decode(reply["data"], validate=True)
+            require(0 < len(data) <= min(48 * 1024, total - len(request)),
+                    "The disposable SDK request chunk was unbounded.")
+            request.extend(data)
+            if len(request) == total:
+                break
+        else:
+            raise RuntimeError("The disposable SDK did not request inference.")
+        body = json.loads(request)
+        users = [item["content"] for item in body["messages"] if item["role"] == "user"]
+        require(body["model"] == OWNER_MODEL and body["stream"] is True
+                and len(users) == 1 and isinstance(users[0], str) and OWNER_PROMPT in users[0],
+                "The disposable SDK changed the proof model or prompt.")
+        require(exchange("workspace.output", **job, offset=0, limit=1024)
+                == {"data": "", "totalBytes": 0, "eof": False},
+                "The pending owner job lost its live output boundary.")
+
+        frames = (
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": OWNER_REPLY},
+                          "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 17, "completion_tokens": 4,
+                                       "total_tokens": 21}},
+        )
+        stream = "".join(
+            "data: " + json.dumps({"id": OWNER_MODEL, "object": "chat.completion.chunk",
+                                  "created": 1, "model": OWNER_MODEL, **frame}) + "\n\n"
+            for frame in frames
+        ) + "data: [DONE]\n\n"
+        require(inference("status", status=200) == {"accepted": True}
+                and inference("data", data=base64.b64encode(stream.encode()).decode("ascii"))
+                == {"accepted": True} and inference("finish") == {"accepted": True},
+                "The disposable SDK refused the fixed inference response.")
+
+        output = bytearray()
+        while time.monotonic() < deadline:
+            reply = exchange("workspace.output", **job, offset=len(output), limit=1024)
+            require(set(reply) == {"data", "totalBytes", "eof"}
+                    and type(reply["totalBytes"]) is int and type(reply["eof"]) is bool,
+                    "The disposable SDK output was refused or unbound.")
+            data = base64.b64decode(reply["data"], validate=True)
+            output.extend(data)
+            require(len(data) <= 1024 and len(output) <= reply["totalBytes"] <= 64 * 1024,
+                    "The disposable SDK output was unbounded.")
+            if reply["eof"]:
+                require(len(output) == reply["totalBytes"] and output.endswith(b"\n"),
+                        "The disposable SDK output was incomplete.")
+                break
+            if not data:
+                time.sleep(0.05)
+        else:
+            raise RuntimeError("The disposable owner job did not settle.")
+        events = [json.loads(line) for line in output.splitlines()]
+        require(events and events[-1] == {"type": "complete", "text": OWNER_REPLY}
+                and all(event["type"] in ("delta", "usage") for event in events[:-1])
+                and "".join(event["text"] for event in events if event["type"] == "delta")
+                == OWNER_REPLY
+                and [(event["inputTokens"], event["outputTokens"])
+                     for event in events if event["type"] == "usage"] == [(17, 4)],
+                "The disposable SDK lost ordered text, usage, or completion.")
+        status = exchange("workspace.status", **job)
+        require(status.get("state") == "exited" and status.get("executionSettled") is True
+                and status.get("exitCode") == 0 and status.get("textBytes") == len(output)
+                and status.get("textTruncated") is False,
+                "The disposable owner job did not exit cleanly.")
+        return len(events)
+    finally:
+        close_workspace(workspace)
+
+
+def probe(phase, child, owner_copilot=False):
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
         require(child.poll() is None, "The disposable worker exited before admission.")
@@ -153,6 +264,15 @@ def probe(phase, child):
     else:
         raise RuntimeError("The disposable worker did not reach boot-authenticated readiness.")
     expected = {"ready": True} if phase == "next" else {"error": "not-ready"}
+    if owner_copilot:
+        require(exchange("readiness.owner") == expected,
+                "The boot did not advertise the expected owner capability.")
+        if phase == "next":
+            return owner_fixture()
+        require(exchange("owner.start", workspaceId=str(uuid.uuid4()), jobId=str(uuid.uuid4()),
+                         model=OWNER_MODEL, prompt=OWNER_PROMPT) == expected,
+                "The legacy worker did not refuse owner execution.")
+        return 0
     require(exchange("readiness.orchestration") == expected,
             "The boot did not advertise the expected orchestration capability.")
     if phase == "old":
@@ -189,18 +309,11 @@ def probe(phase, child):
         else:
             raise RuntimeError("The fixed Copilot job did not settle.")
     finally:
-        for _ in range(3):
-            close = exchange("workspace.close", **workspace)
-            if close == {"closing": True, "settled": True}:
-                break
-            require(close == {"closing": True, "settled": False}, "Unexpected workspace close reply.")
-            time.sleep(0.25)
-        else:
-            raise RuntimeError("The disposable workspace did not settle.")
+        close_workspace(workspace)
     return sequence
 
 
-def run_boot(stage, launcher, phase):
+def run_boot(stage, launcher, phase, owner_copilot=False):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(ENDPOINT)
         listener.listen(4)
@@ -214,7 +327,7 @@ def run_boot(stage, launcher, phase):
                 require(ready and child.stdout.readline(128) ==
                         b"Disposable native control listener started.\n",
                         "The disposable control listener did not start.")
-                return probe(phase, child)
+                return probe(phase, child, owner_copilot)
             finally:
                 child.stdout.close()
                 if child.poll() is None:
@@ -225,7 +338,7 @@ def run_boot(stage, launcher, phase):
             Path(ENDPOINT).unlink()
 
 
-def main(stage, inputs, pin):
+def main(stage, inputs, pin, owner_copilot=False):
     require(sys.platform == "darwin" and os.getuid() != 0 and os.getuid() == os.geteuid()
             and stage.is_absolute() and stage.resolve() == stage, "Use a private native proof stage.")
     private(stage, stat.S_IFDIR, 0o700)
@@ -235,10 +348,10 @@ def main(stage, inputs, pin):
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
-    require(run_boot(stage, launcher, "old") == 0,
-            "The legacy guest unexpectedly ran the fixed Copilot job.")
+    require(run_boot(stage, launcher, "old", owner_copilot) == 0,
+            "The legacy guest unexpectedly ran the selected Copilot job.")
     old = private(disk, stat.S_IFREG, 0o600)
-    count = run_boot(stage, launcher, "next")
+    count = run_boot(stage, launcher, "next", owner_copilot)
     new = private(disk, stat.S_IFREG, 0o600)
     require((old.st_dev, old.st_ino, old.st_size) == (new.st_dev, new.st_ino, new.st_size),
             "The replacement did not boot on the original disposable disk.")
@@ -246,7 +359,10 @@ def main(stage, inputs, pin):
     run.rmdir()
     for phase in ("old", "next"):
         Path(f"{phase}-console.log").unlink()
-    print(json.dumps({"oldBoot": True, "sameDisk": True, "events": count, "diskRemoved": True}))
+    receipt = {"oldBoot": True, "sameDisk": True, "events": count, "diskRemoved": True}
+    if owner_copilot:
+        receipt["ownerCopilot"] = True
+    print(json.dumps(receipt))
 
 
 if __name__ == "__main__":
@@ -255,10 +371,10 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        require(len(sys.argv) == 4,
-                "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA")
-        main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+        require(len(sys.argv) == 4 or sys.argv[4:] == ["--owner-copilot"],
+                "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA [--owner-copilot]")
+        main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], len(sys.argv) == 5)
     except KeyboardInterrupt:
         sys.exit("Disposable proof interrupted; retain the run directory for reconciliation.")
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(f"Disposable retained-disk proof failed: {error}")

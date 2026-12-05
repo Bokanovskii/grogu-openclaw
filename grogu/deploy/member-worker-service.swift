@@ -403,9 +403,12 @@ struct ControlRequest {
         let offset = try boundedInteger(object["offset"], maximum: total)
         let data = try chunk(result["data"])
         let limit = try boundedInteger(object["limit"], maximum: chunkLimit)
+        let eof = try boolean(result["eof"])
+        let atEnd = offset + data.count == total
+        // A running job can have no currently buffered output without reaching EOF.
         try require(
           data.count <= limit && offset + data.count <= total
-            && boolean(result["eof"]) == (offset + data.count == total),
+            && (eof ? atEnd : op == "workspace.output" || !atEnd),
           "Invalid returned file chunk.")
       case "workspace.edit":
         keys.insert("writtenBytes")

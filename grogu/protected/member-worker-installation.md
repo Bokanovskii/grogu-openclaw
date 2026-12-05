@@ -668,6 +668,15 @@ and VM settlement, and disk removal for a passing receipt. Do not retry or remov
 the proof disk if shutdown or ownership is uncertain. This is not installed
 acceptance.
 
+For owner-capable media, append `--owner-copilot` to the proof command. Use the
+admitted non-owner seed and control as `old/` and the owner-capable seed and
+control as `next/`. The driver requires the old worker to refuse owner execution.
+It then sends fixed input through the new worker and answers the SDK request with
+a fixed SSE response. The run contacts no model provider and uses no credentials.
+An `ownerCopilot: true` receipt records ordered text, usage, completion, and
+confirmed cleanup on the disposable disk. It does not qualify a live provider
+or enable the installed chat pilot.
+
 The disposable launcher retains up to 128 KiB of serial output per boot in its
 private run stage on failure and names the boot handshake phase if it refused.
 Inspect only the synthetic proof logs; the installed worker still discards its

@@ -3260,7 +3260,12 @@ that catalog instead. Enterprise tenant credentials always resolve the account
 first. Server-account selection checks access before and after the stored
 credential read. It does not reuse that check for later provider calls.
 The `copilotAccountMs` and `copilotCatalogMs` timing
-fields can overlap; do not add them to estimate the wait.
+fields can overlap; do not add them to estimate the wait. Ordinary lookups
+share one retry for a network failure or HTTP 5xx across both reads. The
+retry request has a five-second deadline and never selects or replays a runner.
+The private runtime log records `[protected-copilot-model-lookup]` with only
+the failed stage, error class, HTTP status when known, and retry decision.
+Pinned private-route qualification keeps its existing behavior.
 `thinking.nativeChoices` groups aliases for the same model effort.
 `thinking.orchestrationLevels` lists harness modes such as `ultra` separately.
 An absent native list means that the model's native choices are unknown.

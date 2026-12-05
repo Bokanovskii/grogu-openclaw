@@ -5269,11 +5269,11 @@ export function createProtectedHttp(options: {
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
-    const managedResearchCopilot =
-      managed && researchLane !== undefined && options.ownerCopilotScheduled === true;
+    const isolatedResearchCopilot =
+      managed && researchLane === "isolated" && options.ownerCopilotScheduled === true;
     const eligibleScheduledCopilot =
       trigger === "scheduled" &&
-      (managedResearchCopilot || (!managed && !researchLane)) &&
+      (isolatedResearchCopilot || (!managed && !researchLane)) &&
       (admission.contextAccess === "isolated" || (!managed && options.ownerCopilotScheduled)) &&
       !closeScheduledPersonalRead &&
       definition.model.provider === "github-copilot" &&

@@ -166,9 +166,17 @@ The guest journal stays in RAM, capped at 16 MiB. VM boot removes the old
 persistent journal and retires obsolete Grogu runtime images before admitting
 work. An hourly systemd timer cleans unused `/tmp` files after 7 days,
 `/var/tmp` files after 30 days, and downloaded package caches. The relay
-continues to expire idle turn scratch and only runs image cleanup when no
-workspace is open or opening. The existing container inventory guards protect
-stored containers, the pinned image, and unrelated images.
+removes a Copilot container, its child processes, and its scratch disk as part
+of handling exit, failure, or cancellation. It keeps bounded terminal output
+in memory until the caller reads it and closes the workspace, or the idle
+timeout expires. If cancellation arrives during container creation, the relay
+waits within the existing deadline so it can remove the container. The timer
+is a backstop for aged system files. Boot recovery cleans up owned work that a
+guest crash interrupts.
+
+The relay only runs image cleanup when no workspace is open or opening. The
+existing container inventory guards protect stored containers, the pinned
+image, and unrelated images.
 
 Bounded cleanup results and free-space samples cross the private boot control
 channel. The host checks every five minutes and keeps the results and a warning

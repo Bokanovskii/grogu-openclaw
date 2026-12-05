@@ -30,6 +30,7 @@ from member_worker_resources import (
 
 ROOT = GUEST_ROOT / "relay"
 LABEL = "ai.grogu.member-relay=v1"
+WORKSPACE_UNMOUNT_SECONDS = 30
 LANGUAGES = {
     "bash": ("/bin/bash", "--noprofile", "--norc", "--"),
     "python": ("/usr/bin/python3", "-B"),
@@ -54,7 +55,7 @@ class CommandRefused(Refused):
 
 
 def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,),
-            synthetic_diagnostics=False, cancel=None):
+            synthetic_diagnostics=False):
     """Only trusted engine/filesystem arguments reach this bounded adapter."""
     process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=True, env=ENVIRONMENT)
@@ -65,21 +66,13 @@ def command(args, seconds=4, limit=96 * 1024, deadline=None, return_codes=(0,),
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while True:
-                if cancel is not None and cancel.is_set():
-                    raise Refused("not-ready")
                 remaining = deadline - time.monotonic()
                 if not selector.get_map():
-                    try:
-                        process.wait(timeout=max(0.01, remaining) if cancel is None
-                                     else max(0, min(0.05, remaining)))
-                        break
-                    except subprocess.TimeoutExpired:
-                        if cancel is None or remaining <= 0:
-                            raise
-                        continue
+                    process.wait(timeout=max(0.01, remaining))
+                    break
                 if remaining <= 0:
                     raise CommandRefused(args, deadline - started, time.monotonic() - started)
-                for key, _ in selector.select(remaining if cancel is None else min(0.05, remaining)):
+                for key, _ in selector.select(remaining):
                     data = os.read(key.fd, 4096)
                     if not data:
                         selector.unregister(key.fileobj)
@@ -229,6 +222,7 @@ class Workspace:
         self.last_used = time.monotonic()
         self.closing = False
         self.settled = False
+        self.scratch_released = False
         self.lock = threading.RLock()
         # Custody is retained on any failure until the recovery owner can settle it.
         fd = os.open(self.image_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -260,18 +254,23 @@ class Workspace:
 
     def close(self):
         with self.lock:
-            if self.settled:
+            self.release_scratch()
+            self.settled = True
+
+    def release_scratch(self):
+        with self.lock:
+            if self.scratch_released:
                 return
             if self.worker is not None:
                 self.worker.close()
             wait_empty(self.group)
             self.staging_group.rmdir()
-            command(["umount", str(self.mount)], seconds=30)
+            command(["umount", str(self.mount)], seconds=WORKSPACE_UNMOUNT_SECONDS)
             command(["losetup", "--detach", self.loop])
             self.image_path.unlink()
             self.mount.rmdir()
             self.group.rmdir()
-            self.settled = True
+            self.scratch_released = True
 
 
 class Job:
@@ -310,6 +309,16 @@ class Job:
             self.network.close()
         if self.inference is not None:
             self.inference.close()
+
+    def wait_for_settlement(self):
+        timeout = 10
+        if self.owner_turn or self.copilot_proof:
+            # Create can spend the remaining execution budget. Scratch teardown
+            # also waits up to four seconds each for the file helper, cgroup and loop device.
+            timeout += max(0, self.started + EXECUTION_SECONDS - time.monotonic())
+            timeout += WORKSPACE_UNMOUNT_SECONDS + 3 * 4
+        self.thread.join(timeout=timeout)
+        return self.status()["settled"]
 
     def _require_current(self, workspace, identity):
         if (workspace is not self.workspace or workspace.job is not self
@@ -492,9 +501,10 @@ class Job:
             create_attempted = True
             phase = "container-create"
             if self.copilot_proof or self.owner_turn:
-                # First create can unpack the pinned OCI; it still spends the job's budget.
+                # Docker can still register a container after its CLI exits. Let an
+                # admitted create finish within its deadline, then check cancellation before launch.
                 command(args, seconds=EXECUTION_SECONDS, deadline=deadline,
-                        synthetic_diagnostics=self.copilot_proof, cancel=self.cancel)
+                        synthetic_diagnostics=self.copilot_proof)
             else:
                 command(args, deadline=deadline)
             if time.monotonic() - self.started >= EXECUTION_SECONDS:
@@ -570,6 +580,9 @@ class Job:
                     command(docker("rm", "--force", self.name))
                 if event_path is not None:
                     event_path.unlink(missing_ok=True)
+                if event_fd is not None:
+                    fd, event_fd = event_fd, None
+                    os.close(fd)
                 if self.inference is not None:
                     self.inference.settle()
                 if owner_input_path is not None:
@@ -592,6 +605,11 @@ class Job:
                         raise Refused("not-ready")
                 with self.lock:
                     self._restore_task_budget()
+                if self.owner_turn or self.copilot_proof:
+                    # These workspaces are single-use. Keep only bounded output in memory
+                    # so the caller can finish draining it after the disk is released.
+                    self.workspace.release_scratch()
+                with self.lock:
                     self.settled = True
                     self.state = "cancelled" if self.cancel.is_set() else "failed" if failed else "exited"
                 self.workspace.last_used = time.monotonic()

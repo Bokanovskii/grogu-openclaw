@@ -537,7 +537,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                 (root / "stage").mkdir()
                 workspace = SimpleNamespace(
                     mount=root, group=root, staging_group=root / "stage",
-                    closing=False, settled=False, job=None,
+                    closing=False, settled=False, job=None, release_scratch=MagicMock(),
                 )
                 job = engine_module.Job(
                     SimpleNamespace(available=True, image="fixed-test-image"), workspace,
@@ -547,17 +547,24 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                 job.activate.set()
                 started = job.started + engine_module.EXECUTION_SECONDS - remaining
                 elapsed = 0
+                create_done_at = cancel_at + 0.25 if cancel_at is not None else None
                 process = MagicMock(pid=321)
-                process.poll.return_value = None
+                process.returncode = 0
+
+                def create_done():
+                    return create_done_at is not None and elapsed >= create_done_at
+
+                process.poll.side_effect = lambda: 0 if create_done() else None
                 selector = MagicMock()
                 selector.__enter__.return_value = selector
-                selector.get_map.return_value = True
+                selector.get_map.side_effect = lambda: not create_done()
                 commands = []
 
                 def select_for(timeout):
                     nonlocal elapsed
-                    elapsed = round(elapsed + timeout, 3)
-                    if cancel_at is not None and elapsed >= cancel_at:
+                    next_event = cancel_at if not job.cancel.is_set() else create_done_at
+                    elapsed = round(min(elapsed + timeout, next_event or float("inf")), 3)
+                    if cancel_at is not None and elapsed >= cancel_at and not job.cancel.is_set():
                         job.request_cancel()
                     return []
 
@@ -582,7 +589,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                 self.assertEqual(len(commands), 2)
                 self.assertEqual(commands[0][1], "create")
                 self.assertEqual(commands[1][-3:], ["rm", "--force", job.name])
-                self.assertAlmostEqual(elapsed, cancel_at if cancel_at is not None else remaining)
+                self.assertAlmostEqual(elapsed, create_done_at if create_done_at is not None else remaining)
                 kill.assert_any_call(process.pid, engine_module.signal.SIGKILL)
 
     def test_direct_delayed_absence_refusal_keeps_phase_and_operation_without_reply_success(self):

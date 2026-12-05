@@ -307,10 +307,8 @@ class Relay:
 
     def close_workspace(self, workspace):
         try:
-            if workspace.job is not None:
-                workspace.job.thread.join(timeout=10)
-                if not workspace.job.status()["settled"]:
-                    raise Refused("not-ready")
+            if workspace.job is not None and not workspace.job.wait_for_settlement():
+                raise Refused("not-ready")
             workspace.close()
             with self.lock:
                 job = workspace.job

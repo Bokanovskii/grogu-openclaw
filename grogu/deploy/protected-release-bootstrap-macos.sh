@@ -399,13 +399,16 @@ try:
     digest(plist)
     if (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode)) != (0, 0, 0o644):
         raise ValueError("Entry launch definition differs from native ownership.")
-    if plistlib.loads(plist.read_bytes()) != {
+    entry_definition = {
         "Label": f"{label}.entry", "UserName": "groguProtected", "GroupName": "groguProtected",
         "WorkingDirectory": str(installed),
         "ProgramArguments": ["/usr/bin/env", "-i", f"HOME={home}", str(helpers / f"{label}-entry")],
-        "RunAtLoad": True, "KeepAlive": True, "ProcessType": "Background",
+        "RunAtLoad": True, "KeepAlive": True, "ProcessType": "Interactive",
         "ThrottleInterval": 30, "ExitTimeOut": 120,
-    }:
+    }
+    if plistlib.loads(plist.read_bytes()) not in (
+        entry_definition, {**entry_definition, "ProcessType": "Background"}
+    ):
         raise ValueError("Entry launch definition differs from the reviewed entry boundary.")
     if not legacy:
         for name in ("candidate", "candidate.tar", "preflight-home"):
@@ -546,7 +549,7 @@ cat > "$stage/entry.plist" <<PLIST
 <key>WorkingDirectory</key><string>$home/entry</string>
 <key>ProgramArguments</key><array><string>/usr/bin/env</string><string>-i</string><string>HOME=$home</string><string>$helpers/$label-entry</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-<key>ProcessType</key><string>Background</string>
+<key>ProcessType</key><string>Interactive</string>
 <key>ThrottleInterval</key><integer>30</integer>
 <key>ExitTimeOut</key><integer>120</integer>
 </dict></plist>

@@ -11,6 +11,7 @@ import {
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
 } from "./automations-chat/contract.js";
+import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import {
   activityToolName,
@@ -38,6 +39,7 @@ void test("allowed member tools have a specific activity label and category", ()
     ...SCRIPT_TOOL_NAMES,
     ...AUTOMATIONS_CHAT_TOOL_NAMES,
     ...AUTOMATIONS_AUTHORING_TOOL_NAMES,
+    ...MAIN_CONNECTOR_TOOL_NAMES,
     NEXT_CHECK_TOOL_NAME,
     NOTIFICATION_DECISION_TOOL_NAME,
     AUTOMATION_COMPLETE_TOOL_NAME,
@@ -49,6 +51,30 @@ void test("allowed member tools have a specific activity label and category", ()
     }),
     [],
   );
+});
+
+void test("live connector activity uses fixed labels without copying inputs or results", () => {
+  const input = { query: "private query", calendarId: "private calendar", path: "/private/path" };
+  const result = { results: [{ id: "private result" }], error: "private provider error" };
+  for (const [name, label, tool] of [
+    ["recent_messages", "Reading Messages", "Messages"],
+    ["gmail_search_threads", "Searching Gmail", "Gmail"],
+    ["calendar_list_events", "Reading calendar events", "Calendar"],
+    ["provider_recent_messages", "Using a tool", undefined],
+  ] as const) {
+    for (const status of ["running", "done", "failed"] as const) {
+      assert.deepEqual(projectActivity(name, "call", status), {
+        id: "call",
+        kind: "tool",
+        label,
+        status,
+      });
+    }
+    assert.equal(activityToolName(name), tool);
+    assert.equal(projectToolInput(name, input), undefined);
+    assert.equal(projectToolOutcome(name, result), undefined);
+    assert.deepEqual(projectToolResult(name, result), { sources: [], widgets: [] });
+  }
 });
 
 void test("web search sources show the framed title, not the model safety frame", () => {

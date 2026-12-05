@@ -1191,7 +1191,7 @@ async function runOwnerCopilotChat(
             baseUrl: accountModel.baseUrl,
             reasoningEffort: resolveOpenAIRequestReasoning(
               { ...accountModel.definition, provider, api: "openai-responses" },
-              "off",
+              turn.input.thinking ?? "off",
             ).effort,
             async resolveCredential(signal: AbortSignal) {
               await revalidateAccount();
@@ -1228,7 +1228,9 @@ async function runOwnerCopilotChat(
     !scripts ||
     !route ||
     turn.input.fallback ||
-    (turn.input.thinking !== undefined && turn.input.thinking !== "off") ||
+    (route.provider === "sparky" &&
+      turn.input.thinking !== undefined &&
+      turn.input.thinking !== "off") ||
     !text.trim() ||
     turn.privateReplay ||
     turn.automationDraft ||
@@ -1246,7 +1248,7 @@ async function runOwnerCopilotChat(
     throw new ProtectedError(
       422,
       "model_unavailable",
-      "This pilot supports plain Sparky or your own server GitHub Copilot account, without reasoning or attachments.",
+      "This pilot supports plain Sparky or your own server GitHub Copilot account, without attachments. Reasoning is available only with Copilot.",
     );
   }
   if (
@@ -1283,6 +1285,7 @@ async function runOwnerCopilotChat(
   const usage = makeZeroUsageSnapshot();
   let hasUsage = false;
   let emitted = false;
+  const reasoning: string[] = [];
   const reply = await scripts.runOwnerCopilotTurn(
     {
       memberId: turn.profileId,
@@ -1297,11 +1300,28 @@ async function runOwnerCopilotChat(
       model,
       prompt,
       ...route,
+      ...(route.provider === "github-copilot" &&
+      turn.input.thinking &&
+      turn.input.thinking !== "off"
+        ? {
+            async onReasoningSummary(summary: string) {
+              await turn.revalidate();
+              if (!reasoning.length && !emitted) {
+                turn.markTiming("firstProviderOutputMs");
+              }
+              reasoning.push(summary);
+              turn.reasoningLength(summary.length);
+              await turn.reasoning(summary);
+            },
+          }
+        : {}),
       async onEvent(event) {
         turn.assertCurrent();
         if (event.type === "delta") {
           if (!emitted) {
-            turn.markTiming("firstProviderOutputMs");
+            if (!reasoning.length) {
+              turn.markTiming("firstProviderOutputMs");
+            }
             emitted = true;
           }
           await turn.delta(event.text);
@@ -1321,7 +1341,9 @@ async function runOwnerCopilotChat(
     throw new ProtectedError(502, "provider_failed", "The model returned invalid usage.");
   }
   if (!emitted) {
-    turn.markTiming("firstProviderOutputMs");
+    if (!reasoning.length) {
+      turn.markTiming("firstProviderOutputMs");
+    }
     await turn.delta(reply);
     await turn.revalidate();
   }
@@ -1333,7 +1355,10 @@ async function runOwnerCopilotChat(
     assertCurrent: turn.assertCurrent,
     message: {
       role: "assistant",
-      content: [{ type: "text", text: reply }],
+      content: [
+        ...(reasoning.length ? [{ type: "thinking" as const, thinking: reasoning.join("") }] : []),
+        { type: "text", text: reply },
+      ],
       api: route.provider === "github-copilot" ? "openai-responses" : "openai-completions",
       provider,
       model,

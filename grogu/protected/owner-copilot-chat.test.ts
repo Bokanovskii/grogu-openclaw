@@ -81,6 +81,9 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
           assert.equal(input.provider, "github-copilot");
           assert.equal(input.baseUrl, copilotBase);
           assert.equal(await input.resolveCredential(invocation.signal), token);
+          assert.equal(input.reasoningEffort, "medium");
+          assert.ok(input.onReasoningSummary);
+          await input.onReasoningSummary("Checking the answer.");
         }
         const reply = ["First reply.", "Second reply.", "Luna reply."][prompts.length - 1];
         assert.ok(reply);
@@ -143,7 +146,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
         body: {
           text,
           ...route,
-          thinking: "off",
+          thinking: route.provider === "github-copilot" ? "medium" : "off",
           ...(route.provider === "sparky" ? { requestId: randomUUID() } : {}),
         },
       },
@@ -156,11 +159,18 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       .map((line) => JSON.parse(line));
     assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
     assert.ok(events.some((event) => event.type === "delta" && event.text === reply));
+    if (route.provider === "github-copilot") {
+      assert.deepEqual(
+        events.filter((event) => event.type === "reasoning"),
+        [{ type: "reasoning", text: "Checking the answer." }],
+      );
+    }
   }
   assert.equal(prompts[0], "First question.");
   assert.ok(prompts[1]?.includes("First question."));
   assert.ok(prompts[1]?.includes("First reply."));
   const { chat: saved } = await ok(await call("admin", `/chats/${chat.id}`));
+  assert.equal(saved.messages.at(-1)?.reasoning, "Checking the answer.");
   assert.deepEqual(
     saved.messages.map(({ role, text }: { role: string; text: string }) => [role, text]),
     [

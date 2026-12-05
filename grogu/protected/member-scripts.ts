@@ -38,6 +38,7 @@ import {
   type OwnerAutomationTool,
 } from "./member-worker-owner-inference.js";
 import { exchangeOwnerWorkerTurn } from "./member-worker-owner-turn.js";
+import { ownerSdkConnectorDefinitions } from "./owner-sdk-connectors.js";
 import {
   isScriptExecute,
   isScriptInput,
@@ -269,6 +270,7 @@ export function createProtectedScriptBroker(options: {
     operation: WorkspaceRequest,
     fields: T,
     cleanup = false,
+    assertReleaseCurrent?: () => void,
   ) {
     const operationPromise = request(
       {
@@ -284,7 +286,10 @@ export function createProtectedScriptBroker(options: {
               unavailable();
             }
           }
-        : () => owned(scope),
+        : () => {
+            owned(scope);
+            assertReleaseCurrent?.();
+          },
       cleanup ? undefined : scope.lifetime.signal,
     );
     return track(scope, operationPromise);
@@ -1168,6 +1173,7 @@ export function createProtectedScriptBroker(options: {
           | "images"
           | "imageHistory"
           | "automationTools"
+          | "mainConnectors"
         > & {
           scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
           documentTool?: OwnerAutomationTool;
@@ -1189,6 +1195,7 @@ export function createProtectedScriptBroker(options: {
         imageHistory,
         extendedContext,
         automationTools,
+        mainConnectors,
         ...turnInput
       } = input;
       if (
@@ -1199,7 +1206,8 @@ export function createProtectedScriptBroker(options: {
           images?.length ||
           imageHistory ||
           extendedContext ||
-          automationTools) &&
+          automationTools ||
+          mainConnectors) &&
           input.provider !== "github-copilot") ||
         (documentTool && automationTools) ||
         publicWebTools?.some(({ name }) => !isOwnerPublicWebTool(name))
@@ -1352,24 +1360,28 @@ export function createProtectedScriptBroker(options: {
           imageHistory,
           ...(extendedContext && { extendedContext: { ...extendedContext, prompt: input.prompt } }),
           automationTools: hostTools,
+          mainConnectors,
         });
+        const toolDefinitions = [
+          ...hostTools.map(({ name, description, parameters }) => ({
+            name,
+            description,
+            parameters,
+          })),
+          ...ownerSdkConnectorDefinitions(mainConnectors),
+        ];
         return await exchangeOwnerWorkerTurn({
           ...turnInput,
           ...(extendedContext && { prompt: OWNER_WORKER_EXTENDED_PROMPT }),
           ...(webSearch && { webSearch: true }),
           ...(admittedSkills && { skillsRead: true }),
           ...(scriptTool && { scriptTools: ownerScriptTools }),
-          ...(hostTools?.length && {
-            automationTools: hostTools.map(({ name, description, parameters }) => ({
-              name,
-              description,
-              parameters,
-            })),
-          }),
+          ...(toolDefinitions.length && { automationTools: toolDefinitions }),
           infer,
           jobId: randomUUID(),
           signal: scope.lifetime.signal,
-          command: (operation, fields) => command(scope, operation, fields),
+          command: (operation, fields, assertReleaseCurrent) =>
+            command(scope, operation, fields, false, assertReleaseCurrent),
         });
       } finally {
         try {

@@ -18,6 +18,10 @@ import {
 } from "./automations-chat/contract.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
+import type {
+  MainConnectorBindings,
+  MainConnectorToolName,
+} from "./main-connector-tools/contract.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   OWNER_WORKER_EXTENDED_PROMPT,
@@ -28,6 +32,7 @@ import {
   ownerWorkerToolLimit,
 } from "./member-worker-contract.js";
 import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.js";
+import { ownerSdkConnectorDefinitions, ownerSdkConnectorResult } from "./owner-sdk-connectors.js";
 import { ownerScriptTools, type OwnerScriptToolName } from "./script-tools/contract.js";
 
 const responseLimit = 4 * 1024 * 1024;
@@ -406,6 +411,7 @@ export function createOwnerWorkerInference(options: {
     signal: AbortSignal,
   ) => Promise<string>;
   automationTools?: readonly OwnerAutomationTool[];
+  mainConnectors?: MainConnectorBindings;
   images?: readonly ImageContent[];
   imageHistory?: OwnerImageHistory;
   extendedContext?: { prompt: string; size: number; maxOutputTokens: number };
@@ -428,6 +434,9 @@ export function createOwnerWorkerInference(options: {
   const skillDirectory = skills && formatProtectedSkillDirectory(skills.catalog);
   const scriptTool = copilot ? options.scriptTool : undefined;
   const automationTools = copilot ? (options.automationTools ?? []) : [];
+  const mainConnectors = copilot ? options.mainConnectors : undefined;
+  const connectorDefinitions = ownerSdkConnectorDefinitions(mainConnectors);
+  const toolLimit = ownerWorkerToolLimit([...automationTools, ...connectorDefinitions]);
   if (
     automationTools.some(
       ({ name }) => !ownerAutomationNames.has(name) && !isOwnerPublicWebTool(name),
@@ -445,6 +454,7 @@ export function createOwnerWorkerInference(options: {
       description,
       parameters,
     })),
+    ...connectorDefinitions,
   ];
   const destination = new URL(options.baseUrl);
   if (
@@ -464,12 +474,19 @@ export function createOwnerWorkerInference(options: {
   let toolCalls = 0;
   let pending: PendingTool | undefined;
   let responseBytes = 0;
+  const releasedConnectors = new Set<MainConnectorToolName>();
 
+  const assertReleasedConnectorsCurrent = () => {
+    for (const name of releasedConnectors) {
+      mainConnectors?.assertReleaseCurrent(name);
+    }
+  };
   const check = () => {
     authority.signal.throwIfAborted();
     authority.assertCurrent();
+    assertReleasedConnectorsCurrent();
   };
-  return async function* (bytes: Uint8Array, lifetime: AbortSignal) {
+  async function* infer(bytes: Uint8Array, lifetime: AbortSignal) {
     const signal = AbortSignal.any([authority.signal, lifetime]);
     check();
     signal.throwIfAborted();
@@ -509,6 +526,8 @@ export function createOwnerWorkerInference(options: {
       const query = call.name === "web_search" ? readWebSearchQuery(args) : undefined;
       const script = ownerScriptTools.find(({ name }) => name === call.name);
       const automation = automationTools.find(({ name }) => name === call.name);
+      const connector = connectorDefinitions.find(({ name }) => name === call.name);
+      let releasedConnector: MainConnectorToolName | undefined;
       let output: string;
       if (webSearch && query !== undefined) {
         output = await webSearch(call.call_id, query, signal);
@@ -525,6 +544,12 @@ export function createOwnerWorkerInference(options: {
         output = skill.guidance;
       } else if (script && scriptTool) {
         output = await scriptTool(script.name, call.call_id, args, signal);
+      } else if (mainConnectors && connector && Value.Check(connector.parameters, args)) {
+        const result = await mainConnectors.read(connector.name, signal);
+        if (result.status === "ok") {
+          releasedConnector = connector.name;
+        }
+        output = ownerSdkConnectorResult(result);
       } else if (automation) {
         const result = await automation.execute(
           call.call_id,
@@ -544,6 +569,10 @@ export function createOwnerWorkerInference(options: {
       signal.throwIfAborted();
       if (!output || Buffer.byteLength(output) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
         throw responseFailure();
+      }
+      if (mainConnectors && releasedConnector) {
+        mainConnectors.assertReleaseCurrent(releasedConnector);
+        releasedConnectors.add(releasedConnector);
       }
       yield Buffer.from(
         `data: ${JSON.stringify({ textResultForLlm: output, resultType: "success" })}\n\n`,
@@ -625,7 +654,7 @@ export function createOwnerWorkerInference(options: {
     const preserveReasoning = Boolean(
       definitions.length && reasoningEffort && reasoningEffort !== "none",
     );
-    const offered = toolCalls < ownerWorkerToolLimit(automationTools) ? definitions : [];
+    const offered = toolCalls < toolLimit ? definitions : [];
     const body = JSON.stringify(
       copilot
         ? {
@@ -803,5 +832,6 @@ export function createOwnerWorkerInference(options: {
       return "continue" as const;
     }
     return undefined;
-  };
+  }
+  return Object.assign(infer, { assertReleasedConnectorsCurrent });
 }

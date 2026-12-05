@@ -1004,6 +1004,11 @@ On Grogubot, read the daily totals with
 If the output says `truncated: true`, the totals cover only the last 4 MiB of
 the current log and can omit earlier batches.
 
+The owner SDK broker can carry the host's bounded Messages and Gmail read tools
+on matching worker media. No live route binds these tools to the SDK yet. The
+adapter accepts only reads granted by the host and does not change public web
+tool availability. Calendar stays on its existing route.
+
 When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.
 The test account stays out of the people directory. It can use the confined

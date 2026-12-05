@@ -147,6 +147,91 @@ test("owner inference advertises browser tools and returns the host's public pag
   assert.match(Buffer.concat(frames).toString(), /Synthetic public page\./u);
 });
 
+test("owner connector results retain their grant and do not remove public tools", async (t) => {
+  const model = "fixture-model";
+  const call = {
+    type: "function_call",
+    status: "completed",
+    call_id: "call_connector",
+    name: "recent_messages",
+    arguments: "{}",
+  };
+  for (const revoked of [false, true]) {
+    let released = false;
+    let requests = 0;
+    const infer = createOwnerWorkerInference({
+      authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
+      provider: "github-copilot",
+      baseUrl: "https://api.individual.githubcopilot.com",
+      model,
+      resolveCredential: async () => "synthetic",
+      webSearch: async () => "Synthetic public search result.",
+      mainConnectors: {
+        names: ["calendar_list_events", "recent_messages"],
+        async read(name) {
+          assert.equal(name, "recent_messages");
+          return { status: "ok", text: "Synthetic connector result." };
+        },
+        assertReleaseCurrent(name) {
+          assert.equal(name, "recent_messages");
+          if (released && revoked) {
+            throw new Error("Synthetic connector grant revoked.");
+          }
+        },
+      },
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        assert.deepEqual(
+          body.tools.map(({ name }: { name: string }) => name),
+          ["web_search", "recent_messages"],
+        );
+        if (++requests === 2) {
+          assert.match(body.input.at(-1).output, /Synthetic connector result/u);
+          assert.doesNotMatch(body.input.at(-1).output, /guest copy/u);
+        }
+        return new Response(
+          `data: ${JSON.stringify({
+            type: "response.completed",
+            response: {
+              status: "completed",
+              output: requests === 1 ? [call] : [],
+            },
+          })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    const collect = async (bytes: Uint8Array) => {
+      const frames: Uint8Array[] = [];
+      for await (const frame of infer(bytes, t.signal)) {
+        frames.push(frame);
+      }
+      return Buffer.concat(frames).toString();
+    };
+    const encode = (input: object) => Buffer.from(JSON.stringify(input));
+    await collect(request(model));
+    assert.match(
+      await collect(
+        encode({ type: "alcove.tool", id: call.call_id, name: call.name, arguments: {} }),
+      ),
+      /Synthetic connector result/u,
+    );
+    released = true;
+    const followUp = encode({
+      model,
+      stream: true,
+      messages: [{ role: "tool", tool_call_id: call.call_id, content: "guest copy" }],
+    });
+    if (revoked) {
+      await assert.rejects(collect(followUp), /Synthetic connector grant revoked/u);
+      assert.equal(requests, 1);
+    } else {
+      await collect(followUp);
+      assert.equal(requests, 2);
+    }
+  }
+});
+
 test("owner Copilot OAuth translates Responses into the installed SDK stream", async (t) => {
   const model = "gpt-6-luna";
   const summaries: string[] = [];

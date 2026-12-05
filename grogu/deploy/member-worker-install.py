@@ -35,6 +35,14 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "worker": "76dd9c345334182548d9c24bac76eb1b4ed1a56f5004ea1929a3663ee77572c1",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
+    "seed.iso": "90b509a1b4925108f675a9ac9295da2ea0ba35559d4f7a2719ffd9df600f1b01",
+    "control.iso": "bad623812360ecad3a06fb1f6db6e10fd233d92121d5ef53d32d67d4d36942a3",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "57ab3e3825f3bd3ca2baa993e1cd5d0d570385149ef4172db0e62f85a6d0f1a8",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
@@ -42,8 +50,6 @@ PRODUCTION_PINS = {
     "control.iso": "7a4cdf54c5b7cd15ef2c179e7a131a3f379e327144b528c87fa66f94d0cc93a6",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
-# Set only in a reviewed installer that also pins the replacement payload.
-MEDIA_REPLACEMENT_FROM_PINS = None
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2

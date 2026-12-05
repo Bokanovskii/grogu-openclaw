@@ -13,17 +13,17 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The admitted replacement candidate was composed from production producer
-`41a7cb70b2e5dac672d1f1b64215f57fa99437ff`, targeting the literal guest closure
-`7e5be083fae124fabd0c41922b9fa8a8bd8b1722`, integrated at
-`8a5727219a62deda97cc028ec5cac2498e516b71`.
+The admitted replacement candidate was composed from
+`f3ea5d3fd0e145cbe237ddd20fa6f9bfa15cff71`, with synthetic Copilot relay closure
+`7c7daa1f3dc1fdd904742f7f51a69827eeca818c`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-The `worker` pin now binds the supplemental-group and socket-directory repairs below. It was built with
-`member-worker-build.sh --service` from this source on the arm64 target host (Swift 6.4.2).
-The other five pins and guest artifacts are unchanged.
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The disposable
+two-boot proof qualified the new seed and control images on the same disk.
+The transition also adopts the independently verified arm64 service binary.
+The kernel, initrd, and root image pins stay unchanged.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.

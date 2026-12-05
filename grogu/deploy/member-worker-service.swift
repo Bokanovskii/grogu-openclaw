@@ -311,7 +311,7 @@ struct ControlRequest {
         let phase = action["phase"] as? String
       else { throw WorkerError.refused("Invalid owner inference action.") }
       switch phase {
-      case "poll", "finish":
+      case "poll", "finish", "continue":
         try require(Set(action.keys) == ["phase"], "Unexpected owner inference fields.")
       case "status":
         try require(Set(action.keys) == ["phase", "status"], "Unexpected owner inference fields.")

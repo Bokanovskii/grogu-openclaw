@@ -207,6 +207,21 @@ for language in ["bash", "python", "node", "browser"] {
       "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
     ]))
 }
+let continueInference: [String: Any] = [
+  "version": workerVersion, "op": "owner.inference", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "action": ["phase": "continue"],
+]
+let continued = try ControlRequest(json(continueInference))
+try continued.validateResponse(
+  json([
+    "version": workerVersion, "op": "owner.inference", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
+  ]))
+expectRefusal {
+  var invalid = continueInference
+  invalid["action"] = ["phase": "continue", "limit": 256]
+  _ = try ControlRequest(json(invalid))
+}
 let localProbe = try ControlRequest(
   json(["version": workerVersion, "op": "readiness.networkless", "requestId": requestID]))
 try localProbe.validateResponse(

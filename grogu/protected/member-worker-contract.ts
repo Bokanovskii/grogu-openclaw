@@ -85,7 +85,7 @@ export type WorkspaceRequest =
       op: "owner.inference";
       jobId: string;
       action:
-        | { phase: "poll" | "finish" }
+        | { phase: "poll" | "finish" | "continue" }
         | { phase: "status"; status: 200 }
         | { phase: "data"; data: string };
     }

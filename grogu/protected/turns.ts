@@ -1265,21 +1265,25 @@ async function runOwnerCopilotChat(
       (message) => message.attachments?.length || message.files?.length || message.widgets?.length,
     )
   ) {
-    throw new ProtectedError(
-      422,
-      "model_unavailable",
-      "This pilot supports plain Sparky or your own server GitHub Copilot account, without attachments. Reasoning is available only with Copilot.",
-    );
+    return {
+      ineligible: new ProtectedError(
+        422,
+        "model_unavailable",
+        "This pilot supports plain Sparky or your own server GitHub Copilot account, without attachments. Reasoning is available only with Copilot.",
+      ),
+    };
   }
   if (
     turn.input.contextSize !== undefined &&
     turn.input.contextSize !== accountModel?.model.contextSizes?.default
   ) {
-    throw new ProtectedError(
-      422,
-      "context_size_unavailable",
-      "This pilot supports only the model's default context size.",
-    );
+    return {
+      ineligible: new ProtectedError(
+        422,
+        "context_size_unavailable",
+        "This pilot supports only the model's default context size.",
+      ),
+    };
   }
   const prompt = history.length
     ? `Continue the following conversation and answer its last user message.\n${JSON.stringify([
@@ -1323,12 +1327,15 @@ async function runOwnerCopilotChat(
     ) >
     32 * 1024
   ) {
-    throw new ProtectedError(
-      422,
-      "invalid_request",
-      "This conversation is too long for the Copilot pilot.",
-    );
+    return {
+      ineligible: new ProtectedError(
+        422,
+        "invalid_request",
+        "This conversation is too long for the Copilot pilot.",
+      ),
+    };
   }
+  // From here, errors must not start the same turn on another runner.
   await turn.revalidate();
   await turn.saveUserMessage();
   await turn.revalidate();
@@ -1636,6 +1643,7 @@ async function runOwnerCopilotChat(
     id: model,
     ...(turn.ownerCopilot?.testGrantId ? { accountGrantId: turn.ownerCopilot.testGrantId } : {}),
   });
+  return undefined;
 }
 
 export function createCanonicalProtectedTurns(options: {
@@ -1669,8 +1677,9 @@ export function createCanonicalProtectedTurns(options: {
       let { provider, model } = turn.input;
       const { config } = options;
       if (turn.ownerCopilot && !turn.privateReplay) {
+        let declined: Awaited<ReturnType<typeof runOwnerCopilotChat>>;
         try {
-          return await runOwnerCopilotChat(turn, {
+          declined = await runOwnerCopilotChat(turn, {
             copilotTestWebSearch: options.copilotTestWebSearch,
             config,
             agentDir: options.agentDir,
@@ -1678,8 +1687,16 @@ export function createCanonicalProtectedTurns(options: {
             baseUrl: config.models?.providers?.sparky?.baseUrl,
             resolveCredential: options.resolveSparkyKey,
           });
+          if (!declined) {
+            return;
+          }
+          if (turn.input.accountGrantId) {
+            throw declined.ineligible;
+          }
         } finally {
-          options.scripts?.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
+          if (!declined || turn.input.accountGrantId) {
+            options.scripts?.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
+          }
         }
       }
       const replayDestination = turn.privateReplayDestination;

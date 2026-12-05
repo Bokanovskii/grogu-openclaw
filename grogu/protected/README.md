@@ -903,8 +903,11 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `sparkySecret`     | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `storageLimits`    | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
-For the owner Copilot pilot, keep the model's default context size. The
-serialized worker input is limited to 32 KiB.
+The owner pilot selects a runner before starting the turn. Requests for extended
+context, attachments, unsupported reasoning, or other features the SDK cannot
+handle stay on the embedded runner. The serialized SDK input is limited to 32
+KiB. An SDK error after selection does not retry the turn on the embedded
+runner. The hidden test grant remains SDK-only.
 
 When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.

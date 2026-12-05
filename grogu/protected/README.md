@@ -2367,6 +2367,13 @@ if marked private, get no connector tools from that binding. Neither a turn
 request nor a model can select a target or change the operation. This source
 support does not register a host or deploy a privacy-transition caller.
 
+Main and owner-private ordinary chat connector tools report `ok` only after
+the server releases the read. An `ok` result can contain an empty list.
+`unavailable` contains no results and does not mean that the list is empty.
+The model receives instructions to report the failed read instead of guessing
+a count. The server still blocks private model requests if authority over
+previously released data ends.
+
 The durable marker also limits model routing and tools on later turns in Main
 and in ordinary chats reserved as owner-private. The
 [pilot destination decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7414208067)

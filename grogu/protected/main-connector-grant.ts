@@ -6,8 +6,10 @@ import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admis
 import { isExactProtectedMainChat, isExactProtectedOrdinaryChat } from "./chats.js";
 import type { ExistingOrdinaryChatPrivacyTarget } from "./deployment-control.js";
 import {
+  MAIN_CONNECTOR_READ_NOT_RELEASED,
   MAIN_CONNECTOR_TOOL_NAMES,
   type MainConnectorBindings,
+  type MainConnectorReadOutcome,
   type MainConnectorToolName,
 } from "./main-connector-tools/contract.js";
 import {
@@ -77,8 +79,6 @@ type Scope = Readonly<{
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
 }>;
-
-const notReleased = () => new Error("The private connection read was not released.");
 
 export type MainConnectorGrant = Readonly<{
   forTurn: (turn: ProtectedTurn) => Promise<MainConnectorBindings | undefined>;
@@ -200,12 +200,17 @@ export function createMainConnectorGrant(
         async read(name, signal) {
           const read = reads.get(name);
           if (!read || used.has(name)) {
-            throw notReleased();
+            throw new Error(MAIN_CONNECTOR_READ_NOT_RELEASED);
           }
           used.add(name);
-          const result = await read(signal);
+          let outcome: MainConnectorReadOutcome;
+          try {
+            outcome = { status: "ok", text: await read(signal) };
+          } catch {
+            outcome = { status: "unavailable" };
+          }
           await scope.revalidate();
-          return result;
+          return outcome;
         },
       };
     },

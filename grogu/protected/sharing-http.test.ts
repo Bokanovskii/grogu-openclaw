@@ -4544,6 +4544,7 @@ void test("legacy public automation data remains private at the HTTP boundary", 
       completedAtMs: 2_000,
       automationName: automation.name,
       privateFinalText: "Synthetic legacy result.",
+      notify: true,
       transcript: { sessionKey: "synthetic-session-key", sessionId: randomUUID() },
     },
     {
@@ -4725,9 +4726,23 @@ void test("legacy public automation data remains private at the HTTP boundary", 
     (await ok(await call("owner", "/automations/inbox", {}, capabilities))).entries.map(
       (entry: { runId: string }) => entry.runId,
     ),
-    [],
+    [runId],
   );
   // A legacy (non-isolated) run never gives followers a receipt.
+  assert.deepEqual(
+    (await ok(await call("recipient", "/automations/inbox", {}, capabilities))).entries,
+    [],
+  );
+  // A stale follower receipt from before isolation was required stays hidden, because the
+  // public result it names is denied.
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.prepare(
+      "INSERT INTO protected_automation_owner_inbox (run_id, automation_id, profile_id, result_id, created_at_ms, charged_bytes) VALUES (?, ?, ?, ?, 2001, 1)",
+    ).run(runId, automation.id, id("recipient"), run.id);
+  } finally {
+    db.close();
+  }
   assert.deepEqual(
     (await ok(await call("recipient", "/automations/inbox", {}, capabilities))).entries,
     [],

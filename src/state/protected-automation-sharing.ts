@@ -430,7 +430,7 @@ export function setProtectedAutomationSubscription(
   input: FollowRef & { subscribed: boolean; now: number },
 ): boolean {
   return write(database, "protected.automationSharing.subscription", (db) => {
-    if (!followerGrant(db, input) || !isIsolatedAutomation(db, input.automationId)) {
+    if (!followerGrant(db, input)) {
       return false;
     }
     setSubscription(db, input, input.subscribed ? input.now : undefined);
@@ -543,7 +543,10 @@ export function listProtectedAutomationInboxRecipients(
     : [];
 }
 
-/** The owner of a published automation the caller currently follows, for reading inbox receipts. */
+/**
+ * The owner of a published, isolated automation the caller currently follows. Inbox receipts and
+ * public results share this grant, so a stale receipt never outlives its result's public access.
+ */
 export function readProtectedAutomationFollowerGrant(
   database: OpenClawStateDatabase,
   input: FollowRef,
@@ -557,7 +560,8 @@ function followerGrant(db: DatabaseSync, input: FollowRef): { ownerProfileId: st
     ownerProfileId !== input.profileId &&
     publishedAt(db, input.automationId) !== undefined &&
     isActiveMember(db, input.profileId) &&
-    followRole(db, input.automationId, input.profileId)?.role === "follower"
+    followRole(db, input.automationId, input.profileId)?.role === "follower" &&
+    isIsolatedAutomation(db, input.automationId)
     ? { ownerProfileId }
     : undefined;
 }

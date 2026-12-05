@@ -515,13 +515,18 @@ class BootstrapTests(unittest.TestCase):
         image = "sha256:" + "a" * 64
         image_ref = "docker.io/library/grogu-runtime@" + image
         seccomp = "b" * 64
-        for seed, media_owner in ((False, False), (True, False), (False, True), (True, True)):
+        for seed, media_owner, no_space in (
+            (False, False, False), (True, False, False), (False, True, False),
+            (True, True, False), (True, True, True),
+        ):
             with self.subTest(seed=seed, media_owner=media_owner):
                 pins = {"image": image_ref, "seccompSha256": seccomp, "copilotControlProof": True}
                 if seed:
                     pins["ownerCopilot"] = True
                 boot = control.GuestBoot(pins)
                 boot.phase = "initializing"
+                boot.boot_id = "11111111-1111-4111-8111-111111111111"
+                boot.sample = 1796000000000000000
                 relay = MagicMock()
                 engine = MagicMock()
                 modules = {
@@ -534,11 +539,23 @@ class BootstrapTests(unittest.TestCase):
                                        COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
                                        EVIDENCE={"seccompSHA256": seccomp},
                                        inspect_service_oci=MagicMock(),
-                                       import_runtime=MagicMock(return_value=image_ref)):
+                                       import_runtime=MagicMock(
+                                           return_value=image_ref,
+                                           side_effect=OSError(28, "private path") if no_space else None)):
                     boot.initialize()
-                if seed != media_owner:
+                if no_space or seed != media_owner:
                     self.assertEqual(boot.phase, "failed")
                     relay.assert_not_called()
+                    ready = {"version": "member-worker-boot-v1", "op": "ready",
+                             "bootId": boot.boot_id, "guestBootId": boot.guest_id, "control": False}
+                    with patch.object(control.os, "geteuid", return_value=0):
+                        result = boot.reply(ready)
+                        self.assertIs(result["ready"], False)
+                        self.assertEqual(result["failure"],
+                                         {"phase": "image-import", "reason": "no-space"} if no_space
+                                         else {"phase": "media", "reason": "refused"})
+                        with self.assertRaisesRegex(ValueError, "custody is unavailable"):
+                            boot.reply({**ready, "control": True})
                 else:
                     self.assertEqual(boot.phase, "ready")
                     relay.assert_called_once_with(engine, copilot_proof=True,

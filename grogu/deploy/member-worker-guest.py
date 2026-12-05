@@ -1,5 +1,6 @@
 """Fixed operator bootstrap/build/proof. No member input or root-shell RPC."""
 
+import errno
 import hashlib
 import importlib.util
 import json
@@ -904,6 +905,7 @@ class GuestBoot:
         self.boot_id = None
         self.sample = None
         self.phase = "hello"
+        self.failure = None
         self.lock = threading.RLock()
         self.relay = None
         self.thread = None
@@ -922,7 +924,7 @@ class GuestBoot:
 
     def reply(self, request):
         with self.lock:
-            require(os.geteuid() == 0 and self.phase not in ("failed", "stopping"),
+            require(os.geteuid() == 0 and self.phase != "stopping",
                     "Guest boot custody is unavailable.")
             require(self.phase == "ready" or time.monotonic() < self.deadline,
                     "Guest initialization exceeded its cold-start deadline.")
@@ -933,6 +935,11 @@ class GuestBoot:
                 return {**request, "guestBootId": self.guest_id}
             require(request["bootId"] == self.boot_id and request["guestBootId"] == self.guest_id,
                     "Guest boot generation changed.")
+            if self.phase == "failed":
+                require(op == "ready" and request["control"] is False and self.failure is not None,
+                        "Guest boot custody is unavailable.")
+                return {**request, "ready": False, "failure": self.failure,
+                        "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": time.time_ns()}
             if op == "clock":
                 require(self.phase == "hello" and self.boot_id is not None, "Guest clock was already consumed.")
                 self.phase = "clock-consumed"
@@ -981,9 +988,11 @@ class GuestBoot:
         from member_worker_relay_engine import Engine
         from member_worker_relay_protocol import Refused
         engine = None
+        phase = "bootstrap"
         try:
             END = self.deadline
             bootstrap()
+            phase = "media"
             require(IMAGE_DIGEST == self.pins["image"].split("@", 1)[1]
                     and EVIDENCE["seccompSHA256"] == self.pins["seccompSha256"],
                     "Guest media differs from production admission.")
@@ -994,9 +1003,11 @@ class GuestBoot:
             require(self.initializing(), "Guest initialization lost its boot authority.")
             inspect_service_oci(MEDIA / "inputs.tar", IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
+            phase = "image-import"
             image = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST, inventory=False)
             require(image == self.pins["image"], "Imported image differs from production admission.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
+            phase = "engine"
             engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
@@ -1010,8 +1021,11 @@ class GuestBoot:
                 engine = None
         except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError,
                 tarfile.TarError, KeyError, StopIteration) as error:
+            no_space = (isinstance(error, OSError) and error.errno == errno.ENOSPC
+                        or isinstance(error, ValueError) and "no space left on device" in str(error).lower())
             with self.lock:
                 if self.phase != "stopping":
+                    self.failure = {"phase": phase, "reason": "no-space" if no_space else "refused"}
                     self.phase = "failed"
             print(f"Private guest initialization refused: {error}", file=sys.stderr)
         finally:

@@ -121,6 +121,16 @@ struct BootExchange {
         && readback <= epoch + Int(maximumElapsed) + drift
         && readback <= received.unixNs + drift && received.unixNs >= sent.unixNs,
       "Guest clock readback is outside the measured boot interval.")
+    if op == "ready", !control, let failure = object["failure"] {
+      keys.insert("failure")
+      guard Set(object.keys) == keys, try boolean(object["ready"]) == false,
+        let diagnostic = failure as? [String: Any], Set(diagnostic.keys) == ["phase", "reason"],
+        let phase = diagnostic["phase"] as? String,
+        ["bootstrap", "media", "image-import", "engine"].contains(phase),
+        let reason = diagnostic["reason"] as? String, ["refused", "no-space"].contains(reason)
+      else { throw WorkerError.refused("Invalid guest startup diagnostic.") }
+      throw WorkerError.refused("Guest initialization failed in \(phase) (\(reason)).")
+    }
     try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
     if op == "clock" {
       return BootProof(

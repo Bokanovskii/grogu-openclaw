@@ -203,9 +203,25 @@ def validate_boot_request(value):
     return value
 
 
+BOOT_FAILURE_PHASES = {"bootstrap", "media", "image-import", "engine"}
+BOOT_FAILURE_REASONS = {"refused", "no-space"}
+
+
 def validate_boot_response(request, value):
+    fields = BOOT_RESPONSE_FIELDS[request["op"]]
+    if (request["op"] == "ready" and not request["control"]
+            and isinstance(value, dict) and "failure" in value):
+        failure = value["failure"]
+        if (value.get("ready") is not False or not isinstance(failure, dict)
+                or set(failure) != {"phase", "reason"}
+                or not isinstance(failure["phase"], str)
+                or failure["phase"] not in BOOT_FAILURE_PHASES
+                or not isinstance(failure["reason"], str)
+                or failure["reason"] not in BOOT_FAILURE_REASONS):
+            raise Refused("invalid_fields")
+        fields = fields | {"failure"}
     if (not isinstance(value, dict)
-            or set(value) != set(request) | BOOT_RESPONSE_FIELDS[request["op"]]
+            or set(value) != set(request) | fields
             or any(type(value[name]) is not type(expected) or value[name] != expected
                    for name, expected in request.items())):
         raise Refused("invalid_fields")

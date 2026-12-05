@@ -554,6 +554,26 @@ var bootReadyReply: [String: Any] = [
 let pendingToken = try startup.begin(now: 20_000_000_000)
 let pendingProof = try readyExchange.validate(
   json(bootReadyReply), sent: readySent, received: readyReceived)
+let failedBootReply = bootReadyReply.merging(
+  ["failure": ["phase": "image-import", "reason": "no-space"]]) { _, new in new }
+do {
+  _ = try readyExchange.validate(json(failedBootReply), sent: readySent, received: readyReceived)
+  fatalError("A terminal failure was admitted.")
+} catch WorkerError.refused(let reason) {
+  precondition(reason == "Guest initialization failed in image-import (no-space).")
+}
+for change in [
+  ["ready": true], ["bootId": requestID], ["control": true],
+  ["failure": ["phase": "private detail", "reason": "refused"]],
+] as [[String: Any]] {
+  do {
+    _ = try readyExchange.validate(
+      json(failedBootReply.merging(change) { _, new in new }), sent: readySent, received: readyReceived)
+    fatalError("An invalid failure frame was admitted.")
+  } catch WorkerError.refused(let reason) {
+    precondition(reason != "Guest initialization failed in image-import (no-space).")
+  }
+}
 try require(
   try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_101),
   "Cold readiness was not recorded.")

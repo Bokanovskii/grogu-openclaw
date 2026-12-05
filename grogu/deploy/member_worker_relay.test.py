@@ -42,6 +42,20 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_boot_failure_is_bound_terminal_and_startup_only(self):
+        request = {"version": protocol.BOOT_VERSION, "op": "ready",
+                   "bootId": REQUEST_ID, "guestBootId": WORKSPACE_ID, "control": False}
+        response = {**request, "ready": False, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2,
+                    "failure": {"phase": "image-import", "reason": "no-space"}}
+        self.assertEqual(protocol.validate_boot_response(request, response), response)
+        for fields in ({"ready": True}, {"bootId": WORKSPACE_ID},
+                       {"failure": {"phase": "image-import", "reason": "private details"}}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_response(request, {**response, **fields})
+        with self.assertRaises(protocol.Refused):
+            protocol.validate_boot_response({**request, "control": True},
+                                            {**response, "control": True})
+
     def test_pending_response_data_cannot_cross_the_continuation_boundary(self):
         adapter = sys.modules["member_worker_owner_inference"]
         writing = threading.Event()

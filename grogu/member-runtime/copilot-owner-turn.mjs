@@ -44,7 +44,7 @@ function readTurn(path) {
       ("automationTools" in turn &&
         (!Array.isArray(turn.automationTools) ||
           turn.automationTools.length < 1 ||
-          turn.automationTools.length > 4 ||
+          turn.automationTools.length > 5 ||
           !turn.automationTools.every(
             (tool) =>
               [
@@ -53,6 +53,7 @@ function readTurn(path) {
                 "automation_complete",
                 "sessions_send",
                 "research_topics",
+                "member_context",
               ].includes(tool?.name) &&
               typeof tool.description === "string" &&
               tool.parameters &&

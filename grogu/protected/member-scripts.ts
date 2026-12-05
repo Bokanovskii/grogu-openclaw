@@ -18,6 +18,7 @@ import {
   MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
   MEMBER_WORKER_ORCHESTRATION_PROOF_MS,
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
+  OWNER_MEMBER_CONTEXT_TOOL,
   OWNER_RESEARCH_TOOL,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
@@ -1101,7 +1102,12 @@ export function createProtectedScriptBroker(options: {
       }
       return openSession(invocation);
     },
-    async supportsOwnerScheduled(assertCurrent: () => void, signal: AbortSignal, research = false) {
+    async supportsOwnerScheduled(
+      assertCurrent: () => void,
+      signal: AbortSignal,
+      research = false,
+      memberContext = false,
+    ) {
       if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
         return false;
       }
@@ -1109,7 +1115,9 @@ export function createProtectedScriptBroker(options: {
       const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
       const supported = research
         ? await control?.supportsOwnerResearch?.(assertCurrent, readySignal)
-        : await control?.supportsOwnerScheduled?.(assertCurrent, readySignal);
+        : memberContext
+          ? await control?.supportsOwnerMemberContext?.(assertCurrent, readySignal)
+          : await control?.supportsOwnerScheduled?.(assertCurrent, readySignal);
       assertCurrent();
       signal.throwIfAborted();
       return supported === true && !closed && !failure && !testAdmission;
@@ -1165,6 +1173,7 @@ export function createProtectedScriptBroker(options: {
           assertCurrent,
           signal,
           automationTools.some(({ name }) => name === OWNER_RESEARCH_TOOL),
+          automationTools.some(({ name }) => name === OWNER_MEMBER_CONTEXT_TOOL),
         );
         if (!supported) {
           unavailable();

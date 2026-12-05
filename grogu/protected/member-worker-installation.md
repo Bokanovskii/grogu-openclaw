@@ -665,7 +665,9 @@ acceptance.
 The disposable launcher retains up to 128 KiB of serial output per boot in its
 private run stage on failure and names the boot handshake phase if it refused.
 Inspect only the synthetic proof logs; the installed worker still discards its
-console. A passing run deletes both logs.
+console. A fixed synthetic job refusal reports its private error code; guest
+serial logs can include the failed job stage and up to 512 bytes of synthetic
+command output per refusal. A passing run deletes both logs.
 
 The installer validates the existing custody and stages the candidate before
 stopping launchd. It checks disk headroom again after staging and persistently

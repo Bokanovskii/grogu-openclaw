@@ -513,6 +513,21 @@ class OperatorDiagnosticsTest(unittest.TestCase):
         client.failure(AssertionError("cleanup must not replace the first failure"))
         self.assertEqual(evidence["refusal"], first)
 
+    def test_only_synthetic_command_failure_logs_bounded_output(self):
+        args = [sys.executable, "-c", "import sys; sys.stderr.write('x' * 512 + 'hidden'); sys.exit(7)"]
+        logger = engine_module.__name__
+        with patch.object(engine_module.logging.getLogger(logger), "warning") as ordinary, \
+                self.assertRaises(proof.Refused) as refused:
+            engine_module.command(args)
+        self.assertEqual(refused.exception.code, "internal-error")
+        ordinary.assert_not_called()
+        with self.assertLogs(logger) as logged, self.assertRaises(proof.Refused) as refused:
+            engine_module.command(args, synthetic_diagnostics=True)
+        self.assertEqual(refused.exception.code, "internal-error")
+        self.assertIn("exited with 7", logged.output[0])
+        self.assertIn("x" * 512, logged.output[0])
+        self.assertNotIn("hidden", logged.output[0])
+
     def test_direct_delayed_absence_refusal_keeps_phase_and_operation_without_reply_success(self):
         evidence = {}
         relay = proof.Relay(SimpleNamespace(available=True))

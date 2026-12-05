@@ -9499,7 +9499,20 @@ void test("an unsettled private chat reservation never publishes a native chat",
 });
 
 void test("shared recipients see which tools ran but not the owner's step details", async (t) => {
-  const { call, ok, id, chats } = await createSharingFixture(t);
+  const { call, ok, id: profileId, chats } = await createSharingFixture(t);
+  const connectors = [
+    ["recent_messages", "call_messages", "done", "Reading Messages", "Messages"],
+    ["gmail_search_threads", "call_gmail", "failed", "Searching Gmail", "Gmail"],
+    ["calendar_list_events", "call_calendar", "done", "Reading calendar events", "Calendar"],
+  ] as const;
+  const connectorRows = connectors.map(([, id, status, label, tool]) => ({
+    id,
+    kind: "tool",
+    label,
+    tool,
+    status,
+  }));
+  const connectorFinishedAt = Date.now();
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const turn = await call("owner", `/chats/${chat.id}/turns`, {
     method: "POST",
@@ -9507,7 +9520,10 @@ void test("shared recipients see which tools ran but not the owner's step detail
   });
   assert.match(await turn.text(), /"type":"done"/u);
   await appendTranscriptMessages(
-    { ...chats.scope({ profileId: id("owner"), assertCurrent() {} }, chat.id), sessionId: chat.id },
+    {
+      ...chats.scope({ profileId: profileId("owner"), assertCurrent() {} }, chat.id),
+      sessionId: chat.id,
+    },
     {
       messages: [
         {
@@ -9522,11 +9538,26 @@ void test("shared recipients see which tools ran but not the owner's step detail
               name: "web_search",
               arguments: { query: "owner private query" },
             },
+            ...connectors.map(([name, id]) => ({
+              type: "toolCall",
+              id,
+              name,
+              arguments: { query: "synthetic connector query", calendarId: "synthetic calendar" },
+            })),
           ],
           usage: { input: 1, output: 1 },
           stopReason: "toolUse",
           timestamp: Date.now(),
         },
+        ...connectors.map(([toolName, id, status]) => ({
+          role: "toolResult",
+          toolCallId: id,
+          toolName,
+          content: [{ type: "text", text: "synthetic connector result or provider error" }],
+          details: { results: [{ id: "synthetic connector result id" }] },
+          isError: status === "failed",
+          timestamp: connectorFinishedAt,
+        })),
         {
           role: "toolResult",
           toolCallId: "call_search",
@@ -9565,9 +9596,10 @@ void test("shared recipients see which tools ran but not the owner's step detail
       finishedAt: (owned[0] as { finishedAt: number }).finishedAt,
       detail: { query: "owner private query", count: 1 },
     },
+    ...connectorRows.map((row) => ({ ...row, finishedAt: connectorFinishedAt })),
   ]);
   assert.ok(Number.isSafeInteger((owned[0] as { finishedAt: number }).finishedAt));
-  const sharedRoute = `/shared/chats/${id("owner")}/${chat.id}`;
+  const sharedRoute = `/shared/chats/${profileId("owner")}/${chat.id}`;
   const shared = await ok(await call("recipient", sharedRoute, {}, capabilities));
   assert.ok(Value.Check(ProtectedSharedChatResponseSchema, shared));
   assert.deepEqual(activity(shared), [
@@ -9578,9 +9610,11 @@ void test("shared recipients see which tools ran but not the owner's step detail
       status: "done",
       tool: "Web search",
     },
+    ...connectorRows,
   ]);
   assert.deepEqual(activity(await ok(await call("recipient", sharedRoute))), [
     { id: "call_search", kind: "search", label: "Searching the web", status: "done" },
+    ...connectorRows.map(({ id, kind, label, status }) => ({ id, kind, label, status })),
   ]);
 });
 void test("the revocable reports grant reads only redacted reports through the admitted service identity", async (t) => {

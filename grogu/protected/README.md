@@ -2050,6 +2050,11 @@ Every field comes from the run's tool events or its existing transcript, so olde
 chats get them too and no new data is stored. Specialist script steps get no
 details.
 
+Main connector reads show fixed labels in live activity and saved chats:
+"Reading Messages", "Searching Gmail", and "Reading calendar events". With
+step details enabled, `tool` is `Messages`, `Gmail`, or `Calendar`. The connector
+adds no facts from its arguments, results, or errors to `detail`.
+
 The live turn stream reaches only the member who runs the turn. Saved reads keep
 `finishedAt` and `detail` only for that chat's owner. Shared recipients see
 `tool` and the restricted row. Without the capability all three fields are

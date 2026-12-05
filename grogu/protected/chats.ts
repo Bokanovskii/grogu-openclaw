@@ -124,6 +124,7 @@ import {
   createWidgetChain,
   mergeActivityDetail,
   projectActivity,
+  projectConnectorFailure,
   projectFileOutcome,
   projectToolCallId,
   projectToolInput,
@@ -879,14 +880,18 @@ export function createProtectedChats(options: {
           );
           // A placeholder result records only that the tool never finished; it has no real time.
           const interrupted = isSyntheticMissingToolResult(message);
+          const failure = interrupted
+            ? "interrupted"
+            : projectConnectorFailure(message.toolName, message.details);
+          const failed = Boolean(message.isError) || failure !== undefined;
           const detail = mergeActivityDetail(
             prior.detail,
-            message.isError ? undefined : projectToolOutcome(message.toolName, message.details),
-            interrupted ? { failure: "interrupted" } : undefined,
+            failed ? undefined : projectToolOutcome(message.toolName, message.details),
+            failure ? { failure } : undefined,
           );
           const settled: ProtectedActivity = {
             ...prior,
-            status: message.isError ? "failed" : "done",
+            status: failed ? "failed" : "done",
             ...(script ? { script } : {}),
             ...(!interrupted &&
             typeof message.timestamp === "number" &&
@@ -898,7 +903,7 @@ export function createProtectedChats(options: {
           };
           activity.set(
             prior.id,
-            message.isError
+            failed
               ? settled
               : withActivityFile(settled, projectFileOutcome(message.toolName, message.details)),
           );

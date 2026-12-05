@@ -150,6 +150,7 @@ import {
   createToolTimer,
   mergeActivityDetail,
   projectActivity,
+  projectConnectorFailure,
   projectFileOutcome,
   projectToolInput,
   projectToolOutcome,
@@ -1499,16 +1500,21 @@ export function createCanonicalProtectedTurns(options: {
           turn.scriptEvidence?.tool(data);
           replaySafe = false;
           const durationMs = observeTool(data);
+          const result = isRecord(data.result) ? data.result : undefined;
+          const failure =
+            data.phase === "result"
+              ? projectConnectorFailure(data.name, result?.details)
+              : undefined;
+          const failed = data.isError === true || failure !== undefined;
           const activity = projectActivity(
             data.name,
             data.toolCallId,
-            data.phase === "start" ? "running" : data.isError === true ? "failed" : "done",
+            data.phase === "start" ? "running" : failed ? "failed" : "done",
           );
           if (activity && durationMs !== undefined) {
             activity.durationMs = durationMs;
             turn.activityTimed(activity.id, durationMs);
           }
-          const result = isRecord(data.result) ? data.result : undefined;
           if (activity) {
             const tool = activityToolName(data.name);
             if (tool) {
@@ -1524,14 +1530,15 @@ export function createCanonicalProtectedTurns(options: {
             }
             const detail = mergeActivityDetail(
               toolInputs.get(activity.id),
-              data.phase === "result" && data.isError !== true
+              data.phase === "result" && !failed
                 ? projectToolOutcome(data.name, result?.details)
                 : undefined,
+              failure ? { failure } : undefined,
             );
             if (detail) {
               activity.detail = detail;
             }
-            if (data.phase === "result" && data.isError !== true) {
+            if (data.phase === "result" && !failed) {
               withActivityFile(activity, projectFileOutcome(data.name, result?.details));
             }
           }

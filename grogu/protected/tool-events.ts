@@ -11,6 +11,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
+import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 
 export type Source = { url: string; title: string };
@@ -268,6 +269,21 @@ export function projectToolOutcome(name: unknown, details: unknown) {
   }
 }
 
+export function projectConnectorFailure(
+  name: unknown,
+  details: unknown,
+): "unavailable" | undefined {
+  // Only the connector adapter's structured outcome counts, never result content or error text.
+  if (
+    MAIN_CONNECTOR_TOOL_NAMES.some((connector) => connector === name) &&
+    isRecord(details) &&
+    details.status === "unavailable"
+  ) {
+    return "unavailable";
+  }
+  return undefined;
+}
+
 // Saved and live rows keep the artifact behind a file name server-side, so reads can drop
 // the name once the file is deleted. The id never reaches clients.
 const activityFileIds = new WeakMap<ProtectedActivity, string>();
@@ -304,22 +320,24 @@ function copyActivityFile(from: ProtectedActivity, to: ProtectedActivity) {
   return to;
 }
 
-export function detailWithoutFileName(detail: ProtectedActivityDetail | undefined) {
-  if (detail?.file === undefined) {
+export function activityDetailForClient(
+  detail: ProtectedActivityDetail | undefined,
+  fileNames: boolean,
+  connectorFailures: boolean,
+) {
+  const hideFile = !fileNames && detail?.file !== undefined;
+  const hideFailure = !connectorFailures && detail?.failure === "unavailable";
+  if (!hideFile && !hideFailure) {
     return detail;
   }
   const rest = { ...detail };
-  delete rest.file;
-  return Object.keys(rest).length ? rest : undefined;
-}
-
-export function withoutActivityFileName(activity: ProtectedActivity) {
-  const detail = detailWithoutFileName(activity.detail);
-  if (detail) {
-    activity.detail = detail;
-  } else {
-    delete activity.detail;
+  if (hideFile) {
+    delete rest.file;
   }
+  if (hideFailure) {
+    delete rest.failure;
+  }
+  return Object.keys(rest).length ? rest : undefined;
 }
 
 export function activityFileId(activity: ProtectedActivity) {

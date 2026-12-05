@@ -35,6 +35,7 @@ import {
   isProtectedPersonalConnectionsSettingsUpdate,
   isProtectedPersonalConnectionsStatusV2,
   PROTECTED_FILES_CAPABILITY,
+  PROTECTED_ACTIVITY_CONNECTOR_FAILURE_CAPABILITY,
   PROTECTED_ACCESS_INVITES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
   PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
@@ -447,15 +448,14 @@ import {
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
 import {
   activityDetailsCapability,
+  activityDetailForClient,
   activityDurations,
   activityFileId,
   activityFilesCapability,
   activityTimingCapability,
   createWidgetChain,
-  detailWithoutFileName,
   widgetIdPattern,
   withoutActivityDetails,
-  withoutActivityFileName,
   withoutOwnerActivityDetails,
   type Widget,
 } from "./tool-events.js";
@@ -4555,12 +4555,14 @@ export function createProtectedHttp(options: {
                         request.headers,
                         activityDetailsCapability,
                       );
-                      const shownDetail = hasClientCapability(
-                        request.headers,
-                        activityFilesCapability,
-                      )
-                        ? detail
-                        : detailWithoutFileName(detail);
+                      const shownDetail = activityDetailForClient(
+                        detail,
+                        hasClientCapability(request.headers, activityFilesCapability),
+                        hasClientCapability(
+                          request.headers,
+                          PROTECTED_ACTIVITY_CONNECTOR_FAILURE_CAPABILITY,
+                        ),
+                      );
                       send({
                         type: "activity",
                         ...legacy,
@@ -8460,13 +8462,22 @@ export function createProtectedHttp(options: {
               }
             }
           }
-        } else if (!hasClientCapability(request.headers, activityFilesCapability)) {
+        } else {
+          const fileNames = hasClientCapability(request.headers, activityFilesCapability);
+          const connectorFailures = hasClientCapability(
+            request.headers,
+            PROTECTED_ACTIVITY_CONNECTOR_FAILURE_CAPABILITY,
+          );
           for (const message of chat.messages) {
             for (const activity of message.activity ?? []) {
-              withoutActivityFileName(activity);
+              const detail = activityDetailForClient(activity.detail, fileNames, connectorFailures);
+              if (detail) {
+                activity.detail = detail;
+              } else {
+                delete activity.detail;
+              }
             }
           }
-        } else {
           // A step names a file only while the owner still has it.
           const named = chat.messages.flatMap((message) =>
             (message.activity ?? []).flatMap((activity) => {

@@ -29,7 +29,10 @@ import {
   PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CONNECTION_PATH,
+  ProtectedTurnEventSchema,
+  type ProtectedActivity,
   type ProtectedAutomationStartRequest,
+  type ProtectedChatResponse,
   type ProtectedMessage,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -7030,7 +7033,12 @@ async function proveExistingChatPrivacy(
       await canonical.turns.run(turn);
     },
   });
-  const sendConnectorTurn = (member: Member = "admin", destination = chatId, grant = true) => {
+  const sendConnectorTurn = (
+    member: Member = "admin",
+    destination = chatId,
+    grant = true,
+    activityCapabilities?: string,
+  ) => {
     const requestId = randomUUID();
     if (grant) {
       grantRequests.add(requestId);
@@ -7045,6 +7053,13 @@ async function proveExistingChatPrivacy(
         requestId,
       },
       member,
+      undefined,
+      activityCapabilities
+        ? {
+            method: "POST",
+            headers: { "x-alcove-capabilities": `${capabilities},${activityCapabilities}` },
+          }
+        : undefined,
     );
   };
   const sendGmailTurn = (member: Member = "admin", destination = chatId) =>
@@ -7061,7 +7076,9 @@ async function proveExistingChatPrivacy(
     );
   const expectTurn = async (response: Response) => {
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /"type":"done"/u, JSON.stringify(canonical.errors));
+    const body = await response.text();
+    assert.match(body, /"type":"done"/u, JSON.stringify(canonical.errors));
+    return body;
   };
   const assertNoConnectorTools = () => {
     assert.ok(!offered.at(-1)!.some((name) => connectorNames.has(name)));
@@ -7124,7 +7141,26 @@ async function proveExistingChatPrivacy(
     assert.deepEqual(connectorCalls.toSorted(), syntheticConnectorNames);
 
     probe = "messages-failure";
-    await expectTurn(await sendConnectorTurn());
+    const failedMessagesActivity = async (activityCapabilities: string) => {
+      const body = await expectTurn(
+        await sendConnectorTurn("admin", chatId, true, activityCapabilities),
+      );
+      const event = body
+        .trim()
+        .split("\n")
+        .map((line): unknown => JSON.parse(line))
+        .filter((item) => Value.Check(ProtectedTurnEventSchema, item))
+        .find(
+          (item) =>
+            item.type === "activity" && item.tool === "Messages" && item.status === "failed",
+        );
+      assert.ok(event?.type === "activity", body);
+      assert.doesNotMatch(JSON.stringify(event), /RAW_MESSAGES_FAILURE_CANARY/u);
+      return event;
+    };
+    const failureCapabilities = "activity-details-v1,activity-connector-failure-v1";
+    const failedActivity = await failedMessagesActivity(failureCapabilities);
+    assert.deepEqual(failedActivity.detail, { failure: "unavailable" });
     const failedMessages = JSON.parse(toolResults.at(-1)!)[0].content;
     assert.deepEqual(JSON.parse(failedMessages), {
       status: "unavailable",
@@ -7132,6 +7168,19 @@ async function proveExistingChatPrivacy(
     });
     assert.doesNotMatch(canonical.requests.at(-1)!, /RAW_MESSAGES_FAILURE_CANARY/u);
     assert.match(canonical.requests.at(-1)!, /Never infer zero/u);
+
+    const { chat: saved }: ProtectedChatResponse = await ok(
+      await remote(`/chats/${chatId}`, undefined, undefined, "admin", undefined, {
+        method: "GET",
+        headers: { "x-alcove-capabilities": `${capabilities},${failureCapabilities}` },
+      }),
+    );
+    const storedFailure = saved.messages
+      .flatMap((message) => message.activity ?? [])
+      .find((item) => item.id === failedActivity.id);
+    assert.equal(storedFailure?.status, "failed");
+    assert.deepEqual(storedFailure.detail, { failure: "unavailable" });
+    assert.equal((await failedMessagesActivity("activity-details-v1")).detail, undefined);
 
     probe = "messages-empty";
     await expectTurn(await sendConnectorTurn());
@@ -9554,8 +9603,11 @@ void test("shared recipients see which tools ran but not the owner's step detail
           toolCallId: id,
           toolName,
           content: [{ type: "text", text: "synthetic connector result or provider error" }],
-          details: { results: [{ id: "synthetic connector result id" }] },
-          isError: status === "failed",
+          details:
+            status === "failed"
+              ? { status: "unavailable", message: "synthetic private error" }
+              : { results: [{ id: "synthetic connector result id" }] },
+          isError: false,
           timestamp: connectorFinishedAt,
         })),
         {
@@ -9583,7 +9635,7 @@ void test("shared recipients see which tools ran but not the owner's step detail
   const { share } = await ok(await call("owner", `/chats/${chat.id}/share`, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
   const capabilities = "sharing-v1,activity-details-v1";
-  const activity = (body: { chat: { messages: { activity?: unknown[] }[] } }) =>
+  const activity = (body: { chat: { messages: { activity?: ProtectedActivity[] }[] } }) =>
     body.chat.messages.flatMap((message) => message.activity ?? []);
   const owned = activity(await ok(await call("owner", `/chats/${chat.id}`, {}, capabilities)));
   assert.deepEqual(owned, [
@@ -9593,14 +9645,24 @@ void test("shared recipients see which tools ran but not the owner's step detail
       label: "Searching the web",
       status: "done",
       tool: "Web search",
-      finishedAt: (owned[0] as { finishedAt: number }).finishedAt,
+      finishedAt: owned[0]?.finishedAt,
       detail: { query: "owner private query", count: 1 },
     },
     ...connectorRows.map((row) => ({ ...row, finishedAt: connectorFinishedAt })),
   ]);
-  assert.ok(Number.isSafeInteger((owned[0] as { finishedAt: number }).finishedAt));
+  assert.ok(Number.isSafeInteger(owned[0]?.finishedAt));
+  const failureCapabilities = `${capabilities},activity-connector-failure-v1`;
+  const failureAware = activity(
+    await ok(await call("owner", `/chats/${chat.id}`, {}, failureCapabilities)),
+  );
+  assert.deepEqual(
+    failureAware
+      .filter((row) => row.detail?.failure !== undefined)
+      .map((row) => [row.id, row.detail]),
+    [["call_gmail", { failure: "unavailable" }]],
+  );
   const sharedRoute = `/shared/chats/${profileId("owner")}/${chat.id}`;
-  const shared = await ok(await call("recipient", sharedRoute, {}, capabilities));
+  const shared = await ok(await call("recipient", sharedRoute, {}, failureCapabilities));
   assert.ok(Value.Check(ProtectedSharedChatResponseSchema, shared));
   assert.deepEqual(activity(shared), [
     {

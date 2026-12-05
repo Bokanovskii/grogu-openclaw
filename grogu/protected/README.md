@@ -2053,7 +2053,12 @@ details.
 Main connector reads show fixed labels in live activity and saved chats:
 "Reading Messages", "Searching Gmail", and "Reading calendar events". With
 step details enabled, `tool` is `Messages`, `Gmail`, or `Calendar`. The connector
-adds no facts from its arguments, results, or errors to `detail`.
+marks a read as `failed` when its structured outcome is `unavailable`. Send
+both `activity-details-v1` and `activity-connector-failure-v1` to receive
+`detail.failure: "unavailable"` on that row. The connector does not distinguish
+permission failures from timeouts. It never includes arguments, result content,
+or error text. Existing clients still receive only `"interrupted"` as a failure
+detail, and shared recipients receive no failure detail.
 
 The live turn stream reaches only the member who runs the turn. Saved reads keep
 `finishedAt` and `detail` only for that chat's owner. Shared recipients see

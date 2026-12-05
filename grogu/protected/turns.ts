@@ -1668,7 +1668,7 @@ export function createCanonicalProtectedTurns(options: {
     async run(turn: ProtectedTurn): Promise<void | ProtectedHostToolIntent> {
       let { provider, model } = turn.input;
       const { config } = options;
-      if (turn.ownerCopilot) {
+      if (turn.ownerCopilot && !turn.privateReplay) {
         try {
           return await runOwnerCopilotChat(turn, {
             copilotTestWebSearch: options.copilotTestWebSearch,

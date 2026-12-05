@@ -3274,7 +3274,7 @@ void test("marked private connector turns and replay use only the qualified owne
   await fixture.restart({
     syntheticPrivateReplay: undefined,
     privateConnectorCopilotPilot: pilot,
-    ownerCopilotChat: chat.id,
+    ownerCopilotAllChats: true,
   });
   const turn = (overrides = {}, session = login, chatId = chat.id) =>
     call(

@@ -768,6 +768,7 @@ export function createProtectedHttp(options: {
   accessIssuer: string;
   ownerSubject?: string;
   ownerCopilotChat?: string;
+  ownerCopilotAllChats?: boolean;
   copilotTestSubject?: string;
   reportReader?: ReturnType<typeof import("./report-reader.js").createProtectedReportReader>;
   onRemoveSubject?: (subject: string) => void;
@@ -2383,7 +2384,7 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
-    ownerCopilot?: "owner" | "test-grant";
+    ownerCopilot?: "owner" | "owner-wide" | "test-grant";
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -2614,7 +2615,10 @@ export function createProtectedHttp(options: {
         );
       }
     }
-    const ownerCopilot = context.ownerCopilot === "owner" || testCopilot;
+    const ownerCopilot =
+      context.ownerCopilot === "owner" ||
+      (context.ownerCopilot === "owner-wide" && data.accountGrantId === undefined) ||
+      testCopilot;
     const pilot = context.privateConnectorCopilotPilot;
     if (
       context.ownerCopilot === "owner" &&
@@ -11562,8 +11566,14 @@ export function createProtectedHttp(options: {
           id,
           first,
           profile,
-          ...(isOwner && identity.kind === "human" && options.ownerCopilotChat === id
-            ? { ownerCopilot: "owner" as const }
+          ...(isOwner &&
+          identity.kind === "human" &&
+          (options.ownerCopilotAllChats || options.ownerCopilotChat === id)
+            ? {
+                ownerCopilot: options.ownerCopilotAllChats
+                  ? ("owner-wide" as const)
+                  : ("owner" as const),
+              }
             : !first &&
                 !existingMain &&
                 identity.kind === "development" &&

@@ -35,11 +35,11 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "b5a6edacf8282c2791a5391b10eaad0fb13dc944f69c1c9ed3763183616b6617",
+    "worker": "71a06b2dbada038c3941a91ef41fe6ef774cc795ed59f3290f7b2d2c7477ed70",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
-    "seed.iso": "d7aaf3f633bc2f44c2cf7421391b3012b806ba046f2bb9456bb597f4925ac6d3",
-    "control.iso": "41a9ed30e5a90b37025c2aa9f54e2a117104084099bc8489741a271a0e7edead",
+    "seed.iso": "9f5b715d4db5172fac0f5c32f483e9e82026ed11227c6f304ee43d98af3e42fc",
+    "control.iso": "dc4107670c23fec5dd34e7b9e269a9dea2b0126867cd3efb57f9191d0ba3db7a",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_REPLACEMENT_FROM_PINS = {

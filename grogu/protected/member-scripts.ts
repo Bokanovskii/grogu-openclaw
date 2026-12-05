@@ -1117,11 +1117,13 @@ export function createProtectedScriptBroker(options: {
       }
       const control = options.control;
       const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-      const supported = research
-        ? await control?.supportsOwnerResearch?.(assertCurrent, readySignal)
-        : memberContext
+      const researchReady =
+        !research || (await control?.supportsOwnerResearch?.(assertCurrent, readySignal)) === true;
+      const supported =
+        researchReady &&
+        (memberContext
           ? await control?.supportsOwnerMemberContext?.(assertCurrent, readySignal)
-          : await control?.supportsOwnerScheduled?.(assertCurrent, readySignal);
+          : research || (await control?.supportsOwnerScheduled?.(assertCurrent, readySignal)));
       assertCurrent();
       signal.throwIfAborted();
       return supported === true && !closed && !failure && !testAdmission;

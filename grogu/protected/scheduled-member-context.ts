@@ -56,7 +56,9 @@ function boundResults<T>(items: T[]): T[] {
 }
 
 async function readHistory(turn: ProtectedTurn, cfg: OpenClawConfig, reference: string) {
-  const target = await resolveHostSessionAccess(turn.sessionAccess, {
+  const resolve = turn.ownerCopilot?.resolveMemberResearchHistory;
+  const access = resolve ? { ...turn.sessionAccess, resolve } : turn.sessionAccess;
+  const target = await resolveHostSessionAccess(access, {
     action: "history",
     requesterSessionKey: turn.target.sessionKey,
     reference:

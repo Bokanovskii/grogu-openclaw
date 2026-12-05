@@ -3784,7 +3784,10 @@ export function createProtectedHttp(options: {
             },
           }
         : {}),
-      resolve: async ({
+      resolve: (lookup: Parameters<typeof resolveTurnSession>[0]) => resolveTurnSession(lookup),
+    };
+    const resolveTurnSession = async (
+      {
         action,
         requesterSessionKey,
         reference,
@@ -3792,73 +3795,76 @@ export function createProtectedHttp(options: {
         action: "list" | "history" | "send" | "status" | "search";
         requesterSessionKey: string;
         reference: string;
-      }) => {
-        await checkRun();
-        if (researchPass || (ownerPrivate && action === "send")) {
-          return undefined;
-        }
-        const targetId = reference.startsWith(profileSessionPrefix)
-          ? reference.slice(profileSessionPrefix.length)
-          : reference;
-        if (
-          requesterSessionKey !== parentSessionKey &&
-          !ownedChildSessionKeys.has(requesterSessionKey)
-        ) {
-          return undefined;
-        }
-        if (
-          context.automationContextAccess === "isolated" &&
-          !(await canReadProtectedIsolatedAutomationRunChat(
-            options.stateDir,
-            { action, currentChatId: id, targetChatId: targetId },
-            { ...runAuthority, revalidate: checkRun },
-          ))
-        ) {
-          return undefined;
-        }
-        let release: (() => void) | undefined;
-        try {
-          const entry = await chats.readEntry(runAuthority, targetId);
-          const trackedCrossChat =
-            targetId !== id && tracksProtectedChatAdmission(entry, profile.id);
-          if (trackedCrossChat) {
-            release = chatDisclosures.tryAcquireDisclosure({
-              ownerProfileId: profile.id,
-              chatId: targetId,
-            });
-            if (!release) {
-              return undefined;
-            }
-          }
-          if (
-            targetId !== id &&
-            (trackedCrossChat || !ownerPrivate) &&
-            (await chats.isOwnerPrivate(runAuthority, targetId))
-          ) {
-            return undefined;
-          }
-          await checkRun();
-          // A tool's grant outlives this resolver and its result can feed the rest of the turn.
-          if (release && !toolAccessReleases.has(targetId)) {
-            assertRun();
-            toolAccessReleases.set(targetId, release);
-            release = undefined;
-          }
-          return {
-            sessionKey: chats.scope(runAuthority, targetId).sessionKey,
-            sessionId: entry.sessionId,
-            agentId: chats.agentId,
-          };
-        } catch (error) {
-          if (error instanceof ProtectedError && error.status === 404) {
-            await checkRun();
-            return undefined;
-          }
-          throw error;
-        } finally {
-          release?.();
-        }
       },
+      memberResearchHistory = false,
+    ) => {
+      await checkRun();
+      const researchHistory =
+        context.researchLane === "member" && action === "history" && memberResearchHistory;
+      if ((researchPass && !researchHistory) || (ownerPrivate && action === "send")) {
+        return undefined;
+      }
+      const targetId = reference.startsWith(profileSessionPrefix)
+        ? reference.slice(profileSessionPrefix.length)
+        : reference;
+      if (
+        requesterSessionKey !== parentSessionKey &&
+        !ownedChildSessionKeys.has(requesterSessionKey)
+      ) {
+        return undefined;
+      }
+      if (
+        context.automationContextAccess === "isolated" &&
+        !researchHistory &&
+        !(await canReadProtectedIsolatedAutomationRunChat(
+          options.stateDir,
+          { action, currentChatId: id, targetChatId: targetId },
+          { ...runAuthority, revalidate: checkRun },
+        ))
+      ) {
+        return undefined;
+      }
+      let release: (() => void) | undefined;
+      try {
+        const entry = await chats.readEntry(runAuthority, targetId);
+        const trackedCrossChat = targetId !== id && tracksProtectedChatAdmission(entry, profile.id);
+        if (trackedCrossChat) {
+          release = chatDisclosures.tryAcquireDisclosure({
+            ownerProfileId: profile.id,
+            chatId: targetId,
+          });
+          if (!release) {
+            return undefined;
+          }
+        }
+        if (
+          targetId !== id &&
+          (trackedCrossChat || !ownerPrivate) &&
+          (await chats.isOwnerPrivate(runAuthority, targetId))
+        ) {
+          return undefined;
+        }
+        await checkRun();
+        // A tool's grant outlives this resolver and its result can feed the rest of the turn.
+        if (release && !toolAccessReleases.has(targetId)) {
+          assertRun();
+          toolAccessReleases.set(targetId, release);
+          release = undefined;
+        }
+        return {
+          sessionKey: chats.scope(runAuthority, targetId).sessionKey,
+          sessionId: entry.sessionId,
+          agentId: chats.agentId,
+        };
+      } catch (error) {
+        if (error instanceof ProtectedError && error.status === 404) {
+          await checkRun();
+          return undefined;
+        }
+        throw error;
+      } finally {
+        release?.();
+      }
     };
     const liveCheck = setInterval(() => {
       void checkRun().catch(() => run.controller.abort());
@@ -4317,6 +4323,12 @@ export function createProtectedHttp(options: {
                           ownerCopilot: {
                             history: scheduledCopilot ? [] : before.messages,
                             ...(scheduledCopilot ? { scheduled: true as const } : {}),
+                            ...(context.researchLane === "member" && scheduledCopilot
+                              ? {
+                                  resolveMemberResearchHistory: (lookup) =>
+                                    resolveTurnSession(lookup, true),
+                                }
+                              : {}),
                             ...(testCopilot
                               ? {
                                   testGrantId: serverAccount?.grant?.id,
@@ -4330,7 +4342,7 @@ export function createProtectedHttp(options: {
                     ...(privateReplayDestination ? { privateReplayDestination } : {}),
                     ...(mainConnectorGrant ? { mainConnectorGrant } : {}),
                     automationContextAccess: context.automationContextAccess,
-                    ...(researchPass ? { researchPass: true as const } : {}),
+                    researchPass: context.researchLane,
                     ...(decideNotification
                       ? {
                           decideNotification: (notify: boolean) => {
@@ -5229,11 +5241,11 @@ export function createProtectedHttp(options: {
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
-    const isolatedResearchCopilot =
-      managed && researchLane === "isolated" && options.ownerCopilotScheduled === true;
+    const managedResearchCopilot =
+      managed && researchLane !== undefined && options.ownerCopilotScheduled === true;
     const eligibleScheduledCopilot =
       trigger === "scheduled" &&
-      (isolatedResearchCopilot || (!managed && !researchLane)) &&
+      (managedResearchCopilot || (!managed && !researchLane)) &&
       (admission.contextAccess === "isolated" || (!managed && options.ownerCopilotScheduled)) &&
       !closeScheduledPersonalRead &&
       definition.model.provider === "github-copilot" &&

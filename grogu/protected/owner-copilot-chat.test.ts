@@ -144,10 +144,10 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   ) {
     for await (const _ of watch(stateDir, { recursive: true, signal: t.signal })) {
       const { runs } = await ok(await request(`/automations/${automationId}/run-history`));
-      const run = runs.find(
-        (entry: { trigger: string; id: string }) =>
-          entry.trigger === trigger && entry.id !== previousRunId,
-      );
+      const run = runs.find((entry: { trigger: string }) => entry.trigger === trigger);
+      if (run?.id === previousRunId) {
+        continue;
+      }
       if (expectedError && run?.status === "failed") {
         assert.equal(run.errorCode, expectedError);
         return run;
@@ -171,6 +171,11 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     "[[GROGU_NOTIFICATION]]\n💡 Lighthouse signal confirmed\n\nThe synthetic lighthouse is visible again.\n[[/GROGU_NOTIFICATION]]";
   const researchReport =
     "[[GROGU_NOTIFICATION]]\n☀️ Weather check complete\n\nThe synthetic weather changed.\n[[/GROGU_NOTIFICATION]]";
+  const memberResearchFinding = "The member's synthetic weather changed.";
+  const memberResearchReport = researchReport.replace(
+    "The synthetic weather changed.",
+    memberResearchFinding,
+  );
   const researchObservation = "The synthetic forecast calls for sun.";
   accountChecks = 0;
   const prompts: string[] = [];
@@ -294,7 +299,9 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
               await tool.execute(`call_${name}_${++toolCall}`, args, invocation.assertCurrent),
             );
           };
-          if (input.automationTools.some(({ name }) => name === "member_context")) {
+          const memberContext = input.automationTools.some(({ name }) => name === "member_context");
+          const research = input.automationTools.some(({ name }) => name === "research_topics");
+          if (memberContext) {
             memberContextDispatches++;
             if (rejectMemberContext) {
               throw new ProtectedError(503, "provider_unavailable", "Synthetic worker failure.");
@@ -303,49 +310,68 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
               const read = (args: object) => execute("member_context", args);
               assert.doesNotMatch(input.prompt, /synthetic blue boats|Synthetic Main history/u);
               assert.match(
-                await read({ action: "memory_search", query: "blue boats" }),
-                /synthetic blue boats/u,
-              );
-              assert.match(
-                await read({ action: "memory_get", path: "MEMORY.md" }),
-                /synthetic blue boats/u,
-              );
-              assert.match(
                 await read({ action: "history", sessionKey: "main" }),
                 /Synthetic Main history/u,
               );
-              for (const sessionKey of [foreignChatId, privateChatId, runChatId]) {
+              for (const sessionKey of research
+                ? [privateChatId]
+                : [foreignChatId, privateChatId, runChatId]) {
                 assert.match(
                   await read({ action: "history", sessionKey }),
                   /"status"\s*:\s*"unavailable"/u,
                 );
               }
-              await assert.rejects(read({ action: "memory_store", content: "Denied" }), {
-                status: 422,
-              });
-              await execute("notification_decision", { notify: false });
-              return "Member context read complete.";
+              assert.match(
+                await read({ action: "memory_get", path: "MEMORY.md" }),
+                /synthetic blue boats/u,
+              );
+              if (!research) {
+                assert.match(
+                  await read({ action: "memory_search", query: "blue boats" }),
+                  /synthetic blue boats/u,
+                );
+                await assert.rejects(read({ action: "memory_store", content: "Denied" }), {
+                  status: 422,
+                });
+                await execute("notification_decision", { notify: false });
+                return "Member context read complete.";
+              }
             } catch (error) {
               memberContextFailure = error;
               throw error;
             }
           }
-          if (input.automationTools.some(({ name }) => name === "research_topics")) {
+          if (research) {
+            const topicId = memberContext ? "member-weather" : "isolated-weather";
+            const report = memberContext ? memberResearchReport : researchReport;
+            const reportText = memberContext
+              ? memberResearchFinding
+              : "The synthetic weather changed.";
             assert.equal(invocation.memberId, fixture.id("admin"));
             assert.match(input.prompt, /least-served|fair due queue/u);
             assert.deepEqual(
               input.automationTools.map(({ name }) => name),
-              ["notification_decision", "next_check", "research_topics", "sessions_send"],
+              [
+                "notification_decision",
+                "next_check",
+                "research_topics",
+                "sessions_send",
+                ...(memberContext ? ["member_context"] : []),
+              ],
             );
-            const due = await execute("research_topics", { action: "due", limit: 1 });
-            assert.match(due, /isolated-weather/u);
-            const before = JSON.parse(
-              await execute("research_topics", { action: "get", id: "isolated-weather" }),
-            ).details;
+            const due = JSON.parse(await execute("research_topics", { action: "due", limit: 1 }));
+            assert.equal(due.details.topics[0]?.id, topicId);
+            if (memberContext) {
+              await assert.rejects(
+                execute("research_topics", { action: "get", id: "isolated-weather" }),
+                /Unknown research topic/u,
+              );
+            }
+            const before = due.details.topics[0];
             const checked = JSON.parse(
               await execute("research_topics", {
                 action: "record_check",
-                id: "isolated-weather",
+                id: topicId,
                 expectedRevision: before.revision,
                 operationId: "synthetic-weather-check",
                 observation: researchObservation,
@@ -362,12 +388,12 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
                 mode: "post",
                 sessionKey: "main",
                 contextId: checked.deliveryContextId,
-                message: researchReport,
+                message: report,
               }),
               /pending-source-commit/u,
             );
             const { chat: main } = await ok(await automationCall(`/chats/${mainChatId}`));
-            assert.ok(!JSON.stringify(main.messages).includes("The synthetic weather changed."));
+            assert.ok(!JSON.stringify(main.messages).includes(reportText));
             input.onProviderUsage?.({ input: 7, output: 2 });
             return "A new forecast was checked and a report staged.";
           }
@@ -923,9 +949,14 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     retainUncertainCommit: recovery.retainUncertainRemovalCommit,
   });
   const authority = { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} };
-  const seedTopic = async (id: string, title: string, brief?: string) => {
-    const ledger = storage.ledger(authority, "isolated");
-    await storage.mutate(authority, "isolated", (assertCurrent, mutation) =>
+  const seedTopic = async (
+    lane: "isolated" | "member",
+    id: string,
+    title: string,
+    brief?: string,
+  ) => {
+    const ledger = storage.ledger(authority, lane);
+    await storage.mutate(authority, lane, (assertCurrent, mutation) =>
       ledger.run(
         (scope) =>
           scope.execute({
@@ -946,7 +977,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       ),
     );
   };
-  await seedTopic("isolated-weather", "Synthetic isolated weather topic");
+  await seedTopic("isolated", "isolated-weather", "Synthetic isolated weather topic");
   cleanup.defer(() => storage.close());
   await ok(
     await automationCall(`/automations/${research.automationId}`, {
@@ -965,34 +996,6 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     ).length,
     1,
   );
-  const beforeLarge = await ok(await automationCall(`/automations/${research.automationId}`));
-  await ok(
-    await automationCall(`/automations/${research.automationId}`, {
-      method: "PATCH",
-      headers: { "if-match": beforeLarge.automation.version },
-      body: { enabled: false },
-    }),
-  );
-  await seedTopic("large-weather", "Next unchecked topic with a large brief", "x".repeat(30_000));
-  const beforeEmbedded = embeddedProviders.length;
-  const oversizedResearch = await runScheduled(automationCall, research.automationId, {
-    cadenceMs: 1_200_000,
-    expectedError: "turn_failed",
-    previousRunId: researchRun.id,
-    now: researchRun.finishedAtMs,
-  });
-  assert.deepEqual(embeddedProviders.slice(beforeEmbedded), ["github-copilot"]);
-  const { automation: oversizedDefinition } = await ok(
-    await automationCall(`/automations/${research.automationId}`),
-  );
-  await ok(
-    await automationCall(`/automations/${research.automationId}`, {
-      method: "PATCH",
-      headers: { "if-match": oversizedDefinition.version },
-      body: { enabled: false },
-    }),
-  );
-
   const { chat: foreign } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const foreignChatId = foreign.id;
   const owner = { profileId: fixture.id("admin"), assertCurrent() {} };
@@ -1025,6 +1028,54 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   } finally {
     files.dispose();
   }
+  const pauseResearch = async () => {
+    const { automation: definition } = await ok(
+      await automationCall(`/automations/${research.automationId}`),
+    );
+    await ok(
+      await automationCall(`/automations/${research.automationId}`, {
+        method: "PATCH",
+        headers: { "if-match": definition.version },
+        body: { enabled: false },
+      }),
+    );
+  };
+  await pauseResearch();
+  await seedTopic("member", "member-weather", "Synthetic member weather topic");
+  memberContextReady = true;
+  const memberResearch = await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+    previousRunId: researchRun.id,
+    now: researchRun.finishedAtMs,
+  }).catch((error: unknown) => {
+    throw memberContextFailure ?? error;
+  });
+  assert.equal(memberContextDispatches, 1);
+  const { chat: memberResearchMain } = await ok(await automationCall(`/chats/${mainChatId}`));
+  assert.equal(
+    memberResearchMain.messages.filter((message: { text: string }) =>
+      message.text.includes(memberResearchFinding),
+    ).length,
+    1,
+  );
+  memberContextReady = false;
+  await pauseResearch();
+  await seedTopic(
+    "isolated",
+    "large-weather",
+    "Next unchecked topic with a large brief",
+    "x".repeat(30_000),
+  );
+  const beforeEmbedded = embeddedProviders.length;
+  const oversizedResearch = await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+    expectedError: "turn_failed",
+    previousRunId: memberResearch.id,
+    now: memberResearch.finishedAtMs,
+  });
+  assert.deepEqual(embeddedProviders.slice(beforeEmbedded), ["github-copilot"]);
+  await pauseResearch();
+
   const createMemberRun = async (explicit: boolean) => {
     const { automation: definition } = await ok(
       await call(
@@ -1061,7 +1112,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     expectedError: "turn_failed",
     now: oversizedResearch.finishedAtMs,
   });
-  assert.equal(memberContextDispatches, 0);
+  assert.equal(memberContextDispatches, 1);
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
   const { automation: oldMediaDefinition } = await ok(
     await automationCall(`/automations/${oldMedia}`),
@@ -1082,7 +1133,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   }).catch((error: unknown) => {
     throw memberContextFailure ?? error;
   });
-  assert.equal(memberContextDispatches, 1);
+  assert.equal(memberContextDispatches, 2);
   rejectMemberContext = true;
   const { automation: beforeRetry } = await ok(await automationCall(`/automations/${memberRun}`));
   await ok(
@@ -1098,7 +1149,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     previousRunId: proof.id,
     now: proof.finishedAtMs,
   });
-  assert.equal(memberContextDispatches, 2);
+  assert.equal(memberContextDispatches, 3);
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
 
   await fixture.restart({ ownerCopilotAllChats: true });

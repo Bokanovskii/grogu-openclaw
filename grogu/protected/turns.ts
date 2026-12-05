@@ -107,6 +107,7 @@ import {
 import { readWidgetDraftMetadata, WIDGET_DRAFT_MAX_CHARS } from "../../src/shared/widget-draft.js";
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { hostResultPostMessageSchema } from "../plugins/research-topics/member-publication.schema.js";
+import { nonblank } from "../plugins/research-topics/schema-fields.js";
 import { protectedScriptGuidance, type ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import { ATTACHMENT_PLUGIN_ID, ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
@@ -1195,27 +1196,113 @@ const scheduledMainPost = Type.Object(
   { additionalProperties: false },
 );
 
-function ownerScheduledTools(turn: ProtectedTurn) {
+const scheduledResearchPost = Type.Object(
+  {
+    mode: Type.Literal("post"),
+    sessionKey: nonblank(512),
+    contextId: nonblank(512),
+    message: hostResultPostMessageSchema,
+  },
+  { additionalProperties: false },
+);
+
+async function ownerScheduledTools(turn: ProtectedTurn) {
   const bindings = automationRunTools(turn, turn.assertCurrent);
   const postResult = turn.sessionAccess.postResult;
-  if (!bindings || !postResult || !turn.decideNotification) {
+  const research = turn.researchPass ? turn.researchTopics : undefined;
+  if (!bindings || !postResult || !turn.decideNotification || (turn.researchPass && !research)) {
     return undefined;
   }
   const context = {
     toolRuntimeBindings: { [AUTOMATIONS_CHAT_PLUGIN_ID]: bindings.bindings },
     assertInvocationCurrent: turn.assertCurrent,
   };
+  const researchTool = research
+    ? await import("../plugins/research-topics/index.js").then(({ createResearchTopicsTool }) => {
+        const definition = createResearchTopicsTool(context, turn.assertCurrent, {
+          member: research,
+        });
+        return {
+          name: definition.name,
+          description: definition.description,
+          parameters: definition.parameters,
+          async fitsNextDueTopic() {
+            const { details } = await definition.execute("sdk-preflight", {
+              action: "due",
+              limit: 1,
+            });
+            if (!isRecord(details) || !Array.isArray(details.topics)) {
+              throw new Error("Research did not return its due queue.");
+            }
+            const [next] = details.topics;
+            if (next === undefined) {
+              return true;
+            }
+            if (!isRecord(next) || typeof next.id !== "string") {
+              throw new Error("Research did not return a valid due topic.");
+            }
+            const { content } = await definition.execute("sdk-preflight", {
+              action: "get",
+              id: next.id,
+            });
+            const [topic] = content;
+            return (
+              topic?.type === "text" &&
+              Buffer.byteLength(topic.text) <= MEMBER_WORKER_TOOL_RESULT_BYTES
+            );
+          },
+          async execute(callId: string, args: unknown, assertCurrent: () => void) {
+            if (!Value.Check(definition.parameters, args)) {
+              throw new ProtectedError(
+                422,
+                "invalid_request",
+                "Use the admitted Research Topics actions as described.",
+              );
+            }
+            return createResearchTopicsTool(
+              { assertInvocationCurrent: assertCurrent },
+              turn.assertCurrent,
+              { member: research },
+            ).execute(callId, args);
+          },
+        };
+      })
+    : null;
+  // Let embedded Research handle a full-size topic rather than repeatedly failing at the head of the queue.
+  if (researchTool && !(await researchTool.fitsNextDueTopic())) {
+    return undefined;
+  }
   let postAttempted = false;
   return [
     createNotificationDecisionTool(context),
     createNextCheckTool(context),
     createAutomationCompleteTool(context),
+    researchTool,
     {
       name: "sessions_send",
-      description:
-        "Stage one marked report for Main with mode=post and sessionKey=main after a positive notification decision. Staged does not mean delivered: delivery follows successful run settlement.",
-      parameters: scheduledMainPost,
+      description: research
+        ? "Stage a useful Research finding with mode=post and contextId set to the topic's current deliveryContextId. Use main after a positive notification decision, or an exact linked chat from that topic. Delivery follows successful run settlement."
+        : "Stage one marked report for Main with mode=post and sessionKey=main after a positive notification decision. Staged does not mean delivered: delivery follows successful run settlement.",
+      parameters: research ? scheduledResearchPost : scheduledMainPost,
       async execute(callId: string, args: unknown, assertCurrent: () => void) {
+        if (research) {
+          if (!Value.Check(scheduledResearchPost, args)) {
+            throw new ProtectedError(
+              422,
+              "invalid_request",
+              "Use the Research result post tool with the topic's current delivery context.",
+            );
+          }
+          return jsonResult(
+            await postResult({
+              reference: args.sessionKey,
+              contextId: args.contextId,
+              message: args.message,
+              operationId: callId,
+              assertCurrent,
+            }),
+          );
+        }
         if (!Value.Check(scheduledMainPost, args)) {
           throw new ProtectedError(
             422,
@@ -1320,7 +1407,7 @@ async function runOwnerCopilotChat(
     (scheduled
       ? turn.automationContextAccess !== "isolated" || route.provider !== "github-copilot"
       : turn.automationContextAccess !== undefined) ||
-    turn.researchPass ||
+    (turn.researchPass && !scheduled) ||
     turn.replyContextText ||
     turn.mentionedAgents.length ||
     turn.specialistRetry ||
@@ -1350,10 +1437,11 @@ async function runOwnerCopilotChat(
       ),
     };
   }
-  const automationTools = scheduled ? ownerScheduledTools(turn) : undefined;
+  const automationTools = scheduled ? await ownerScheduledTools(turn) : undefined;
   if (
     scheduled &&
-    (!automationTools || !(await scripts.supportsOwnerScheduled(turn.assertCurrent, turn.signal)))
+    (!automationTools ||
+      !(await scripts.supportsOwnerScheduled(turn.assertCurrent, turn.signal, turn.researchPass)))
   ) {
     return {
       ineligible: new ProtectedError(
@@ -1367,6 +1455,11 @@ async function runOwnerCopilotChat(
     ? [
         turnAgentPrompt(turn, turn.agent),
         text,
+        ...(turn.researchPass
+          ? [
+              "For sessions_send only, pass the current deliveryContextId as contextId and omit operationId; the host assigns it. Other tools follow their own schemas.",
+            ]
+          : []),
         "Only the tools offered in this run are available. Do not claim a check, script, or delivery happened unless a tool confirms it.",
       ].join("\n\n")
     : history.length

@@ -19,7 +19,7 @@ function fixture(
   reply?: (request: MemberWorkerRequest) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
   supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
-  ownerCopilot?: { ready: boolean; scriptsReady?: boolean },
+  ownerCopilot?: { ready: boolean; scriptsReady?: boolean; scheduledReady?: boolean },
 ) {
   const calls: MemberWorkerRequest[] = [];
   const statuses = new Map<string, "running" | "exited">();
@@ -28,6 +28,7 @@ function fixture(
     supportsNetworklessExecution,
     supportsOwnerCopilot: ownerCopilot ? async () => ownerCopilot.ready : undefined,
     supportsOwnerScripts: ownerCopilot ? async () => ownerCopilot.scriptsReady === true : undefined,
+    supportsOwnerScheduled: ownerCopilot?.scheduledReady ? async () => true : undefined,
     async exchange(request, assertCurrent) {
       assertCurrent();
       calls.push(request);
@@ -110,6 +111,17 @@ function fixture(
   });
   return { broker, calls, statuses, errors };
 }
+
+test("scheduled media without Research support stays ineligible for Research", async () => {
+  const { broker, calls } = fixture(undefined, undefined, undefined, {
+    ready: true,
+    scheduledReady: true,
+  });
+  const { signal, assertCurrent } = invocation().scope;
+  assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal), true);
+  assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal, true), false);
+  assert.deepEqual(calls, []);
+});
 
 function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = []) {
   const controller = new AbortController();

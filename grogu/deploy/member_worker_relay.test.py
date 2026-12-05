@@ -56,11 +56,14 @@ class FramingTest(unittest.TestCase):
         ):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**start, "automationTools": definitions})
-        readiness = request("readiness.ownerScheduled")
-        for available in (True, False):
-            relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)
-            self.assertEqual(relay.dispatch(readiness),
-                             {**readiness, **({"ready": True} if available else {"error": "not-ready"})})
+        research = {**start, "automationTools": [{**definition, "name": "research_topics"}]}
+        self.assertEqual(protocol.validate_request(research), research)
+        for op in ("readiness.ownerScheduled", "readiness.ownerResearch"):
+            readiness = request(op)
+            for available in (True, False):
+                relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)
+                self.assertEqual(relay.dispatch(readiness),
+                                 {**readiness, **({"ready": True} if available else {"error": "not-ready"})})
 
     def test_paired_script_requires_live_same_member_owner_and_has_no_network(self):
         cancel = threading.Event()
@@ -182,11 +185,11 @@ class FramingTest(unittest.TestCase):
                     server.settle()
 
     def test_owner_inference_rearms_only_when_the_host_explicitly_continues(self):
-        for scheduled, limit in ((False, 7), (True, 8)):
-            with self.subTest(scheduled=scheduled):
-                self.check_owner_inference_continuations(scheduled, limit)
+        for tool, limit in ((None, 7), ("notification_decision", 8), ("research_topics", 16)):
+            with self.subTest(tool=tool):
+                self.check_owner_inference_continuations(tool, limit)
 
-    def check_owner_inference_continuations(self, scheduled, limit):
+    def check_owner_inference_continuations(self, tool, limit):
         adapter = sys.modules["member_worker_owner_inference"]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "inference" / "sock"
@@ -194,7 +197,9 @@ class FramingTest(unittest.TestCase):
                     patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
                     patch.object(socket.socket, "getsockopt",
                                  return_value=struct.pack("3i", 1, 10001, 10001)):
-                server = adapter.OwnerInference(path, time.monotonic() + 5, scheduled=scheduled)
+                server = adapter.OwnerInference(
+                    path, time.monotonic() + 5, automation_tools=[{"name": tool}] if tool else (),
+                )
                 try:
                     for index in range(limit + 1):
                         body = f"request {index}".encode()

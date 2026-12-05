@@ -305,6 +305,7 @@ async function main() {
       throw new MaintenanceRefused("Stop the listener before running release-check.");
     }
     try {
+      const { isSqliteSchemaVersionError } = await import("../../src/infra/sqlite-user-version.js");
       const { createProtectedChats } = await import("./chats.js");
       const { createProtectedAgentCatalog } = await import("./agents.js");
       const { withArtifactPreservingStateReads, withExistingOpenClawStateDatabaseReadOnly } =
@@ -321,8 +322,19 @@ async function main() {
         maxFileBytes: protectedMaxFileBytes,
       });
       const result = await withArtifactPreservingStateReads(
-        () =>
-          chats.inspectTransient(owner.assertCurrent, async (child) => {
+        () => {
+          // Check protected schema compatibility even when there are no transient children.
+          try {
+            withExistingOpenClawStateDatabaseReadOnly(() => undefined, { env: chats.env });
+          } catch (error) {
+            if (isSqliteSchemaVersionError(error)) {
+              throw new MaintenanceRefused(
+                "Release refused: the shared state uses a newer schema. Keep maintenance active and use a compatible release.",
+              );
+            }
+            throw error;
+          }
+          return chats.inspectTransient(owner.assertCurrent, async (child) => {
             child.assertCurrent();
             // Offline maintenance is a one-shot reader; the recovery writer uses this same classifier.
             const inspection = withExistingOpenClawStateDatabaseReadOnly(
@@ -341,7 +353,8 @@ async function main() {
               );
             }
             return inspection.safe;
-          }),
+          });
+        },
         { agentDatabases: true },
       );
       owner.assertCurrent();

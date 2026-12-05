@@ -17,6 +17,7 @@ import {
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
+  PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
@@ -94,20 +95,30 @@ function disclosureColumns(table: (typeof disclosureTables)[number]) {
       ]
     : [disclosureClassColumn];
 }
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = disclosureTables.reduce<string>(
-  (schema, table) => {
-    const definition = extractSqliteTableSchema(schema, table);
-    const lastColumn = "  charged_bytes INTEGER NOT NULL CHECK (charged_bytes >= 0),";
-    if (!definition.includes(lastColumn)) {
-      throw new Error(`Canonical disclosure column position is missing for ${table}.`);
-    }
-    return schema.replace(
-      definition,
-      definition.replace(lastColumn, `${lastColumn}\n  ${disclosureColumns(table).join(",\n  ")},`),
-    );
-  },
-  mainMessagesConsentSchema,
-);
+const scheduledDisclosureSchema = disclosureTables.reduce<string>((schema, table) => {
+  const definition = extractSqliteTableSchema(schema, table);
+  const lastColumn = "  charged_bytes INTEGER NOT NULL CHECK (charged_bytes >= 0),";
+  if (!definition.includes(lastColumn)) {
+    throw new Error(`Canonical disclosure column position is missing for ${table}.`);
+  }
+  return schema.replace(
+    definition,
+    definition.replace(lastColumn, `${lastColumn}\n  ${disclosureColumns(table).join(",\n  ")},`),
+  );
+}, mainMessagesConsentSchema);
+export const PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_chat_share_pins (
+  owner_profile_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  pin_json TEXT NOT NULL CHECK (
+    length(CAST(pin_json AS BLOB)) BETWEEN 1 AND 2048 AND substr(pin_json, 1, 8) = 'OCSEAL1:'
+  ),
+  PRIMARY KEY (owner_profile_id, chat_id),
+  FOREIGN KEY (owner_profile_id, chat_id)
+    REFERENCES protected_chat_shares(owner_profile_id, chat_id) ON DELETE CASCADE
+) STRICT;
+`;
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${scheduledDisclosureSchema}\n${PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA}`;
 
 export function installProtectedScheduledDisclosureInTransaction(db: DatabaseSync): void {
   if (!db.isTransaction) {
@@ -131,6 +142,9 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
+  if (version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION) {
+    return scheduledDisclosureSchema;
+  }
   if (version === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
     return mainMessagesConsentSchema;
   }
@@ -141,7 +155,11 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
 }
 
 export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
-  return getAdmittedStateSchemaVersion(db) === PROTECTED_SHARED_STATE_SCHEMA_VERSION;
+  const version = getAdmittedStateSchemaVersion(db);
+  return (
+    version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION ||
+    version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
+  );
 }
 
 export function widenProtectedAutomationRunFailuresInDatabase(

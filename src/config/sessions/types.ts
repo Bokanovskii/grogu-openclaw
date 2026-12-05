@@ -517,6 +517,8 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedSideForkedAt?: { messageId: string; messageCount: number; eventCount: number };
     /** Client request that created this side chat, so a retried create returns the same chat. */
     protectedSideRequestId?: string;
+    /** Required disclosure epoch for a protected share. This is independent of transcript rewrites. */
+    protectedShareDisclosureEpoch?: string;
     /**
      * Tracks whether the persisted model selection came from an explicit user
      * action (`/model`, `sessions.patch`), a temporary runtime fallback, or an

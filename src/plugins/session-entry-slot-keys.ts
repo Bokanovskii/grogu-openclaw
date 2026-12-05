@@ -126,6 +126,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "protectedSideParentId",
   "protectedSideForkedAt",
   "protectedSideRequestId",
+  "protectedShareDisclosureEpoch",
   "modelOverrideSource",
   "modelOverrideRouteResolution",
   "modelOverrideFallbackOriginProvider",

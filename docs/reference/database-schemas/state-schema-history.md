@@ -122,6 +122,21 @@ the migration. The
 [accepted design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7430198262)
 does not authorize live migration or backup creation.
 
+### Grogu protected state schema 29
+
+Schema 29 adds encrypted share pins keyed by the owner and native chat.
+The migration keeps existing links and grants. It does not create pins.
+Link rotation keeps the pin, and link deletion removes it.
+
+A shared read checks the native chat's disclosure epoch against the stored
+pin. The epoch records that the chat requires a pin. If the epoch or pin is
+missing or they disagree, the read refuses. Unpinned links remain live only
+when the native chat does not require a pin.
+
+The [accepted design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7433555901)
+does not authorize live migration. Do not publish this layout before the
+startup and recovery checks prove refusal with an incompatible predecessor.
+
 ### Grogu protected state schema 21
 
 The Grogu fork uses state schema 21 only for its protected service. It encrypts

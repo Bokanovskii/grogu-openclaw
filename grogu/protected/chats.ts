@@ -65,6 +65,7 @@ import {
   withSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../../src/config/sessions/session-entry-read-runtime.js";
+import { readDurableTranscriptPrefix } from "../../src/config/sessions/session-transcript-events.js";
 import { readTranscriptStatsAsync } from "../../src/config/sessions/session-transcript-stats.js";
 import { readSessionTransientLifetime } from "../../src/config/sessions/session-transient-lifetime.js";
 import {
@@ -1844,6 +1845,37 @@ export function createProtectedChats(options: {
           events.slice(0, inherited + verified.length),
         ),
         events: verified,
+      };
+    },
+    async readPinnedSharedChat(
+      authority: ProtectedChatAuthority,
+      id: string,
+      reference: TranscriptPrefix & { generation: string; title: string; updatedAt: number },
+    ): Promise<ProtectedChat | undefined> {
+      const entry = await readEntry(authority, id);
+      if (!isOrdinaryProtectedChat(entry) || (await isOwnerPrivate(authority, id))) {
+        return undefined;
+      }
+      const events = await readDurableTranscriptPrefix(
+        { ...scope(authority, id), sessionId: entry.sessionId },
+        reference,
+      );
+      authority.assertCurrent();
+      const verified = events && readVerifiedTranscriptPrefix(events, reference);
+      if (!verified) {
+        return undefined;
+      }
+      const { chat } = projectTranscriptSource(entry, verified);
+      const { title, updatedAt } = reference;
+      // Linked assets need separate version proof. Never enrich this projection from live files.
+      return {
+        id,
+        title,
+        updatedAt,
+        version: String(updatedAt),
+        messages: chat.messages.map(({ id: messageId, role, text, status }) =>
+          status ? { id: messageId, role, text, status } : { id: messageId, role, text },
+        ),
       };
     },
     capacityEntries,

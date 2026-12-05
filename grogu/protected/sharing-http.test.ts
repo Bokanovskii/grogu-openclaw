@@ -66,8 +66,10 @@ import { createCanvasDocument } from "../../src/canvas/documents.js";
 import {
   appendTranscriptMessages,
   loadTranscriptEvents,
+  patchSessionEntryCore,
 } from "../../src/config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../src/config/sessions/session-accessor.sqlite-transcript-write.js";
+import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
 import {
   authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
@@ -98,6 +100,13 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
 import { connectUserModelAccountAsync } from "../../src/state/user-model-account-operations.js";
+import {
+  createSqliteStorageValueEncryptionFromEnvironment,
+  disposeSqliteStorageValueEncryption,
+  protectedStorageValueContext,
+  registerSqliteStorageValueEncryption,
+  sealSqliteStoragePlaintext,
+} from "../../src/storage/sqlite-encryption.js";
 import { captureEnv } from "../../src/test-utils/env.js";
 import researchPlugin from "../plugins/research-topics/index.js";
 import { parseRequest, type ResearchPublication } from "../plugins/research-topics/schema.js";
@@ -182,6 +191,7 @@ import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 import { installFixtureFetch } from "./test-fetch-guard.js";
+import { digestTranscriptRecords } from "./transcript-prefix.js";
 import type { ProtectedTurn } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
@@ -4398,6 +4408,81 @@ void test("isolated child files and widget promotion stay within their run", asy
     "Internal fetched content",
   );
   assert.throws(() => working.readText(`chats/${other}/web-fetch/source.txt`), /unavailable/u);
+});
+
+void test("a restored share without its required native epoch match cannot claim or disclose", async (t) => {
+  const { chats, databasePath, call, ok, id } = await createSharingFixture(t);
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const ownerProfileId = id("owner");
+  const scope = {
+    ...chats.scope({ profileId: ownerProfileId, assertCurrent() {} }, chat.id),
+    sessionId: chat.id,
+  };
+  await appendTranscriptMessages(scope, {
+    messages: [{ message: { role: "user", content: "Visible before the pin" } }],
+  });
+  const { share } = await ok(await call("owner", `/chats/${chat.id}/share`, { method: "POST" }));
+  const sharedPath = `/shared/chats/${ownerProfileId}/${chat.id}`;
+  const claimPath = `/shares/${share.id}/claim`;
+  await ok(await call("recipient", claimPath, { method: "POST" }));
+
+  const events = await loadTranscriptEvents(scope);
+  const { generation } = await readSessionTranscriptWatermarkAsync(scope);
+  assert.ok(generation);
+  const epoch = randomUUID();
+  await patchSessionEntryCore(scope, () => ({ protectedShareDisclosureEpoch: epoch }));
+  await appendTranscriptMessages(scope, {
+    messages: [{ message: { role: "user", content: "Never publish this later text" } }],
+  });
+  assert.equal((await call("second", claimPath, { method: "POST" })).status, 404);
+  assert.equal((await call("recipient", sharedPath)).status, 404);
+  assert.deepEqual((await ok(await call("recipient", "/shared/chats"))).chats, []);
+  assert.equal((await ok(await call("owner", `/chats/${chat.id}`))).chat.messages.length, 2);
+
+  const db = new DatabaseSync(databasePath);
+  try {
+    registerSqliteStorageValueEncryption(
+      db,
+      createSqliteStorageValueEncryptionFromEnvironment(process.env),
+    );
+    const context = protectedStorageValueContext("protected_chat_share_pins", "pin_json", [
+      ownerProfileId,
+      chat.id,
+    ]);
+    const insert = db.prepare(
+      "INSERT INTO protected_chat_share_pins (owner_profile_id, chat_id, pin_json) VALUES (?, ?, ?)",
+    );
+    insert.run(
+      ownerProfileId,
+      chat.id,
+      sealSqliteStoragePlaintext(
+        db,
+        JSON.stringify({
+          epoch,
+          generation,
+          eventCount: events.length,
+          digest: digestTranscriptRecords(events),
+          title: "Frozen share",
+          updatedAt: 123,
+        }),
+        context,
+      ),
+    );
+  } finally {
+    disposeSqliteStorageValueEncryption(db);
+    db.close();
+  }
+  const pinned = (await ok(await call("recipient", sharedPath))).chat;
+  assert.equal(pinned.title, "Frozen share");
+  assert.deepEqual(
+    pinned.messages.map((message: { text: string }) => message.text),
+    ["Visible before the pin"],
+  );
+  assert.equal(
+    (await ok(await call("second", claimPath, { method: "POST" }))).chat.title,
+    "Frozen share",
+  );
+  assert.equal((await call("recipient", `${sharedPath}/artifacts`)).status, 404);
 });
 
 void test("chat links grant live read-only access until revoked", async (t) => {

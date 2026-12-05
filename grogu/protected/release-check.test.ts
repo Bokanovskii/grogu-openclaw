@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 
-for (const kind of ["recoverable", "unsafe", "parent-placeholder"]) {
+for (const kind of ["recoverable", "unsafe", "parent-placeholder", "newer-schema-no-children"]) {
   void test(`release-check preserves protected state: ${kind}`, async (t) => {
     const home = path.resolve(".artifacts", `protected-release-check-${randomUUID()}`);
     t.after(() => rm(home, { recursive: true, force: true }));
@@ -32,12 +32,16 @@ for (const kind of ["recoverable", "unsafe", "parent-placeholder"]) {
       import { mkdir, writeFile } from "node:fs/promises";
       import path from "node:path";
       import { randomUUID } from "node:crypto";
+      import { DatabaseSync } from "node:sqlite";
       import { createInitialSubagentSession } from "./src/agents/subagents/spawn/subagent-spawn-session-patch.js";
       import { createSessionEntryWithTranscript, deleteSessionEntryLifecycle } from "./src/config/sessions/session-accessor.js";
       import { appendTranscriptMessages } from "./src/config/sessions/session-accessor.transcript-turn.js";
       import { bindSubagentRunRecord } from "./src/agents/subagents/registry/subagent-registry.store.codec.js";
       import { writeSubagentRunValuesInDatabase } from "./src/agents/subagents/registry/subagent-registry.store.kernel.js";
       import { runOpenClawStateWriteTransaction } from "./src/state/openclaw-state-db.js";
+      import { closeOpenClawStateDatabaseAsync } from "./src/state/openclaw-state-db-cache.js";
+      import { resolveOpenClawStateSqlitePath } from "./src/state/openclaw-state-db.paths.js";
+      import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "./src/state/openclaw-state-protected-marker.js";
       import { createProtectedChats } from "./grogu/protected/chats.js";
       import { createProtectedAgentCatalog } from "./grogu/protected/agents.js";
       import { acquireProtectedStateOwner } from "./grogu/protected/state-owner.js";
@@ -59,7 +63,7 @@ for (const kind of ["recoverable", "unsafe", "parent-placeholder"]) {
       await chats.create(authority, "Unrelated healthy chat");
       const children = process.env.PROOF_KIND === "unsafe"
         ? ["owner-mismatch", "registry-mismatch"]
-        : [process.env.PROOF_KIND];
+        : process.env.PROOF_KIND === "newer-schema-no-children" ? [] : [process.env.PROOF_KIND];
       for (const kind of children) {
         const parent = await chats.create(authority);
         const scope = chats.scope(authority, parent.id);
@@ -114,6 +118,21 @@ for (const kind of ["recoverable", "unsafe", "parent-placeholder"]) {
         runOpenClawStateWriteTransaction((database) =>
           writeSubagentRunValuesInDatabase(database, [bindSubagentRunRecord(run)], []));
       }
+      if (process.env.PROOF_KIND === "newer-schema-no-children") {
+        await closeOpenClawStateDatabaseAsync();
+        const version = PROTECTED_SHARED_STATE_SCHEMA_VERSION + 1;
+        const db = new DatabaseSync(resolveOpenClawStateSqlitePath(process.env));
+        try {
+          if (db.prepare("PRAGMA user_version").get().user_version !== version - 1) {
+            throw new Error("Expected the enrolled protected schema before simulating the successor");
+          }
+          db.exec("PRAGMA user_version = " + version);
+          db.prepare("UPDATE schema_meta SET schema_version = ?").run(version);
+          db.prepare("UPDATE config_machine_state SET value_json = ? WHERE state_key = 'state.schema.contentVersion'").run(String(version));
+        } finally {
+          db.close();
+        }
+      }
       owner.release();
       process.exit(0);
     `,
@@ -159,6 +178,10 @@ for (const kind of ["recoverable", "unsafe", "parent-placeholder"]) {
         checked.stderr,
         /operator to repair ambiguous child ownership.*rerun release-check/u,
       );
+    } else if (kind === "newer-schema-no-children") {
+      assert.equal(checked.status, 1, checked.stderr);
+      assert.equal(checked.stdout, "");
+      assert.match(checked.stderr, /schema|newer/iu);
     } else {
       assert.equal(checked.status, 1, checked.stderr);
       assert.equal(checked.stdout, "");

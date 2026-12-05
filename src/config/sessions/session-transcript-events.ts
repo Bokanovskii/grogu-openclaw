@@ -21,6 +21,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { readRestoredSessionTranscript } from "./session-cold-storage-read.js";
+import { SessionTranscriptColdError } from "./session-cold-storage-state.js";
 import {
   captureIncognitoSessionHistoryBinding,
   captureIncognitoSessionSource,
@@ -35,6 +36,7 @@ import {
 } from "./session-store-read-candidates.js";
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
 import { runLockedSessionTranscriptRead } from "./session-transcript-execution-read.js";
+import type { SessionTranscriptHydrationWorkerInput } from "./session-transcript-hydration.types.js";
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
   targetDiscoveryLane,
@@ -51,6 +53,41 @@ export async function loadTranscriptEvents(
   scope: SessionTranscriptReadScope,
   suppliedIncognito?: IncognitoSessionHistoryBinding,
 ): Promise<TranscriptEvent[]> {
+  return (await readTranscriptEvents(scope, { suppliedIncognito })) ?? [];
+}
+
+/** Load only the requested durable raw prefix, without restoring an archived transcript. */
+export async function readDurableTranscriptPrefix(
+  scope: Omit<SessionTranscriptReadScope, "maxEventBytes"> & {
+    sessionKey: string;
+    sessionId: string;
+  },
+  { eventCount, generation }: NonNullable<SessionTranscriptHydrationWorkerInput["rawPrefix"]>,
+): Promise<TranscriptEvent[] | undefined> {
+  if (!Number.isSafeInteger(eventCount) || eventCount < 1) {
+    return undefined;
+  }
+  try {
+    const events = await readTranscriptEvents(scope, { rawPrefix: { eventCount, generation } });
+    return events?.length === eventCount ? events : undefined;
+  } catch (error) {
+    if (error instanceof SessionTranscriptColdError && error.sessionId === scope.sessionId) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+async function readTranscriptEvents(
+  scope: SessionTranscriptReadScope,
+  {
+    suppliedIncognito,
+    rawPrefix,
+  }: {
+    suppliedIncognito?: IncognitoSessionHistoryBinding;
+    rawPrefix?: SessionTranscriptHydrationWorkerInput["rawPrefix"];
+  },
+): Promise<TranscriptEvent[] | undefined> {
   const source = suppliedIncognito ? undefined : captureIncognitoSessionSource(scope);
   if (source && "kind" in source) {
     source.assertCurrent();
@@ -58,6 +95,9 @@ export async function loadTranscriptEvents(
   }
   const incognito = suppliedIncognito ?? captureIncognitoSessionHistoryBinding(scope);
   if (incognito) {
+    if (rawPrefix) {
+      return undefined;
+    }
     const result = await readIncognitoSessionHistory(incognito, scope, (target) => ({
       type: "session.history.hydrate",
       input: { ...target, maxEventBytes: scope.maxEventBytes },
@@ -94,6 +134,9 @@ export async function loadTranscriptEvents(
         env: captured.env,
       }))
   ) {
+    if (rawPrefix) {
+      return undefined;
+    }
     // Incognito SQLite stays with its process-held owner until the actor cutover.
     return readRestoredSessionTranscript(captured, () => loadTranscriptEventsSync(captured));
   }
@@ -111,6 +154,12 @@ export async function loadTranscriptEvents(
     const target = await prepareSqliteTranscriptReadScope(captured);
     assertStateCurrent();
     discovery.assertCurrent();
+    if (
+      rawPrefix &&
+      (target.sessionKey !== captured.sessionKey || target.sessionId !== captured.sessionId)
+    ) {
+      return undefined;
+    }
     const options = toDatabaseOptions(target);
     const databasePath = resolveOpenClawAgentSqlitePath(options);
     const identity = identities.get(assertSessionStoreReadCandidate(databasePath, candidates));
@@ -151,6 +200,7 @@ export async function loadTranscriptEvents(
               resolvedScope: target,
               admission,
               expectedIdentity: identity,
+              ...(rawPrefix ? { rawPrefix } : {}),
             });
             assertCurrent();
             if (result.kind !== "full") {
@@ -159,6 +209,7 @@ export async function loadTranscriptEvents(
             return result.snapshot.events;
           },
           {
+            readOnly: rawPrefix !== undefined,
             assertCurrent,
             coldRead: {
               target,

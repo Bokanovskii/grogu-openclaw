@@ -287,6 +287,7 @@ export async function createSharingFixture(
         | "reportReader"
         | "ownerCopilotChat"
         | "ownerCopilotAllChats"
+        | "ownerCopilotScheduled"
         | "copilotTestSubject"
         | "ownerGmail"
         | "localMainGmail"

@@ -15,6 +15,7 @@ const captured: Array<{ options: GuardedFetchOptions; rpc: Rpc }> = [];
 let reply: (rpc: Rpc) => Response;
 let beforeWire: () => void;
 let releases: number;
+let requireRequestHeaders: boolean;
 const guard = mock.module("../../src/infra/net/fetch-guard.js", {
   exports: {
     fetchWithSsrFGuard: async (options: GuardedFetchOptions) => {
@@ -22,8 +23,17 @@ const guard = mock.module("../../src/infra/net/fetch-guard.js", {
       options.beforeRequest?.();
       const rpc: Rpc = JSON.parse(String(options.init?.body));
       captured.push({ options, rpc });
+      const headers = new Headers(options.init?.headers);
+      const headerMismatch =
+        requireRequestHeaders &&
+        (headers.get("mcp-method") !== rpc.method || headers.get("mcp-name") !== rpc.params.name);
       return {
-        response: reply(rpc),
+        response: headerMismatch
+          ? Response.json(
+              { jsonrpc: "2.0", id: rpc.id, error: { code: -32020, message: "HeaderMismatch" } },
+              { status: 400 },
+            )
+          : reply(rpc),
         release: async () => {
           releases++;
         },
@@ -93,11 +103,13 @@ function admitted(request: AdmittedGmailMcpOperation["request"] = getMessage) {
 beforeEach(() => {
   captured.length = 0;
   releases = 0;
+  requireRequestHeaders = false;
   beforeWire = () => {};
   reply = ({ id }) => complete(id, message);
 });
 
 test("sends only the three read operations to the fixed, nonredirecting endpoint", async () => {
+  requireRequestHeaders = true;
   reply = ({ id, params }) => {
     switch (params.name) {
       case "search_threads":
@@ -156,6 +168,7 @@ test("sends only the three read operations to the fixed, nonredirecting endpoint
     const headers = new Headers(options.init?.headers);
     assert.equal(headers.get("authorization"), `Bearer ${syntheticToken}`);
     assert.equal(headers.get("mcp-protocol-version"), "2026-07-28");
+    assert.ok([...headers.keys()].every((header) => !header.startsWith("mcp-param-")));
     assert.deepEqual(rpc.params._meta, {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
       "io.modelcontextprotocol/clientInfo": { name: "OpenClaw Alcove", version: "0.0.0" },
@@ -467,12 +480,16 @@ function foregroundFixture() {
 }
 
 test("a deliberate foreground read snapshots its binding and releases only the exact approved call", async () => {
+  requireRequestHeaders = true;
   reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
   const f = foregroundFixture();
   const pending = f.run();
   f.action.binding.runId = "different-run";
   f.action.request.messageId = "different-message";
-  const prompt = await f.prompt;
+  const prompt = await Promise.race([
+    f.prompt,
+    pending.then((outcome) => assert.fail(`Gmail read ended before approval: ${outcome}`)),
+  ]);
   assert.deepEqual(Object.keys(prompt).toSorted(), ["form", "respond"]);
   assert.doesNotMatch(
     JSON.stringify(prompt.form),

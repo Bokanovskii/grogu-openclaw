@@ -4155,12 +4155,14 @@ line to stderr when the start POST is refused or the stream ends. It records
 the furthest stage reached (`received` before authorization), the latest
 provider call (`initial-tool-call` or `approval-replay`), its observed HTTP
 class and parse outcome, and any server-side deadline that ended the attempt.
-For HTTP 400–599 it also records the exact status and allowlisted Google error
-status and reason. Missing, unknown, or unreadable codes become `other`.
-The optional JSON read is capped at 8 KiB and 100 ms; it never records the
-provider's message or metadata. `access-token-available` does not mean a new
-token exchange. No user identifiers, request or provider content, or
-credentials are recorded. Approval and cancel requests do not emit their own line.
+For HTTP 400–599 it also records the exact status, known Google error status
+and reason, known JSON-RPC error code, and fixed categories for fields in
+Google `BadRequest` details. Missing, unknown, or unreadable values become `other`.
+The optional JSON read is capped at 8 KiB and 100 ms. It never records raw
+field paths, descriptions, messages, or metadata. `access-token-available`
+does not mean a new token exchange. The line never includes user identifiers,
+request or provider content, or credentials. Approval and cancel requests do
+not emit their own line.
 Each listener allows at most 24 refused lines per minute. Admitted searches
 use the existing owner-only action slot and each emit one line. The diagnostic
 does not affect search behavior or Main.

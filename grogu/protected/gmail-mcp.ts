@@ -16,11 +16,14 @@ import { isPlainObject } from "../../src/infra/plain-object.js";
 import {
   gmailProviderErrorReasons,
   gmailProviderErrorStatuses,
+  gmailProviderRpcErrorCodes,
+  type GmailBadRequestField,
   type GmailSearchProgress,
 } from "./gmail-search-diagnostics.js";
 
 const ENDPOINT = "https://gmailmcp.googleapis.com/mcp/v1";
 const PROTOCOL_VERSION = "2026-07-28";
+const TOOL_CALL_METHOD = "tools/call";
 const REQUEST_TIMEOUT_MS = 30_000;
 const ERROR_BODY_MAX_BYTES = 8 * 1024;
 const ERROR_BODY_TIMEOUT_MS = 100;
@@ -115,7 +118,9 @@ const approvalChallenge = z.object({
 });
 
 const providerErrorEnvelope = z.object({
+  jsonrpc: z.unknown().optional(),
   error: z.object({
+    code: z.literal([...gmailProviderRpcErrorCodes, "other"]).catch("other"),
     status: z.enum(gmailProviderErrorStatuses).catch("other"),
     details: z.array(z.unknown()).catch([]),
   }),
@@ -126,6 +131,32 @@ const googleErrorInfo = z.object({
   domain: z.literal("googleapis.com"),
   reason: z.enum(gmailProviderErrorReasons).catch("other"),
 });
+const googleBadRequestType = "type.googleapis.com/google.rpc.BadRequest";
+const googleBadRequest = z.object({
+  fieldViolations: z.array(z.unknown()),
+});
+const gmailBadRequestFieldAliases: ReadonlyMap<string, GmailBadRequestField> = new Map([
+  ["method", "method"],
+  ["params.name", "tool-name"],
+  ["params.arguments", "arguments"],
+  ["params._meta", "metadata"],
+  ["query", "query"],
+  ["params.arguments.query", "query"],
+  ["view", "view"],
+  ["params.arguments.view", "view"],
+  ["pageSize", "pagination"],
+  ["params.arguments.pageSize", "pagination"],
+  ["pageToken", "pagination"],
+  ["params.arguments.pageToken", "pagination"],
+  ["messageId", "message-id"],
+  ["params.arguments.messageId", "message-id"],
+  ["threadId", "thread-id"],
+  ["params.arguments.threadId", "thread-id"],
+  ["messageFormat", "message-format"],
+  ["params.arguments.messageFormat", "message-format"],
+  ["params.requestState", "request-state"],
+  ["params.inputResponses", "input-responses"],
+]);
 
 type GmailMcpRequest = z.infer<typeof requestSchema>;
 type GmailApprovalHandler = (
@@ -232,12 +263,31 @@ async function observeProviderError(
   if (!envelope.success) {
     return;
   }
-  const { status, details } = envelope.data.error;
+  const { code, status, details } = envelope.data.error;
   const errorInfo = details.filter(
     (detail) => isPlainObject(detail) && detail["@type"] === googleErrorInfoType,
   );
   const info = errorInfo.length === 1 ? googleErrorInfo.safeParse(errorInfo[0]) : undefined;
-  diagnostics.providerError(status, info?.success ? info.data.reason : "other");
+  const badRequests = details.filter(
+    (detail) => isPlainObject(detail) && detail["@type"] === googleBadRequestType,
+  );
+  const badRequest =
+    badRequests.length === 1 ? googleBadRequest.safeParse(badRequests[0]) : undefined;
+  const fields = new Set<GmailBadRequestField>();
+  if (badRequest?.success) {
+    for (const violation of badRequest.data.fieldViolations) {
+      const field = isPlainObject(violation) ? violation.field : undefined;
+      fields.add(
+        (typeof field === "string" ? gmailBadRequestFieldAliases.get(field) : undefined) ?? "other",
+      );
+    }
+  }
+  diagnostics.providerError({
+    status,
+    reason: info?.success ? info.data.reason : "other",
+    rpcCode: envelope.data.jsonrpc === "2.0" ? code : "other",
+    badRequestFields: fields.size > 0 ? [...fields] : ["other"],
+  });
 }
 
 // Google's stateless 2026-07-28 protocol uses neither initialize nor a server callback.
@@ -275,7 +325,7 @@ async function postGmailTool(
     await transport.start();
     return await racePromiseWithAbortSignal(
       Promise.all([
-        transport.send({ jsonrpc: "2.0", id: rpcId, method: "tools/call", params }),
+        transport.send({ jsonrpc: "2.0", id: rpcId, method: TOOL_CALL_METHOD, params }),
         response.promise,
       ]).then(([, result]) => result),
       signal,
@@ -368,6 +418,9 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     }
     const headers = new Headers(init?.headers);
     headers.set("authorization", `Bearer ${accessToken}`);
+    // SDK 1.32 does not mirror the standard 2026-07-28 request metadata headers.
+    headers.set("mcp-method", TOOL_CALL_METHOD);
+    headers.set("mcp-name", request.data.tool);
     const requestSignal = init.signal ?? signal;
     const { response, release } = await fetchWithSsrFGuard({
       url,

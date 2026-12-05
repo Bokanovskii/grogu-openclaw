@@ -30,7 +30,10 @@ import {
   type MemberWorkerRequest,
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
-import { createOwnerWorkerInference } from "./member-worker-owner-inference.js";
+import {
+  createOwnerWorkerInference,
+  type OwnerAutomationTool,
+} from "./member-worker-owner-inference.js";
 import { exchangeOwnerWorkerTurn } from "./member-worker-owner-turn.js";
 import {
   isScriptExecute,
@@ -1122,6 +1125,16 @@ export function createProtectedScriptBroker(options: {
       signal.throwIfAborted();
       return supported === true && !closed && !failure && !testAdmission;
     },
+    async supportsOwnerDocuments(assertCurrent: () => void, signal: AbortSignal) {
+      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
+        return false;
+      }
+      const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      const supported = await options.control?.supportsOwnerDocuments?.(assertCurrent, readySignal);
+      assertCurrent();
+      signal.throwIfAborted();
+      return supported === true && !closed && !failure && !testAdmission;
+    },
     async runOwnerCopilotTurn(
       invocation: ScriptInvocation,
       input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
@@ -1138,14 +1151,19 @@ export function createProtectedScriptBroker(options: {
           | "automationTools"
         > & {
           scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
+          documentTool?: OwnerAutomationTool;
         },
     ) {
       if (!options.ownerCopilotEnabled || testAdmission) {
         unavailable();
       }
       const { signal, assertCurrent } = invocation;
-      const { webSearch, skills, scripts, automationTools, ...turnInput } = input;
-      if ((webSearch || skills || automationTools) && input.provider !== "github-copilot") {
+      const { webSearch, skills, scripts, documentTool, automationTools, ...turnInput } = input;
+      if (
+        ((webSearch || skills || documentTool || automationTools) &&
+          input.provider !== "github-copilot") ||
+        (documentTool && automationTools)
+      ) {
         invalid();
       }
       if (closed || failure) {
@@ -1179,6 +1197,10 @@ export function createProtectedScriptBroker(options: {
           unavailable();
         }
       }
+      if (documentTool && !(await broker.supportsOwnerDocuments(assertCurrent, signal))) {
+        unavailable();
+      }
+      const hostTools = documentTool ? [documentTool] : automationTools;
       const scope = openScope({
         ...invocation,
         signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
@@ -1273,15 +1295,15 @@ export function createProtectedScriptBroker(options: {
           webSearch,
           skills: admittedSkills,
           scriptTool,
-          automationTools,
+          automationTools: hostTools,
         });
         return await exchangeOwnerWorkerTurn({
           ...turnInput,
           ...(webSearch && { webSearch: true }),
           ...(admittedSkills && { skillsRead: true }),
           ...(scriptTool && { scriptTools: ownerScriptTools }),
-          ...(automationTools?.length && {
-            automationTools: automationTools.map(({ name, description, parameters }) => ({
+          ...(hostTools?.length && {
+            automationTools: hostTools.map(({ name, description, parameters }) => ({
               name,
               description,
               parameters,

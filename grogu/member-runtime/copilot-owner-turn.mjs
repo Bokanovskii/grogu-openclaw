@@ -54,6 +54,7 @@ function readTurn(path) {
                 "sessions_send",
                 "research_topics",
                 "member_context",
+                "attachment_read",
               ].includes(tool?.name) &&
               typeof tool.description === "string" &&
               tool.parameters &&

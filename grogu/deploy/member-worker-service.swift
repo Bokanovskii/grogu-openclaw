@@ -238,7 +238,7 @@ struct ControlRequest {
   private static let readinessOps: Set<String> = [
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
     "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
-    "readiness.ownerResearch", "readiness.ownerMemberContext",
+    "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments",
   ]
   let object: [String: Any]
   let op: String
@@ -268,7 +268,7 @@ struct ControlRequest {
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
-      "readiness.ownerResearch", "readiness.ownerMemberContext",
+      "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments",
       "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
@@ -337,7 +337,7 @@ struct ControlRequest {
           definitions.allSatisfy({
             Set($0.keys) == ["name", "description", "parameters"]
               && ["notification_decision", "next_check", "automation_complete", "sessions_send",
-                  "research_topics", "member_context"].contains($0["name"] as? String ?? "")
+                  "research_topics", "member_context", "attachment_read"].contains($0["name"] as? String ?? "")
               && $0["description"] is String && $0["parameters"] is [String: Any]
           })
         else { throw WorkerError.refused("Invalid owner automation tools.") }
@@ -425,7 +425,7 @@ struct ControlRequest {
       switch op {
       case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
         "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
-        "readiness.ownerResearch", "readiness.ownerMemberContext":
+        "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":

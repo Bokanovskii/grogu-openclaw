@@ -24,11 +24,15 @@ type AdapterOperation = Parameters<typeof executeGmailMcpOperation>[0];
 type AdapterRequest =
   | Omit<
       Extract<AdapterOperation, { mode: "foreground" }>,
-      keyof LiveOperation | "accessToken" | "diagnostics"
+      | keyof LiveOperation
+      | "accessToken"
+      | "diagnostics"
+      | "revalidateCurrent"
+      | "revalidateApproval"
     >
   | Omit<
       Extract<AdapterOperation, { mode: "unattended" }>,
-      keyof LiveOperation | "accessToken" | "diagnostics"
+      keyof LiveOperation | "accessToken" | "diagnostics" | "revalidateCurrent"
     >;
 type AdapterResult = Awaited<ReturnType<typeof executeGmailMcpOperation>>;
 
@@ -354,18 +358,24 @@ export function createGmailCredentialCustody(deps: {
         }
         return undefined;
       };
-      const revalidatePinned =
-        pinnedVersion !== undefined && privateDelivery
-          ? async () => {
-              await privateDelivery.revalidate();
-              // Unrelated SQLite checkpoints can stale the cached observation.
-              // Read it again, but never substitute a newer credential.
-              if ((await load(admission))?.version !== pinnedVersion) {
-                throw new Error("The approved Gmail access grant is no longer current.");
-              }
-              assertCurrent();
+      const revalidateGrant = privateDelivery
+        ? async () => {
+            await privateDelivery.revalidate();
+            // Unrelated SQLite checkpoints can stale the cached observation.
+            // Read it again, but never substitute a newer credential.
+            const current = await load(admission);
+            if (
+              current?.version !== version ||
+              current.googleAccountId !== googleAccountId ||
+              current.credential?.accessToken !== credential.accessToken ||
+              current.credential.expiresAt !== credential.expiresAt
+            ) {
+              throw new Error("The approved Gmail access grant is no longer current.");
             }
-          : undefined;
+            assertCurrent();
+          }
+        : undefined;
+      const revalidatePinned = pinnedVersion === undefined ? undefined : revalidateGrant;
       assertCurrent();
       diagnostics?.stage("access-token-available");
       const result = await boundary("Gmail read could not finish.", () =>
@@ -374,6 +384,9 @@ export function createGmailCredentialCustody(deps: {
           accessToken: credential.accessToken,
           signal: admission.signal,
           assertCurrent,
+          ...(request.mode === "foreground" && revalidateGrant
+            ? { revalidateApproval: revalidateGrant }
+            : {}),
           ...(revalidatePinned ? { revalidateCurrent: revalidatePinned } : {}),
           ...(diagnostics ? { diagnostics } : {}),
         }),

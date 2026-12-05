@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Virtualization
+import os
 
 @_silgen_name("launch_activate_socket")
 func launchActivateSocket(
@@ -649,6 +650,11 @@ final class WorkerService: VMOwner {
   var guests: [Int32: VZVirtioSocketConnection] = [:]
   var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
   var bootConnection: VZVirtioSocketConnection?
+  private let maintenanceLog = Logger(subsystem: "ai.grogu.member-worker", category: "guest-disk")
+  private var maintenanceConnection: VZVirtioSocketConnection?
+  private var maintenanceSequence = 0
+  private var lowGuestDisk = false
+  private var maintenanceProbeFailed = false
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
   private var ownerAdmitted = false
@@ -686,6 +692,82 @@ final class WorkerService: VMOwner {
   }
 
   override func started() { probeBoot() }
+
+  func recordMaintenance(_ status: GuestMaintenance) {
+    if status.sequence > maintenanceSequence {
+      maintenanceSequence = status.sequence
+      if status.result == .failed {
+        maintenanceLog.error("Guest disk cleanup failed; \(status.freeBytes, privacy: .public) bytes free.")
+      } else {
+        maintenanceLog.notice(
+          "Guest disk cleanup: \(status.result.rawValue, privacy: .public); \(status.freeBytes, privacy: .public) bytes free.")
+      }
+    }
+    let low = status.freeBytes < 1_073_741_824
+    if low && !lowGuestDisk {
+      maintenanceLog.error(
+        "Guest disk below 1 GiB; \(status.freeBytes, privacy: .public) bytes free. Check guest disk cleanup.")
+    } else if !low && lowGuestDisk {
+      maintenanceLog.notice("Guest disk recovered above the warning threshold.")
+    }
+    lowGuestDisk = low
+  }
+
+  func scheduleMaintenanceProbe() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(300)) { self.probeMaintenance() }
+  }
+
+  private func probeMaintenance() {
+    guard !finishing && startup.admitted,
+      let device = vm.socketDevices.first as? VZVirtioSocketDevice,
+      let exchange = try? startup.exchange()
+    else { return }
+    func complete(_ status: GuestMaintenance?, reschedule: Bool = true) {
+      guard !finishing else { return }
+      if let status {
+        maintenanceProbeFailed = false
+        recordMaintenance(status)
+      } else if !maintenanceProbeFailed {
+        maintenanceProbeFailed = true
+        maintenanceLog.error("Authenticated guest disk status is unavailable.")
+      }
+      if reschedule { scheduleMaintenanceProbe() }
+    }
+    var connecting = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
+      guard connecting else { return }
+      connecting = false
+      complete(nil, reschedule: false)
+    }
+    device.connect(toPort: guestPort) { result in
+      guard connecting && !self.finishing else {
+        if case .success(let connection) = result { connection.close() }
+        if !self.finishing { self.scheduleMaintenanceProbe() }
+        return
+      }
+      connecting = false
+      guard case .success(let connection) = result else { complete(nil); return }
+      self.maintenanceConnection = connection
+      DispatchQueue.global().async {
+        let status: GuestMaintenance?
+        do {
+          let socket = try FramedSocket(connection.fileDescriptor, seconds: 5)
+          let sent = try HostClockSample.capture()
+          try socket.writeFrame(exchange.request(sent))
+          let bytes = try socket.readFrame(maximum: bootFrameLimit)
+          let proof = try exchange.validate(bytes, sent: sent, received: HostClockSample.capture())
+          status = proof.maintenance
+        } catch {
+          status = nil
+        }
+        DispatchQueue.main.async {
+          connection.close()
+          self.maintenanceConnection = nil
+          complete(status)
+        }
+      }
+    }
+  }
 
   func finishBootTimeout() {
     let phase = vmStartPending ? "vm-start" : startup.phase.rawValue
@@ -852,6 +934,7 @@ final class WorkerService: VMOwner {
   override func interruptIO() {
     startup.close()
     if let bootConnection { shutdown(bootConnection.fileDescriptor, SHUT_RDWR) }
+    if let maintenanceConnection { shutdown(maintenanceConnection.fileDescriptor, SHUT_RDWR) }
     accepting?.cancel()
     for fd in clients { shutdown(fd, SHUT_RDWR) }
     for connection in guests.values { shutdown(connection.fileDescriptor, SHUT_RDWR) }

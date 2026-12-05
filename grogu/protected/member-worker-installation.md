@@ -162,10 +162,19 @@ Malformed, missing, expired, or unconfirmed clock/readiness replies fail closed;
 clock handoff is never replayed after an uncertain acknowledgement.
 Expiry interrupts I/O and settles through the shared VM stop owner.
 
-The worker rotates its persistent system journal and sets a 64 MiB journal
-limit. Before admitting work, it retires obsolete Grogu runtime image
-references through containerd's garbage collector, only when no stored
-containers can reference them. The pinned image and unrelated images are kept.
+The guest journal stays in RAM, capped at 16 MiB. VM boot removes the old
+persistent journal and retires obsolete Grogu runtime images before admitting
+work. An hourly systemd timer cleans unused `/tmp` files after 7 days,
+`/var/tmp` files after 30 days, and downloaded package caches. The relay
+continues to expire idle turn scratch and only runs image cleanup when no
+workspace is open or opening. The existing container inventory guards protect
+stored containers, the pinned image, and unrelated images.
+
+Bounded cleanup results and free-space samples cross the private boot control
+channel. The host checks every five minutes and keeps the results and a warning
+below 1 GiB in the host's rotated unified log. It does not collect raw guest
+journal, console, or member content. Use `log show --predicate 'subsystem ==
+"ai.grogu.member-worker" AND category == "guest-disk"'` on the host to inspect it.
 Readiness requires 256 MiB of free guest space after cleanup and image import.
 If the listener starts but this floor fails, the native worker reports
 `disk_full` and does not admit member work. Never delete member files to make room.

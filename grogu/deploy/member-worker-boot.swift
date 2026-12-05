@@ -41,6 +41,28 @@ struct BootProof {
   let result: BootResult
   let observedAt: UInt64
   let expiresAt: UInt64
+  var maintenance: GuestMaintenance? = nil
+}
+
+struct GuestMaintenance {
+  enum Result: String {
+    case pending, ok, busy, failed
+  }
+
+  let sequence: Int
+  let result: Result
+  let freeBytes: Int
+
+  init(_ value: Any) throws {
+    guard let object = value as? [String: Any],
+      Set(object.keys) == ["sequence", "result", "freeBytes"],
+      let rawResult = object["result"] as? String, let result = Result(rawValue: rawResult)
+    else { throw WorkerError.refused("Invalid guest maintenance status.") }
+    sequence = try boundedInteger(object["sequence"], maximum: Int.max, minimum: 0)
+    freeBytes = try boundedInteger(object["freeBytes"], maximum: Int.max, minimum: 0)
+    try require((sequence == 0) == (result == .pending), "Invalid guest maintenance sequence.")
+    self.result = result
+  }
 }
 
 struct BootExchange {
@@ -132,6 +154,12 @@ struct BootExchange {
       let label = reason == "no-space" ? "disk_full" : reason
       throw WorkerError.refused("Guest initialization failed in \(phase) (\(label)).")
     }
+    var maintenance: GuestMaintenance?
+    if op == "ready", !control, let value = object["maintenance"] {
+      try require(try boolean(object["ready"]), "Maintenance requires guest readiness.")
+      keys.insert("maintenance")
+      maintenance = try GuestMaintenance(value)
+    }
     try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
     if op == "clock" {
       return BootProof(
@@ -144,7 +172,7 @@ struct BootExchange {
     }
     return BootProof(
       result: .ready(try boolean(object["ready"])), observedAt: received.monotonicNs,
-      expiresAt: sent.monotonicNs + 5_000_000_000)
+      expiresAt: sent.monotonicNs + 5_000_000_000, maintenance: maintenance)
   }
 }
 
@@ -294,7 +322,12 @@ extension WorkerService {
     else { return }
     do {
       _ = try startup.accept(proof, token: token, now: DispatchTime.now().uptimeNanoseconds)
-      if starting { retryBoot() }
+      if starting {
+        retryBoot()
+      } else if let maintenance = proof.maintenance {
+        recordMaintenance(maintenance)
+        scheduleMaintenanceProbe()
+      }
     } catch { finish(code: 70, message: "Guest boot proof changed phase or expired.") }
   }
 }

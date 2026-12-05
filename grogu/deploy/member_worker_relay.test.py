@@ -135,6 +135,21 @@ class FramingTest(unittest.TestCase):
             protocol.validate_boot_response({**request, "control": True},
                                             {**response, "control": True})
 
+    def test_maintenance_is_bounded_and_only_present_on_private_readiness(self):
+        request = {"version": protocol.BOOT_VERSION, "op": "ready",
+                   "bootId": REQUEST_ID, "guestBootId": WORKSPACE_ID, "control": False}
+        status = {"sequence": 1, "result": "ok", "freeBytes": 900 * 1024**2}
+        response = {**request, "ready": True, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2,
+                    "maintenance": status}
+        self.assertEqual(protocol.validate_boot_response(request, response), response)
+        for bad_status in ({**status, "result": "private details"},
+                           {**status, "freeBytes": True}, {**status, "sequence": 0}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_response(request, {**response, "maintenance": bad_status})
+        with self.assertRaises(protocol.Refused):
+            protocol.validate_boot_response({**request, "control": True},
+                                            {**response, "control": True})
+
     def test_pending_response_data_cannot_cross_the_continuation_boundary(self):
         adapter = sys.modules["member_worker_owner_inference"]
         writing = threading.Event()
@@ -814,6 +829,21 @@ class FramingTest(unittest.TestCase):
 
 
 class IdleLifecycleTest(unittest.TestCase):
+    def test_image_gc_excludes_live_workspaces_and_blocks_new_admission_until_settled(self):
+        prune = MagicMock(return_value=True)
+        self.assertFalse(self.relay.prune_idle_images(prune))
+        prune.assert_not_called()
+        self.relay.workspaces.clear()
+        opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID)
+
+        def prune_while_idle():
+            self.assertEqual(self.relay.dispatch(opening)["error"], "capacity")
+            return True
+
+        with patch.object(relay_module, "Workspace", return_value=self.workspace):
+            self.assertTrue(self.relay.prune_idle_images(prune_while_idle))
+            self.assertTrue(self.relay.dispatch(opening)["opened"])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

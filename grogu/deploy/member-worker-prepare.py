@@ -232,8 +232,38 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
     permissions: '0644'
     content: |
       [Journal]
-      SystemMaxUse=64M
-      SystemKeepFree=256M
+      Storage=volatile
+      RuntimeMaxUse=16M
+  - path: /etc/grogu-member-worker-tmpfiles.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      e /tmp - - - 7d
+      e /var/tmp - - - 30d
+      x /tmp/systemd-private-*
+      x /var/tmp/systemd-private-*
+      R /var/log/journal - - - -
+  - path: /etc/systemd/system/grogu-member-cleanup.service
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Request Grogu worker disk maintenance
+      Requisite=grogu-member-runtime-v2.service
+      After=grogu-member-runtime-v2.service
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/systemctl kill --kill-whom=main --signal=USR1 grogu-member-runtime-v2.service
+  - path: /etc/systemd/system/grogu-member-cleanup.timer
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Run Grogu worker disk maintenance hourly
+      PartOf=grogu-member-runtime-v2.service
+      [Timer]
+      OnActiveSec=1h
+      OnUnitActiveSec=1h
   - path: /etc/systemd/system/grogu-member-runtime-v2.service
     owner: root:root
     permissions: '0600'
@@ -241,6 +271,7 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
       [Unit]
       Description=Grogu private member worker
       Requires=cloud-final.service
+      Wants=grogu-member-cleanup.timer
       After=cloud-final.service
       [Service]
       Type=simple

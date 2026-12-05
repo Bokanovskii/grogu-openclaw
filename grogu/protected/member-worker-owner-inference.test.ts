@@ -10,6 +10,7 @@ const request = (model: string) =>
       messages: [{ role: "user", content: "Hi", name: "untrusted" }],
       url: "https://not-the-provider.invalid",
       authorization: "untrusted",
+      enable_thinking: true,
     }),
   );
 
@@ -30,6 +31,7 @@ test("owner inference binds model and destination and refuses to replay provider
         messages: [{ role: "user", content: "Hi" }],
         stream: true,
         stream_options: { include_usage: true },
+        enable_thinking: false,
       });
       return new Response("private provider details", { status: 429 });
     },

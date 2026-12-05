@@ -45,6 +45,7 @@ export function parseRuntimeSettings(value: unknown) {
     ownerSubject,
     browser,
     memberScripts,
+    ownerCopilotChat,
     localPersonalConnections,
     privateConnectorCopilotOrigin,
     ownerGmail,
@@ -70,6 +71,10 @@ export function parseRuntimeSettings(value: unknown) {
     testClientId === null ||
     (browser !== undefined && browser !== "fresh") ||
     (memberScripts !== undefined && typeof memberScripts !== "boolean") ||
+    (ownerCopilotChat !== undefined &&
+      (typeof ownerCopilotChat !== "string" ||
+        !subjectPattern.test(ownerCopilotChat) ||
+        ownerSubject === undefined)) ||
     (localPersonalConnections !== undefined && typeof localPersonalConnections !== "boolean") ||
     (privateConnectorCopilotOrigin !== undefined &&
       (typeof privateConnectorCopilotOrigin !== "string" ||
@@ -100,6 +105,7 @@ export function parseRuntimeSettings(value: unknown) {
     ...(testClientId === undefined ? {} : { testClientId }),
     ...(browser === "fresh" ? { browser } : {}),
     ...(memberScripts === undefined ? {} : { memberScripts }),
+    ...(ownerCopilotChat === undefined ? {} : { ownerCopilotChat }),
     ...(localPersonalConnections === undefined ? {} : { localPersonalConnections }),
     ...(privateConnectorCopilotOrigin === undefined ? {} : { privateConnectorCopilotOrigin }),
     ...(ownerGmail === true ? { ownerGmail } : {}),

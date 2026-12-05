@@ -127,29 +127,19 @@ export function createProtectedScriptBroker(options: {
   const networkPolicy = createMemberNetworkPolicy();
   let closed = false;
   let ready = false;
+  let scriptsReady = false;
   let dispatching = false;
   let failure: unknown;
+  let browserFailure: unknown;
   let preparationFailurePhase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
   let browserModule: Buffer | undefined;
   let testAdmission: object | undefined;
   let networklessReady = false;
 
-  async function prepare(
-    assertCurrent: () => void,
-    preparation?: { signal: AbortSignal; refreshReadiness: true },
-  ) {
-    assertCurrent();
-    if (closed || !options.control || failure) {
-      unavailable();
-    }
-    if (ready && !preparation?.refreshReadiness) {
-      return;
-    }
-    const signal = preparation?.signal;
+  async function waitForNativeReadiness(assertCurrent: () => void, signal?: AbortSignal) {
     const boot = new AbortController();
     const deadline = setTimeout(() => boot.abort(new MemberWorkerFailure("not-ready")), 120_000);
     const readinessSignal = signal ? AbortSignal.any([signal, boot.signal]) : boot.signal;
-    let phase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
     try {
       // Only a bound readiness refusal is replayable. Never replay a Job or uncertain transport.
       for (;;) {
@@ -162,7 +152,7 @@ export function createProtectedScriptBroker(options: {
             readinessSignal,
           );
           readinessSignal.throwIfAborted();
-          break;
+          return;
         } catch (error) {
           if (!(error instanceof MemberWorkerFailure) || error.reason !== "not-ready") {
             throw error;
@@ -171,20 +161,44 @@ export function createProtectedScriptBroker(options: {
           assertCurrent();
         }
       }
-      if (options.loadBrowserModule && !ready) {
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  async function prepare(
+    assertCurrent: () => void,
+    preparation?: { signal: AbortSignal; refreshReadiness: true },
+  ) {
+    assertCurrent();
+    if (closed || !options.control || failure || browserFailure) {
+      unavailable();
+    }
+    if (scriptsReady && !preparation?.refreshReadiness) {
+      return;
+    }
+    let phase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
+    try {
+      if (!ready || preparation?.refreshReadiness) {
+        await waitForNativeReadiness(assertCurrent, preparation?.signal);
+        ready = true;
+      }
+      if (options.loadBrowserModule && !scriptsReady) {
         phase = "browser-module";
         const bytes = await options.loadBrowserModule();
         assertCurrent();
         browserModule = validateGuestBrowserModule(bytes);
       }
       assertCurrent();
-      ready = true;
+      scriptsReady = true;
     } catch (error) {
-      failure = error;
+      if (phase === "browser-module") {
+        browserFailure = error;
+      } else {
+        failure = error;
+      }
       preparationFailurePhase = phase;
       throw error;
-    } finally {
-      clearTimeout(deadline);
     }
   }
 
@@ -891,7 +905,11 @@ export function createProtectedScriptBroker(options: {
     availability(networkless = false) {
       const reason: "disabled" | "unavailable" | "ready" = !options.enabled
         ? "disabled"
-        : ready && !closed && !failure && (!networkless || networklessReady)
+        : scriptsReady &&
+            !closed &&
+            !failure &&
+            !browserFailure &&
+            (!networkless || networklessReady)
           ? "ready"
           : "unavailable";
       return { available: reason === "ready", reason };
@@ -949,7 +967,7 @@ export function createProtectedScriptBroker(options: {
       } catch (error) {
         lifetime.abort();
         testAdmission = undefined;
-        if (error === failure) {
+        if (error === failure || error === browserFailure) {
           throw new MemberWorkerAdmissionFailure(preparationFailurePhase, error);
         }
         throw error;
@@ -1056,7 +1074,7 @@ export function createProtectedScriptBroker(options: {
       });
     },
     openSession(invocation: ScriptInvocation) {
-      if (!options.enabled) {
+      if (!options.enabled || !scriptsReady || browserFailure) {
         unavailable();
       }
       return openSession(invocation);
@@ -1070,7 +1088,16 @@ export function createProtectedScriptBroker(options: {
         unavailable();
       }
       const { signal, assertCurrent } = invocation;
-      await prepare(assertCurrent);
+      if (closed || failure) {
+        unavailable();
+      }
+      if (!ready) {
+        await waitForNativeReadiness(assertCurrent, signal);
+        if (closed || failure) {
+          unavailable();
+        }
+        ready = true;
+      }
       signal.throwIfAborted();
       const admitted = await options.control?.supportsOwnerCopilot?.(
         assertCurrent,
@@ -1417,6 +1444,7 @@ export function createProtectedScriptBroker(options: {
   async function shutdown() {
     closed = true;
     ready = false;
+    scriptsReady = false;
     const results = await Promise.allSettled([...scopes].map((scope) => close(scope)));
     const network = await Promise.allSettled([networkPolicy.restart()]);
     results.push(...network);

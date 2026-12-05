@@ -176,7 +176,11 @@ test("owner Copilot keeps provider backpressure authoritative and closes the wor
           return undefined;
       }
     },
-    undefined,
+    (options) =>
+      createProtectedScriptBroker({
+        ...options,
+        loadBrowserModule: async () => assert.fail("Owner chat must not load the browser module."),
+      }),
     undefined,
     { ready: true },
   );
@@ -268,7 +272,9 @@ test("owner Copilot streams split UTF-8 frames and waits for terminal settlement
       prompt: "Owner turn",
       baseUrl: "https://provider.test/v1",
       resolveCredential: async () => "synthetic-credential",
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event);
+      },
     }),
     text,
   );

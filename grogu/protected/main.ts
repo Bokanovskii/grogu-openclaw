@@ -1,3 +1,4 @@
+import { loadavg } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGatewayStartupTrace } from "../../src/gateway/server-startup-trace.js";
@@ -32,6 +33,7 @@ import {
   sparky,
 } from "./settings.js";
 import { describeStartupFailure } from "./startup-failure.js";
+import { traceProtectedStartupImport } from "./startup-module-trace.js";
 import {
   readOptionalProtectedBraveSearchKey,
   requireProtectedStorageEncryption,
@@ -61,6 +63,13 @@ function startPhaseBreakdown() {
       startedAt = now;
     },
   };
+}
+
+function startupHostSample(point: "start" | "end"): Array<[string, number]> {
+  return [
+    [`${point}UnixMs`, Date.now()],
+    [`${point}Load1`, Math.round((loadavg()[0] ?? 0) * 100) / 100],
+  ];
 }
 
 export async function startProtectedRuntime(configPath: string | undefined) {
@@ -189,7 +198,10 @@ async function startProtectedRuntimeWithEntries({
   imports.record("providerRelayMs");
   const { resolveSecretRefString } = await import("../../src/secrets/resolve.js");
   imports.record("secretResolverMs");
-  const { createCanonicalProtectedTurns } = await import("./turns.js");
+  const turnsStart = startupHostSample("start");
+  const turnsImport = await traceProtectedStartupImport(serviceRoot, () => import("./turns.js"));
+  const turnsEnd = startupHostSample("end");
+  const { createCanonicalProtectedTurns } = turnsImport.module;
   imports.record("turnsMs");
   const { withThinking } = await import("./models.js");
   imports.record("modelsMs");
@@ -217,6 +229,11 @@ async function startProtectedRuntimeWithEntries({
   imports.record("policySyncMs");
   startupTrace.mark("protected.runtime-imports");
   startupTrace.detail("protected.runtime-import-breakdown", imports.timings);
+  startupTrace.detail("protected.turn-module-loads", [
+    ...turnsStart,
+    ...turnsEnd,
+    ...turnsImport.metrics,
+  ]);
   await admissionStore.migrateProtectedSubjects(stateDir, {
     subjects: allowedSubjects,
     issuer: accessIssuer,
@@ -479,16 +496,33 @@ async function startProtectedRuntimeWithEntries({
   await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
   startupTrace.mark("protected.recovery");
   const scheduler = startPhaseBreakdown();
-  await app.startAutomations(stateOwner.assertCurrent, scheduler.record).catch((error: unknown) => {
-    throw new ProtectedStartupError(
-      `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
-      { cause: error },
-    );
-  });
+  const schedulerStart = startupHostSample("start");
+  const schedulerCpu = process.cpuUsage();
+  const memberSteps = new Map<string, number>();
+  const recordMemberStep = (name: string, durationMs: number) => {
+    memberSteps.set(name, (memberSteps.get(name) ?? 0) + durationMs);
+  };
+  await app
+    .startAutomations(stateOwner.assertCurrent, scheduler.record, recordMemberStep)
+    .catch((error: unknown) => {
+      throw new ProtectedStartupError(
+        `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
+        { cause: error },
+      );
+    });
   const retention = await startProtectedUsageRetention(stateDir);
   scheduler.record("usageRetentionMs");
+  const schedulerCpuUsed = process.cpuUsage(schedulerCpu);
   startupTrace.mark("protected.scheduler-and-retention");
   startupTrace.detail("protected.scheduler-breakdown", scheduler.timings);
+  startupTrace.detail("protected.member-startup-breakdown", [
+    ["schedulerCpuMs", Math.round((schedulerCpuUsed.user + schedulerCpuUsed.system) / 1000)],
+    ...schedulerStart,
+    ...startupHostSample("end"),
+    ...[...memberSteps]
+      .toSorted(([a], [b]) => a.localeCompare(b))
+      .map(([name, ms]): [string, number] => [name, Math.round(ms)]),
+  ]);
   policySync.trigger();
   const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
   const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);

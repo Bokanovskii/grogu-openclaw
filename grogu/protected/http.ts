@@ -12989,6 +12989,7 @@ export function createProtectedHttp(options: {
           | "memberStartupMs"
           | "managedResearchMs",
       ) => void,
+      recordMemberStep?: (step: string, durationMs: number) => void,
     ) {
       if (automationSchedulerStarted || !admitStorage) {
         return;
@@ -13118,15 +13119,27 @@ export function createProtectedHttp(options: {
         }
         recordStep?.("removedResearchMs");
         const scheduled: Array<Parameters<typeof automationScheduler.update>> = [];
+        const measureMember = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
+          if (!recordMemberStep) {
+            return await run();
+          }
+          const started = performance.now();
+          try {
+            return await run();
+          } finally {
+            recordMemberStep(step, performance.now() - started);
+          }
+        };
         const startMember = async (member: AutomationMember) => {
           assertHostCurrent();
           const authority = automationAuthority(member);
-          await authority.revalidate();
+          await measureMember("accessMs", authority.revalidate);
           try {
-            await conversations.main({ ...authority.authority, revalidate: authority.revalidate });
-            await syncMainInbox({ ...authority.authority, revalidate: authority.revalidate });
+            const access = { ...authority.authority, revalidate: authority.revalidate };
+            await measureMember("mainMs", () => conversations.main(access));
+            await measureMember("mainInboxMs", () => syncMainInbox(access));
             if (researchStorage) {
-              await reconcileChatResults(member.profileId);
+              await measureMember("chatResultsMs", () => reconcileChatResults(member.profileId));
             }
           } catch (error) {
             if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
@@ -13136,26 +13149,31 @@ export function createProtectedHttp(options: {
               "Protected Main admission remains pending for one member because storage is full.\n",
             );
           }
-          const automations = await listOwnedProtectedAutomationStorageRecords(
-            options.stateDir,
-            authority.authority,
+          const automations = await measureMember("listAutomationsMs", () =>
+            listOwnedProtectedAutomationStorageRecords(options.stateDir, authority.authority),
           );
           for (const automation of automations) {
             try {
-              await retryProtectedAutomationInbox(member, automation.id);
+              await measureMember("automationInboxMs", () =>
+                retryProtectedAutomationInbox(member, automation.id),
+              );
               if (automation.enabled) {
                 const publication = createAutomationPublicationAuthority(authority).lifecycle;
-                const provisioned = await writeProtectedAutomationLifecycle(
-                  options.stateDir,
-                  { kind: "provision", profileId: member.profileId, automationId: automation.id },
-                  publication,
+                const provisioned = await measureMember("provisionMs", () =>
+                  writeProtectedAutomationLifecycle(
+                    options.stateDir,
+                    { kind: "provision", profileId: member.profileId, automationId: automation.id },
+                    publication,
+                  ),
                 );
                 if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
                   throw new Error("Protected automation metadata could not be provisioned.");
                 }
-                await refreshProtectedAutomation(member, automation.id, (...entry) => {
-                  scheduled.push(entry);
-                });
+                await measureMember("scheduleReadMs", () =>
+                  refreshProtectedAutomation(member, automation.id, (...entry) => {
+                    scheduled.push(entry);
+                  }),
+                );
               }
             } catch (error) {
               if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {

@@ -611,20 +611,21 @@ class Job:
 
 
 class Engine:
-    def __init__(self, image, seccomp, seccomp_sha256):
+    def __init__(self, image, seccomp, seccomp_sha256, *, networked=False):
         self.control_fd = None
         try:
-            self.admit(image, seccomp, seccomp_sha256)
+            self.admit(image, seccomp, seccomp_sha256, networked=networked)
         except (OSError, ValueError, RuntimeError, Refused):
             self.release()
             raise
 
-    def admit(self, image, seccomp, seccomp_sha256):
+    def admit(self, image, seccomp, seccomp_sha256, *, networked):
         self.image = image
         self.seccomp = Path(seccomp)
         self.available = False
+        network_devices = {"lo", "eth0"} if networked else {"lo"}
         if (os.geteuid() != 0 or os.uname().machine != "aarch64"
-                or {p.name for p in Path("/sys/class/net").iterdir()} != {"lo"}
+                or {p.name for p in Path("/sys/class/net").iterdir()} != network_devices
                 or any(" - virtiofs " in line or " - 9p " in line for line in
                        Path("/proc/self/mountinfo").read_text().splitlines())):
             raise Refused("not-ready")

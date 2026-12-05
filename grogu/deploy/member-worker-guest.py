@@ -1037,7 +1037,10 @@ class GuestBoot:
             require(image == self.pins["image"], "Imported image differs from production admission.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
             phase = "engine"
-            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
+            # Only the native launcher can select the production VM network.
+            networked = "grogu.member_network=nat" in Path("/proc/cmdline").read_text().split()
+            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"],
+                            **({"networked": True} if networked else {}))
             if not pruned:
                 prune_service_images(image)
             require_service_space()

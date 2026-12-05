@@ -67,12 +67,19 @@ func reserveDisk(rootImage: URL, at url: URL) throws {
     "The host did not retain the complete 8 GiB reservation.")
 }
 
-func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: Bool = false)
+func validateIsolation(
+  _ configuration: VZVirtualMachineConfiguration, control: Bool = false, networked: Bool = false
+)
   throws
 {
+  let validNetwork = networked
+    ? configuration.networkDevices.count == 1
+      && configuration.networkDevices[0] is VZVirtioNetworkDeviceConfiguration
+      && configuration.networkDevices[0].attachment is VZNATNetworkDeviceAttachment
+    : configuration.networkDevices.isEmpty
   try require(
     configuration.cpuCount == 2 && configuration.memorySize == 2 * 1024 * 1024 * 1024
-      && configuration.networkDevices.isEmpty && configuration.directorySharingDevices.isEmpty
+      && validNetwork && configuration.directorySharingDevices.isEmpty
       && configuration.socketDevices.count == 1
       && configuration.socketDevices[0] is VZVirtioSocketDeviceConfiguration
       && configuration.storageDevices.count == (control ? 3 : 2)
@@ -98,15 +105,17 @@ func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: 
 }
 
 func makeConfiguration(
-  stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false
+  stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false,
+  networked: Bool = false
 ) throws
   -> VZVirtualMachineConfiguration
 {
   try require(!production || control, "Production boot requires read-only control media.")
+  try require(!networked || production, "Network access requires a production worker boot.")
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))
   boot.initialRamdiskURL = stage.appendingPathComponent("initrd")
-  // Noble's cloud image waits for an online interface unless this networkless boot masks the waiter.
+  // Control readiness must not wait for the network, including when DHCP is unavailable.
   boot.commandLine =
     "console=hvc0 root=/dev/vda rw rootwait ds=nocloud net.ifnames=0 systemd.mask=systemd-networkd-wait-online.service"
   if production {
@@ -115,10 +124,18 @@ func makeConfiguration(
       + " systemd.mask=grogu-member-worker.service"
       + " systemd.mask=grogu-member-runtime.service"
   }
+  if networked {
+    boot.commandLine += " grogu.member_network=nat"
+  }
   configuration.bootLoader = boot
   configuration.cpuCount = 2
   configuration.memorySize = 2 * 1024 * 1024 * 1024
   configuration.networkDevices = []
+  if networked {
+    let network = VZVirtioNetworkDeviceConfiguration()
+    network.attachment = VZNATNetworkDeviceAttachment()
+    configuration.networkDevices = [network]
+  }
   configuration.directorySharingDevices = []
   configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
   configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
@@ -140,7 +157,7 @@ func makeConfiguration(
   serial.attachment = VZFileHandleSerialPortAttachment(
     fileHandleForReading: nil, fileHandleForWriting: console.fileHandleForWriting)
   configuration.serialPorts = [serial]
-  try validateIsolation(configuration, control: control)
+  try validateIsolation(configuration, control: control, networked: networked)
   return configuration
 }
 

@@ -54,6 +54,9 @@ The native worker must run without arguments at the fixed installed path.
 Its binary must be a signed arm64 Mach-O with only the public virtualization entitlement.
 The producer owns native admission and the private transport contract.
 The guest relay owns workspace custody, constrained execution, resource enforcement, and guest readiness.
+The networked production worker uses one NAT interface. Its seed configures IPv4 DHCP on `eth0`.
+Build the launcher and seed with the matching relay source. An older relay refuses the new interface.
+Prototype boots remain networkless. This does not change network access for the existing job containers or allow host directory mounts.
 The later protected broker owns member, session, turn, input, output, and network authority.
 Installed boot acceptance remains a separate gate.
 The installer checks the source pin, native file format, signature validity, and entitlement.

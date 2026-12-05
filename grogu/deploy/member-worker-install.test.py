@@ -466,12 +466,14 @@ class WorkerCustodyTest(unittest.TestCase):
             self.assertNotEqual((installed / "payload/worker").read_bytes(), replacement)
             # Existing installations predate the socket directory.
             definition = roots["daemons"] / (worker.LABEL + ".plist")
-            definition.write_bytes(worker.daemon(self.peer, worker.LEGACY_SOCKET))
+            definition.write_bytes(worker.daemon(
+                self.peer, worker.LEGACY_SOCKET, process_type="Background"))
             socket_dir.rmdir()
             repaired = {**pins, "worker": changed["worker"]}
             with patch.object(worker, "PRODUCTION_PINS", repaired):
                 worker.replace_worker()
                 self.assertEqual(definition.read_bytes(), worker.daemon(self.peer))
+                self.assertEqual(plistlib.loads(definition.read_bytes())["ProcessType"], "Standard")
                 self.assertEqual(oct(socket_dir.stat().st_mode & 0o7777), "0o731")
                 self.assertTrue(service_loaded)
                 self.assertEqual((installed / "payload/worker").read_bytes(), replacement)

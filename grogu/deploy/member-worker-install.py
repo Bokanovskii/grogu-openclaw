@@ -335,7 +335,7 @@ def protected_identity():
     return {"uid": uid, "gid": gid, "uuid": values["GeneratedUID"]}
 
 
-def daemon(peer=None, socket=SOCKET):
+def daemon(peer=None, socket=SOCKET, *, process_type="Standard"):
     if peer is None:
         peer = protected_identity()
     return plistlib.dumps({
@@ -344,7 +344,7 @@ def daemon(peer=None, socket=SOCKET):
                              "PATH=/usr/bin:/bin", BASE + "/payload/worker"],
         "WorkingDirectory": BASE,
         "EnvironmentVariables": {"HOME": "/var/empty", "PATH": "/usr/bin:/bin"},
-        "RunAtLoad": False, "KeepAlive": False, "ProcessType": "Background",
+        "RunAtLoad": False, "KeepAlive": False, "ProcessType": process_type,
         "ExitTimeOut": 120, "Umask": 0o077,
         "Sockets": {"Control": {
             "SockFamily": "Unix", "SockType": "stream", "SockPassive": True,
@@ -559,8 +559,10 @@ def verify_stop_definition(contents):
     require(type(uid) is int and type(gid) is int and 0 < uid < 2**32
             and uid != IDENTITY and 0 <= gid < 2**32,
             "Cannot stop a service with an unrelated peer definition.")
-    require(contents in (daemon({"uid": uid, "gid": gid}),
-                         daemon({"uid": uid, "gid": gid}, LEGACY_SOCKET)),
+    peer = {"uid": uid, "gid": gid}
+    require(contents in (daemon(peer),
+                         daemon(peer, process_type="Background"),
+                         daemon(peer, LEGACY_SOCKET, process_type="Background")),
             "Cannot stop a service with an unrelated definition.")
 
 

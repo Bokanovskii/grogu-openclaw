@@ -1298,6 +1298,9 @@ async function runOwnerCopilotChat(
           config: options.config,
           agentDir: options.agentDir,
           sandboxed: true,
+          onProviderFailure(diagnostic) {
+            console.warn("[protected-owner-web-search]", JSON.stringify(diagnostic));
+          },
         })
       : undefined;
   if (

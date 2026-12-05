@@ -1,6 +1,9 @@
 import { isSignalTimeoutReason } from "../agents/failover/error.js";
 import { formatToolExecutionErrorMessage } from "../agents/tool-result-error.js";
-import { diagnosticHttpStatusCode } from "../infra/diagnostic-error-metadata.js";
+import {
+  diagnosticErrorFailureKind,
+  diagnosticHttpStatusCode,
+} from "../infra/diagnostic-error-metadata.js";
 import type { RunWebSearchResult } from "./runtime-types.js";
 
 /** Keeps provider attribution and the original diagnostic across automatic fallback. */
@@ -13,11 +16,29 @@ export class WebSearchProviderError extends Error {
     this.name = "WebSearchProviderError";
   }
 
+  failureDiagnostic() {
+    const status = diagnosticHttpStatusCode(this.cause);
+    const challenge =
+      this.provider === "duckduckgo" &&
+      this.cause instanceof Error &&
+      Object.getOwnPropertyDescriptor(this.cause, "code")?.value === "WEB_SEARCH_HUMAN_CHALLENGE";
+    const kind = challenge
+      ? "human_challenge"
+      : status
+        ? "upstream_http"
+        : isSignalTimeoutReason(this.cause)
+          ? "timeout"
+          : (diagnosticErrorFailureKind(this.cause) ?? "provider_error");
+    return { kind, ...(status && { status: Number(status) }) };
+  }
+
   /** Model-facing diagnostics contain no upstream response body or credentials. */
   toResult(): RunWebSearchResult {
-    const status = diagnosticHttpStatusCode(this.cause);
+    const { kind, status } = this.failureDiagnostic();
     let message: string;
-    if (!status && isSignalTimeoutReason(this.cause)) {
+    if (kind === "human_challenge") {
+      message = "DuckDuckGo requires a human check. Choose another configured search provider.";
+    } else if (kind === "timeout") {
       // Only a numeric budget crosses the boundary; never parse upstream diagnostic prose.
       const timeoutMs: unknown =
         this.cause instanceof Error
@@ -30,9 +51,9 @@ export class WebSearchProviderError extends Error {
       message = `Search timed out${bound}. Try again later or choose another provider.`;
     } else {
       const hint =
-        status === "401" || status === "403"
+        status === 401 || status === 403
           ? "Check this search provider's credentials and access, or choose another provider."
-          : status === "429"
+          : status === 429
             ? "Check this search provider's quota or try again later."
             : "Check this search provider's configuration and connection, or choose another provider.";
       message = `Search failed${status ? ` (HTTP ${status})` : ""}. ${hint}`;

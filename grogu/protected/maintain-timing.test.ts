@@ -273,6 +273,43 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   assert.equal(empty.stdout, "");
 });
 
+void test("owner route maintenance merges daily counters and does not print private log data", async (t) => {
+  const home = useAutoCleanupTempDirTracker((cleanup) => t.after(cleanup)).make("gproof-");
+  const stateDir = path.join(home, "state");
+  await mkdir(path.join(stateDir, "logs"), { recursive: true });
+  await writeFile(
+    path.join(stateDir, "logs", "runtime.stdout.log"),
+    [
+      "private text outside the aggregate",
+      '[protected-owner-route-counts] {"day":"2026-12-01","counts":{"sdk":2,"specialist":1,"private text":99}}',
+      '[protected-owner-route-counts] {"day":"2026-12-01","counts":{"sdk":3,"worker-unavailable":2}}',
+      '[protected-owner-route-counts] {"day":"2026-12-02","counts":{"specialist":4,"sdk":"private text"}}',
+      '[protected-owner-route-counts] {"day":"2026-12-02","counts":{"sdk":99}}',
+    ].join("\n"),
+  );
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "owner-route-counts"],
+    {
+      env: {
+        ...process.env,
+        HOME: home,
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: path.join(home, "config", "openclaw.json"),
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    truncated: false,
+    days: [
+      { day: "2026-12-01", counts: { sdk: 5, specialist: 1, "worker-unavailable": 2 } },
+      { day: "2026-12-02", counts: { specialist: 4 } },
+    ],
+  });
+});
+
 void test("enable-fresh-browser leaves protected.json unchanged when the download fails", async (t) => {
   const home = path.resolve(".artifacts", `protected-browser-${randomUUID()}`);
   const configPath = path.join(home, "config", "protected.json");

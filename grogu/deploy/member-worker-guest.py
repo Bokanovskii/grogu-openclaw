@@ -40,6 +40,7 @@ DAEMONS = []
 EVIDENCE = {}
 IMAGE_DIGEST = None
 COPILOT_CONTROL_PROOF = False
+OWNER_COPILOT = False
 BROWSER_PROOF_BYTES = 32910
 BROWSER_PROOF_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
 ACTIVE = set()
@@ -219,7 +220,7 @@ def send_result(connection, report, artifact=None):
 
 
 def verify_media():
-    global IMAGE_DIGEST, COPILOT_CONTROL_PROOF
+    global IMAGE_DIGEST, COPILOT_CONTROL_PROOF, OWNER_COPILOT
     production = OPERATION == "service"
     MEDIA.mkdir(mode=0o700, exist_ok=production)
     if production:
@@ -231,9 +232,12 @@ def verify_media():
     data = json.loads(manifest.read_bytes())
     COPILOT_CONTROL_PROOF = (OPERATION in ("relay-proof", "service")
                              and data.get("copilotControlProof") is True)
+    OWNER_COPILOT = production and data.get("ownerCopilot") is True
     keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service") else set())
     if COPILOT_CONTROL_PROOF:
         keys.add("copilotControlProof")
+    if OWNER_COPILOT:
+        keys.add("ownerCopilot")
     require(set(data) == keys
             and data["kind"] == ("member-worker-service-v1" if production else "grogu-trusted-build-v1")
             and data["operation"] == OPERATION,
@@ -967,6 +971,8 @@ class GuestBoot:
                     "Guest media differs from production admission.")
             require(COPILOT_CONTROL_PROOF == (self.pins.get("copilotControlProof") is True),
                     "The production seed and control media disagree about the fixed Copilot fixture.")
+            require(OWNER_COPILOT == (self.pins.get("ownerCopilot") is True),
+                    "The production seed and control media disagree about owner Copilot.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
             inspect_service_oci(MEDIA / "inputs.tar", IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
@@ -976,8 +982,12 @@ class GuestBoot:
             engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
-                self.relay = (Relay(engine, copilot_proof=True)
-                              if self.pins.get("copilotControlProof") is True else Relay(engine))
+                if OWNER_COPILOT:
+                    self.relay = Relay(engine, copilot_proof=True, owner_turn=True)
+                elif COPILOT_CONTROL_PROOF:
+                    self.relay = Relay(engine, copilot_proof=True)
+                else:
+                    self.relay = Relay(engine)
                 self.phase = "ready"
                 engine = None
         except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError,
@@ -1067,7 +1077,11 @@ def service():
     from member_worker_relay import PRODUCTION_PINS, Service
     require(isinstance(PRODUCTION_PINS, dict),
             "Production guest admission is absent. Member execution remains disabled.")
-    BOOT = GuestBoot(globals().get("SERVICE_PROOF_PINS", PRODUCTION_PINS))
+    pins = globals().get("SERVICE_PROOF_PINS", PRODUCTION_PINS)
+    require((pins.get("ownerCopilot") is True) ==
+            ("member_worker_owner_inference.py" in source_hashes),
+            "Owner Copilot requires its exact relay closure.")
+    BOOT = GuestBoot(pins)
     listener = Service(None, bootstrap=BOOT)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: listener.stop.set())

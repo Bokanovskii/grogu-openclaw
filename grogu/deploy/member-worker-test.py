@@ -398,10 +398,17 @@ class BootstrapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory).resolve() / "new-stage"
             with patch.object(media.sys, "platform", "darwin"), \
+                    patch.object(media, "OWNER_SERVICE_OCI", ("sha256:" + "b" * 64, "c" * 64)), \
                     patch.object(media, "fetch_relay_sources") as fetch:
                 with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
                     media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
                                   copilot_control_proof=True)
+                with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
+                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
+                                  owner_copilot=True)
+                with self.assertRaisesRegex(ValueError, "only for service media"):
+                    media.prepare(stage, "relay-proof", Path("/synthetic/image.tar"), "c" * 64,
+                                  owner_copilot=True)
             fetch.assert_not_called()
             self.assertFalse(stage.exists())
 
@@ -424,6 +431,39 @@ class BootstrapTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "custody is unavailable"):
                 boot.reply(ready)
             self.assertIs(boot.shutdown(), True)
+
+    def test_guest_boot_admits_owner_only_when_seed_and_control_agree(self):
+        image = "sha256:" + "a" * 64
+        image_ref = "docker.io/library/grogu-runtime@" + image
+        seccomp = "b" * 64
+        for seed, media_owner in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(seed=seed, media_owner=media_owner):
+                pins = {"image": image_ref, "seccompSha256": seccomp, "copilotControlProof": True}
+                if seed:
+                    pins["ownerCopilot"] = True
+                boot = control.GuestBoot(pins)
+                boot.phase = "initializing"
+                relay = MagicMock()
+                engine = MagicMock()
+                modules = {
+                    "member_worker_relay": SimpleNamespace(Relay=relay),
+                    "member_worker_relay_engine": SimpleNamespace(Engine=lambda *_: engine),
+                    "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
+                }
+                with patch.dict(sys.modules, modules), \
+                        patch.multiple(control, bootstrap=MagicMock(), IMAGE_DIGEST=image,
+                                       COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
+                                       EVIDENCE={"seccompSHA256": seccomp},
+                                       inspect_service_oci=MagicMock(),
+                                       import_runtime=MagicMock(return_value=image_ref)):
+                    boot.initialize()
+                if seed != media_owner:
+                    self.assertEqual(boot.phase, "failed")
+                    relay.assert_not_called()
+                else:
+                    self.assertEqual(boot.phase, "ready")
+                    relay.assert_called_once_with(engine, copilot_proof=True,
+                                                 **({"owner_turn": True} if seed else {}))
 
     def test_installed_engine_reuse_repairs_owned_bytes_and_refuses_unknown_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -549,12 +589,25 @@ class BootstrapTests(unittest.TestCase):
                     prepare.write_seed(stage, "service", manifest, relay_sources, "c" * 40)
                 prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
                                    copilot_control_proof=True)
+                owner_image = "sha256:" + "d" * 64
+                with self.assertRaisesRegex(ValueError, "exact admitted relay closure"):
+                    prepare.seed_user_data("pass", "service", "b" * 64, relay_sources, "c" * 40,
+                                           owner_image=owner_image)
+                adapter = "member_worker_owner_inference.py"
+                owner_sources = {**relay_sources, adapter: Path(__file__).with_name(adapter).read_text()}
+                prepare.write_seed(stage, "service", "b" * 64, owner_sources, "c" * 40,
+                                   owner_image=owner_image)
             self.assertEqual(identities[0], identities[1])
             self.assertNotEqual(identities[0], identities[2])
             self.assertNotEqual(identities[0], "instance-id: member-worker-service-v1\n")
             self.assertNotEqual(identities[2], identities[3])
             self.assertNotIn("SERVICE_PROOF_PINS = ", bodies[2])
             self.assertIn("SERVICE_PROOF_PINS = ", bodies[3])
+            self.assertNotEqual(identities[3], identities[4])
+            self.assertNotIn(f"path: /usr/local/lib/{adapter}", bodies[3])
+            self.assertIn(f"path: /usr/local/lib/{adapter}", bodies[4])
+            self.assertIn(f"docker.io/library/grogu-runtime@{owner_image}", bodies[4])
+            self.assertIn("'ownerCopilot': True", bodies[4])
 
     def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):

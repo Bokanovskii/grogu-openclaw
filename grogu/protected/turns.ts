@@ -1600,23 +1600,18 @@ async function runOwnerCopilotChat(
     );
   }
   const allowedTools = turnAgentTools(turn, turn.agent);
-  const canFetch =
-    allowedTools.includes("web_fetch") && options.config.tools?.web?.fetch?.enabled !== false;
   const browser = turn.browserAccess === "fresh" ? options.browser : undefined;
   const webReady =
     route.provider === "github-copilot" &&
     !turn.input.accountGrantId &&
-    (canFetch || browser !== undefined) &&
+    browser !== undefined &&
     (await scripts.supportsOwnerWeb(turn.assertCurrent, turn.signal));
-  const webFetchTool =
-    webReady && canFetch
-      ? (await import("./owner-web-fetch.js")).createOwnerWebFetchTool(turn)
-      : undefined;
   const webBrowser =
     webReady && browser
       ? (await import("./owner-web-browser.js")).createOwnerWebBrowser(browser, turn)
       : undefined;
-  const publicWebTools = [...(webFetchTool ? [webFetchTool] : []), ...(webBrowser?.tools ?? [])];
+  // Installed SDKs reject a host web_fetch registration that collides with their built-in.
+  const publicWebTools = webBrowser?.tools ?? [];
   const hostTools = [
     ...(documentTool ? [documentTool] : (automationTools ?? [])),
     ...publicWebTools,

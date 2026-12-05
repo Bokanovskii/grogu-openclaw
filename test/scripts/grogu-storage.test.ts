@@ -139,6 +139,27 @@ async function artifact(root: string, name: string, kind: "backup" | "release", 
 }
 
 describe("Grogu small-disk storage policy", () => {
+  it("warns only if space remains below 20 GB after the sweep", async () => {
+    const { profile } = await fixture();
+    const stats = await fs.statfs(profile.stateDir, { bigint: true });
+    const reading = (bavail: bigint) => ({ ...stats, bsize: 1n, bavail });
+    const statfs = vi.spyOn(fs, "statfs");
+    statfs
+      .mockResolvedValueOnce(reading(19_000_000_000n))
+      .mockResolvedValueOnce(reading(20_000_000_000n))
+      .mockResolvedValueOnce(reading(19_000_000_000n))
+      .mockResolvedValueOnce(reading(19_999_999_999n));
+
+    expect((await cleanupGroguStorage(profile)).diskSpace).toEqual({
+      beforeBytes: "19000000000",
+      afterBytes: "20000000000",
+      warningBelowBytes: "20000000000",
+      lowSpace: false,
+    });
+    expect((await cleanupGroguStorage(profile, true)).diskSpace.lowSpace).toBe(true);
+    expect(statfs).toHaveBeenCalledWith(profile.stateDir, { bigint: true });
+  });
+
   it("sweeps only the native configuration backup ring, preserving other recovery artifacts", async () => {
     const { profile } = await fixture();
     const original = '{"gateway":{"mode":"local"}}\n';

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -26,6 +27,7 @@ import {
 
 const STORAGE_CLEANUP_DECLARATION = "grogu-storage-cleanup-v1";
 const LEGACY_BACKUP_MARKER = "GROGU_BACKUP_OBSERVABILITY_V1";
+const LOW_SPACE_BYTES = 20_000_000_000n;
 const execute = promisify(execFile);
 const storageConfigSchema = z
   .object({
@@ -193,6 +195,11 @@ export async function bootstrapGroguStorage(profile: OperatorProfile, apply = fa
 
 export async function cleanupGroguStorage(profile: OperatorProfile, apply = false) {
   return withGroguStorageLock(profile, async (assertCurrent) => {
+    const freeBytes = async () => {
+      const { bavail, bsize } = await fs.statfs(profile.stateDir, { bigint: true });
+      return bavail * bsize;
+    };
+    const beforeBytes = await freeBytes();
     const directory = await createPrivateArtifactDirectory(profile.recoveryDir);
     const backups = await disableScheduledBackups(profile, directory, apply);
     const artifacts = await cleanupGroguArtifacts(profile, { apply, assertCurrent });
@@ -208,6 +215,7 @@ export async function cleanupGroguStorage(profile: OperatorProfile, apply = fals
       minimumAgeMs: 0,
       retireSettledManualCopies: { installRoot: path.dirname(profile.runtime.cli) },
     });
+    const afterBytes = await freeBytes();
     await writePrivateReceipt(directory, "storage-maintenance.json", {
       schemaVersion: 1,
       operation: "storage-cleanup",
@@ -219,6 +227,12 @@ export async function cleanupGroguStorage(profile: OperatorProfile, apply = fals
       artifacts,
       configBackups,
       updateCaptures,
+      diskSpace: {
+        beforeBytes: beforeBytes.toString(),
+        afterBytes: afterBytes.toString(),
+        warningBelowBytes: LOW_SPACE_BYTES.toString(),
+        lowSpace: afterBytes < LOW_SPACE_BYTES,
+      },
       privateReceipts: directory,
     };
   });

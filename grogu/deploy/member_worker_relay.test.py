@@ -460,10 +460,12 @@ class FramingTest(unittest.TestCase):
             with self.subTest(cancel=cancel, state=state):
                 self.exercise_local_execution(cancel, copilot=True, state=state)
 
-    def test_owner_execution_stages_exact_input_and_removes_it_after_exit(self):
-        self.exercise_local_execution(False, owner=True)
+    def test_owner_execution_releases_scratch_before_draining_terminal_output(self):
+        for exit_code in (0, 137):
+            with self.subTest(exit_code=exit_code):
+                self.exercise_local_execution(False, owner=True, exit_code=exit_code)
 
-    def exercise_local_execution(self, cancel, copilot=False, state="exited", owner=False):
+    def exercise_local_execution(self, cancel, copilot=False, state="exited", owner=False, exit_code=0):
         engine_module = sys.modules["member_worker_relay_engine"]
         resources = sys.modules["member_worker_resources"]
         create_entered, release_create = threading.Event(), threading.Event()
@@ -472,15 +474,24 @@ class FramingTest(unittest.TestCase):
             staging = group / "staging"
             staging.mkdir(parents=True)
             worker = MagicMock()
-            workspace = SimpleNamespace(
+            fields = dict(
                 identity=WORKSPACE_ID, member_key=REQUEST_ID, name=group.name,
                 group=group, staging_group=staging, used_jobs=set(), file_busy=False,
                 closing=False, settled=False, last_used=0, job=None,
                 mount=Path(directory) / "relay/mounts" / WORKSPACE_ID,
                 worker=worker,
             )
+            if owner or copilot:
+                workspace = object.__new__(engine_module.Workspace)
+                workspace.__dict__.update(
+                    fields, lock=threading.RLock(), scratch_released=False,
+                    image_path=Path(directory) / "scratch.img", loop="/dev/loop0",
+                )
+                workspace.image_path.touch()
+            else:
+                workspace = SimpleNamespace(**fields)
+                workspace.close = lambda: setattr(workspace, "settled", True)
             (workspace.mount / "stage").mkdir(parents=True)
-            workspace.close = lambda: setattr(workspace, "settled", True)
             relay = relay_module.Relay(
                 SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture")),
                 copilot_proof=copilot, owner_turn=owner)
@@ -512,7 +523,9 @@ class FramingTest(unittest.TestCase):
                     if not release_create.wait(timeout=2):
                         raise OSError("Fixture did not release create")
                 if "inspect" in args:
-                    return json.dumps({"ExitCode": 0, "Status": state, "Error": ""}).encode()
+                    return json.dumps({"ExitCode": exit_code, "Status": state, "Error": ""}).encode()
+                if args[0] == "umount":
+                    (workspace.mount / "stage").rmdir()
                 return b""
 
             def start_container(*_args, **_kwargs):
@@ -533,6 +546,7 @@ class FramingTest(unittest.TestCase):
                 with patch.object(resources, "GUEST_ROOT", Path(directory)), \
                     patch.multiple(engine_module, UID=os.getuid(), GID=os.getgid()), \
                     inference_fixture, \
+                    patch.object(engine_module, "wait_empty"), \
                     patch.object(engine_module, "JobNetwork") as channel, \
                     patch.object(engine_module, "command", side_effect=docker_command) as command, \
                     patch.object(engine_module.subprocess, "Popen",
@@ -576,10 +590,15 @@ class FramingTest(unittest.TestCase):
                     self.assertFalse(workspace.job.thread.is_alive())
                     if owner:
                         self.assertFalse(staged.exists())
+                    if owner or copilot:
+                        self.assertFalse(workspace.image_path.exists())
+                        self.assertFalse(workspace.mount.exists())
+                        self.assertFalse(workspace.group.exists())
                     status = relay.dispatch(request("workspace.status", **job))
                     self.assertTrue(status["executionSettled"])
                     expected = "cancelled" if cancel else "failed" if state != "exited" else "exited"
                     self.assertEqual(status["state"], expected)
+                    self.assertEqual(status["exitCode"], None if cancel or state != "exited" else exit_code)
                     self.assertEqual(relay.dispatch(exchange)["error"], "not-ready")
                     self.assertTrue(any("rm" in call.args[0] for call in command.call_args_list))
                     if cancel:

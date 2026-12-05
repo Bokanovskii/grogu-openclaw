@@ -99,7 +99,9 @@ try {
   for (const name of ["PID namespaces", "Network namespaces", "Seccomp-BPF sandbox"]) {
     assert.match(sandbox, new RegExp(`${name}\\s+Yes`), `${name} is required.`);
   }
-  await page.setContent("<title>Synthetic acceptance</title><p>42</p>");
+  await page.goto(
+    "data:text/html," + encodeURIComponent("<title>Synthetic acceptance</title><p>42</p>"),
+  );
   assert.equal(await page.title(), "Synthetic acceptance");
   assert.equal(await page.locator("p").innerText(), "42");
   assert.equal(await page.evaluate(() => navigator.userAgent), userAgent);

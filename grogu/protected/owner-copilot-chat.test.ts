@@ -189,6 +189,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const documentText = `Synthetic document marker. ${"Page contents. ".repeat(188)}`;
   let documentsReady = false;
   let webReady = false;
+  let fetchReady = false;
   let browserSessions = 0;
   let browserCloses = 0;
   const webPrompt = "Check a public page through the host.";
@@ -274,8 +275,8 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       async supportsOwnerDocuments() {
         return documentsReady;
       },
-      async supportsOwnerWeb() {
-        return webReady;
+      async supportsOwnerWeb(_assertCurrent, _signal, fetch) {
+        return fetch ? fetchReady : webReady;
       },
       async supportsOwnerScheduled(...args: Parameters<typeof broker.supportsOwnerScheduled>) {
         return !args[3] || memberContextReady;
@@ -287,10 +288,24 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
             assert.equal(input.publicWebTools, undefined);
             return "Older media keeps this reply.";
           }
+          const fetch = input.publicWebTools?.find((tool) => tool.name === "web_fetch");
           const browser = input.publicWebTools?.find((tool) => tool.name === "browser_open");
           assert.ok(browser);
-          assert.ok(!input.publicWebTools?.some((tool) => tool.name === "web_fetch"));
+          assert.equal(Boolean(fetch), fetchReady);
           assert.equal(input.webSearch, undefined);
+          if (fetch) {
+            assert.match(
+              (
+                await fetch.execute(
+                  "call_blocked",
+                  { url: "https://127.0.0.1/" },
+                  invocation.assertCurrent,
+                  invocation.signal,
+                )
+              ).content[0]?.text ?? "",
+              /public web fetch policy/u,
+            );
+          }
           const page = await browser.execute(
             "call_browser",
             { url: "https://example.test/" },
@@ -433,6 +448,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
                 await execute("notification_decision", { notify: false });
                 return "Member context read complete.";
               }
+              assert.ok(input.publicWebTools?.some(({ name }) => name === "web_fetch"));
             } catch (error) {
               memberContextFailure = error;
               throw error;
@@ -1150,42 +1166,34 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   await seedTopic("member", "member-weather", "Synthetic member weather topic");
   memberContextReady = true;
   const beforeMemberResearch = embeddedProviders.length;
-  const memberResearch = await runScheduled(automationCall, research.automationId, {
+  const oldMediaResearch = await runScheduled(automationCall, research.automationId, {
     cadenceMs: 1_200_000,
     expectedError: "turn_failed",
     previousRunId: researchRun.id,
     now: researchRun.finishedAtMs,
-  }).catch((error: unknown) => {
-    throw memberContextFailure ?? error;
   });
   assert.equal(memberContextDispatches, 0);
   assert.deepEqual(embeddedProviders.slice(beforeMemberResearch), ["github-copilot"]);
+  await pauseResearch();
+  fetchReady = true;
+  const memberResearch = await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+    previousRunId: oldMediaResearch.id,
+    now: oldMediaResearch.finishedAtMs,
+  }).catch((error: unknown) => {
+    throw memberContextFailure ?? error;
+  });
+  assert.equal(memberContextDispatches, 1);
+  fetchReady = false;
+  const { chat: memberResearchMain } = await ok(await automationCall(`/chats/${mainChatId}`));
+  assert.equal(
+    memberResearchMain.messages.filter((message: { text: string }) =>
+      message.text.includes(memberResearchFinding),
+    ).length,
+    1,
+  );
   memberContextReady = false;
   await pauseResearch();
-  await storage.mutate(authority, "member", (assertCurrent, mutation) =>
-    storage.ledger(authority, "member").run(
-      (scope) =>
-        scope.execute({
-          type: "request",
-          input: {
-            request: parseRequest({
-              action: "record_check",
-              id: "member-weather",
-              expectedRevision: 1,
-              operationId: "defer-member-fixture",
-              observation: researchObservation,
-              workState: "monitoring",
-              monitoringReason: "Wait for the next forecast.",
-              nextDueAtMs: memberResearch.finishedAtMs + 86_400_000,
-            }),
-            now: Date.now(),
-          },
-        }),
-      assertCurrent,
-      true,
-      mutation,
-    ),
-  );
   await seedTopic(
     "isolated",
     "large-weather",
@@ -1238,7 +1246,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     expectedError: "turn_failed",
     now: oversizedResearch.finishedAtMs,
   });
-  assert.equal(memberContextDispatches, 0);
+  assert.equal(memberContextDispatches, 1);
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
   const { automation: oldMediaDefinition } = await ok(
     await automationCall(`/automations/${oldMedia}`),
@@ -1259,7 +1267,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   }).catch((error: unknown) => {
     throw memberContextFailure ?? error;
   });
-  assert.equal(memberContextDispatches, 1);
+  assert.equal(memberContextDispatches, 2);
   rejectMemberContext = true;
   const { automation: beforeRetry } = await ok(await automationCall(`/automations/${memberRun}`));
   await ok(
@@ -1275,12 +1283,12 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     previousRunId: proof.id,
     now: proof.finishedAtMs,
   });
-  assert.equal(memberContextDispatches, 2);
+  assert.equal(memberContextDispatches, 3);
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
 
   await fixture.restart({ ownerCopilotAllChats: true });
   const scheduledRouteBatches = routeBatches.splice(0);
-  for (const rule of ["managed-member-research-embedded", "worker-scheduled-not-ready"]) {
+  for (const rule of ["worker-unavailable", "worker-scheduled-not-ready"]) {
     assert.equal(
       scheduledRouteBatches.reduce((sum, { counts }) => sum + (counts[rule] ?? 0), 0),
       1,
@@ -1524,6 +1532,10 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.match(await (await webTurn()).text(), /The fresh browser read the page\./u);
   assert.equal(browserSessions, 1);
   assert.equal(browserCloses, 1);
+  fetchReady = true;
+  assert.match(await (await webTurn()).text(), /The fresh browser read the page\./u);
+  assert.equal(browserSessions, 2);
+  assert.equal(browserCloses, 2);
 
   assert.equal(routeBatches.length, 0);
   await fixture.stop();
@@ -1536,7 +1548,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     }
   }
   assert.deepEqual(totals, {
-    sdk: 9,
+    sdk: 10,
     "worker-documents-not-ready": 2,
     "unsupported-attachment": 1,
     "saved-image-unavailable": 2,

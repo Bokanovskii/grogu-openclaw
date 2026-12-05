@@ -62,6 +62,7 @@ FIELDS = {
     "readiness.ownerMemberContext": set(),
     "readiness.ownerDocuments": set(),
     "readiness.ownerWeb": set(),
+    "readiness.ownerFetch": set(),
     "owner.start": {"workspaceId", "jobId", "prompt", "model"},
     "owner.inference": {"workspaceId", "jobId", "action"},
     "workspace.status": {"workspaceId", "jobId"},

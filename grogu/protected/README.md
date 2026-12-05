@@ -962,17 +962,22 @@ History excludes private chats, side chats, authoring chats, and other
 automations' run chats. Older worker media uses the embedded runner.
 
 With `ownerCopilotScheduled` enabled and matching worker media installed,
-the owner's isolated managed Research can use the same SDK runner with a compatible
+the owner's managed Research can use the same SDK runner with a compatible
 Copilot model. The scheduler picks the lane and grants access only to that
-lane's topics. The member lane uses the embedded runner. Passes on older media and passes whose first due topic is too
+lane's topics. The member lane also gets the bounded, read-only context tool
+described above and needs worker media that supports host web fetch. Passes on
+older media and passes whose first due topic is too
 large for the worker stay on the embedded runner. The SDK receives pacing and
 notification tools and can make at most eight tool calls. A finding can be
 staged for Main or an exact linked chat using the topic's current delivery context. The host
 still checks, commits, and delivers it. This does not add connector access.
 
-`web_fetch` is temporarily withheld from confined Copilot turns because the
-installed SDK rejects the host tool during startup. Embedded web fetch is unchanged.
-If the runtime enables fresh browsing and admits the turn, the host still offers
+Eligible owner Copilot turns can use `web_fetch` where their agent already allows
+it, but only on worker media that supports the host tool overriding the SDK's
+built-in fetch. The host reads public pages with no saved credentials, private
+network access, fetch provider fallback, or file writes. Earlier worker media
+can still offer the fresh browser without fetch.
+If the runtime enables fresh browsing and admits the turn, the host also offers
 `browser_open`, `browser_snapshot`, `browser_follow_link`, and `browser_back`.
 These tools use the existing read-only browser. The browser does not share logins
 or persist after the turn. Old worker software keeps the SDK route without these

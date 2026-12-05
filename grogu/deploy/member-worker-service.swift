@@ -239,6 +239,7 @@ struct ControlRequest {
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
     "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
     "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
+    "readiness.ownerFetch",
   ]
   let object: [String: Any]
   let op: String
@@ -269,7 +270,7 @@ struct ControlRequest {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
       "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-      "workspace.close": break
+      "readiness.ownerFetch", "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -426,7 +427,8 @@ struct ControlRequest {
       switch op {
       case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
         "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
-        "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb":
+        "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
+        "readiness.ownerFetch":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":

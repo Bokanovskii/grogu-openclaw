@@ -1574,6 +1574,13 @@ async function runOwnerCopilotChat(
       }
     : undefined;
   const automationTools = scheduled ? await ownerScheduledTools(turn) : undefined;
+  const memberResearch = scheduled && turn.researchPass !== undefined && memberContext;
+  const allowedTools = turnAgentTools(turn, turn.agent);
+  const canUseWeb = route.provider === "github-copilot" && !turn.input.accountGrantId;
+  const canFetch =
+    canUseWeb &&
+    allowedTools.includes("web_fetch") &&
+    options.config.tools?.web?.fetch?.enabled !== false;
   if (
     scheduled &&
     (!automationTools ||
@@ -1595,25 +1602,37 @@ async function runOwnerCopilotChat(
       ),
     };
   }
+  const fetchReady =
+    (memberResearch || canFetch) &&
+    (await scripts.supportsOwnerWeb(turn.assertCurrent, turn.signal, true));
+  if (memberResearch && !fetchReady) {
+    return {
+      rule: "worker-unavailable" as const,
+      ineligible: new ProtectedError(
+        422,
+        "model_unavailable",
+        "Managed member Research requires the matching Copilot worker.",
+      ),
+    };
+  }
   if (automationTools && memberContext) {
     const { createScheduledMemberContextTool } = await import("./scheduled-member-context.js");
     automationTools.push(
       createScheduledMemberContextTool(turn, options.config, options.memberMemory),
     );
   }
-  const allowedTools = turnAgentTools(turn, turn.agent);
   const browser = turn.browserAccess === "fresh" ? options.browser : undefined;
-  const webReady =
-    route.provider === "github-copilot" &&
-    !turn.input.accountGrantId &&
-    browser !== undefined &&
-    (await scripts.supportsOwnerWeb(turn.assertCurrent, turn.signal));
+  const webFetchTool =
+    canFetch && fetchReady
+      ? (await import("./owner-web-fetch.js")).createOwnerWebFetchTool(turn)
+      : undefined;
   const webBrowser =
-    webReady && browser
+    canUseWeb &&
+    browser &&
+    (webFetchTool || (await scripts.supportsOwnerWeb(turn.assertCurrent, turn.signal)))
       ? (await import("./owner-web-browser.js")).createOwnerWebBrowser(browser, turn)
       : undefined;
-  // Installed SDKs reject a host web_fetch registration that collides with their built-in.
-  const publicWebTools = webBrowser?.tools ?? [];
+  const publicWebTools = [...(webFetchTool ? [webFetchTool] : []), ...(webBrowser?.tools ?? [])];
   const hostTools = [
     ...(documentTool ? [documentTool] : (automationTools ?? [])),
     ...publicWebTools,

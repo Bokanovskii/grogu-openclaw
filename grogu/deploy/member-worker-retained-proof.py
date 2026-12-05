@@ -156,7 +156,7 @@ def close_workspace(workspace):
     raise RuntimeError("The disposable workspace did not settle.")
 
 
-def owner_fixture(web_search=False):
+def owner_fixture(web_search=False, member_research=False):
     workspace = {"workspaceId": str(uuid.uuid4())}
     job = {**workspace, "jobId": str(uuid.uuid4())}
     require(exchange("workspace.open", **workspace, memberKey=str(uuid.uuid4())) == {"opened": True},
@@ -204,9 +204,23 @@ def owner_fixture(web_search=False):
             for frame in frames
         ) + "data: [DONE]\n\n"
 
+    fetch_url = "https://example.test/"
+    research_tools = [
+        {"name": name, "description": f"Disposable {name}",
+         "parameters": {"type": "object", "properties": properties}}
+        for name, properties in (
+            ("notification_decision", {"notify": {"type": "boolean"}}),
+            ("next_check", {"delayMs": {"type": "integer"}}),
+            ("research_topics", {"action": {"type": "string"}}),
+            ("sessions_send", {"message": {"type": "string"}}),
+            ("member_context", {"action": {"type": "string"}}),
+            ("web_fetch", {"url": {"type": "string"}}),
+        )
+    ] if member_research else []
     try:
         require(exchange("owner.start", **job, model=OWNER_MODEL, prompt=OWNER_PROMPT,
-                         **({"webSearch": True} if web_search else {}))
+                         **({"webSearch": True} if web_search else {}),
+                         **({"automationTools": research_tools} if member_research else {}))
                 == {"accepted": True}, "The disposable owner job was not admitted.")
         body = read_request()
         users = [item["content"] for item in body["messages"] if item["role"] == "user"]
@@ -216,19 +230,20 @@ def owner_fixture(web_search=False):
         require(exchange("workspace.output", **job, offset=0, limit=1024)
                 == {"data": "", "totalBytes": 0, "eof": False},
                 "The pending owner job lost its live output boundary.")
-        expected_tools = ["web_search"] if web_search else []
+        expected_tools = ["web_search"] if web_search else [tool["name"] for tool in research_tools]
         require([item["function"]["name"] for item in body.get("tools", [])] == expected_tools,
                 "The disposable SDK did not negotiate the expected tools.")
 
         expected_usage = [(17, 4)]
-        if web_search:
+        if web_search or member_research:
             call_id = "call_retained_weather"
-            query = "synthetic weather"
+            tool_name = "web_fetch" if member_research else "web_search"
+            arguments = {"url": fetch_url} if member_research else {"query": "synthetic weather"}
             search_result = "Fixed result from the disposable host."
             respond(completion((
                 {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [
                     {"index": 0, "id": call_id, "type": "function", "function": {
-                        "name": "web_search", "arguments": json.dumps({"query": query}),
+                        "name": tool_name, "arguments": json.dumps(arguments),
                     }},
                 ]}, "finish_reason": None}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
@@ -237,9 +252,9 @@ def owner_fixture(web_search=False):
             )), "continue")
             expected_usage.insert(0, (11, 3))
             require(read_request() == {
-                "type": "alcove.tool", "id": call_id, "name": "web_search",
-                "arguments": {"query": query},
-            }, "The disposable SDK did not send the exact search call through the job socket.")
+                "type": "alcove.tool", "id": call_id, "name": tool_name,
+                "arguments": arguments,
+            }, "The disposable SDK did not send the exact web call through the job socket.")
             respond("data: " + json.dumps({
                 "resultType": "success", "textResultForLlm": search_result,
             }) + "\n\n", "continue")
@@ -307,11 +322,15 @@ def probe(phase, child, owner_copilot=False):
         raise RuntimeError("The disposable worker did not reach boot-authenticated readiness.")
     expected = {"ready": True} if phase == "next" else {"error": "not-ready"}
     if owner_copilot:
-        owner_ready = {"ready": True} if owner_copilot == "search" else expected
+        owner_ready = {"ready": True} if owner_copilot in ("search", "research") else expected
         require(exchange("readiness.owner") == owner_ready,
                 "The boot did not advertise the expected owner capability.")
+        if owner_copilot == "research":
+            require(exchange("readiness.ownerFetch") == expected,
+                    "The boot did not advertise the expected host fetch capability.")
         if owner_ready == {"ready": True}:
-            return owner_fixture(web_search=owner_copilot == "search" and phase == "next")
+            return owner_fixture(web_search=owner_copilot == "search" and phase == "next",
+                                 member_research=owner_copilot == "research" and phase == "next")
         require(exchange("owner.start", workspaceId=str(uuid.uuid4()), jobId=str(uuid.uuid4()),
                          model=OWNER_MODEL, prompt=OWNER_PROMPT) == expected,
                 "The legacy worker did not refuse owner execution.")
@@ -362,7 +381,7 @@ def run_boot(stage, launcher, phase, owner_copilot=False):
         listener.listen(4)
         try:
             args = [str(launcher), str(stage), str(launcher.parent), phase, str(listener.fileno())]
-            if owner_copilot == "search" and phase == "old":
+            if owner_copilot in ("search", "research") and phase == "old":
                 args.append("--previous-owner-media")
             child = subprocess.Popen(
                 args,
@@ -395,7 +414,7 @@ def main(stage, inputs, pin, owner_copilot=False):
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
     old_count = run_boot(stage, launcher, "old", owner_copilot)
-    require((old_count > 0) if owner_copilot == "search" else (old_count == 0),
+    require((old_count > 0) if owner_copilot in ("search", "research") else (old_count == 0),
             "The previous guest did not prove its expected Copilot route.")
     old = private(disk, stat.S_IFREG, 0o600)
     count = run_boot(stage, launcher, "next", owner_copilot)
@@ -412,6 +431,9 @@ def main(stage, inputs, pin, owner_copilot=False):
     if owner_copilot == "search":
         receipt["oldOwnerEvents"] = old_count
         receipt["ownerWebSearch"] = True
+    if owner_copilot == "research":
+        receipt["oldOwnerEvents"] = old_count
+        receipt["ownerMemberResearchTools"] = True
     print(json.dumps(receipt))
 
 
@@ -421,10 +443,12 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        require(len(sys.argv) == 4 or sys.argv[4:] in (["--owner-copilot"], ["--owner-copilot-search"]),
+        require(len(sys.argv) == 4 or sys.argv[4:] in (
+                    ["--owner-copilot"], ["--owner-copilot-search"], ["--owner-copilot-research"]),
                 "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
-                "[--owner-copilot|--owner-copilot-search]")
-        owner_mode = "search" if sys.argv[4:] == ["--owner-copilot-search"] else len(sys.argv) == 5
+                "[--owner-copilot|--owner-copilot-search|--owner-copilot-research]")
+        owner_mode = {"--owner-copilot-search": "search", "--owner-copilot-research": "research"}.get(
+            sys.argv[-1], len(sys.argv) == 5)
         main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], owner_mode)
     except KeyboardInterrupt:
         sys.exit("Disposable proof interrupted; retain the run directory for reconciliation.")

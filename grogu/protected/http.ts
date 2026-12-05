@@ -5272,7 +5272,9 @@ export function createProtectedHttp(options: {
     let mainPostAdmitted = false;
     let mainPostStaged = false;
     const isolatedResearchCopilot =
-      managed && researchLane === "isolated" && options.ownerCopilotScheduled === true;
+      managed &&
+      (researchLane === "member" || researchLane === "isolated") &&
+      options.ownerCopilotScheduled === true;
     const eligibleScheduledCopilot =
       trigger === "scheduled" &&
       (isolatedResearchCopilot || (!managed && !researchLane)) &&

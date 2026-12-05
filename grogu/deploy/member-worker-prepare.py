@@ -223,26 +223,36 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
 {probe_source}
 """
     command = "member-worker-guest.py" if operation else "member-worker-health.py"
-    run = f"  - [python3, -I, -S, /usr/local/lib/{command}]\n"
+    run = ("runcmd:\n"
+           "  - [modprobe, vmw_vsock_virtio_transport]\n"
+           f"  - [python3, -I, -S, /usr/local/lib/{command}]\n")
     if operation == "service":
-        control += """  - path: /etc/systemd/system/grogu-member-runtime.service
+        control += """  - path: /etc/systemd/system/grogu-member-runtime-v2.service
     owner: root:root
     permissions: '0600'
     content: |
       [Unit]
       Description=Grogu private member worker
-      After=local-fs.target cloud-config.service
+      Requires=cloud-final.service
+      After=cloud-final.service
       [Service]
       Type=simple
       ExecStart=/usr/bin/python3 -B -I -S /usr/local/lib/member-worker-guest.py
       KillMode=control-group
       TimeoutStopSec=15
       Restart=no
-      [Install]
-      WantedBy=multi-user.target
+  - path: /var/lib/cloud/scripts/per-boot/grogu-member-runtime
+    owner: root:root
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      set -eu
+      modprobe vmw_vsock_virtio_transport
+      systemctl daemon-reload
+      # This script runs inside the cloud-final job the service waits for.
+      exec systemctl start --no-block grogu-member-runtime-v2.service
 """
-        run = ("  - [systemctl, daemon-reload]\n"
-               "  - [systemctl, enable, --now, grogu-member-runtime.service]\n")
+        run = ""
     return f"""#cloud-config
 users: []
 disable_root: true
@@ -258,9 +268,7 @@ write_files:
     permissions: '0600'
     content: |
 {contents}
-{control}runcmd:
-  - [modprobe, vmw_vsock_virtio_transport]
-{run}
+{control}{run}
 """
 
 

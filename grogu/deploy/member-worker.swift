@@ -113,6 +113,7 @@ func makeConfiguration(
     boot.commandLine +=
       " systemd.mask=dpkg-db-backup.service systemd.mask=dpkg-db-backup.timer"
       + " systemd.mask=grogu-member-worker.service"
+      + " systemd.mask=grogu-member-runtime.service"
   }
   configuration.bootLoader = boot
   configuration.cpuCount = 2

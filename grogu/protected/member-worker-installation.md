@@ -13,20 +13,18 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The replacement builds the native worker, guest relay, and owner Copilot image
-from `7c270d4d0daa1fb00af46f5b3481eaa4510a35b8`. This image contains the shared
-prompt, continuation, tool, and search transport changes. The replacement does
-not enable search in production. The prior installation uses the owner-capable
-media from `97085869d635ded1a96a8bd4da2e0a69d08f3375` and the native worker from
-`386a417df96d1e9800f7037d9ecb12722791a26f`.
+The owner-capable replacement combines guest media composed from
+`97085869d635ded1a96a8bd4da2e0a69d08f3375` with the native worker built from
+`386a417df96d1e9800f7037d9ecb12722791a26f`. The prior installed payload used
+the fixed synthetic Copilot fixture, not the owner entry.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. For this
-transition, use the disposable search proof on the same test disk. It exercises
-an ordinary owner SDK turn on the prior media and a fixed search round on the
-replacement. It does not qualify the installed worker or a live provider.
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The
+disposable owner proof booted both media generations on the same test disk,
+streamed three synthetic SDK events, and confirmed disk removal. It did not
+reproduce the earlier Docker startup exit or qualify the installed worker.
 The transition replaces only the worker, seed, and control files.
 The kernel, initrd, and root image pins stay unchanged.
 The backend archive must separately include the admitted host browser module at
@@ -137,12 +135,14 @@ delete backups, create another cleanup scheduler, or change installed state.
 
 For replacement media, the production seed derives its NoCloud instance ID
 from the complete guest configuration. A changed seed runs the guest setup
-again on the retained disk. The native boot masks the old
-`grogu-member-worker.service` unit so cached code cannot answer boot requests.
-The reviewed seed installs `grogu-member-runtime.service` after the cloud-init
-configuration stage. The guest verifies OCI contents directly on the pinned,
-read-only control medium rather than treating a previously extracted layout
-as the current image. This does not remove existing guest state.
+again on the retained disk. The native boot masks both legacy units,
+`grogu-member-worker.service` and `grogu-member-runtime.service`, even if an
+older seed enabled them. Cloud-init queues the new service on every boot.
+The service waits for cloud-final to succeed, so it cannot start while
+cloud-init is updating the guest files. The guest verifies OCI contents
+directly on the pinned, read-only control medium rather than treating a
+previously extracted layout as the current image. This does not remove
+existing guest state.
 
 The native service owns the live host clock; the sole guest initializer owns
 setting and admitting guest time. Neither the broker nor member requests can
@@ -681,12 +681,6 @@ a fixed SSE response. The run contacts no model provider and uses no credentials
 An `ownerCopilot: true` receipt records ordered text, usage, completion, and
 confirmed cleanup on the disposable disk. It does not qualify a live provider
 or enable the installed chat pilot.
-
-When the old media already supports owner Copilot, use `--owner-copilot-search`
-instead. Use the exact prior owner-capable seed and control as `old/`. The
-driver makes one ordinary SDK turn on the old media and one synthetic search
-round on the replacement. Require positive `oldOwnerEvents` and
-`ownerWebSearch: true` in the same-disk receipt before installation.
 
 The disposable launcher retains up to 128 KiB of serial output per boot in its
 private run stage on failure and names the boot handshake phase if it refused.

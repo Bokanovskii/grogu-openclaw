@@ -75,12 +75,17 @@ enum RetainedWorkerProof {
       guard let boot = configuration.bootLoader as? VZLinuxBootLoader else {
         throw WorkerError.refused("The retained boot configuration changed.")
       }
-      if phase == "old" && !previousOwnerMedia {
-        // The admitted old guest still starts the legacy unit.
-        let legacyMask = " systemd.mask=grogu-member-worker.service"
-        try require(boot.commandLine.hasSuffix(legacyMask), "The retained boot configuration changed.")
-        boot.commandLine = String(boot.commandLine.dropLast(legacyMask.count))
-      } else {
+      if phase == "old" {
+        // Boot old media normally so its enabled service remains on the retained disk.
+        var masks = ["systemd.mask=grogu-member-runtime.service"]
+        if !previousOwnerMedia {
+          masks.append("systemd.mask=grogu-member-worker.service")
+        }
+        let arguments = boot.commandLine.split(separator: " ").map(String.init)
+        try require(masks.allSatisfy { arguments.contains($0) }, "The retained boot configuration changed.")
+        boot.commandLine = arguments.filter { !masks.contains($0) }.joined(separator: " ")
+      }
+      if phase == "next" || previousOwnerMedia {
         boot.commandLine += " systemd.journald.forward_to_console=1"
       }
       try validateIsolation(configuration, control: true)

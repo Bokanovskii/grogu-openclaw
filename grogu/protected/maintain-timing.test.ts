@@ -282,7 +282,7 @@ void test("owner route maintenance merges daily counters and does not print priv
     [
       "private text outside the aggregate",
       '[protected-owner-route-counts] {"day":"2026-12-01","counts":{"sdk":2,"specialist":1,"private text":99}}',
-      '[protected-owner-route-counts] {"day":"2026-12-01","counts":{"sdk":3,"worker-unavailable":2}}',
+      '[protected-owner-route-counts] {"day":"2026-12-01","counts":{"sdk":3,"worker-unavailable":2,"worker-broker-missing":1,"worker-scheduled-not-ready":1,"worker-documents-not-ready":1,"scheduled-bindings-missing":1,"managed-member-research-embedded":1}}',
       '[protected-owner-route-counts] {"day":"2026-12-02","counts":{"specialist":4,"sdk":"private text"}}',
       '[protected-owner-route-counts] {"day":"2026-12-02","counts":{"sdk":99}}',
     ].join("\n"),
@@ -304,7 +304,19 @@ void test("owner route maintenance merges daily counters and does not print priv
   assert.deepEqual(JSON.parse(result.stdout), {
     truncated: false,
     days: [
-      { day: "2026-12-01", counts: { sdk: 5, specialist: 1, "worker-unavailable": 2 } },
+      {
+        day: "2026-12-01",
+        counts: {
+          sdk: 5,
+          specialist: 1,
+          "worker-unavailable": 2,
+          "worker-broker-missing": 1,
+          "worker-scheduled-not-ready": 1,
+          "worker-documents-not-ready": 1,
+          "scheduled-bindings-missing": 1,
+          "managed-member-research-embedded": 1,
+        },
+      },
       { day: "2026-12-02", counts: { specialist: 4 } },
     ],
   });

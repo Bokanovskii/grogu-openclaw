@@ -1019,6 +1019,15 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
 
   await fixture.restart({ ownerCopilotScheduled: true });
   const research = await ok(await automationCall("/research"));
+  const routeBatches: { day: string; counts: Record<string, number> }[] = [];
+  const originalInfo = console.info;
+  t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
+    if (tag === "[protected-owner-route-counts]" && typeof payload === "string") {
+      routeBatches.push(JSON.parse(payload));
+    } else {
+      originalInfo(tag, payload);
+    }
+  });
   const admission = createStorageAdmission({
     ...protectedStorageMeasurement({
       stateDir,
@@ -1270,15 +1279,13 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
 
   await fixture.restart({ ownerCopilotAllChats: true });
-  const routeBatches: { day: string; counts: Record<string, number> }[] = [];
-  const originalInfo = console.info;
-  t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
-    if (tag === "[protected-owner-route-counts]" && typeof payload === "string") {
-      routeBatches.push(JSON.parse(payload));
-    } else {
-      originalInfo(tag, payload);
-    }
-  });
+  const scheduledRouteBatches = routeBatches.splice(0);
+  for (const rule of ["managed-member-research-embedded", "worker-scheduled-not-ready"]) {
+    assert.equal(
+      scheduledRouteBatches.reduce((sum, { counts }) => sum + (counts[rule] ?? 0), 0),
+      1,
+    );
+  }
   const documentTurn = (
     text: string,
     attachments?: { name: string; mimeType: string; data: string }[],
@@ -1530,7 +1537,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   }
   assert.deepEqual(totals, {
     sdk: 9,
-    "worker-unavailable": 2,
+    "worker-documents-not-ready": 2,
     "unsupported-attachment": 1,
     "saved-image-unavailable": 2,
     "unsupported-context": 1,

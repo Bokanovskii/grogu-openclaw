@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { captureEnv } from "../../src/test-utils/env.js";
+import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
-import { createSharingFixture } from "./sharing-fixture.test-support.js";
+import { parseRuntimeSettings, sparkyRef } from "./settings.js";
+import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
+import { acquireProtectedStateOwner } from "./state-owner.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 
@@ -13,6 +20,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const luna = "gpt-6-luna";
   const copilotBase = "https://api.individual.githubcopilot.com";
   const token = "synthetic-owner-oauth";
+  const accessIssuer = "https://synthetic.cloudflareaccess.com";
   let accountChecks = 0;
   t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
     namedExports: {
@@ -44,13 +52,23 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       }),
     },
   });
-  const stateDir = path.resolve(".artifacts", `owner-copilot-chat-${randomUUID()}`);
-  const cleanup = await useTestStorageKey(t, stateDir);
+  const home = path.resolve(".artifacts", `owner-copilot-chat-${randomUUID()}`);
+  const stateDir = path.join(home, "state");
+  const secretsDir = path.join(home, "secrets");
+  await mkdir(secretsDir, { recursive: true, mode: 0o700 });
+  const cleanup = await useTestStorageKey(t, stateDir, path.join(secretsDir, "storage-key"));
+  const serviceEnv = captureEnv(["HOME", "OPENCLAW_CONFIG_PATH"]);
+  process.env.HOME = home;
+  process.env.OPENCLAW_CONFIG_PATH = path.join(home, "config", "openclaw.json");
+  cleanup.defer(async () => {
+    serviceEnv.restore();
+    await rm(home, { recursive: true, force: true });
+  });
   const fixture = await createSharingFixture(
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
-    { stateDir },
+    { stateDir, accessIssuer },
   );
   const { call, ok } = fixture;
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
@@ -85,7 +103,9 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
           assert.ok(input.onReasoningSummary);
           await input.onReasoningSummary("Checking the answer.");
         }
-        const reply = ["First reply.", "Second reply.", "Luna reply."][prompts.length - 1];
+        const reply = ["First reply.", "Second reply.", "Luna reply.", "Delegated reply."][
+          prompts.length - 1
+        ];
         assert.ok(reply);
         await input.onEvent({ type: "delta", text: reply });
         await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
@@ -94,7 +114,10 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     },
   });
   fixture.useCanonicalTurns(canonical);
-  await fixture.restart({ ownerCopilotChat: chat.id });
+  await fixture.restart({
+    ownerCopilotChat: chat.id,
+    copilotTestSubject: subjects.development,
+  });
   const rejected = await call("admin", `/chats/${chat.id}/turns`, {
     method: "POST",
     body: {
@@ -188,4 +211,162 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   });
   assert.equal(denied.status, 404);
   assert.equal(prompts.length, 3);
+
+  const delegation = `${f15Capabilities}, model-account-delegation-v1`;
+  const picker = "/model-accounts/test-grant-recipient";
+  assert.equal((await call("owner", picker, {}, delegation)).status, 404);
+  assert.equal((await call("development", picker, {}, delegation)).status, 404);
+  assert.deepEqual(await ok(await call("admin", picker, {}, delegation)), {
+    recipient: { personId: fixture.id("development"), displayName: "Alcove test account" },
+    modelId: luna,
+  });
+  const { people } = await ok(await call("admin", "/people", {}, delegation));
+  assert.ok(people.every(({ id }: { id: string }) => id !== fixture.id("development")));
+  const grantPath = "/model-accounts/grants";
+  const grantBody = {
+    recipientPersonId: fixture.id("development"),
+    provider: "github-copilot",
+    modelId: luna,
+  };
+  assert.equal(
+    (await call("owner", grantPath, { method: "POST", body: grantBody }, delegation)).status,
+    404,
+  );
+  assert.equal(
+    (
+      await call(
+        "admin",
+        grantPath,
+        { method: "POST", body: { ...grantBody, modelId: "other-model" } },
+        delegation,
+      )
+    ).status,
+    422,
+  );
+  const { chat: testChat } = await ok(
+    await call("development", "/chats", { method: "POST", body: {} }),
+  );
+  const settings = parseRuntimeSettings({
+    stateDir,
+    origin: "https://chat.bokanovski.com",
+    port: 19789,
+    accessIssuer,
+    accessAudience: "a".repeat(64),
+    allowedSubjects: [],
+    ownerSubject: subjects.admin,
+    testClientId: `${"d".repeat(32)}.access`,
+    memberScripts: true,
+    sparkySecret: sparkyRef,
+    storageLimits: {
+      globalBytes: 64 * 1024 * 1024,
+      userBytes: 32 * 1024 * 1024,
+      freeFloorBytes: 1,
+    },
+  });
+  const stopListener = async () => {
+    await fixture.stop();
+    await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(process.env));
+  };
+  await stopListener();
+  const listenerOwner = await acquireProtectedStateOwner(stateDir);
+  assert.ok(listenerOwner);
+  try {
+    await assert.rejects(maintainLunaTestGrant(settings, "grant"), { code: "state_busy" });
+  } finally {
+    listenerOwner.release();
+  }
+  assert.deepEqual(await maintainLunaTestGrant(settings, "grant"), {
+    operation: "grant",
+    status: "granted",
+  });
+  assert.deepEqual(await maintainLunaTestGrant(settings, "grant"), {
+    operation: "grant",
+    status: "present",
+  });
+  await fixture.restart({ ownerCopilotChat: chat.id, copilotTestSubject: subjects.development });
+  const { grants } = await ok(await call("admin", grantPath, {}, delegation));
+  assert.equal(grants.length, 1);
+  const [grant] = grants;
+  const catalogPath = "/providers/github-copilot/models";
+  const catalogRequest = {
+    method: "POST",
+    body: { account: "server", accountGrantId: grant.id },
+  };
+  const enabledCatalog = await ok(
+    await call("development", catalogPath, catalogRequest, delegation),
+  );
+  assert.deepEqual(
+    enabledCatalog.models.map(({ id, accountGrantId }: { id: string; accountGrantId: string }) => ({
+      id,
+      accountGrantId,
+    })),
+    [{ id: luna, accountGrantId: grant.id }],
+  );
+  const delegated = {
+    method: "POST",
+    body: {
+      text: "Delegated Luna proof.",
+      provider: "github-copilot",
+      model: luna,
+      account: "server",
+      accountGrantId: grant.id,
+      thinking: "medium",
+      contextSize: 272_000,
+    },
+  };
+  const first = await call(
+    "development",
+    "/first-turns",
+    { ...delegated, body: { ...delegated.body, requestId: randomUUID() } },
+    `${delegation}, first-turn-v1`,
+  );
+  assert.equal(first.status, 403);
+  assert.equal(await fixture.errorCode(first), "model_account_grant_unavailable");
+  await fixture.restart({ ownerCopilotChat: chat.id });
+  const checksBeforeRetiredCatalog = accountChecks;
+  const retiredCatalog = await call("development", catalogPath, catalogRequest, delegation);
+  assert.equal(retiredCatalog.status, 403);
+  assert.equal(await fixture.errorCode(retiredCatalog), "model_account_grant_unavailable");
+  assert.equal(accountChecks, checksBeforeRetiredCatalog);
+  const unconfigured = await call(
+    "development",
+    `/chats/${testChat.id}/turns`,
+    delegated,
+    delegation,
+  );
+  assert.equal(unconfigured.status, 403);
+  assert.equal(await fixture.errorCode(unconfigured), "model_account_grant_unavailable");
+  await fixture.restart({ ownerCopilotChat: chat.id, copilotTestSubject: subjects.development });
+  const delegatedTurn = await call(
+    "development",
+    `/chats/${testChat.id}/turns`,
+    delegated,
+    delegation,
+  );
+  assert.equal(delegatedTurn.status, 200);
+  const stream = await delegatedTurn.text();
+  assert.match(stream, /"type":"reasoning","text":"Checking the answer\."/);
+  assert.match(stream, /"type":"delta","text":"Delegated reply\."/);
+  const { chat: delegatedSaved } = await ok(await call("development", `/chats/${testChat.id}`));
+  assert.deepEqual(
+    delegatedSaved.messages.map(({ role, text }: { role: string; text: string }) => [role, text]),
+    [
+      ["user", "Delegated Luna proof."],
+      ["assistant", "Delegated reply."],
+    ],
+  );
+  await stopListener();
+  assert.deepEqual(await maintainLunaTestGrant(settings, "revoke"), {
+    operation: "revoke",
+    status: "revoked",
+  });
+  assert.deepEqual(await maintainLunaTestGrant(settings, "revoke"), {
+    operation: "revoke",
+    status: "absent",
+  });
+  await fixture.restart({ ownerCopilotChat: chat.id, copilotTestSubject: subjects.development });
+  const revoked = await call("development", `/chats/${testChat.id}/turns`, delegated, delegation);
+  assert.equal(revoked.status, 403);
+  assert.equal(await fixture.errorCode(revoked), "model_account_grant_unavailable");
+  assert.equal(prompts.length, 4);
 });

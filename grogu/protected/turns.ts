@@ -214,6 +214,7 @@ export type ProtectedTurn = {
   runId: string;
   profileId: string;
   ownerCopilot?: {
+    testGrantId?: string;
     history: readonly ProtectedMessage[];
     revalidateAccount?: () => Promise<void>;
   };
@@ -1184,7 +1185,7 @@ async function runOwnerCopilotChat(
           accountModel.model.id === model &&
           isPublicCopilotAccountEndpoint(accountModel.baseUrl) &&
           turn.input.account === "server" &&
-          !turn.input.accountGrantId &&
+          turn.input.accountGrantId === turn.ownerCopilot?.testGrantId &&
           credential &&
           revalidateAccount
         ? {
@@ -1373,7 +1374,11 @@ async function runOwnerCopilotChat(
     throw new ProtectedError(500, "save_failed", "The Copilot reply could not be saved.");
   }
   turn.usage(hasUsage ? usage.totalTokens : null);
-  turn.answeringModel?.({ provider, id: model });
+  turn.answeringModel?.({
+    provider,
+    id: model,
+    ...(turn.ownerCopilot?.testGrantId ? { accountGrantId: turn.ownerCopilot.testGrantId } : {}),
+  });
 }
 
 export function createCanonicalProtectedTurns(options: {

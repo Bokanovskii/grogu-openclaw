@@ -121,6 +121,7 @@ import {
   isProtectedServerModelCatalogRequest,
   isProtectedModelAccountGrantRequest,
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+  PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
 import { coerceToFailoverError } from "../../src/agents/failover-error.js";
@@ -762,6 +763,7 @@ export function createProtectedHttp(options: {
   accessIssuer: string;
   ownerSubject?: string;
   ownerCopilotChat?: string;
+  copilotTestSubject?: string;
   reportReader?: ReturnType<typeof import("./report-reader.js").createProtectedReportReader>;
   onRemoveSubject?: (subject: string) => void;
   onPolicyChanged?: () => void;
@@ -1022,19 +1024,54 @@ export function createProtectedHttp(options: {
   const memberCopilotCatalog = async (
     request: Request,
     authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
-    selection?: { accountGrantId?: string; required?: boolean },
+    selection?: { accountGrantId?: string; required?: boolean; confinedTestChat?: boolean },
   ): Promise<ProtectedModel[]> => {
     const delegated = hasClientCapability(
       request.headers,
       PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
     );
     const grants: ProtectedModelAccountGrant[] = [];
+    const developmentRecipient =
+      delegated && (await isDevelopmentModelRecipient(authority.profileId));
+    const testRecipient =
+      developmentRecipient && selection?.confinedTestChat
+        ? await readCopilotTestAdmission(options.copilotTestSubject)
+        : undefined;
+    const testOwner =
+      testRecipient?.profileId === authority.profileId
+        ? await readCopilotTestAdmission(options.ownerSubject)
+        : undefined;
+    const grantAuthority =
+      testRecipient && testOwner
+        ? {
+            ...authority,
+            assertCurrent: () => {
+              authority.assertCurrent();
+              assertCopilotTestAdmission(testRecipient);
+              assertCopilotTestAdmission(testOwner);
+            },
+            revalidate: async () => {
+              await authority.revalidate();
+              await revalidateCopilotTestAdmission(testRecipient);
+              await revalidateCopilotTestAdmission(testOwner);
+              authority.assertCurrent();
+              assertCopilotTestAdmission(testRecipient);
+              assertCopilotTestAdmission(testOwner);
+            },
+          }
+        : authority;
     if (delegated) {
       let cursor: string | undefined;
       do {
         const page = await modelAccounts.listGrants(authority, cursor);
         grants.push(
-          ...page.grants.filter((grant) => grant.recipient.personId === authority.profileId),
+          ...page.grants.filter(
+            (grant) =>
+              grant.recipient.personId === authority.profileId &&
+              (!developmentRecipient ||
+                (testOwner?.profileId === grant.grantor.personId &&
+                  grant.modelId === PROTECTED_MODEL_ACCOUNT_TEST_MODEL)),
+          ),
         );
         cursor = page.nextCursor;
       } while (cursor);
@@ -1071,7 +1108,7 @@ export function createProtectedHttp(options: {
       if ((!pinned && grant.status !== "ready") || (pinned && grant.id !== pinned)) {
         continue;
       }
-      const account = await modelAccounts.prepare(authority, {
+      const account = await modelAccounts.prepare(grantAuthority, {
         accountGrantId: grant.id,
         modelId: grant.modelId,
       });
@@ -2287,6 +2324,52 @@ export function createProtectedHttp(options: {
       },
     };
   };
+  const readCopilotTestAdmission = async (subject: string | undefined) => {
+    if (!subject) {
+      return undefined;
+    }
+    const admission = (await listProtectedAdmissions(options.stateDir)).find(
+      (entry) =>
+        entry.issuer === options.accessIssuer &&
+        entry.subject === subject &&
+        entry.status === "approved",
+    );
+    return admission?.profileId
+      ? {
+          id: admission.id,
+          issuer: admission.issuer,
+          profileId: admission.profileId,
+          subject,
+          revision: admission.revision,
+        }
+      : undefined;
+  };
+  const isDevelopmentModelRecipient = async (profileId: string) =>
+    (await listProtectedAdmissions(options.stateDir)).some(
+      (entry) =>
+        entry.issuer === options.accessIssuer &&
+        entry.profileId === profileId &&
+        entry.subject?.startsWith("service-token:"),
+    );
+  const assertCopilotTestAdmission = (
+    admission: NonNullable<Awaited<ReturnType<typeof readCopilotTestAdmission>>>,
+  ) => {
+    if (
+      retiringAdmissions.has(admission.id) ||
+      deniedProfiles.has(admission.profileId) ||
+      retiringProfiles.has(admission.profileId)
+    ) {
+      notFound();
+    }
+  };
+  const revalidateCopilotTestAdmission = async (
+    admission: NonNullable<Awaited<ReturnType<typeof readCopilotTestAdmission>>>,
+  ) => {
+    if (!(await isProtectedAdmissionCurrent(options.stateDir, admission))) {
+      notFound();
+    }
+    assertCopilotTestAdmission(admission);
+  };
   const prepareProtectedTurn = async (context: {
     request: Request;
     id: string;
@@ -2295,7 +2378,7 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
-    ownerCopilot?: true;
+    ownerCopilot?: "owner" | "test-grant";
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -2505,8 +2588,29 @@ export function createProtectedHttp(options: {
     ) {
       return invalid();
     }
+    const testCopilot = context.ownerCopilot === "test-grant" && data.accountGrantId !== undefined;
+    if (data.accountGrantId || context.fallbackModel?.accountGrantId) {
+      const developmentRecipient = await isDevelopmentModelRecipient(profile.id);
+      if (
+        (developmentRecipient || testCopilot) &&
+        (!testCopilot ||
+          !developmentRecipient ||
+          context.first ||
+          context.automationId ||
+          context.automationContextAccess !== undefined ||
+          context.specialistRetry ||
+          context.fallbackModel)
+      ) {
+        throw new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "The test grant is available only in the confined SDK chat route.",
+        );
+      }
+    }
+    const ownerCopilot = context.ownerCopilot === "owner" || testCopilot;
     if (
-      context.ownerCopilot &&
+      context.ownerCopilot === "owner" &&
       data.provider === "github-copilot" &&
       (data.account !== "server" ||
         data.accountGrantId !== undefined ||
@@ -2516,6 +2620,16 @@ export function createProtectedHttp(options: {
         422,
         "model_unavailable",
         "This pilot requires your own server GitHub Copilot account.",
+      );
+    }
+    if (
+      testCopilot &&
+      (data.provider !== "github-copilot" || data.model !== PROTECTED_MODEL_ACCOUNT_TEST_MODEL)
+    ) {
+      throw new ProtectedError(
+        422,
+        "model_unavailable",
+        "This test grant supports only GPT-6 Luna.",
       );
     }
     const pilot = context.privateConnectorCopilotPilot;
@@ -2577,6 +2691,23 @@ export function createProtectedHttp(options: {
             }),
           )
         : undefined;
+    let revalidateTestAccount: (() => Promise<void>) | undefined;
+    if (testCopilot) {
+      const owner = await readCopilotTestAdmission(options.ownerSubject);
+      if (!owner || serverAccount?.grant?.grantor.personId !== owner.profileId) {
+        throw new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "This test requires an active Luna grant from the owner.",
+        );
+      }
+      revalidateTestAccount = async () => {
+        await revalidateCopilotTestAdmission(owner);
+        await serverAccount.revalidate();
+        assertCopilotTestAdmission(owner);
+      };
+      await revalidateTestAccount();
+    }
     if (pilot) {
       if (
         !serverAccount ||
@@ -4150,11 +4281,16 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
-                    ...(context.ownerCopilot
+                    ...(ownerCopilot
                       ? {
                           ownerCopilot: {
                             history: before.messages,
-                            revalidateAccount: serverAccount?.revalidateOwnSelection,
+                            ...(testCopilot
+                              ? {
+                                  testGrantId: serverAccount?.grant?.id,
+                                  revalidateAccount: revalidateTestAccount,
+                                }
+                              : { revalidateAccount: serverAccount?.revalidateOwnSelection }),
                           },
                         }
                       : {}),
@@ -10798,6 +10934,29 @@ export function createProtectedHttp(options: {
       const accountConnection =
         /^\/model-accounts\/github-copilot\/connect(?:\/([a-f0-9-]{36}))?$/u.exec(pathname);
       const modelGrant = /^\/model-accounts\/grants\/([^/]+)$/u.exec(pathname);
+      if (pathname === "/model-accounts/test-grant-recipient" && method === "GET") {
+        requireProfile();
+        if (
+          !isOwner ||
+          identity.kind !== "human" ||
+          !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)
+        ) {
+          return notFound();
+        }
+        const testRecipient = await readCopilotTestAdmission(options.copilotTestSubject);
+        if (testRecipient) {
+          await revalidateCopilotTestAdmission(testRecipient);
+        }
+        await revalidate();
+        if (testRecipient) {
+          assertCopilotTestAdmission(testRecipient);
+          return profileJson({
+            recipient: { personId: testRecipient.profileId, displayName: "Alcove test account" },
+            modelId: PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
+          });
+        }
+        return profileJson({ recipient: null });
+      }
       if (pathname === "/model-accounts/grants" || modelGrant) {
         requireProfile();
         if (!hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)) {
@@ -10834,25 +10993,44 @@ export function createProtectedHttp(options: {
           ) {
             return invalid();
           }
+          const configuredTest =
+            isOwner && identity.kind === "human"
+              ? await readCopilotTestAdmission(options.copilotTestSubject)
+              : undefined;
+          const testRecipient =
+            configuredTest?.profileId === input.recipientPersonId ? configuredTest : undefined;
+          if (testRecipient && input.modelId !== PROTECTED_MODEL_ACCOUNT_TEST_MODEL) {
+            throw new ProtectedError(
+              422,
+              "model_unavailable",
+              "This test grant supports only GPT-6 Luna.",
+            );
+          }
           const directorySubjects = options.directory.allowedSubjects.filter((subject) =>
             subjectPattern.test(subject),
           );
-          const visible = await readVerifiedUserProfileDirectory(
-            {
-              issuer: options.directory.issuer,
-              subjects: directorySubjects,
-              preferenceKey: directoryPreference,
-              after: null,
-              limit: 1,
-              profileId: input.recipientPersonId,
-            },
-            { env: chats.env },
-          );
+          const visible = testRecipient
+            ? undefined
+            : await readVerifiedUserProfileDirectory(
+                {
+                  issuer: options.directory.issuer,
+                  subjects: directorySubjects,
+                  preferenceKey: directoryPreference,
+                  after: null,
+                  limit: 1,
+                  profileId: input.recipientPersonId,
+                },
+                { env: chats.env },
+              );
           const assertRecipient = () => {
             assertCurrent();
+            if (testRecipient) {
+              assertCopilotTestAdmission(testRecipient);
+              return;
+            }
             const currentSubjects = new Set(options.directory.allowedSubjects);
             if (
-              !visible.isCurrent() ||
+              !visible?.isCurrent() ||
               visible.people[0]?.id !== input.recipientPersonId ||
               directorySubjects.some((subject) => !currentSubjects.has(subject)) ||
               deniedProfiles.has(input.recipientPersonId) ||
@@ -10861,8 +11039,14 @@ export function createProtectedHttp(options: {
               notFound();
             }
           };
+          const revalidateRecipient = async () => {
+            if (testRecipient) {
+              await revalidateCopilotTestAdmission(testRecipient);
+            }
+            assertRecipient();
+          };
           await revalidate();
-          assertRecipient();
+          await revalidateRecipient();
           const account = await modelAccounts.prepare(accountAuthority);
           const models = await fetchServerCopilotModels(request, account);
           assertRecipient();
@@ -10881,7 +11065,7 @@ export function createProtectedHttp(options: {
             },
             revalidate: async () => {
               await account.revalidate();
-              assertRecipient();
+              await revalidateRecipient();
             },
           };
           const grantInput = {
@@ -10985,6 +11169,9 @@ export function createProtectedHttp(options: {
               {
                 accountGrantId: data.accountGrantId,
                 required: true,
+                confinedTestChat:
+                  identity.kind === "development" &&
+                  identity.subject === options.copilotTestSubject,
               },
             )
           : (
@@ -11214,8 +11401,13 @@ export function createProtectedHttp(options: {
           first,
           profile,
           ...(isOwner && identity.kind === "human" && options.ownerCopilotChat === id
-            ? { ownerCopilot: true as const }
-            : {}),
+            ? { ownerCopilot: "owner" as const }
+            : !first &&
+                !existingMain &&
+                identity.kind === "development" &&
+                options.copilotTestSubject === identity.subject
+              ? { ownerCopilot: "test-grant" as const }
+              : {}),
           personalMcpEligible: identity.kind === "human",
           privateConnectorCopilotPilot,
           syntheticMainConnector:

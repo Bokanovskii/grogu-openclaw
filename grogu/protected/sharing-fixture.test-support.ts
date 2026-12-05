@@ -41,6 +41,7 @@ export async function createSharingFixture(
   deferredMember?: Member,
   options: {
     origin?: string;
+    accessIssuer?: string;
     stateDir?: string;
     maxChatsPerUser?: number;
     maxFileBytes?: number | null;
@@ -59,7 +60,7 @@ export async function createSharingFixture(
   const maxFileBytes = options.maxFileBytes === undefined ? 4096 : options.maxFileBytes;
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
-  const issuer = "https://access.example";
+  const issuer = options.accessIssuer ?? "https://access.example";
   const allowed = new Set<string>(
     Object.entries(subjects)
       .filter(([member]) => member !== deferredMember)
@@ -283,6 +284,7 @@ export async function createSharingFixture(
         | "localScheduledCalendarRead"
         | "reportReader"
         | "ownerCopilotChat"
+        | "copilotTestSubject"
         | "ownerGmail"
         | "localMainGmail"
         | "localForegroundCalendarList"

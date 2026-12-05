@@ -70,7 +70,11 @@ import { onAgentEventForRun } from "../../src/infra/agent-events.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
-import { parseGithubCopilotBoundToken } from "../../src/plugin-sdk/github-copilot-domain.js";
+import {
+  DEFAULT_GITHUB_COPILOT_DOMAIN,
+  parseGithubCopilotBoundToken,
+} from "../../src/plugin-sdk/github-copilot-domain.js";
+import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { LegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
 import {
   delegateMemoryAudience,
@@ -124,6 +128,7 @@ import {
   chatWorkingFiles,
   restrictChatFiles,
 } from "./chat-files.js";
+import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
 import {
@@ -207,7 +212,10 @@ export type ProtectedTurn = {
   id: string;
   runId: string;
   profileId: string;
-  ownerCopilotHistory?: readonly ProtectedMessage[];
+  ownerCopilot?: {
+    history: readonly ProtectedMessage[];
+    revalidateAccount?: () => Promise<void>;
+  };
   /** Admitted from the durable marker on the exact native chat, never from a tool grant. */
   privateReplay?: true;
   privateReplayDestination?:
@@ -1162,15 +1170,65 @@ async function runOwnerCopilotChat(
   },
 ) {
   const { scripts, baseUrl, resolveCredential } = options;
-  const history = turn.ownerCopilotHistory ?? [];
+  const history = turn.ownerCopilot?.history ?? [];
   const { model, provider, text } = turn.input;
+  const accountModel = turn.input.copilotModel;
+  const credential = turn.input.credential;
+  const revalidateAccount = turn.ownerCopilot?.revalidateAccount;
+  const route =
+    provider === "sparky" && baseUrl && !turn.input.account && !credential
+      ? { provider, baseUrl, resolveCredential }
+      : provider === "github-copilot" &&
+          accountModel?.definition.api === "openai-responses" &&
+          accountModel.model.id === model &&
+          isPublicCopilotAccountEndpoint(accountModel.baseUrl) &&
+          turn.input.account === "server" &&
+          !turn.input.accountGrantId &&
+          credential &&
+          revalidateAccount
+        ? {
+            provider,
+            baseUrl: accountModel.baseUrl,
+            reasoningEffort: resolveOpenAIRequestReasoning(
+              { ...accountModel.definition, provider, api: "openai-responses" },
+              "off",
+            ).effort,
+            async resolveCredential(signal: AbortSignal) {
+              await revalidateAccount();
+              signal.throwIfAborted();
+              const bound = parseGithubCopilotBoundToken(credential.accessToken);
+              if (bound && bound.githubDomain !== DEFAULT_GITHUB_COPILOT_DOMAIN) {
+                throw new ProtectedError(
+                  401,
+                  "provider_auth_failed",
+                  "Reconnect this provider first.",
+                );
+              }
+              const { resolveCopilotRuntimeAuth } =
+                await import("../../extensions/github-copilot/api.js");
+              const auth = await resolveCopilotRuntimeAuth({
+                githubToken: bound?.token ?? credential.accessToken,
+                boundGithubDomain: DEFAULT_GITHUB_COPILOT_DOMAIN,
+                signal,
+                reuseValidatedMs: 60_000,
+              });
+              await revalidateAccount();
+              if (auth.baseUrl !== accountModel.baseUrl) {
+                throw new ProtectedError(
+                  401,
+                  "provider_auth_failed",
+                  "Reconnect this provider first.",
+                );
+              }
+              return auth.apiKey;
+            },
+          }
+        : undefined;
   if (
     !scripts ||
-    !baseUrl ||
-    provider !== "sparky" ||
+    !route ||
     turn.input.fallback ||
-    turn.input.account ||
-    turn.input.credential ||
+    turn.input.contextSize !== undefined ||
     (turn.input.thinking !== undefined && turn.input.thinking !== "off") ||
     !text.trim() ||
     turn.privateReplay ||
@@ -1189,7 +1247,7 @@ async function runOwnerCopilotChat(
     throw new ProtectedError(
       422,
       "model_unavailable",
-      "This Copilot pilot supports only plain Sparky chat without reasoning or attachments.",
+      "This pilot supports plain Sparky or your own server GitHub Copilot account, without reasoning or attachments.",
     );
   }
   const prompt = history.length
@@ -1229,8 +1287,7 @@ async function runOwnerCopilotChat(
     {
       model,
       prompt,
-      baseUrl,
-      resolveCredential,
+      ...route,
       async onEvent(event) {
         turn.assertCurrent();
         if (event.type === "delta") {
@@ -1268,7 +1325,7 @@ async function runOwnerCopilotChat(
     message: {
       role: "assistant",
       content: [{ type: "text", text: reply }],
-      api: "openai-completions",
+      api: route.provider === "github-copilot" ? "openai-responses" : "openai-completions",
       provider,
       model,
       usage,
@@ -1313,7 +1370,7 @@ export function createCanonicalProtectedTurns(options: {
     async run(turn: ProtectedTurn) {
       let { provider, model } = turn.input;
       const { config } = options;
-      if (turn.ownerCopilotHistory) {
+      if (turn.ownerCopilot) {
         try {
           return await runOwnerCopilotChat(turn, {
             scripts: options.scripts,

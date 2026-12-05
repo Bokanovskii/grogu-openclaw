@@ -1082,7 +1082,10 @@ export function createProtectedScriptBroker(options: {
     async runOwnerCopilotTurn(
       invocation: ScriptInvocation,
       input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
-        Pick<Parameters<typeof createOwnerWorkerInference>[0], "baseUrl" | "resolveCredential">,
+        Pick<
+          Parameters<typeof createOwnerWorkerInference>[0],
+          "provider" | "baseUrl" | "reasoningEffort" | "resolveCredential"
+        >,
     ) {
       if (!options.ownerCopilotEnabled || testAdmission) {
         unavailable();
@@ -1122,7 +1125,9 @@ export function createProtectedScriptBroker(options: {
             revalidate: () => check(scope),
           },
           model: input.model,
+          provider: input.provider,
           baseUrl: input.baseUrl,
+          reasoningEffort: input.reasoningEffort,
           resolveCredential: input.resolveCredential,
         });
         return await exchangeOwnerWorkerTurn({

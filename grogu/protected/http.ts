@@ -2505,6 +2505,19 @@ export function createProtectedHttp(options: {
     ) {
       return invalid();
     }
+    if (
+      context.ownerCopilot &&
+      data.provider === "github-copilot" &&
+      (data.account !== "server" ||
+        data.accountGrantId !== undefined ||
+        data.credential !== undefined)
+    ) {
+      throw new ProtectedError(
+        422,
+        "model_unavailable",
+        "This pilot requires your own server GitHub Copilot account.",
+      );
+    }
     const pilot = context.privateConnectorCopilotPilot;
     const pilotOrdinary = pilot?.target.kind === "ordinary" ? pilot.target : undefined;
     const privateRouteUnavailable = () =>
@@ -4137,7 +4150,14 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
-                    ...(context.ownerCopilot ? { ownerCopilotHistory: before.messages } : {}),
+                    ...(context.ownerCopilot
+                      ? {
+                          ownerCopilot: {
+                            history: before.messages,
+                            revalidateAccount: serverAccount?.revalidateOwnSelection,
+                          },
+                        }
+                      : {}),
                     ...(privateReplay ? { privateReplay: true as const } : {}),
                     ...(privateReplayDestination ? { privateReplayDestination } : {}),
                     ...(mainConnectorGrant ? { mainConnectorGrant } : {}),

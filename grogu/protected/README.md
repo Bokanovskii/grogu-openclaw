@@ -2473,8 +2473,9 @@ catalog entry over direct HTTPS without redirects or capture. The Copilot
 runtime uses that turn's in-memory account receipt, not its shared account
 cache. A missing or expired receipt cannot authorize another account lookup.
 The server rechecks durable authority before sending each model request and
-releasing each connector result, and refuses alternate credentials, delegates,
-fallbacks, redirects, and proxies. Marked replay without a current qualified
+releasing each connector result. The host checks that authority is still current
+before releasing response bytes to the runner. It refuses alternate credentials,
+delegates, fallbacks, redirects, and proxies. Marked replay without a current qualified
 destination is blocked, even if a turn requests no connector.
 
 For installed private replay, the optional operator setting `privateConnectorCopilotOrigin`

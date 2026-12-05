@@ -1861,6 +1861,10 @@ export function createCanonicalProtectedTurns(options: {
     async run(turn: ProtectedTurn): Promise<void | ProtectedHostToolIntent> {
       let { provider, model } = turn.input;
       const { config } = options;
+      const replayDestination = turn.privateReplayDestination;
+      if (Boolean(replayDestination) !== Boolean(turn.privateReplay)) {
+        throw new Error("The private model route requires a marked chat and an exact destination.");
+      }
       if (turn.ownerCopilot && !turn.privateReplay) {
         let declined: Awaited<ReturnType<typeof runOwnerCopilotChat>>;
         try {
@@ -1884,7 +1888,6 @@ export function createCanonicalProtectedTurns(options: {
           }
         }
       }
-      const replayDestination = turn.privateReplayDestination;
       const pilot = replayDestination === "loopback" ? undefined : replayDestination;
       const qualifiedRuntimeAuth = pilot
         ? turn.input.copilotModel?.qualifiedRuntimeAuth
@@ -1909,8 +1912,6 @@ export function createCanonicalProtectedTurns(options: {
           throw new Error("The private model route is unavailable.");
         }
         await pilot?.revalidate();
-      } else if (replayDestination) {
-        throw new Error("The private model route requires a marked chat.");
       }
       let replaySafe = true;
       const accessToken =
@@ -1929,7 +1930,7 @@ export function createCanonicalProtectedTurns(options: {
       const admission = prepareAgentRunAdmission({
         cfg: config,
         operationalRunInstance: createOperationalRunInstanceRef(turn.runId),
-        assertSourceCurrent: turn.assertCurrent,
+        assertSourceCurrent: pilot?.assertCurrent ?? turn.assertCurrent,
         facts: {
           runId: turn.runId,
           agentId: turn.target.agentId,
@@ -2681,13 +2682,17 @@ export function createCanonicalProtectedTurns(options: {
                       replaySafe = false;
                       turn.reasoningLength(delta.length);
                       updates = updates
-                        .then(() => turn.reasoning(delta))
+                        .then(() => {
+                          pilot?.assertCurrent();
+                          return turn.reasoning(delta);
+                        })
                         .catch((error: unknown) => {
                           updateError ??= error;
                         });
                     },
                     onPartialReply: async ({ delta }) => {
                       if (delta) {
+                        pilot?.assertCurrent();
                         replaySafe = false;
                         await turn.delta(delta);
                       }
@@ -2768,6 +2773,7 @@ export function createCanonicalProtectedTurns(options: {
             : new Error("Could not publish the turn update.", { cause: updateError });
         }
         await turn.revalidate();
+        await pilot?.revalidate();
         if (result.meta.timeoutPhase !== undefined) {
           throw providerTimeout();
         }

@@ -20,6 +20,10 @@ import {
   shouldUseEnvHttpProxyForUrlMock,
   withTrustedEnvProxyGuardedFetchModeMock,
 } from "./provider-transport-fetch.test-harness.js";
+import {
+  createRequestModelCredential,
+  withRequestModelDestination,
+} from "./request-model-credential.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const model = makeProviderModelFixture<"openai-responses">({
@@ -78,6 +82,83 @@ async function parseSse(response: Response) {
 
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
+  it.each(["pending", "buffered"] as const)(
+    "withholds a %s private response chunk after authorization loss",
+    async (phase) => {
+      const target = {
+        ...model,
+        provider: "github-copilot",
+        baseUrl: "https://api.individual.githubcopilot.com",
+      };
+      const revoked = new AbortController();
+      const pulling = createDeferredCore<ReadableStreamDefaultController<Uint8Array>>();
+      const cancel = vi.fn();
+      const release = mockResponse(
+        new Response(
+          new ReadableStream<Uint8Array>(
+            { pull: (controller) => pulling.resolve(controller), cancel },
+            { highWaterMark: 0 },
+          ),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      );
+      const credential = createRequestModelCredential({
+        provider: target.provider,
+        model: target.id,
+        accessToken: "synthetic-private-model-token",
+        assertCurrent: () => revoked.signal.throwIfAborted(),
+        destination: {
+          api: target.api,
+          baseUrl: target.baseUrl,
+          requestUrl: `${target.baseUrl}/responses`,
+          authorization: "Bearer synthetic-private-model-token",
+          async revalidate() {
+            revoked.signal.throwIfAborted();
+          },
+        },
+      });
+      try {
+        const response = await withRequestModelDestination(credential.handle, () =>
+          request(
+            {
+              ...streaming,
+              body: JSON.stringify({ model: target.id, stream: true, store: false }),
+              headers: { authorization: "Bearer synthetic-private-model-token" },
+            },
+            target,
+          ),
+        );
+        const reader = response.body!.getReader();
+        let reading: ReturnType<typeof reader.read>;
+        const encoder = new TextEncoder();
+        const reason = new Error("Private authorization ended");
+        if (phase === "buffered") {
+          const firstRead = reader.read();
+          const controller = await pulling.promise;
+          controller.enqueue(
+            encoder.encode('data: {"text":"first"}\n\ndata: {"text":"private"}\n\n'),
+          );
+          await expect(firstRead).resolves.toEqual({
+            done: false,
+            value: encoder.encode('data: {"text":"first"}\n\n'),
+          });
+          revoked.abort(reason);
+          reading = reader.read();
+        } else {
+          reading = reader.read();
+          const controller = await pulling.promise;
+          revoked.abort(reason);
+          controller.enqueue(encoder.encode('data: {"text":"private"}\n\n'));
+        }
+        await expect(reading).rejects.toBe(reason);
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(release).toHaveBeenCalledOnce();
+      } finally {
+        credential.close();
+      }
+    },
+  );
+
   it("recovers only a selected Sparky unframed provider error through the guarded transport", async () => {
     const f = createGroguRuntimeFixture();
     vi.stubEnv("GROGU_PROFILE_FILE", f.profileFile);

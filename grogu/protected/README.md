@@ -5547,6 +5547,8 @@ in a private, launcher-owned directory. Direct and unsupported invocations fail
 before the fixture runs. The launcher checks the built protocol's required
 runtime exports before creating state. If that check reports stale artifacts, regenerate
 them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
+If you select `sharing-http.test.ts` or run the full suite, build Research Topics
+first with `npm run build --prefix grogu/plugins/research-topics`.
 
 Storage-limited `/me` admission creates each member's private Main conversation.
 Keep that exact chat in storage rows, exports, and retained usage assertions.

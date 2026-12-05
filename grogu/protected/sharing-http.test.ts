@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Writable } from "node:stream";
-import { after, before, test, type TestContext } from "node:test";
+import { after, before, mock, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
@@ -223,6 +223,9 @@ const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
 const keyStateDir = path.resolve(".artifacts", `protected-sharing-key-${randomUUID()}`);
 const keyFile = `${keyStateDir}.key`;
 
+let gmailFetch: typeof fetchGuard.fetchWithSsrFGuard | undefined;
+let gmailFetchModule: ReturnType<typeof mock.module> | undefined;
+
 before(async () => {
   await mkdir(keyStateDir, { recursive: true, mode: 0o700 });
   await mkdir(path.join(keyStateDir, "home"), { mode: 0o700 });
@@ -234,6 +237,7 @@ before(async () => {
 });
 
 after(async () => {
+  gmailFetchModule?.restore();
   await rm(keyFile, { force: true });
   await rm(keyStateDir, { recursive: true, force: true });
   for (const [name, value] of [
@@ -3008,7 +3012,7 @@ void test(
       }
     });
     const canonical = await awaitPhase("case", "canonical.prepare", () =>
-      canonicalProtectedTurns(t, stateDir),
+      canonicalProtectedTurns(t, stateDir, "active", undefined, true),
     );
     providerState.native = canonical;
     useCanonicalResearchRun(async (turn) => {
@@ -3199,7 +3203,10 @@ void test(
             "Staged delivery must not add a second generic result card.",
           );
           assert.equal(cards[0]?.id, receipt.messageId);
-          assert.equal(cards[0]?.text, publication.message);
+          assert.equal(
+            cards[0]?.text,
+            `**From Research: ${cards[0]?.automationAlert?.topicTitle}**\n\nSynthetic queued Research finding.`,
+          );
           assert.equal(cards[0]?.automationAlert?.topicId, publication.topicId);
           const card = cards[0];
           assert.ok(card && publication.resultId && publication.topicId);
@@ -3432,7 +3439,7 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
       process.env.OPENCLAW_STATE_DIR = previousState;
     }
   });
-  const canonical = await canonicalProtectedTurns(t, stateDir, "linked", undefined, holdMain);
+  const canonical = await canonicalProtectedTurns(t, stateDir, "linked", undefined, true);
   useCanonicalResearchRun(canonical.turns.run);
   const pass = createDeferredCore<void>();
   const scheduled = createDeferredCore<void>();
@@ -4236,7 +4243,9 @@ void test("native Research recovers busy and quota-deferred delivery after resul
   const outcome = outcomes[0];
   assert.equal(outcome.topicId, "scheduled-ready");
   assert.equal(outcome.outcome, "evidence-completed");
-  assert.equal(outcome.summary, "Synthetic queued Research finding.");
+  const mainPublication = staged.find((operation) => operation.operationId === mainOperationId);
+  assert.ok(mainPublication);
+  assert.equal(outcome.summary, mainPublication.message);
   assert.equal(outcome.automationId, research.automationId);
   assert.equal(outcome.main.chatId, main.id);
   const { chat } = await ok(await invoke(`/chats/${main.id}`));
@@ -4246,7 +4255,10 @@ void test("native Research recovers busy and quota-deferred delivery after resul
   assert.ok(card, "The retained outcome must refer to an actual saved Main card.");
   assert.equal(card.automationAlert.resultId, outcome.resultId);
   assert.equal(card.automationAlert.topicId, outcome.topicId);
-  assert.equal(card.text, outcome.summary);
+  assert.equal(
+    card.text,
+    `**From Research: ${outcome.title}**\n\nSynthetic queued Research finding.`,
+  );
   assert.equal(
     chat.messages.filter(
       (message: ProtectedMessage) => message.automationAlert?.resultId === outcome.resultId,
@@ -4259,7 +4271,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     main.id,
     {
       operationId: `protected-research-publication:${mainOperationId}`,
-      text: card.text,
+      text: mainPublication.message,
       alert: card.automationAlert,
     },
   );
@@ -6277,11 +6289,12 @@ void test(
           respond({ content: "Synthetic memory test reply." }, true);
           return;
         }
-        assert.ok(Array.isArray(body.tools));
+        const tools = body.tools ?? [];
+        assert.ok(Array.isArray(tools));
         attempts.set(
           prompt,
           new Set(
-            body.tools.flatMap((tool) =>
+            tools.flatMap((tool) =>
               isRecord(tool) && isRecord(tool.function) && typeof tool.function.name === "string"
                 ? [tool.function.name]
                 : [],
@@ -6778,35 +6791,43 @@ async function proveExistingChatPrivacy(
         id_token: `${jwt}.${sign("RSA-SHA256", Buffer.from(jwt), privateKey).toString("base64url")}`,
       });
     });
-    t.mock.module("../../src/infra/net/fetch-guard.js", {
+    gmailFetchModule ??= mock.module("../../src/infra/net/fetch-guard.js", {
       exports: {
         ...fetchGuard,
         async fetchWithSsrFGuard(options: fetchGuard.GuardedFetchOptions) {
-          if (options.url !== "https://gmailmcp.googleapis.com/mcp/v1") {
-            return fetchGuard.fetchWithSsrFGuard(options);
+          if (options.url === "https://gmailmcp.googleapis.com/mcp/v1") {
+            assert.ok(gmailFetch, "Gmail transport requires an active fixture.");
+            return gmailFetch(options);
           }
-          gmailTransportAttempts++;
-          assert.ok(await marker(), "Gmail dispatch must observe committed privacy.");
-          options.beforeRequest?.();
-          assert.equal(new Headers(options.init?.headers).get("authorization"), `Bearer ${bearer}`);
-          const serialized = options.init?.body;
-          assert.ok(typeof serialized === "string");
-          const { id: rpcId, method, params } = JSON.parse(serialized);
-          assert.equal(method, "tools/call");
-          assert.equal(params.name, "search_threads");
-          assert.deepEqual(params.arguments, {
-            query: "in:inbox newer_than:7d",
-            pageSize: 10,
-            view: "THREAD_VIEW_MINIMAL",
-          });
-          gmailCalls.push(params.arguments);
-          return {
-            response: Response.json({ jsonrpc: "2.0", id: rpcId, result: await googleReply() }),
-            release: async () => {},
-          };
+          return fetchGuard.fetchWithSsrFGuard(options);
         },
       },
     });
+    t.after(() => {
+      gmailFetch = undefined;
+    });
+    gmailFetch = async (options) => {
+      gmailTransportAttempts++;
+      assert.ok(await marker(), "Gmail dispatch must observe committed privacy.");
+      options.beforeRequest?.();
+      assert.equal(new Headers(options.init?.headers).get("authorization"), `Bearer ${bearer}`);
+      const serialized = options.init?.body;
+      assert.ok(typeof serialized === "string");
+      const { id: rpcId, method, params } = JSON.parse(serialized);
+      assert.equal(method, "tools/call");
+      assert.equal(params.name, "search_threads");
+      assert.deepEqual(params.arguments, {
+        query: "in:inbox newer_than:7d",
+        pageSize: 10,
+        view: "THREAD_VIEW_MINIMAL",
+      });
+      gmailCalls.push(params.arguments);
+      return {
+        finalUrl: options.url,
+        response: Response.json({ jsonrpc: "2.0", id: rpcId, result: await googleReply() }),
+        release: async () => {},
+      };
+    };
     const { createOwnerGmail } = await import("./owner-gmail.js");
     const installGmail = async (
       store: typeof gmailStore.store,

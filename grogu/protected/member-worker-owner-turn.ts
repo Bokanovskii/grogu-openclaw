@@ -61,6 +61,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   model: string;
   prompt: string;
   webSearch?: true;
+  skillsRead?: true;
   scriptTools?: Extract<WorkspaceRequest, { op: "owner.start" }>["scriptTools"];
   signal: AbortSignal;
   infer: (request: Uint8Array, signal: AbortSignal) => OwnerInferenceStream;
@@ -79,6 +80,7 @@ export async function exchangeOwnerWorkerTurn(options: {
       model,
       prompt,
       ...(options.webSearch && { webSearch: true }),
+      ...(options.skillsRead && { skillsRead: true }),
       ...(options.scriptTools && { scriptTools: options.scriptTools }),
     },
     acceptFields,

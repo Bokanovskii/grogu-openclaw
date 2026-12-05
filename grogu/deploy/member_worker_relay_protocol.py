@@ -50,6 +50,7 @@ FIELDS = {
     "orchestration.start": {"workspaceId", "jobId"},
     "orchestration.exchange": {"workspaceId", "jobId", "afterSequence"},
     "readiness.ownerScripts": set(),
+    "readiness.ownerSkills": set(),
     "owner.start": {"workspaceId", "jobId", "prompt", "model"},
     "owner.inference": {"workspaceId", "jobId", "action"},
     "workspace.status": {"workspaceId", "jobId"},
@@ -113,7 +114,7 @@ def validate_request(value):
     op = value.get("op")
     if not isinstance(op, str) or op not in FIELDS:
         raise Refused("unknown_operation")
-    optional = {"webSearch"} if op == "owner.start" and value.get("webSearch") is True else set()
+    optional = {key for key in ("webSearch", "skillsRead") if value.get(key) is True} if op == "owner.start" else set()
     if op == "owner.start" and "scriptTools" in value:
         optional.add("scriptTools")
         tools = value["scriptTools"]
@@ -188,7 +189,7 @@ def validate_request(value):
 
 def owner_input(request):
     try:
-        keys = ("model", "prompt", "webSearch", "scriptTools")
+        keys = ("model", "prompt", "webSearch", "skillsRead", "scriptTools")
         body = json.dumps({key: request[key] for key in keys if key in request},
                           ensure_ascii=False, separators=(",", ":")).encode()
     except UnicodeEncodeError:

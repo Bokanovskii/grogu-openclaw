@@ -237,7 +237,7 @@ struct ControlRequest {
   private static let copilotTextBytes = 512
   private static let readinessOps: Set<String> = [
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-    "readiness.ownerScripts",
+    "readiness.ownerScripts", "readiness.ownerSkills",
   ]
   let object: [String: Any]
   let op: String
@@ -266,7 +266,7 @@ struct ControlRequest {
     }
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-      "readiness.ownerScripts",
+      "readiness.ownerScripts", "readiness.ownerSkills",
       "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
@@ -314,6 +314,10 @@ struct ControlRequest {
       if let webSearch = object["webSearch"] {
         keys.insert("webSearch")
         try require(try boolean(webSearch), "Invalid owner search capability.")
+      }
+      if let skillsRead = object["skillsRead"] {
+        keys.insert("skillsRead")
+        try require(try boolean(skillsRead), "Invalid owner skill capability.")
       }
       if let tools = object["scriptTools"] {
         keys.insert("scriptTools")
@@ -406,7 +410,7 @@ struct ControlRequest {
     } else {
       switch op {
       case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-        "readiness.ownerScripts":
+        "readiness.ownerScripts", "readiness.ownerSkills":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":

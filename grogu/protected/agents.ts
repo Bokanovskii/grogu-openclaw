@@ -293,6 +293,12 @@ function sharedHeader(
   ].join("\n\n");
 }
 
+export function formatProtectedSkillDirectory(
+  skills: readonly Pick<ProtectedAgentSkill, "name" | "description">[],
+) {
+  return `## Available skills\nLoad a relevant skill with \`skills_read\` before using it.\n${skills.map((skill) => `- ${skill.name}: ${skill.description}`).join("\n")}`;
+}
+
 function agentPrompt(
   header: string,
   agent: {
@@ -306,11 +312,7 @@ function agentPrompt(
     header,
     `## Current agent: ${agent.name} (${agent.id})`,
     agent.instructions.trim(),
-    ...(agent.skills.length
-      ? [
-          `## Available skills\nLoad a relevant skill with \`skills_read\` before using it.\n${agent.skills.map((skill) => `- ${skill.name}: ${skill.description}`).join("\n")}`,
-        ]
-      : []),
+    ...(agent.skills.length ? [formatProtectedSkillDirectory(agent.skills)] : []),
   ].join("\n\n");
 }
 

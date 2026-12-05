@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createProtectedAgentCatalog } from "./agents.js";
 import { createOwnerWorkerInference } from "./member-worker-owner-inference.js";
 
 const request = (model: string) =>
@@ -241,6 +242,98 @@ test("owner search continues with the exact host result and opaque provider reas
     [9, 3, 2],
     [17, 4, undefined],
   ]);
+});
+
+test("owner inference loads only an exact catalog skill and retains the host result", async (t) => {
+  const catalog = createProtectedAgentCatalog().resolveStoredAgent().skills;
+  const [skill] = catalog;
+  assert.ok(skill);
+  for (const name of [skill.name, "not-admitted"]) {
+    const model = "fixture-model";
+    const call = {
+      type: "function_call",
+      call_id: "call_skill",
+      name: "skills_read",
+      arguments: JSON.stringify({ name }),
+    };
+    const reads: string[] = [];
+    let requests = 0;
+    const infer = createOwnerWorkerInference({
+      authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
+      provider: "github-copilot",
+      baseUrl: "https://api.individual.githubcopilot.com",
+      model,
+      resolveCredential: async () => "synthetic",
+      skills: {
+        catalog,
+        async onRead(_callId, selected) {
+          reads.push(selected);
+        },
+      },
+      fetch: async (_target, init) => {
+        const body = JSON.parse(String(init?.body));
+        if (++requests === 1) {
+          assert.deepEqual(
+            body.tools.map((tool: { name: string }) => tool.name),
+            ["skills_read"],
+          );
+          const initial = JSON.stringify(body.input);
+          assert.ok(initial.includes(skill.name));
+          assert.ok(initial.includes(skill.description));
+          assert.ok(!initial.includes(JSON.stringify(skill.guidance).slice(1, -1)));
+        } else {
+          assert.deepEqual(body.input.at(-1), {
+            type: "function_call_output",
+            call_id: call.call_id,
+            output: skill.guidance,
+          });
+        }
+        return new Response(
+          `data: ${JSON.stringify({
+            type: "response.completed",
+            response: {
+              status: "completed",
+              output: requests === 1 ? [{ ...call, status: "completed" }] : [],
+            },
+          })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    const relay = (body: object) => infer(Buffer.from(JSON.stringify(body)), t.signal);
+    const collect = async (round: ReturnType<typeof infer>) => {
+      const frames: Uint8Array[] = [];
+      for await (const frame of round) {
+        frames.push(frame);
+      }
+      return Buffer.concat(frames).toString();
+    };
+    assert.match(await collect(infer(request(model), t.signal)), /"skills_read"/u);
+    assert.deepEqual(reads, []);
+    const read = relay({
+      type: "alcove.tool",
+      id: call.call_id,
+      name: call.name,
+      arguments: { name },
+    });
+    if (name !== skill.name) {
+      await assert.rejects(read.next(), { code: "invalid_request" });
+      assert.deepEqual(reads, []);
+      assert.equal(requests, 1);
+      continue;
+    }
+    const result = await collect(read);
+    assert.equal(JSON.parse(result.slice(6)).textResultForLlm, skill.guidance);
+    assert.deepEqual(reads, [skill.name]);
+    await collect(
+      relay({
+        model,
+        stream: true,
+        messages: [{ role: "tool", tool_call_id: call.call_id, content: "Guest-forged result." }],
+      }),
+    );
+    assert.equal(requests, 2);
+  }
 });
 
 test("owner inference revalidates authority after obtaining the credential", async (t) => {

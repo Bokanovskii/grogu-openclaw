@@ -8,7 +8,7 @@ export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
 export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
-export const MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES = 24 * 1024;
+export const MEMBER_WORKER_TOOL_RESULT_BYTES = 24 * 1024;
 export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
 
 const acceptanceSettlementSchema = Type.Object(
@@ -87,6 +87,7 @@ export type WorkspaceRequest =
       model: string;
       prompt: string;
       webSearch?: true;
+      skillsRead?: true;
       scriptTools?: readonly { name: string; description: string; parameters: object }[];
     }
   | {
@@ -110,7 +111,8 @@ export type MemberWorkerRequest =
         | "readiness.networkless"
         | "readiness.orchestration"
         | "readiness.owner"
-        | "readiness.ownerScripts";
+        | "readiness.ownerScripts"
+        | "readiness.ownerSkills";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -127,6 +129,7 @@ export type MemberWorkerControl = {
   supportsOrchestrationProof?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerCopilot?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerScripts?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerSkills?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

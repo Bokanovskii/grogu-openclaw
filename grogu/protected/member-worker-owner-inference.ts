@@ -1,13 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Stream } from "openai/streaming";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { sanitizeCopilotReplayResponsePayload } from "../../extensions/github-copilot/connection-bound-ids.js";
 import { buildCopilotRuntimeHeaders } from "../../extensions/github-copilot/runtime-identity.js";
 import { normalizeUsage, type NormalizedUsage } from "../../src/agents/usage.js";
+import { formatProtectedSkillDirectory, type ProtectedAgentDefinition } from "./agents.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
-import { MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES } from "./member-worker-contract.js";
+import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
 import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.js";
 import { ownerScriptTools, type OwnerScriptToolName } from "./script-tools/contract.js";
 
@@ -23,6 +25,14 @@ const webSearchTool = {
     required: ["query"],
     additionalProperties: false,
   },
+} as const;
+const skillsReadTool = {
+  name: "skills_read",
+  description: "Load the full instructions for a skill by its exact listed name.",
+  parameters: Type.Object(
+    { name: Type.String({ minLength: 1, maxLength: 80 }) },
+    { additionalProperties: false },
+  ),
 } as const;
 const noScriptInstruction = {
   role: "system",
@@ -327,6 +337,10 @@ export function createOwnerWorkerInference(options: {
   model: string;
   resolveCredential: (signal: AbortSignal) => Promise<string>;
   webSearch?: (callId: string, query: string, signal: AbortSignal) => Promise<string>;
+  skills?: {
+    catalog: ProtectedAgentDefinition["skills"];
+    onRead: (callId: string, name: string) => Promise<void>;
+  };
   scriptTool?: (
     name: OwnerScriptToolName,
     callId: string,
@@ -338,9 +352,12 @@ export function createOwnerWorkerInference(options: {
   const { authority, model, reasoningEffort, resolveCredential } = options;
   const copilot = options.provider === "github-copilot";
   const webSearch = copilot ? options.webSearch : undefined;
+  const skills = copilot ? options.skills : undefined;
+  const skillDirectory = skills && formatProtectedSkillDirectory(skills.catalog);
   const scriptTool = copilot ? options.scriptTool : undefined;
   const definitions = [
     ...(webSearch ? [webSearchTool] : []),
+    ...(skills ? [skillsReadTool] : []),
     ...(scriptTool ? ownerScriptTools : []),
   ];
   const destination = new URL(options.baseUrl);
@@ -408,6 +425,17 @@ export function createOwnerWorkerInference(options: {
       let output: string;
       if (webSearch && query !== undefined) {
         output = await webSearch(call.call_id, query, signal);
+      } else if (
+        skills &&
+        call.name === skillsReadTool.name &&
+        Value.Check(skillsReadTool.parameters, args)
+      ) {
+        const skill = skills.catalog.find(({ name }) => name === args.name);
+        if (!skill) {
+          throw invalidRequest();
+        }
+        await skills.onRead(call.call_id, skill.name);
+        output = skill.guidance;
       } else if (script && scriptTool) {
         output = await scriptTool(script.name, call.call_id, args, signal);
       } else {
@@ -416,7 +444,7 @@ export function createOwnerWorkerInference(options: {
       await authority.revalidate();
       check();
       signal.throwIfAborted();
-      if (!output || Buffer.byteLength(output) > MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES) {
+      if (!output || Buffer.byteLength(output) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
         throw responseFailure();
       }
       yield Buffer.from(
@@ -440,9 +468,13 @@ export function createOwnerWorkerInference(options: {
       throw invalidRequest();
     }
     // Rebuild the provider payload. Guest headers and request options are not authority.
-    const messages = continuation
+    const messages: TextMessage[] = continuation
       ? []
-      : [...(scriptTool ? [] : [noScriptInstruction]), ...textMessages(request.messages)];
+      : [
+          ...(scriptTool ? [] : [noScriptInstruction]),
+          ...(skillDirectory ? [{ role: "system" as const, content: skillDirectory }] : []),
+          ...textMessages(request.messages),
+        ];
     if (continuation?.output !== undefined) {
       const result: unknown = request.messages.at(-1);
       if (

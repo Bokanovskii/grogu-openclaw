@@ -11,6 +11,7 @@ import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { measureStorageLimits } from "./capacity.js";
 import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
+import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
 import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
   parseRuntimeSettings,
@@ -375,6 +376,33 @@ async function main() {
       throw error;
     } finally {
       owner.release();
+    }
+    return;
+  }
+  if (action === "owner-route-counts" && arg === undefined && rest.length === 0) {
+    const log = await open(
+      path.join(stateDir, "logs", "runtime.stdout.log"),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    try {
+      const info = await log.stat();
+      if (!info.isFile() || info.nlink !== 1) {
+        throw new MaintenanceRefused("The runtime stdout log is not a regular file.");
+      }
+      const length = Math.min(info.size, 4 * 1024 * 1024);
+      const bytes = Buffer.alloc(length);
+      const { bytesRead } = await log.read(bytes, 0, length, info.size - length);
+      const lines = bytes.subarray(0, bytesRead).toString("utf8").split("\n");
+      const truncated = info.size > length;
+      if (truncated) {
+        lines.shift();
+      }
+      lines.pop();
+      process.stdout.write(
+        `${JSON.stringify({ truncated, days: aggregateOwnerRouteCounts(lines) })}\n`,
+      );
+    } finally {
+      await log.close();
     }
     return;
   }
@@ -1039,7 +1067,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

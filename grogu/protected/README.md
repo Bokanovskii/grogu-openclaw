@@ -972,6 +972,23 @@ staged for Main or an exact linked chat using the topic's current delivery conte
 still checks, commits, and delivers it. This does not add connector, browser,
 or public fetch access to the SDK.
 
+The private runtime stdout log records `[protected-owner-route-counts]` batches
+for the owner pilot and rollout. Each batch contains a UTC date and counts by
+fixed route rule. Add counts with the same date and rule to get daily totals.
+`sdk` means the runtime selected the SDK, not that the provider succeeded.
+Other rules name the first reason the turn stayed on its existing route.
+The host excludes the hidden test grant, other members, and requests that never
+reach route selection. When the scheduled switch is on, it includes only
+scheduled occurrences, not manual runs.
+
+The host writes the batch within five minutes or during a clean shutdown.
+A crash can lose the current batch. The counters use the existing log retention
+and contain no turn IDs, model names, messages, file names, or tool details.
+On Grogubot, read the daily totals with
+`sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run owner-route-counts`.
+If the output says `truncated: true`, the totals cover only the last 4 MiB of
+the current log and can omit earlier batches.
+
 When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.
 The test account stays out of the people directory. It can use the confined

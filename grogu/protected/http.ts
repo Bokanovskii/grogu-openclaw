@@ -405,6 +405,7 @@ import {
   type ProtectedCopilotModel,
 } from "./models.js";
 import type { createOwnerGmail } from "./owner-gmail.js";
+import { createOwnerRouteCounts } from "./owner-route-counts.js";
 import {
   createScheduledCalendarRead,
   type ScheduledCalendarRead,
@@ -1220,6 +1221,7 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  const ownerRouteCounts = createOwnerRouteCounts();
   const { localForegroundCalendarList, syntheticForegroundCalendarList } = options;
   if (localForegroundCalendarList && syntheticForegroundCalendarList) {
     throw new Error("Configure only one foreground Calendar source.");
@@ -2391,6 +2393,7 @@ export function createProtectedHttp(options: {
     };
     profile: { id: string; displayName?: string | null };
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
+    countOwnerRoute?: true;
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -2634,6 +2637,12 @@ export function createProtectedHttp(options: {
       ((context.ownerCopilot === "owner-wide" || scheduledCopilot) &&
         data.accountGrantId === undefined) ||
       testCopilot;
+    const countOwnerRoute =
+      !testCopilot &&
+      (context.countOwnerRoute ||
+        context.ownerCopilot === "owner" ||
+        context.ownerCopilot === "owner-wide" ||
+        context.ownerCopilot === "scheduled");
     const pilot = context.privateConnectorCopilotPilot;
     if (
       context.ownerCopilot === "owner" &&
@@ -4318,6 +4327,25 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
+                    ...(countOwnerRoute
+                      ? {
+                          countOwnerRoute: ownerRouteCounts.record,
+                          ownerEmbeddedRule:
+                            ownerPrivate || context.closeScheduledPersonalRead
+                              ? "private-host-route"
+                              : ownerCopilot
+                                ? undefined
+                                : data.accountGrantId
+                                  ? "delegated-account"
+                                  : context.fallbackModel
+                                    ? "configured-fallback"
+                                    : context.specialistRetry
+                                      ? "specialist"
+                                      : data.provider !== "github-copilot"
+                                        ? "unsupported-model"
+                                        : "unsupported-turn",
+                        }
+                      : {}),
                     ...(ownerCopilot && !ownerPrivate
                       ? {
                           ownerCopilot: {
@@ -5270,6 +5298,13 @@ export function createProtectedHttp(options: {
       ...authority,
       timing: createProtectedTurnTiming(performance.now()),
       ownerCopilot: scheduledCopilot,
+      countOwnerRoute:
+        trigger === "scheduled" &&
+        options.ownerCopilotScheduled === true &&
+        member.issuer === options.accessIssuer &&
+        member.subject === options.ownerSubject
+          ? true
+          : undefined,
       textLimit: 32_000,
       automationId: automation.id,
       automationRunId: runId,
@@ -13121,6 +13156,12 @@ export function createProtectedHttp(options: {
           files,
           timing,
           specialistRetry: { taskId: specialistRetry[1]!, data },
+          countOwnerRoute:
+            isOwner &&
+            identity.kind === "human" &&
+            (options.ownerCopilotAllChats || options.ownerCopilotChat === id)
+              ? true
+              : undefined,
         });
         return turn.response;
       }
@@ -13955,6 +13996,7 @@ export function createProtectedHttp(options: {
         await options.memberMemory?.close();
         await researchStorage?.close();
       } finally {
+        ownerRouteCounts.flush();
         ownerGmail?.close();
         ownedEncryption?.dispose();
       }

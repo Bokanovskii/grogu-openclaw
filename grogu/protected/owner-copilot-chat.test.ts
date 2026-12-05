@@ -1182,6 +1182,15 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
 
   await fixture.restart({ ownerCopilotAllChats: true });
+  const routeBatches: { day: string; counts: Record<string, number> }[] = [];
+  const originalInfo = console.info;
+  t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
+    if (tag === "[protected-owner-route-counts]" && typeof payload === "string") {
+      routeBatches.push(JSON.parse(payload));
+    } else {
+      originalInfo(tag, payload);
+    }
+  });
   const documentTurn = (
     text: string,
     attachments?: { name: string; mimeType: string; data: string }[],
@@ -1395,4 +1404,33 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.match(mixedReply, /"type":"done"/u);
   assert.equal(imageDispatches, 2);
   assert.equal(documentDispatches, 3);
+
+  const extendedWithMedia = await call(
+    "admin",
+    `/chats/${mixedChat.id}/turns`,
+    {
+      method: "POST",
+      body: { ...ownerWideBody, contextSize: 872_000 },
+    },
+    f15Capabilities,
+  );
+  assert.match(await extendedWithMedia.text(), /"code":"provider_unavailable"/u);
+  assert.equal(routeBatches.length, 0);
+  await fixture.stop();
+  const totals: Record<string, number> = {};
+  for (const batch of routeBatches) {
+    assert.deepEqual(Object.keys(batch).toSorted(), ["counts", "day"]);
+    assert.match(batch.day, /^\d{4}-\d{2}-\d{2}$/u);
+    for (const [rule, count] of Object.entries(batch.counts)) {
+      totals[rule] = (totals[rule] ?? 0) + count;
+    }
+  }
+  assert.deepEqual(totals, {
+    sdk: 7,
+    "worker-unavailable": 2,
+    "unsupported-attachment": 1,
+    "saved-image-unavailable": 2,
+    "unsupported-context": 1,
+    "extended-context-attachments": 1,
+  });
 });

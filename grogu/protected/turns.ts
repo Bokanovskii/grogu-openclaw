@@ -171,6 +171,7 @@ import {
 } from "./member-worker-contract.js";
 import type { OwnerAutomationTool, OwnerImageHistory } from "./member-worker-owner-inference.js";
 import type { ProtectedCopilotModel } from "./models.js";
+import type { OwnerRouteRule } from "./owner-route-counts.js";
 import { ownerScriptTools, SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
 import {
@@ -249,6 +250,8 @@ export type ProtectedTurn = {
   id: string;
   runId: string;
   profileId: string;
+  countOwnerRoute?: (rule: OwnerRouteRule) => void;
+  ownerEmbeddedRule?: OwnerRouteRule;
   ownerCopilot?: {
     testGrantId?: string;
     scheduled?: true;
@@ -1442,26 +1445,19 @@ async function runOwnerCopilotChat(
             },
           }
         : undefined;
-  if (
-    !scripts ||
-    !route ||
-    turn.input.fallback ||
-    (route.provider === "sparky" &&
-      turn.input.thinking !== undefined &&
-      turn.input.thinking !== "off") ||
+  const unsupportedTurn =
     (!text.trim() && !currentImages.length && (!documents || !currentAttachments.length)) ||
     turn.privateReplay ||
     turn.automationDraft ||
     (scheduled
       ? (!memberContext && turn.automationContextAccess !== "isolated") ||
         (memberContext && (turn.input.accountGrantId || turn.sessionAccess.memoryDisabled)) ||
-        route.provider !== "github-copilot"
+        route?.provider !== "github-copilot"
       : turn.automationContextAccess !== undefined) ||
     (turn.researchPass && !scheduled) ||
     turn.replyContextText ||
-    turn.mentionedAgents.length ||
-    turn.specialistRetry ||
-    turn.sessionEntry?.protectedSideForkedAt ||
+    turn.sessionEntry?.protectedSideForkedAt;
+  const unsupportedAttachment =
     (imageCount > 0 &&
       (!imageCapable ||
         imageCount >
@@ -1475,9 +1471,33 @@ async function runOwnerCopilotChat(
         ) ||
         message.files?.length ||
         message.widgets?.length,
-    )
+    );
+  const unsupportedModel =
+    route?.provider === "sparky" &&
+    turn.input.thinking !== undefined &&
+    turn.input.thinking !== "off";
+  if (
+    !scripts ||
+    !route ||
+    turn.input.fallback ||
+    turn.mentionedAgents.length ||
+    turn.specialistRetry ||
+    unsupportedModel ||
+    unsupportedTurn ||
+    unsupportedAttachment
   ) {
     return {
+      rule: !scripts
+        ? ("worker-unavailable" as const)
+        : !route || unsupportedModel
+          ? ("unsupported-model" as const)
+          : turn.input.fallback
+            ? ("configured-fallback" as const)
+            : turn.mentionedAgents.length || turn.specialistRetry
+              ? ("specialist" as const)
+              : unsupportedTurn
+                ? ("unsupported-turn" as const)
+                : ("unsupported-attachment" as const),
       ineligible: new ProtectedError(
         422,
         "model_unavailable",
@@ -1506,6 +1526,10 @@ async function runOwnerCopilotChat(
     (size !== contextSizes?.default || (ordinaryOwnerCopilot && selectsLongTier))
   ) {
     return {
+      rule:
+        ordinaryOwnerCopilot && selectsLongTier && (attachments.length || currentAttachments.length)
+          ? ("extended-context-attachments" as const)
+          : ("unsupported-context" as const),
       ineligible: new ProtectedError(
         422,
         "context_size_unavailable",
@@ -1515,6 +1539,7 @@ async function runOwnerCopilotChat(
   }
   if (documents && !(await scripts.supportsOwnerDocuments(turn.assertCurrent, turn.signal))) {
     return {
+      rule: "worker-unavailable" as const,
       ineligible: new ProtectedError(
         422,
         "model_unavailable",
@@ -1559,6 +1584,7 @@ async function runOwnerCopilotChat(
       )))
   ) {
     return {
+      rule: "worker-unavailable" as const,
       ineligible: new ProtectedError(
         422,
         "model_unavailable",
@@ -1603,6 +1629,7 @@ async function runOwnerCopilotChat(
       extendedContext.size - extendedContext.maxOutputTokens
   ) {
     return {
+      rule: "prompt-limit" as const,
       ineligible: new ProtectedError(
         422,
         "invalid_request",
@@ -1626,6 +1653,7 @@ async function runOwnerCopilotChat(
         const image = await readSavedAttachmentImage(files, metadata, turn.revalidate);
         if (!image) {
           return {
+            rule: "saved-image-unavailable" as const,
             ineligible: new ProtectedError(
               422,
               "attachment_changed",
@@ -1680,6 +1708,7 @@ async function runOwnerCopilotChat(
     32 * 1024
   ) {
     return {
+      rule: "prompt-limit" as const,
       ineligible: new ProtectedError(
         422,
         "invalid_request",
@@ -1692,6 +1721,7 @@ async function runOwnerCopilotChat(
   await turn.saveUserMessage();
   await turn.revalidate();
   turn.modelSelected?.(provider, model);
+  turn.countOwnerRoute?.("sdk");
   turn.markStep("runnerStarting");
   turn.markTiming("providerRequestStartMs");
   const usage = makeZeroUsageSnapshot();
@@ -2039,6 +2069,7 @@ export function createCanonicalProtectedTurns(options: {
       let { provider, model } = turn.input;
       const { config } = options;
       const replayDestination = turn.privateReplayDestination;
+      let embeddedRule = turn.ownerEmbeddedRule;
       if (Boolean(replayDestination) !== Boolean(turn.privateReplay)) {
         throw new Error("The private model route requires a marked chat and an exact destination.");
       }
@@ -2060,6 +2091,7 @@ export function createCanonicalProtectedTurns(options: {
           if (turn.input.accountGrantId) {
             throw declined.ineligible;
           }
+          embeddedRule = declined.rule;
         } finally {
           if (!declined || turn.input.accountGrantId) {
             options.scripts?.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
@@ -2090,6 +2122,9 @@ export function createCanonicalProtectedTurns(options: {
           throw new Error("The private model route is unavailable.");
         }
         await pilot?.revalidate();
+      }
+      if (embeddedRule) {
+        turn.countOwnerRoute?.(embeddedRule);
       }
       let replaySafe = true;
       const accessToken =

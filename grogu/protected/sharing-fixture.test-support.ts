@@ -282,6 +282,7 @@ export async function createSharingFixture(
         | "syntheticScheduledPersonalRead"
         | "localScheduledCalendarRead"
         | "reportReader"
+        | "ownerCopilotChat"
         | "ownerGmail"
         | "localMainGmail"
         | "localForegroundCalendarList"

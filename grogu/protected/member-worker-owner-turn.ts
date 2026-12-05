@@ -60,7 +60,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   prompt: string;
   signal: AbortSignal;
   infer: (request: Uint8Array, signal: AbortSignal) => AsyncIterable<Uint8Array>;
-  onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void;
+  onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void | Promise<void>;
 }) {
   const { command, jobId, model, prompt, signal, infer, onEvent } = options;
   const abort = new AbortController();
@@ -169,7 +169,7 @@ export async function exchangeOwnerWorkerTurn(options: {
         if (event.type === "complete") {
           result = event.text;
         } else {
-          onEvent(event);
+          await onEvent(event);
         }
       }
       if (read.eof) {

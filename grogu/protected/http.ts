@@ -761,6 +761,7 @@ export function createProtectedHttp(options: {
   stateDir: string;
   accessIssuer: string;
   ownerSubject?: string;
+  ownerCopilotChat?: string;
   reportReader?: ReturnType<typeof import("./report-reader.js").createProtectedReportReader>;
   onRemoveSubject?: (subject: string) => void;
   onPolicyChanged?: () => void;
@@ -2294,6 +2295,7 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
+    ownerCopilot?: true;
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -4135,6 +4137,7 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
+                    ...(context.ownerCopilot ? { ownerCopilotHistory: before.messages } : {}),
                     ...(privateReplay ? { privateReplay: true as const } : {}),
                     ...(privateReplayDestination ? { privateReplayDestination } : {}),
                     ...(mainConnectorGrant ? { mainConnectorGrant } : {}),
@@ -11190,6 +11193,9 @@ export function createProtectedHttp(options: {
           id,
           first,
           profile,
+          ...(isOwner && identity.kind === "human" && options.ownerCopilotChat === id
+            ? { ownerCopilot: true as const }
+            : {}),
           personalMcpEligible: identity.kind === "human",
           privateConnectorCopilotPilot,
           syntheticMainConnector:

@@ -113,6 +113,7 @@ export function createOwnerWorkerInference(options: {
       messages: textMessages(request.messages),
       stream: true,
       stream_options: { include_usage: true },
+      enable_thinking: false,
     });
     const credential = await resolveCredential();
     await authority.revalidate();

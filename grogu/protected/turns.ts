@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type {
   ProtectedAgentMention,
   ProtectedModel,
+  ProtectedMessage,
   ProtectedActivity,
   ProtectedActivityDetail,
   ProtectedTurnEvent,
@@ -206,6 +207,7 @@ export type ProtectedTurn = {
   id: string;
   runId: string;
   profileId: string;
+  ownerCopilotHistory?: readonly ProtectedMessage[];
   /** Admitted from the durable marker on the exact native chat, never from a tool grant. */
   privateReplay?: true;
   privateReplayDestination?:
@@ -1151,6 +1153,137 @@ function automationRunTools(turn: ProtectedTurn, assertCurrent: () => void) {
   };
 }
 
+async function runOwnerCopilotChat(
+  turn: ProtectedTurn,
+  options: {
+    scripts: ProtectedScriptBroker | undefined;
+    baseUrl: string | undefined;
+    resolveCredential: () => Promise<string>;
+  },
+) {
+  const { scripts, baseUrl, resolveCredential } = options;
+  const history = turn.ownerCopilotHistory ?? [];
+  const { model, provider, text } = turn.input;
+  if (
+    !scripts ||
+    !baseUrl ||
+    provider !== "sparky" ||
+    turn.input.fallback ||
+    turn.input.account ||
+    turn.input.credential ||
+    (turn.input.thinking !== undefined && turn.input.thinking !== "off") ||
+    !text.trim() ||
+    turn.privateReplay ||
+    turn.automationDraft ||
+    turn.automationContextAccess !== undefined ||
+    turn.researchPass ||
+    turn.replyContextText ||
+    turn.mentionedAgents.length ||
+    turn.specialistRetry ||
+    turn.sessionEntry?.protectedSideForkedAt ||
+    turn.input.attachments?.length ||
+    history.some(
+      (message) => message.attachments?.length || message.files?.length || message.widgets?.length,
+    )
+  ) {
+    throw new ProtectedError(
+      422,
+      "model_unavailable",
+      "This Copilot pilot supports only plain Sparky chat without reasoning or attachments.",
+    );
+  }
+  const prompt = history.length
+    ? `Continue the following conversation and answer its last user message.\n${JSON.stringify([
+        ...history
+          .filter((message) => message.role === "user" || message.status === "complete")
+          .map((message) => ({ role: message.role, text: message.text })),
+        { role: "user", text },
+      ])}`
+    : text;
+  if (Buffer.byteLength(JSON.stringify({ model, prompt })) > 32 * 1024) {
+    throw new ProtectedError(
+      422,
+      "invalid_request",
+      "This conversation is too long for the Copilot pilot.",
+    );
+  }
+  await turn.revalidate();
+  await turn.saveUserMessage();
+  await turn.revalidate();
+  turn.modelSelected?.(provider, model);
+  turn.markStep("runnerStarting");
+  turn.markTiming("providerRequestStartMs");
+  const usage = makeZeroUsageSnapshot();
+  let hasUsage = false;
+  let emitted = false;
+  const reply = await scripts.runOwnerCopilotTurn(
+    {
+      memberId: turn.profileId,
+      sessionId: turn.target.nativeSessionId,
+      runId: turn.runId,
+      signal: turn.signal,
+      assertCurrent: turn.assertCurrent,
+      revalidate: turn.revalidate,
+      inputs: [],
+    },
+    {
+      model,
+      prompt,
+      baseUrl,
+      resolveCredential,
+      async onEvent(event) {
+        turn.assertCurrent();
+        if (event.type === "delta") {
+          if (!emitted) {
+            turn.markTiming("firstProviderOutputMs");
+            emitted = true;
+          }
+          await turn.delta(event.text);
+        } else {
+          hasUsage = true;
+          usage.input = event.inputTokens ?? 0;
+          usage.output = event.outputTokens ?? 0;
+          usage.cacheRead = event.cacheReadTokens ?? 0;
+          usage.cacheWrite = event.cacheWriteTokens ?? 0;
+        }
+      },
+    },
+  );
+  await turn.revalidate();
+  usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
+  if (!Number.isSafeInteger(usage.totalTokens)) {
+    throw new ProtectedError(502, "provider_failed", "The model returned invalid usage.");
+  }
+  if (!emitted) {
+    turn.markTiming("firstProviderOutputMs");
+    await turn.delta(reply);
+    await turn.revalidate();
+  }
+  const saved = await appendExactAssistantMessageToSessionTranscript({
+    ...turn.target,
+    expectedSessionId: turn.target.nativeSessionId,
+    expectedLifecycleRevision: turn.target.lifecycleRevision,
+    idempotencyKey: `protected-owner-copilot:${turn.runId}`,
+    assertCurrent: turn.assertCurrent,
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: reply }],
+      api: "openai-completions",
+      provider,
+      model,
+      usage,
+      stopReason: "stop",
+      timestamp: Date.now(),
+    },
+  });
+  turn.assertCurrent();
+  if (!saved.ok) {
+    throw new ProtectedError(500, "save_failed", "The Copilot reply could not be saved.");
+  }
+  turn.usage(hasUsage ? usage.totalTokens : null);
+  turn.answeringModel?.({ provider, id: model });
+}
+
 export function createCanonicalProtectedTurns(options: {
   config: OpenClawConfig;
   workspaceDir: string;
@@ -1180,6 +1313,17 @@ export function createCanonicalProtectedTurns(options: {
     async run(turn: ProtectedTurn) {
       let { provider, model } = turn.input;
       const { config } = options;
+      if (turn.ownerCopilotHistory) {
+        try {
+          return await runOwnerCopilotChat(turn, {
+            scripts: options.scripts,
+            baseUrl: config.models?.providers?.sparky?.baseUrl,
+            resolveCredential: options.resolveSparkyKey,
+          });
+        } finally {
+          options.scripts?.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
+        }
+      }
       const replayDestination = turn.privateReplayDestination;
       const pilot = replayDestination === "loopback" ? undefined : replayDestination;
       const qualifiedRuntimeAuth = pilot

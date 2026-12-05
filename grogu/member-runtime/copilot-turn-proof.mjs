@@ -50,7 +50,7 @@ async function respond(request, response, server) {
   response.end("data: [DONE]\n\n");
 }
 
-export async function proveCopilotTurn(scratch) {
+export async function proveCopilotTurn(scratch, onDelta = () => {}) {
   const server = createServer((request, response) => {
     void respond(request, response, server).catch((error) => {
       response.destroy();
@@ -72,6 +72,7 @@ export async function proveCopilotTurn(scratch) {
         session.on((event) => {
           if (event.type === "assistant.message_delta") {
             text += event.data.deltaContent;
+            onDelta(event.data.deltaContent);
           }
         });
         const result = await session.sendAndWait({ prompt: completion }, 15_000);

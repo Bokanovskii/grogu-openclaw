@@ -219,6 +219,7 @@ class FramingTest(unittest.TestCase):
 
     def exercise_local_execution(self, cancel, copilot=False, state="exited"):
         engine_module = sys.modules["member_worker_relay_engine"]
+        resources = sys.modules["member_worker_resources"]
         create_entered, release_create = threading.Event(), threading.Event()
         with tempfile.TemporaryDirectory() as directory:
             group = Path(directory) / ("grogu-relay-" + WORKSPACE_ID)
@@ -229,9 +230,10 @@ class FramingTest(unittest.TestCase):
                 identity=WORKSPACE_ID, member_key=REQUEST_ID, name=group.name,
                 group=group, staging_group=staging, used_jobs=set(), file_busy=False,
                 closing=False, settled=False, last_used=0, job=None,
-                mount=Path("/var/lib/grogu-worker/relay/mounts") / WORKSPACE_ID,
+                mount=Path(directory) / "relay/mounts" / WORKSPACE_ID,
                 worker=worker,
             )
+            (workspace.mount / "stage").mkdir(parents=True)
             workspace.close = lambda: setattr(workspace, "settled", True)
             relay = relay_module.Relay(
                 SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture")),
@@ -245,7 +247,7 @@ class FramingTest(unittest.TestCase):
             self.assertIsNone(workspace.job)
             begin = request("orchestration.start", **job) if copilot else request(
                 "workspace.executeLocal", **job, language="python", path="test.py")
-            exchange_turn = request("orchestration.exchange", **job)
+            exchange_turn = request("orchestration.exchange", **job, afterSequence=0)
             if copilot:
                 self.assertEqual(relay_module.Relay(relay.engine).dispatch(begin)["error"],
                                  "not-ready")
@@ -260,6 +262,12 @@ class FramingTest(unittest.TestCase):
                     return json.dumps({"ExitCode": 0, "Status": state, "Error": ""}).encode()
                 return b""
 
+            def start_container(*_args, **_kwargs):
+                if copilot:
+                    with (workspace.mount / "stage/copilot-events").open("wb") as stream:
+                        stream.write(b'{"text":"Worker "}\n{"text":"complete."}\n')
+                return process
+
             create_args = []
             output = b"local fixture\n"
             read_fd, write_fd = os.pipe()
@@ -267,10 +275,12 @@ class FramingTest(unittest.TestCase):
                 writer.write(output)
                 writer.close()
                 process = SimpleNamespace(stdout=stdout, poll=lambda: 0, wait=lambda timeout: 0)
-                with patch.object(engine_module, "JobNetwork") as channel, \
+                with patch.object(resources, "GUEST_ROOT", Path(directory)), \
+                    patch.multiple(engine_module, UID=os.getuid(), GID=os.getgid()), \
+                    patch.object(engine_module, "JobNetwork") as channel, \
                     patch.object(engine_module, "command", side_effect=docker_command) as command, \
                     patch.object(engine_module.subprocess, "Popen",
-                                 return_value=process) as start_process:
+                                 side_effect=start_container) as start_process:
                     try:
                         self.assertTrue(relay.dispatch(begin)["accepted"])
                         if copilot:
@@ -288,7 +298,7 @@ class FramingTest(unittest.TestCase):
                         self.assertIn("--user=10001:10001", create_args[0])
                         self.assertIn(f"type=bind,source={workspace.mount}/work,target=/work",
                                       create_args[0])
-                        self.assertEqual(create_args[0].count("--mount"), 1)
+                        self.assertEqual(create_args[0].count("--mount"), 2 if copilot else 1)
                         if copilot:
                             self.assertEqual(create_args[0][-1], "/opt/member-runtime/copilot-control-proof.mjs")
                             worker.call.assert_not_called()
@@ -317,7 +327,13 @@ class FramingTest(unittest.TestCase):
                         if copilot:
                             self.assertEqual(result["error"], "not-ready")
                             if state == "exited":
-                                self.assertTrue(relay.dispatch(exchange_turn)["complete"])
+                                self.assertEqual(relay.dispatch(exchange_turn)["event"],
+                                                 {"sequence": 1, "text": "Worker "})
+                                self.assertEqual(relay.dispatch({**exchange_turn, "afterSequence": 1})["event"],
+                                                 {"sequence": 2, "text": "complete."})
+                                self.assertEqual(relay.dispatch({**exchange_turn, "afterSequence": 3})["error"],
+                                                 "conflict")
+                                self.assertTrue(relay.dispatch({**exchange_turn, "afterSequence": 2})["complete"])
                             else:
                                 self.assertEqual(relay.dispatch(exchange_turn)["error"], "execution-failed")
                         else:

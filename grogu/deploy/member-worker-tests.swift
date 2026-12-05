@@ -84,7 +84,7 @@ socketCase(
   [0, 0, 0, UInt8(response.count)] + [UInt8](repeating: 65, count: response.count), expected: false)
 socketCase([0, 0], expected: false)
 
-func controlCase(_ incoming: Data, expected: Bool) throws {
+func controlCase(_ incoming: Data, expected: Bool, copilotProof: Bool = false) throws {
   let directory = stage.appendingPathComponent("control-frame-test")
   try FileManager.default.createDirectory(
     at: directory.appendingPathComponent("run"), withIntermediateDirectories: true)
@@ -103,13 +103,15 @@ func controlCase(_ incoming: Data, expected: Bool) throws {
   let completed = DispatchSemaphore(value: 0)
   let host = pair[0]
   let guest = pair[1]
+  let operation = copilotProof ? "relay-proof" : "bootstrap"
+  let mode = copilotProof ? "\(operation):copilot-control" : operation
   DispatchQueue.global().async {
     var header = [UInt8](repeating: 0, count: 4)
     precondition(read(guest, &header, 4) == 4)
     let count = header.reduce(0) { ($0 << 8) | Int($1) }
     var body = [UInt8](repeating: 0, count: count)
     precondition(read(guest, &body, count) == count)
-    precondition(String(bytes: body, encoding: .utf8) == "grogu-trusted-build-v1:bootstrap\n")
+    precondition(String(bytes: body, encoding: .utf8) == "grogu-trusted-build-v1:\(mode)\n")
     incoming.withUnsafeBytes { bytes in
       precondition(write(guest, bytes.baseAddress, bytes.count) == bytes.count)
     }
@@ -118,7 +120,9 @@ func controlCase(_ incoming: Data, expected: Bool) throws {
     completed.signal()
   }
   precondition(
-    exchangeControl(fd: host, stage: directory, operation: "bootstrap", seconds: 5) == expected)
+    exchangeControl(
+      fd: host, stage: directory, operation: operation, seconds: 5, copilotProof: copilotProof
+    ) == expected)
   precondition(
     FileManager.default.fileExists(
       atPath: directory.appendingPathComponent("run/control-report.json").path) == expected)
@@ -139,6 +143,9 @@ try controlCase(Data([0, 1, 0, 1]), expected: false)
 try controlCase(
   Data(controlFrame("{\"ok\":true,\"operation\":\"bootstrap\",\"evidence\":{}}").dropLast(4)),
   expected: false)
+try controlCase(
+  controlFrame("{\"ok\":true,\"operation\":\"relay-proof\",\"evidence\":{\"relay\":{\"completed\":true}}}"),
+  expected: false, copilotProof: true)
 print("Native device refusal and fragmented/invalid/truncated frame tests passed.")
 
 let production = try makeConfiguration(
@@ -238,15 +245,31 @@ try localExecute.validateResponse(
 localExecuteObject["language"] = "browser"
 expectRefusal { _ = try ControlRequest(json(localExecuteObject)) }
 for (op, key) in [("orchestration.start", "accepted"), ("orchestration.exchange", "complete")] {
-  let object: [String: Any] = [
+  var object: [String: Any] = [
     "version": workerVersion, "op": op, "requestId": requestID,
     "workspaceId": workspaceID, "jobId": jobID,
   ]
+  let binding = object
+  if op == "orchestration.exchange" { object["afterSequence"] = 0 }
   let request = try ControlRequest(json(object))
-  try request.validateResponse(json(object.merging([key: true]) { _, new in new }))
+  try request.validateResponse(json(binding.merging([key: true]) { _, new in new }))
   expectRefusal { _ = try ControlRequest(json(object.merging(["path": "tool.mjs"]) { _, new in new })) }
   expectRefusal {
-    try request.validateResponse(json(object.merging([key: "true"]) { _, new in new }))
+    try request.validateResponse(json(binding.merging([key: "true"]) { _, new in new }))
+  }
+  if op == "orchestration.exchange" {
+    let response: [String: Any] = binding.merging([
+      "event": ["sequence": 1, "text": "Worker "],
+    ]) { _, new in new }
+    try request.validateResponse(json(response))
+    for fields: [String: Any] in [
+      ["event": ["sequence": 2, "text": "out of order"]],
+      ["event": ["sequence": 1, "text": String(repeating: "a", count: 513)]],
+      ["complete": true],
+      ["jobId": requestID],
+    ] {
+      expectRefusal { try request.validateResponse(json(response.merging(fields) { _, new in new })) }
+    }
   }
 }
 let run = try ControlRequest(json(executeObject))

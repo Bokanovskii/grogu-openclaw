@@ -38,7 +38,10 @@ if [ "${2-}" = --service ]; then
   exit 0
 fi
 [ ! -e "$stage/member-worker" ] && [ ! -L "$stage/member-worker" ] || exit 73
-xcrun swiftc -warnings-as-errors -parse-as-library "$source_dir/member-worker.swift" -o "$stage/member-worker"
+xcrun swiftc -warnings-as-errors -parse-as-library \
+  "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
+  "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" \
+  "$source_dir/member-worker-boot.swift" -o "$stage/member-worker"
 /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" "$stage/member-worker"
 /usr/bin/codesign --verify --strict "$stage/member-worker"
 echo "Built ad-hoc entitled prototype. This is not a production service installation."

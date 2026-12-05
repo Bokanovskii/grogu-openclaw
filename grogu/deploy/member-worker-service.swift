@@ -233,6 +233,8 @@ func nativeDirectMembers(_ group: gid_t) -> [String] {
 }
 
 struct ControlRequest {
+  private static let copilotEventLimit = 32
+  private static let copilotTextBytes = 512
   let object: [String: Any]
   let op: String
   let bytes: Data
@@ -280,8 +282,11 @@ struct ControlRequest {
         ["bash", "python", "node"].contains(language)
           || (op == "workspace.execute" && language == "browser"),
         "Execution requires a fixed guest language.")
-    case "workspace.status", "workspace.cancel", "orchestration.start", "orchestration.exchange":
+    case "workspace.status", "workspace.cancel", "orchestration.start":
       keys.insert("jobId")
+    case "orchestration.exchange":
+      keys.formUnion(["jobId", "afterSequence"])
+      _ = try boundedInteger(object["afterSequence"], maximum: Self.copilotEventLimit)
     case "workspace.output":
       keys.formUnion(["jobId", "offset", "limit"])
       _ = try boundedInteger(object["offset"], maximum: 65536)
@@ -311,6 +316,14 @@ struct ControlRequest {
       if let value = object[key] { result[key] = value }
     }
     return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+  }
+
+  func forwardResponse(
+    _ bytes: Data, to host: FramedSocket, onValidated: (Bool) -> Void = { _ in }
+  ) throws {
+    let accepted = try validateResponse(bytes)
+    onValidated(accepted)
+    try host.writeFrame(bytes)
   }
 
   @discardableResult
@@ -367,8 +380,18 @@ struct ControlRequest {
         keys.insert("accepted")
         try require(try boolean(result["accepted"]), "Guest did not accept execution.")
       case "orchestration.exchange":
-        keys.insert("complete")
-        _ = try boolean(result["complete"])
+        if let event = result["event"] as? [String: Any] {
+          keys.insert("event")
+          let previous = try boundedInteger(object["afterSequence"], maximum: Self.copilotEventLimit)
+          let sequence = try boundedInteger(event["sequence"], maximum: Self.copilotEventLimit)
+          guard Set(event.keys) == ["sequence", "text"], sequence == previous + 1,
+            let text = event["text"] as? String, !text.isEmpty,
+            text.utf8.count <= Self.copilotTextBytes
+          else { throw WorkerError.refused("Invalid orchestration event.") }
+        } else {
+          keys.insert("complete")
+          _ = try boolean(result["complete"])
+        }
       case "workspace.status":
         keys.formUnion([
           "state", "settled", "executionSettled", "workspaceClosed", "exitCode", "textBytes",
@@ -653,12 +676,12 @@ final class WorkerService: VMOwner {
               // probe can translate clean EOF to a request-bound refusal.
               response = try request.notReady()
             }
-            let accepted = try request.validateResponse(response)
-            if request.op == "readiness.networkless" {
-              DispatchQueue.main.sync { self.networklessAdmitted = accepted }
-            }
             let host = try FramedSocket(client, seconds: 5)
-            try host.writeFrame(response)
+            try request.forwardResponse(response, to: host) { accepted in
+              if request.op == "readiness.networkless" {
+                DispatchQueue.main.sync { self.networklessAdmitted = accepted }
+              }
+            }
             DispatchQueue.main.async { self.complete(client) }
           } catch {
             // Never replay a possibly executed job. Destroy the VM on uncertain settlement.

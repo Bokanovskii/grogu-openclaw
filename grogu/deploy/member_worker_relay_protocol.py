@@ -28,6 +28,8 @@ PORT = 4051
 FRAME_BYTES = 96 * 1024
 CHUNK_BYTES = 48 * 1024
 FRAME_SECONDS = 5
+COPILOT_EVENT_LIMIT = 32
+COPILOT_TEXT_BYTES = 512
 IDLE_SECONDS = 600
 HANDLE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -44,7 +46,7 @@ FIELDS = {
     "workspace.execute": {"workspaceId", "jobId", "language", "path"},
     "workspace.executeLocal": {"workspaceId", "jobId", "language", "path"},
     "orchestration.start": {"workspaceId", "jobId"},
-    "orchestration.exchange": {"workspaceId", "jobId"},
+    "orchestration.exchange": {"workspaceId", "jobId", "afterSequence"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
     "workspace.output": {"workspaceId", "jobId", "offset", "limit"},
@@ -133,6 +135,8 @@ def validate_request(value):
         raise Refused("invalid_language")
     if op == "workspace.executeLocal" and value["language"] not in ("bash", "python", "node"):
         raise Refused("invalid_language")
+    if op == "orchestration.exchange":
+        integer(value["afterSequence"], 0, COPILOT_EVENT_LIMIT)
     if op == "network.exchange":
         if value["networkVersion"] != NETWORK_VERSION:
             raise Refused("invalid-request")

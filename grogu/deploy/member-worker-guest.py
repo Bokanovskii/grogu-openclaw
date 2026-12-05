@@ -718,23 +718,26 @@ def prove_jobs(image, sandbox_only=False):
     prove_browser()
 
 
-def prove_copilot_control(engine, evidence):
+def prove_copilot_control(engine, evidence, connection):
     from member_worker_relay import Relay, Service
     from member_worker_relay_proof import Client
+    from member_worker_relay_protocol import receive_exact
 
     relay = Relay(engine, copilot_proof=True)
     client = Client(Service(relay), evidence)
+    marker = b"grogu-copilot-proof-event-v1\n"
     evidence.update({"transport": "real framed socketpair, synthetic host CID", "completed": False})
     try:
         for cancel in (False, True):
             client.stage("orchestration-cancel" if cancel else "orchestration-complete")
             workspace, job, member = (str(uuid.uuid4()) for _ in range(3))
             fields = {"workspaceId": workspace, "jobId": job}
+            exchange = {**fields, "afterSequence": 0}
             require(client.call("workspace.open", workspaceId=workspace, memberKey=member).get("opened"),
                     "Disposable control workspace did not open.")
             require(client.call("orchestration.start", **fields).get("accepted"),
                     "Fixed Copilot job was not admitted.")
-            wrong = {**fields, "jobId": str(uuid.uuid4())}
+            wrong = {**exchange, "jobId": str(uuid.uuid4())}
             require(client.call("orchestration.exchange", **wrong).get("error") == "not-found",
                     "A different job ID was admitted to exchange.")
             if cancel:
@@ -744,17 +747,41 @@ def prove_copilot_control(engine, evidence):
                 require(status["state"] == "cancelled" and status["workspaceClosed"]
                         and status["exitCode"] is None, "Cancellation did not settle without launch.")
             else:
-                require(client.call("orchestration.exchange", **fields).get("complete") is False,
+                require(client.call("orchestration.exchange", **exchange).get("complete") is False,
                         "First exchange did not activate its accepted job.")
-                status = client.wait(workspace, job)
-                require(status["state"] == "exited" and status["exitCode"] == 0,
-                        "The fixed Copilot job did not settle successfully.")
-                require(client.call("orchestration.exchange", **fields).get("complete") is True,
-                        "Exchange did not report the supervised outcome.")
+                text = ""
+                deadline = min(END, time.monotonic() + 40)
+                while time.monotonic() < deadline:
+                    result = client.call("orchestration.exchange", **exchange)
+                    if result.get("complete") is True:
+                        break
+                    if result.get("complete") is False:
+                        time.sleep(0.05)
+                        continue
+                    event = result.get("event")
+                    require(isinstance(event, dict), "The SDK event exchange failed.")
+                    require(event["sequence"] == exchange["afterSequence"] + 1,
+                            "SDK events were out of order.")
+                    request = {key: result[key] for key in
+                               ("version", "op", "requestId", "workspaceId", "jobId")}
+                    frame(connection, marker)
+                    frame(connection, json.dumps({**request, **exchange}).encode())
+                    frame(connection, json.dumps(result).encode())
+                    receipt_deadline = min(deadline, time.monotonic() + 5)
+                    size = struct.unpack("!I", receive_exact(connection, 4, receipt_deadline))[0]
+                    require(size == len(marker)
+                            and receive_exact(connection, size, receipt_deadline) == marker,
+                            "Swift did not acknowledge the forwarded event.")
+                    exchange["afterSequence"] = event["sequence"]
+                    text += event["text"]
+                else:
+                    raise ValueError("The fixed SDK stream did not settle.")
+                require(text == "Worker complete.", "The complete SDK text was not transferred.")
+                evidence["hostEventsForwarded"] = exchange["afterSequence"]
                 require(client.call("workspace.output", **fields, offset=0, limit=1).get("error")
                         == "not-ready", "The host could mistake stdout for an orchestration result.")
                 client.close(workspace)
-            require(client.call("orchestration.exchange", **fields).get("error") == "not-found",
+            require(client.call("orchestration.exchange", **exchange).get("error") == "not-found",
                     "A retired job was allowed to exchange.")
         evidence.update({"successfulExecution": True, "cancelledBeforeLaunch": True,
                          "lateExchangeRefused": True, "completed": True})
@@ -762,7 +789,7 @@ def prove_copilot_control(engine, evidence):
         require(relay.shutdown(), "Disposable relay proof did not settle.")
 
 
-def prove_relay(image):
+def prove_relay(image, connection):
     source_hashes = {name: sha(Path(__file__).with_name(name)) for name in RELAY_SOURCE_SHA256}
     require(source_hashes == RELAY_SOURCE_SHA256, "The guest relay sources differ from the seed pins.")
     EVIDENCE["relaySourceSHA256"] = source_hashes
@@ -783,7 +810,7 @@ def prove_relay(image):
         EVIDENCE["relay"] = {}
         wrapper = MEDIA / "browser.mjs"
         if COPILOT_CONTROL_PROOF:
-            prove_copilot_control(engine, EVIDENCE["relay"])
+            prove_copilot_control(engine, EVIDENCE["relay"], connection)
         elif wrapper.exists():
             from member_worker_relay_proof import run_mcp
             run_mcp(engine, wrapper.read_bytes(), EVIDENCE["relay"])
@@ -1012,12 +1039,17 @@ def main():
         with connection:
             require(peer[0] == socket.VMADDR_CID_HOST, "Control peer is not the host.")
             request = f"grogu-trusted-build-v1:{OPERATION}\n".encode()
+            copilot = b"grogu-trusted-build-v1:relay-proof:copilot-control\n"
             count = struct.unpack("!I", health.receive_exact(connection, 4, END))[0]
-            require(count == len(request) and count <= 256, "Unknown control request length.")
-            require(health.receive_exact(connection, count, END) == request, "Unknown control request or mode.")
+            require(0 < count <= 256, "Unknown control request length.")
+            received = health.receive_exact(connection, count, END)
+            require(received == request or (OPERATION == "relay-proof" and received == copilot),
+                    "Unknown control request or mode.")
             artifact = None
             try:
                 bootstrap()
+                require(COPILOT_CONTROL_PROOF == (received == copilot),
+                        "The SDK proof media and host mode must match.")
                 if OPERATION in ("apt-plan", "runtime"):
                     artifact = build()
                     if artifact:
@@ -1029,7 +1061,7 @@ def main():
                     EVIDENCE["inputArchiveSHA256"] = sha(MEDIA / "inputs.tar")
                     image_ref = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST)
                     if OPERATION == "relay-proof":
-                        prove_relay(image_ref)
+                        prove_relay(image_ref, connection)
                     else:
                         prove_jobs(image_ref, sandbox_only=OPERATION != "proof")
                 report = {"ok": True, "operation": OPERATION, "evidence": EVIDENCE}

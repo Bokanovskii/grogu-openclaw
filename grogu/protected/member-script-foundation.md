@@ -286,11 +286,20 @@ Do not use F's producer for diagnostics or change previously consumed metadata.
 
 For the fixed SDK control proof, prepare fresh `relay-proof` media with
 `--copilot-control-proof` and the candidate OCI. This selects a separate pinned
-relay closure and does not change `service` media. The guest verifies that a
-framed start and exchange launch only the baked SDK fixture. It checks success,
-cancellation before launch, and rejection of an exchange after job cleanup.
-The proof uses a synthetic host peer inside the guest, not the installed host
-service. It does not expose turn text, run member tools, or use live credentials.
+relay closure and does not change `service` media. Run the signed prototype with
+`--control relay-proof --copilot-control-proof`. The launcher and media must
+both select the SDK proof mode. The guest verifies that a
+framed start and exchange launch only the baked SDK fixture. Its text deltas
+travel through a dedicated job pipe, not stdout, as bounded, numbered exchange
+events. Terminal success still comes from supervised job settlement.
+
+The guest drives start and exchange from a synthetic peer, then sends the SDK
+events over native virtio to the Swift launcher. The launcher validates and
+forwards each event to a local receiver before acknowledging it. The proof
+also checks cancellation before launch and rejection after cleanup. It does
+not exercise the installed service listener or boot-authenticated request
+forwarding. Those operations still refuse in production. No member tools or
+live credentials are used.
 
 For the separately admitted finite MCP browser proof, `relay-proof` also accepts `--browser-proof-artifact /absolute/private/browser.mjs`.
 That artifact must be a private single-link regular file of exactly 32910 bytes.

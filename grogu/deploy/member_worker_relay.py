@@ -115,10 +115,16 @@ class Relay:
                         if job.settled:
                             if job.cancel.is_set() or job.state != "exited" or job.exit_code != 0:
                                 raise Refused("execution-failed")
-                            return {"complete": True}
-                        job._require_current(workspace, job.identity)
-                        job.activate.set()
-                        return {"complete": False}
+                        else:
+                            job._require_current(workspace, job.identity)
+                        after = request["afterSequence"]
+                        if after > len(job.copilot_events):
+                            raise Refused("conflict")
+                        if after < len(job.copilot_events):
+                            return {"event": {"sequence": after + 1, "text": job.copilot_events[after]}}
+                        if not job.settled:
+                            job.activate.set()
+                        return {"complete": job.settled}
                 if op == "workspace.status":
                     result = job.status()
                     result["executionSettled"] = result["settled"]

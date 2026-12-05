@@ -263,9 +263,9 @@ class BootstrapTests(unittest.TestCase):
                         patch.object(control, "EVIDENCE", {}):
                     if failure:
                         with self.assertRaisesRegex(ValueError, "Fixed relay proof refused"):
-                            control.prove_relay("fixture-image")
+                            control.prove_relay("fixture-image", None)
                     else:
-                        control.prove_relay("fixture-image")
+                        control.prove_relay("fixture-image", None)
                 self.assertEqual(default.call_count, 0 if browser else 1)
                 self.assertEqual(optional.call_count, 1 if browser else 0)
                 engine.release.assert_called_once_with()
@@ -702,7 +702,7 @@ class BootstrapTests(unittest.TestCase):
                 patch.object(control, "EVIDENCE", {}), \
                 patch.object(control, "sha", return_value="b" * 64):
             with self.assertRaisesRegex(ValueError, "Fixed relay proof refused: not-ready"):
-                control.prove_relay("synthetic-image")
+                control.prove_relay("synthetic-image", None)
             self.assertEqual(control.EVIDENCE["relay"], partial)
             host, guest = socket.socketpair()
             control.END = time.monotonic() + 5

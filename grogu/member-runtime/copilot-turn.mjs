@@ -7,7 +7,8 @@ const alcoveIdentity = [
   "Load task-specific guidance when needed. Do not claim an action succeeded unless a tool confirms it.",
 ].join("\n");
 
-async function withDisposableCopilotSession({ directory, model, baseUrl }, useSession) {
+async function withDisposableCopilotSession({ directory, model, baseUrl, tools }, useSession) {
+  const toolNames = new Set(tools.map(({ name }) => name));
   const client = new CopilotClient({
     mode: "empty",
     runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
@@ -31,8 +32,18 @@ async function withDisposableCopilotSession({ directory, model, baseUrl }, useSe
         providers: [{ name: "worker", type: "openai", baseUrl, wireApi: "completions" }],
       },
       events: { streaming: true },
-      tools: { availableTools: [] },
-      permissions: { onRequest: () => ({ kind: "denied-by-rules" }) },
+      tools: {
+        definitions: tools,
+        availableTools: [...toolNames].map((name) => `custom:${name}`),
+      },
+      permissions: {
+        onRequest: (request) =>
+          request.kind === "custom-tool" &&
+          !request.managedApprovalRequired &&
+          toolNames.has(request.toolName)
+            ? { kind: "approve-once" }
+            : { kind: "denied-by-rules" },
+      },
     });
     try {
       return await useSession(session);
@@ -53,9 +64,10 @@ export async function runCopilotTurn({
   signal,
   onDelta,
   onUsage,
+  tools = [],
 }) {
   signal.throwIfAborted();
-  return withDisposableCopilotSession({ directory, model, baseUrl }, async (session) => {
+  return withDisposableCopilotSession({ directory, model, baseUrl, tools }, async (session) => {
     signal.throwIfAborted();
     let deliveryError;
     let abort;

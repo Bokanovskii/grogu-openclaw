@@ -18,6 +18,7 @@ type OwnerCommand = <T extends TProperties>(
 ) => Promise<Static<TObject<T>>>;
 
 const requestBytes = 96 * 1024;
+const maxContinuations = 7;
 const inferenceFields = {
   pending: Type.Optional(Type.Literal(true)),
   data: Type.Optional(Type.String()),
@@ -52,6 +53,7 @@ const eventSchema = Type.Union([
 ]);
 type OwnerEvent = Static<typeof eventSchema>;
 type InferenceAction = Extract<WorkspaceRequest, { op: "owner.inference" }>["action"];
+type OwnerInferenceStream = AsyncGenerator<Uint8Array, "continue" | void>;
 
 export async function exchangeOwnerWorkerTurn(options: {
   command: OwnerCommand;
@@ -59,7 +61,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   model: string;
   prompt: string;
   signal: AbortSignal;
-  infer: (request: Uint8Array, signal: AbortSignal) => AsyncIterable<Uint8Array>;
+  infer: (request: Uint8Array, signal: AbortSignal) => OwnerInferenceStream;
   onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void | Promise<void>;
 }) {
   const { command, jobId, model, prompt, signal, infer, onEvent } = options;
@@ -69,7 +71,7 @@ export async function exchangeOwnerWorkerTurn(options: {
     command({ op: "owner.inference", jobId, action }, fields);
 
   await command({ op: "owner.start", jobId, model, prompt }, acceptFields);
-  const pump = async () => {
+  const readInferenceRequest = async () => {
     const parts: Buffer[] = [];
     let offset = 0;
     let total: number | undefined;
@@ -104,31 +106,63 @@ export async function exchangeOwnerWorkerTurn(options: {
       offset += bytes.length;
       parts.push(bytes);
     }
-    let dispatchedResponse = false;
-    for await (const bytes of infer(Buffer.concat(parts, offset), lifetime)) {
-      if (!dispatchedResponse) {
-        await inference({ phase: "status", status: 200 }, acceptFields);
-        dispatchedResponse = true;
-      }
-      for (let at = 0; at < bytes.length; at += chunkBytes) {
-        lifetime.throwIfAborted();
-        await inference(
-          {
-            phase: "data",
-            data: Buffer.from(bytes.subarray(at, at + chunkBytes)).toString("base64"),
-          },
-          acceptFields,
-        );
+    return Buffer.concat(parts, offset);
+  };
+  const pump = async () => {
+    for (let round = 0; ; round++) {
+      lifetime.throwIfAborted();
+      const request = await readInferenceRequest();
+      const response = infer(request, lifetime);
+      let dispatchedResponse = false;
+      try {
+        for (;;) {
+          lifetime.throwIfAborted();
+          const next = await response.next();
+          if (next.done) {
+            if (!dispatchedResponse) {
+              throw new ProtectedError(
+                502,
+                "provider_unavailable",
+                "The model provider returned no output.",
+              );
+            }
+            if (next.value === "continue" && round >= maxContinuations) {
+              throw new ProtectedError(
+                502,
+                "provider_unavailable",
+                "The model exceeded its tool round limit.",
+              );
+            }
+            lifetime.throwIfAborted();
+            await inference(
+              { phase: next.value === "continue" ? "continue" : "finish" },
+              acceptFields,
+            );
+            if (next.value !== "continue") {
+              return;
+            }
+            break;
+          }
+          if (!dispatchedResponse) {
+            await inference({ phase: "status", status: 200 }, acceptFields);
+            dispatchedResponse = true;
+          }
+          const bytes = next.value;
+          for (let at = 0; at < bytes.length; at += chunkBytes) {
+            lifetime.throwIfAborted();
+            await inference(
+              {
+                phase: "data",
+                data: Buffer.from(bytes.subarray(at, at + chunkBytes)).toString("base64"),
+              },
+              acceptFields,
+            );
+          }
+        }
+      } finally {
+        await response.return(undefined);
       }
     }
-    if (!dispatchedResponse) {
-      throw new ProtectedError(
-        502,
-        "provider_unavailable",
-        "The model provider returned no output.",
-      );
-    }
-    await inference({ phase: "finish" }, acceptFields);
   };
   const readOutput = async () => {
     let offset = 0;

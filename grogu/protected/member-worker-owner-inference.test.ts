@@ -14,6 +14,45 @@ const request = (model: string) =>
     }),
   );
 
+test("owner Copilot OAuth translates Responses into the installed SDK stream", async (t) => {
+  const model = "gpt-6-luna";
+  const infer = createOwnerWorkerInference({
+    authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
+    provider: "github-copilot",
+    reasoningEffort: "none",
+    baseUrl: "https://api.individual.githubcopilot.com",
+    model,
+    resolveCredential: async () => "fixture-oauth-token",
+    fetch: async (target, init) => {
+      assert.equal(String(target), "https://api.individual.githubcopilot.com/responses");
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-oauth-token");
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        model,
+        input: [{ role: "user", content: "Hi" }],
+        stream: true,
+        store: false,
+        reasoning: { effort: "none" },
+      });
+      return new Response(
+        [
+          'data: {"type":"response.output_text.delta","delta":"Hi back."}\n\n',
+          'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}\n\n',
+        ].join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+  });
+  const frames = [];
+  for await (const frame of infer(request(model), t.signal)) {
+    frames.push(...Buffer.from(frame).toString().trim().split("\n\n"));
+  }
+  assert.equal(frames.pop(), "data: [DONE]");
+  const events = frames.map((frame) => JSON.parse(frame.slice("data: ".length)));
+  assert.equal(events[0].choices[0].delta.content, "Hi back.");
+  assert.equal(events[1].choices[0].finish_reason, "stop");
+  assert.equal(events[2].usage.total_tokens, 9);
+});
+
 test("owner inference binds model and destination and refuses to replay provider backpressure", async (t) => {
   let dispatches = 0;
   const infer = createOwnerWorkerInference({

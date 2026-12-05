@@ -48,6 +48,7 @@ class Relay:
         self.copilot_proof = copilot_proof
         self.owner_turn = owner_turn
         self.workspaces = {}
+        self.paired = {}
         self.closed = OrderedDict()
         self.opening = set()
         self.lock = threading.RLock()
@@ -78,13 +79,14 @@ class Relay:
                                    "orchestration.exchange")
             if orchestration and not self.copilot_proof:
                 raise Refused("not-ready")
-            if op in ("readiness.owner", "owner.start") and not self.owner_turn:
+            if op in ("readiness.owner", "readiness.ownerScripts", "owner.start") and not self.owner_turn:
                 raise Refused("not-ready")
             cleanup_op = op in ("workspace.close", "workspace.cancel", "workspace.status",
                                 "workspace.output", "network.exchange")
             if (self.stopping or not self.engine.available) and not cleanup_op:
                 raise Refused("not-ready")
-            if op in ("readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner"):
+            if op in ("readiness", "readiness.networkless", "readiness.orchestration",
+                      "readiness.owner", "readiness.ownerScripts"):
                 return {"ready": True}
             execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start",
                                "owner.start")
@@ -102,6 +104,13 @@ class Relay:
             workspace = self.workspaces.get(identity)
             if workspace is None:
                 raise Refused("not-found")
+            parent = self.paired.get(identity)
+            if parent is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
+                if not self.live_parent(parent, workspace.member_key):
+                    self.begin_close(workspace)
+                    raise Refused("not-ready")
+                if op not in ("workspace.write", "workspace.executeLocal", "workspace.output"):
+                    raise Refused("not-ready")
             if op == "orchestration.exchange" and workspace.settled:
                 raise Refused("not-found")
             if op == "workspace.close":
@@ -167,7 +176,8 @@ class Relay:
                     raise Refused("capacity")
                 for other in self.workspaces.values():
                     if (other.member_key == workspace.member_key and other.job is not None
-                            and not other.job.status()["settled"]):
+                            and not other.job.status()["settled"]
+                            and not (op == "workspace.executeLocal" and other.identity == parent)):
                         raise Refused("capacity")
                 workspace.used_jobs.add(request["jobId"])
                 workspace.job = Job(self.engine, workspace, request,
@@ -221,7 +231,7 @@ class Relay:
     def network_exchange(self, request):
         with self.lock:
             workspace = self.workspaces.get(request["workspaceId"])
-            if workspace is None or workspace.closing or self.stopping:
+            if workspace is None or workspace.closing or self.stopping or workspace.identity in self.paired:
                 raise Refused("not-ready")
             job = workspace.job
             if job is None or job.identity != request["jobId"]:
@@ -237,8 +247,17 @@ class Relay:
                 raise Refused("not-ready")
         return {"messages": packets}
 
+    def live_parent(self, identity, member_key):
+        parent = self.workspaces.get(identity)
+        return (self.owner_turn and parent is not None and not parent.closing
+                and parent.member_key == member_key and parent.job is not None
+                and parent.job.owner_turn and "scriptTools" in parent.job.request
+                and not parent.job.cancel.is_set()
+                and not parent.job.status()["settled"])
+
     def open_workspace(self, request):
         identity = request["workspaceId"]
+        parent = request.get("parentWorkspaceId")
         with self.lock:
             if self.stopping or not self.engine.available:
                 raise Refused("not-ready")
@@ -246,18 +265,24 @@ class Relay:
                 raise Refused("conflict")
             if len(self.workspaces) + len(self.opening) >= 2:
                 raise Refused("capacity")
+            if parent is not None and (parent in self.paired.values()
+                                       or not self.live_parent(parent, request["memberKey"])):
+                raise Refused("not-ready")
             self.opening.add(identity)
         try:
-            workspace = Workspace(identity, request["memberKey"])
+            try:
+                workspace = Workspace(identity, request["memberKey"])
+            except (OSError, ValueError, Refused):
+                self.engine.available = False
+                raise Refused("not-ready") from None
             with self.lock:
                 self.workspaces[identity] = workspace
-                if self.stopping:
+                if parent is not None:
+                    self.paired[identity] = parent
+                if self.stopping or (parent is not None and not self.live_parent(parent, workspace.member_key)):
                     self.begin_close(workspace)
                     raise Refused("not-ready")
             return {"opened": True}
-        except (OSError, ValueError, Refused):
-            self.engine.available = False
-            raise Refused("not-ready") from None
         finally:
             with self.lock:
                 self.opening.remove(identity)
@@ -267,6 +292,9 @@ class Relay:
             workspace.closing = True
             if workspace.job is not None:
                 workspace.job.request_cancel()
+            for child, parent in self.paired.items():
+                if parent == workspace.identity:
+                    self.begin_close(self.workspaces[child])
             threading.Thread(target=self.close_workspace, args=(workspace,), daemon=True).start()
 
     def close_workspace(self, workspace):
@@ -286,6 +314,7 @@ class Relay:
                 if len(self.closed) > 256:
                     self.closed.popitem(last=False)
                 self.workspaces.pop(workspace.identity, None)
+                self.paired.pop(workspace.identity, None)
         except (OSError, ValueError, Refused):
             LOG.error("Workspace cleanup did not settle")
             self.engine.available = False
@@ -293,7 +322,10 @@ class Relay:
     def expire(self, now):
         with self.lock:
             for identity, workspace in list(self.workspaces.items()):
-                if (not workspace.closing and workspace.job is not None
+                parent = self.paired.get(identity)
+                if parent is not None and not self.live_parent(parent, workspace.member_key):
+                    self.begin_close(workspace)
+                elif (not workspace.closing and workspace.job is not None
                         and workspace.job.cancel.is_set()):
                     self.begin_close(workspace)
                 elif (not workspace.closing and now - workspace.last_used >= IDLE_SECONDS

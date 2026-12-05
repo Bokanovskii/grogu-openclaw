@@ -150,7 +150,7 @@ import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import { MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES } from "./member-worker-contract.js";
 import type { ProtectedCopilotModel } from "./models.js";
-import { SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
+import { ownerScriptTools, SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
 import {
   activityToolName,
@@ -1289,11 +1289,13 @@ async function runOwnerCopilotChat(
         { role: "user", text },
       ])}`
     : text;
+  const allowedTools = turnAgentTools(turn, turn.agent);
+  const useScripts = route.provider === "github-copilot" && scripts.availability(true).available;
   const search =
     options.copilotTestWebSearch === true &&
     route.provider === "github-copilot" &&
     turn.ownerCopilot?.testGrantId &&
-    turnAgentTools(turn, turn.agent).includes("web_search")
+    allowedTools.includes("web_search")
       ? (await import("../../src/agents/tools/web-search.js")).createWebSearchTool({
           config: options.config,
           agentDir: options.agentDir,
@@ -1304,7 +1306,14 @@ async function runOwnerCopilotChat(
         })
       : undefined;
   if (
-    Buffer.byteLength(JSON.stringify({ model, prompt, ...(search && { webSearch: true }) })) >
+    Buffer.byteLength(
+      JSON.stringify({
+        model,
+        prompt,
+        ...(search && { webSearch: true }),
+        ...(useScripts && { scriptTools: ownerScriptTools }),
+      }),
+    ) >
     32 * 1024
   ) {
     throw new ProtectedError(
@@ -1322,6 +1331,7 @@ async function runOwnerCopilotChat(
   const usage = makeZeroUsageSnapshot();
   let turnTokens: number | null = null;
   let hasGuestUsage = false;
+  const meteredByHost = Boolean(search || useScripts);
   const recordUsage = (round: NormalizedUsage) => {
     turn.assertCurrent();
     usage.input = round.input ?? 0;
@@ -1351,15 +1361,47 @@ async function runOwnerCopilotChat(
       runId: turn.runId,
       signal: turn.signal,
       assertCurrent: turn.assertCurrent,
-      revalidate: turn.revalidate,
+      async revalidate() {
+        await turn.revalidate();
+        if (useScripts) {
+          await revalidateAccount?.();
+        }
+      },
       inputs: [],
     },
     {
       model,
       prompt,
       ...route,
+      ...(meteredByHost && { onProviderUsage: recordUsage }),
+      ...(useScripts && {
+        scripts: {
+          async observe(event) {
+            await turn.revalidate();
+            const phase = event.phase;
+            const activity = projectActivity(
+              event.name,
+              event.callId,
+              phase === "start" ? "running" : event.failed ? "failed" : "done",
+            );
+            if (!activity) {
+              throw new ProtectedError(502, "provider_failed", "Invalid script tool call.");
+            }
+            if (phase === "result") {
+              turn.scriptEvidence?.tool({
+                name: event.name,
+                phase,
+                executionStarted: true,
+                isError: event.failed && !event.status,
+                result: { details: event.status },
+              });
+            }
+            const tool = activityToolName(event.name);
+            await turn.activity({ ...activity, ...(tool && { tool }) });
+          },
+        },
+      }),
       ...(search && {
-        onProviderUsage: recordUsage,
         async webSearch(callId: string, query: string, signal: AbortSignal) {
           await turn.revalidate();
           await revalidateAccount?.();
@@ -1454,7 +1496,7 @@ async function runOwnerCopilotChat(
             emitted = true;
           }
           await turn.delta(event.text);
-        } else if (!search) {
+        } else if (!meteredByHost) {
           hasGuestUsage = true;
           usage.input = event.inputTokens ?? 0;
           usage.output = event.outputTokens ?? 0;
@@ -1465,7 +1507,7 @@ async function runOwnerCopilotChat(
     },
   );
   await turn.revalidate();
-  if (!search) {
+  if (!meteredByHost) {
     usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
     if (!Number.isSafeInteger(usage.totalTokens)) {
       throw new ProtectedError(502, "provider_failed", "The model returned invalid usage.");

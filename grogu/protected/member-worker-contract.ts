@@ -54,7 +54,7 @@ export const readFields = {
 };
 
 export type WorkspaceRequest =
-  | { op: "workspace.open"; memberKey: string }
+  | { op: "workspace.open"; memberKey: string; parentWorkspaceId?: string }
   | {
       op: "workspace.write";
       path: string;
@@ -81,7 +81,14 @@ export type WorkspaceRequest =
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "orchestration.start"; jobId: string }
   | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
-  | { op: "owner.start"; jobId: string; model: string; prompt: string; webSearch?: true }
+  | {
+      op: "owner.start";
+      jobId: string;
+      model: string;
+      prompt: string;
+      webSearch?: true;
+      scriptTools?: readonly { name: string; description: string; parameters: object }[];
+    }
   | {
       op: "owner.inference";
       jobId: string;
@@ -98,7 +105,12 @@ export type MemberWorkerRequest =
   | {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
-      op: "readiness" | "readiness.networkless" | "readiness.orchestration" | "readiness.owner";
+      op:
+        | "readiness"
+        | "readiness.networkless"
+        | "readiness.orchestration"
+        | "readiness.owner"
+        | "readiness.ownerScripts";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -114,6 +126,7 @@ export type MemberWorkerControl = {
   ) => Promise<boolean>;
   supportsOrchestrationProof?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerCopilot?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerScripts?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

@@ -61,6 +61,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   model: string;
   prompt: string;
   webSearch?: true;
+  scriptTools?: Extract<WorkspaceRequest, { op: "owner.start" }>["scriptTools"];
   signal: AbortSignal;
   infer: (request: Uint8Array, signal: AbortSignal) => OwnerInferenceStream;
   onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void | Promise<void>;
@@ -72,7 +73,14 @@ export async function exchangeOwnerWorkerTurn(options: {
     command({ op: "owner.inference", jobId, action }, fields);
 
   await command(
-    { op: "owner.start", jobId, model, prompt, ...(options.webSearch && { webSearch: true }) },
+    {
+      op: "owner.start",
+      jobId,
+      model,
+      prompt,
+      ...(options.webSearch && { webSearch: true }),
+      ...(options.scriptTools && { scriptTools: options.scriptTools }),
+    },
     acceptFields,
   );
   const readInferenceRequest = async () => {

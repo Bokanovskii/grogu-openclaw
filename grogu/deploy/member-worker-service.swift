@@ -237,17 +237,21 @@ struct ControlRequest {
   private static let copilotTextBytes = 512
   private static let readinessOps: Set<String> = [
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
+    "readiness.ownerScripts",
   ]
   let object: [String: Any]
   let op: String
   let bytes: Data
   var isOptionalReadiness: Bool {
-    op == "readiness.networkless" || op == "readiness.orchestration" || op == "readiness.owner"
+    Self.readinessOps.contains(op) && op != "readiness"
   }
   var requiresOrchestrationAdmission: Bool {
     op == "orchestration.start" || op == "orchestration.exchange"
   }
-  var requiresOwnerAdmission: Bool { op == "owner.start" || op == "owner.inference" }
+  var requiresOwnerAdmission: Bool {
+    op == "owner.start" || op == "owner.inference" ||
+      (op == "workspace.open" && object["parentWorkspaceId"] != nil)
+  }
 
   init(_ bytes: Data) throws {
     let object = try privateJSONObject(bytes)
@@ -262,10 +266,17 @@ struct ControlRequest {
     }
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
+      "readiness.ownerScripts",
       "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
+      if let parent = object["parentWorkspaceId"] {
+        keys.insert("parentWorkspaceId")
+        try require(
+          canonicalUUID(parent) && parent as? String != object["workspaceId"] as? String,
+          "A distinct parent workspace UUID is required.")
+      }
     case "workspace.write":
       keys.formUnion(["path", "transferId", "offset", "totalBytes", "sha256", "data"])
       try require(canonicalUUID(object["transferId"]), "A canonical transfer UUID is required.")
@@ -303,6 +314,15 @@ struct ControlRequest {
       if let webSearch = object["webSearch"] {
         keys.insert("webSearch")
         try require(try boolean(webSearch), "Invalid owner search capability.")
+      }
+      if let tools = object["scriptTools"] {
+        keys.insert("scriptTools")
+        guard let definitions = tools as? [[String: Any]],
+          definitions.compactMap({ $0["name"] as? String }) == ["temporary_file_write", "script_execute"],
+          definitions.count == 2,
+          definitions.allSatisfy({ Set($0.keys) == ["name", "description", "parameters"]
+            && $0["description"] is String && $0["parameters"] is [String: Any] })
+        else { throw WorkerError.refused("Invalid owner script capability.") }
       }
       guard let model = object["model"] as? String, (1...128).contains(model.utf8.count),
         model.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-".contains($0) }),
@@ -385,7 +405,8 @@ struct ControlRequest {
         ].contains(error), "Unknown guest error.")
     } else {
       switch op {
-      case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner":
+      case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
+        "readiness.ownerScripts":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":

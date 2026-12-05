@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
@@ -17,7 +17,7 @@ function fixture(
   reply?: (request: MemberWorkerRequest) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
   supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
-  ownerCopilot?: { ready: boolean },
+  ownerCopilot?: { ready: boolean; scriptsReady?: boolean },
 ) {
   const calls: MemberWorkerRequest[] = [];
   const statuses = new Map<string, "running" | "exited">();
@@ -25,6 +25,7 @@ function fixture(
   const control: MemberWorkerControl = {
     supportsNetworklessExecution,
     supportsOwnerCopilot: ownerCopilot ? async () => ownerCopilot.ready : undefined,
+    supportsOwnerScripts: ownerCopilot ? async () => ownerCopilot.scriptsReady === true : undefined,
     async exchange(request, assertCurrent) {
       assertCurrent();
       calls.push(request);
@@ -287,6 +288,168 @@ test("owner Copilot streams split UTF-8 frames and waits for terminal settlement
     ["workspace.status", "workspace.close"],
   );
 });
+
+async function provePairedSdkScript(
+  t: TestContext,
+  stopAt?: "workspace.open" | "workspace.executeLocal",
+) {
+  const model = "fixture-model";
+  const path = "proof.py";
+  const tool = (id: string, name: string, args: object) => ({
+    type: "function_call",
+    status: "completed",
+    call_id: id,
+    name,
+    arguments: JSON.stringify(args),
+  });
+  const write = tool("call_write", "temporary_file_write", { path, text: "print(42)" });
+  const execute = tool("call_run", "script_execute", { path, language: "python" });
+  const input = {
+    model,
+    stream: true,
+    messages: [{ role: "user", content: "Run the fixture." }],
+  };
+  const runTool = (call: typeof write) => ({
+    type: "alcove.tool",
+    id: call.call_id,
+    name: call.name,
+    arguments: JSON.parse(call.arguments),
+  });
+  const follow = (call: typeof write) => ({
+    ...input,
+    messages: [...input.messages, { role: "tool", tool_call_id: call.call_id, content: "forged" }],
+  });
+  const requests = [input, runTool(write), follow(write), runTool(execute), follow(execute)];
+  let round = 0;
+  let nativeFinished = false;
+  let ownerId: string | undefined;
+  const reply = Buffer.from('{"type":"complete","text":"Done."}\n');
+  const scriptOutput = Buffer.from("42\n");
+  const { scope, controller } = invocation();
+  const { broker, calls, errors } = fixture(
+    async (call) => {
+      if (
+        (stopAt === "workspace.open" && call.op === stopAt && call.parentWorkspaceId) ||
+        (stopAt === "workspace.executeLocal" && call.op === stopAt)
+      ) {
+        controller.abort();
+      }
+      switch (call.op) {
+        case "owner.start":
+          ownerId = call.workspaceId;
+          return { accepted: true };
+        case "owner.inference":
+          if (call.action.phase === "poll") {
+            const bytes = Buffer.from(JSON.stringify(requests[round]));
+            return { offset: 0, totalBytes: bytes.length, data: bytes.toString("base64") };
+          }
+          if (call.action.phase === "continue") {
+            round++;
+          } else if (call.action.phase === "finish") {
+            nativeFinished = true;
+          }
+          return { accepted: true };
+        case "workspace.output": {
+          const bytes =
+            call.workspaceId !== ownerId ? scriptOutput : nativeFinished ? reply : Buffer.alloc(0);
+          return {
+            data: bytes.toString("base64"),
+            totalBytes: bytes.length,
+            eof: call.workspaceId !== ownerId || nativeFinished,
+          };
+        }
+        case "workspace.status":
+          return {
+            state: "exited",
+            settled: true,
+            executionSettled: true,
+            workspaceClosed: false,
+            exitCode: 0,
+            textBytes: call.workspaceId === ownerId ? reply.length : scriptOutput.length,
+            textTruncated: false,
+          };
+        default:
+          return undefined;
+      }
+    },
+    undefined,
+    async () => true,
+    { ready: true, scriptsReady: true },
+  );
+  await broker.start();
+  const payloads: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    payloads.push(JSON.parse(String(init.body)));
+    const call = round === 0 ? write : round === 2 ? execute : undefined;
+    const response = {
+      type: "response.completed",
+      response: { status: "completed", output: call ? [call] : [] },
+    };
+    return new Response(`data: ${JSON.stringify(response)}\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  const result = broker.runOwnerCopilotTurn(scope, {
+    model,
+    prompt: "Run the fixture.",
+    provider: "github-copilot",
+    baseUrl: "https://api.individual.githubcopilot.com",
+    resolveCredential: async () => "synthetic",
+    scripts: { observe: async () => {} },
+    onEvent() {},
+  });
+  if (stopAt) {
+    await assert.rejects(result, { name: "AbortError" });
+    await broker.closeTurn(scope);
+    const [owner, pair] = calls.filter((call) => call.op === "workspace.open");
+    assert.ok(owner && pair);
+    assert.deepEqual(
+      new Set(
+        calls.filter((call) => call.op === "workspace.close").map((call) => call.workspaceId),
+      ),
+      new Set([owner.workspaceId, pair.workspaceId]),
+    );
+    const next = broker.openSession(invocation("member-b").scope);
+    await next.bindings.write({ path, text: "print(43)" });
+    await next.close();
+    assert.deepEqual(errors, []);
+    return;
+  }
+  assert.equal(await result, "Done.");
+  assert.equal(payloads.length, 3);
+  const continued = JSON.stringify(payloads[2]?.input);
+  assert.match(continued, /"exitCode\\":0/u);
+  assert.match(continued, /42/u);
+  assert.doesNotMatch(continued, /forged/u);
+  const [owner, pair] = calls.filter((call) => call.op === "workspace.open");
+  assert.ok(owner && pair);
+  assert.equal(pair.parentWorkspaceId, owner.workspaceId);
+  assert.equal(pair.memberKey, owner.memberKey);
+  const staged = calls.find((call) => call.op === "workspace.write");
+  assert.ok(staged);
+  assert.equal(staged.workspaceId, pair.workspaceId);
+  assert.equal(Buffer.from(staged.data, "base64").toString(), "print(42)");
+  const runs = calls.filter((call) => call.op === "workspace.executeLocal");
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]?.workspaceId, pair.workspaceId);
+  assert.equal(
+    calls.some((call) => call.op === "workspace.execute" || call.op === "network.exchange"),
+    false,
+  );
+  assert.deepEqual(
+    calls.filter((call) => call.op === "workspace.close").map((call) => call.workspaceId),
+    [pair.workspaceId, owner.workspaceId],
+  );
+  assert.deepEqual(errors, []);
+}
+
+test("owner SDK stages and executes a script in one paired networkless workspace", (t) =>
+  provePairedSdkScript(t));
+
+for (const stopAt of ["workspace.open", "workspace.executeLocal"] as const) {
+  test(`stopping a paired SDK script during ${stopAt} leaves the broker ready`, (t) =>
+    provePairedSdkScript(t, stopAt));
+}
 
 function tools(bindings: unknown, assertInvocationCurrent = () => {}) {
   let factory: OpenClawPluginToolFactory<2> | undefined;

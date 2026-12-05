@@ -28,8 +28,22 @@ function readTurn(path) {
     if (
       !turn ||
       typeof turn !== "object" ||
-      Object.keys(turn).length !== (turn.webSearch === true ? 3 : 2) ||
+      Object.keys(turn).some(
+        (key) => !["model", "prompt", "webSearch", "scriptTools"].includes(key),
+      ) ||
       ("webSearch" in turn && turn.webSearch !== true) ||
+      ("scriptTools" in turn &&
+        (!Array.isArray(turn.scriptTools) ||
+          turn.scriptTools.length !== 2 ||
+          !turn.scriptTools.every(
+            (tool, index) =>
+              tool?.name === ["temporary_file_write", "script_execute"][index] &&
+              typeof tool.description === "string" &&
+              tool.parameters &&
+              typeof tool.parameters === "object" &&
+              !Array.isArray(tool.parameters) &&
+              Object.keys(tool).length === 3,
+          ))) ||
       typeof turn.prompt !== "string" ||
       !turn.prompt.trim() ||
       typeof turn.model !== "string" ||
@@ -43,16 +57,20 @@ function readTurn(path) {
   }
 }
 
-function webSearchTool(endpoint, signal) {
+const webSearchTool = {
+  name: "web_search",
+  description: "Search the public web for current information.",
+  parameters: {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+    additionalProperties: false,
+  },
+};
+
+function bindHostTool(tool, endpoint, signal) {
   return {
-    name: "web_search",
-    description: "Search the public web for current information.",
-    parameters: {
-      type: "object",
-      properties: { query: { type: "string" } },
-      required: ["query"],
-      additionalProperties: false,
-    },
+    ...tool,
     async handler(args, invocation) {
       const requestSignal = invocation.signal
         ? AbortSignal.any([signal, invocation.signal])
@@ -71,15 +89,15 @@ function webSearchTool(endpoint, signal) {
       });
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error("The host did not complete web search.");
+        throw new Error("The host did not complete the tool call.");
       }
       const frame = await response.text();
       if (!frame.startsWith("data: ") || !frame.endsWith("\n\n")) {
-        throw new Error("Invalid host web search response.");
+        throw new Error("Invalid host tool response.");
       }
       const result = JSON.parse(frame.slice(6, -2));
       if (result?.resultType !== "success" || typeof result.textResultForLlm !== "string") {
-        throw new Error("Invalid host web search response.");
+        throw new Error("Invalid host tool response.");
       }
       return {
         resultType: "success",
@@ -190,7 +208,9 @@ export async function runOwnerCopilotTurn({ inputPath, socketPath, workPath, sig
       prompt: turn.prompt,
       directory,
       baseUrl: `${origin}/v1`,
-      tools: turn.webSearch ? [webSearchTool(`${origin}${completionPath}`, signal)] : [],
+      tools: [...(turn.webSearch ? [webSearchTool] : []), ...(turn.scriptTools ?? [])].map((tool) =>
+        bindHostTool(tool, `${origin}${completionPath}`, signal),
+      ),
       timeoutMs: 60_000,
       signal,
       onDelta: (delta) => send({ type: "delta", text: delta }),

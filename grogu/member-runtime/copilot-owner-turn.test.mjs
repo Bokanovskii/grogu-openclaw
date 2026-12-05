@@ -14,7 +14,30 @@ test("confined owner turn reads caller input and uses only the job inference soc
   const cancelPrompt = "Hold this owner request until cancellation.";
   const searchPrompt = "Use web search for synthetic weather.";
   const searchResult = "Only the host supplies this search result.";
+  const scriptPrompt = "Stage a synthetic script.";
+  const scriptArgs = { path: "proof.py", text: "print(42)" };
+  const scriptTools = [
+    {
+      name: "temporary_file_write",
+      description: "Stage a file.",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string" }, text: { type: "string" } },
+        required: ["path", "text"],
+      },
+    },
+    {
+      name: "script_execute",
+      description: "Run a file.",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string" }, language: { type: "string" } },
+        required: ["path", "language"],
+      },
+    },
+  ];
   const searchRounds = [];
+  const scriptRounds = [];
   let observed;
   const broker = createServer((request, response) => {
     request.setEncoding("utf8");
@@ -29,9 +52,10 @@ test("confined owner turn reads caller input and uses only the job inference soc
       });
       const requestBody = JSON.parse(body);
       if (requestBody.type === "alcove.tool") {
-        searchRounds.push(requestBody);
+        const script = requestBody.name === "temporary_file_write";
+        (script ? scriptRounds : searchRounds).push(requestBody);
         response.end(
-          `data: ${JSON.stringify({ resultType: "success", textResultForLlm: searchResult })}\n\n`,
+          `data: ${JSON.stringify({ resultType: "success", textResultForLlm: script ? "Staged." : searchResult })}\n\n`,
         );
         return;
       }
@@ -43,8 +67,12 @@ test("confined owner turn reads caller input and uses only the job inference soc
       if (body.includes(searchPrompt)) {
         searchRounds.push(requestBody);
       }
+      if (body.includes(scriptPrompt)) {
+        scriptRounds.push(requestBody);
+      }
       const callSearch = body.includes(searchPrompt) && searchRounds.length === 1;
-      for (const [choices, usage] of callSearch
+      const callScript = body.includes(scriptPrompt) && scriptRounds.length === 1;
+      for (const [choices, usage] of callSearch || callScript
         ? [
             [
               [
@@ -55,11 +83,13 @@ test("confined owner turn reads caller input and uses only the job inference soc
                     tool_calls: [
                       {
                         index: 0,
-                        id: "call_weather",
+                        id: callScript ? "call_stage" : "call_weather",
                         type: "function",
                         function: {
-                          name: "web_search",
-                          arguments: '{"query":"synthetic weather"}',
+                          name: callScript ? "temporary_file_write" : "web_search",
+                          arguments: callScript
+                            ? JSON.stringify(scriptArgs)
+                            : '{"query":"synthetic weather"}',
                         },
                       },
                     ],
@@ -120,8 +150,29 @@ test("confined owner turn reads caller input and uses only the job inference soc
       "From the broker.",
     );
     assert.deepEqual(receipts.at(-1), { type: "complete", text: "From the broker." });
-    const { inputTokens, outputTokens } = receipts.find(({ type }) => type === "usage");
-    assert.deepEqual([inputTokens, outputTokens], [17, 4]);
+    await writeFile(
+      inputPath,
+      JSON.stringify({ model: "owner-proof", prompt: scriptPrompt, scriptTools }),
+    );
+    await run();
+    const [first, invoked, continued] = scriptRounds;
+    assert.deepEqual(
+      first.tools.map(({ function: tool }) => tool.name),
+      ["temporary_file_write", "script_execute"],
+    );
+    assert.deepEqual(invoked, {
+      type: "alcove.tool",
+      id: "call_stage",
+      name: "temporary_file_write",
+      arguments: scriptArgs,
+    });
+    assert.ok(
+      JSON.stringify(continued.messages.findLast(({ role }) => role === "tool")).includes(
+        "Staged.",
+      ),
+    );
+    const usage = receipts.find(({ type }) => type === "usage");
+    assert.deepEqual([usage.inputTokens, usage.outputTokens], [17, 4]);
     receipts.length = 0;
     await writeFile(inputPath, JSON.stringify({ model: "owner-proof", prompt: cancelPrompt }));
     const controller = new AbortController();

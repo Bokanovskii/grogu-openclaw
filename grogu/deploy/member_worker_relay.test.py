@@ -42,6 +42,46 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_paired_script_requires_live_same_member_owner_and_has_no_network(self):
+        cancel = threading.Event()
+        parent_job = SimpleNamespace(
+            owner_turn=True, cancel=cancel, status=lambda: {"settled": False},
+            request_cancel=cancel.set, request={},
+        )
+        parent = SimpleNamespace(
+            identity=WORKSPACE_ID, member_key=REQUEST_ID, closing=False, job=parent_job,
+        )
+        relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=True)
+        relay.workspaces[WORKSPACE_ID] = parent
+        child = SimpleNamespace(
+            identity=TRANSFER_ID, member_key=REQUEST_ID, closing=False, job=None,
+            used_jobs=set(), file_busy=False,
+        )
+        opening = request("workspace.open", workspaceId=TRANSFER_ID,
+                          memberKey=REQUEST_ID, parentWorkspaceId=WORKSPACE_ID)
+        execute = request("workspace.executeLocal", workspaceId=TRANSFER_ID,
+                          jobId=REQUEST_ID, language="python", path="check.py")
+        with patch.object(relay_module, "Workspace", return_value=child), \
+                patch.object(relay_module, "Job") as new_job:
+            self.assertEqual(relay.dispatch(opening)["error"], "not-ready")
+            parent_job.request["scriptTools"] = True
+            self.assertEqual(relay.dispatch({**opening, "memberKey": TRANSFER_ID})["error"], "not-ready")
+            self.assertTrue(relay.dispatch(opening)["opened"])
+            self.assertEqual(relay.dispatch({**opening, "workspaceId": REQUEST_ID})["error"], "capacity")
+            self.assertEqual(relay.dispatch({**execute, "op": "workspace.execute"})["error"], "not-ready")
+            self.assertTrue(relay.dispatch(execute)["accepted"])
+            self.assertTrue(new_job.call_args.kwargs["networkless"])
+        parent.settled = False
+        with patch.object(relay_module.threading, "Thread"):
+            closure = relay.dispatch(request("workspace.close", workspaceId=WORKSPACE_ID))
+            self.assertEqual((closure["closing"], closure["settled"]), (True, False))
+            self.assertTrue(cancel.is_set())
+            self.assertTrue(child.closing)
+            child.job.request_cancel.assert_called_once()
+            write = request("workspace.write", workspaceId=TRANSFER_ID, path="check.py",
+                            transferId=REQUEST_ID, offset=0, totalBytes=0, sha256="a" * 64, data="")
+            self.assertEqual(relay.dispatch(write)["error"], "not-ready")
+
     def test_boot_failure_is_bound_terminal_and_startup_only(self):
         request = {"version": protocol.BOOT_VERSION, "op": "ready",
                    "bootId": REQUEST_ID, "guestBootId": WORKSPACE_ID, "control": False}

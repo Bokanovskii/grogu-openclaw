@@ -49,6 +49,7 @@ FIELDS = {
     "workspace.executeLocal": {"workspaceId", "jobId", "language", "path"},
     "orchestration.start": {"workspaceId", "jobId"},
     "orchestration.exchange": {"workspaceId", "jobId", "afterSequence"},
+    "readiness.ownerScripts": set(),
     "owner.start": {"workspaceId", "jobId", "prompt", "model"},
     "owner.inference": {"workspaceId", "jobId", "action"},
     "workspace.status": {"workspaceId", "jobId"},
@@ -113,11 +114,25 @@ def validate_request(value):
     if not isinstance(op, str) or op not in FIELDS:
         raise Refused("unknown_operation")
     optional = {"webSearch"} if op == "owner.start" and value.get("webSearch") is True else set()
+    if op == "owner.start" and "scriptTools" in value:
+        optional.add("scriptTools")
+        tools = value["scriptTools"]
+        if (not isinstance(tools, list) or len(tools) != 2
+                or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
+                           and isinstance(tool["description"], str) and isinstance(tool["parameters"], dict)
+                           for tool in tools)
+                or [tool["name"] for tool in tools] != ["temporary_file_write", "script_execute"]):
+            raise Refused("invalid-request")
+    if op == "workspace.open" and "parentWorkspaceId" in value:
+        optional.add("parentWorkspaceId")
+        if value["parentWorkspaceId"] == value.get("workspaceId"):
+            raise Refused("invalid-request")
     if set(value) != {"version", "requestId", "op"} | FIELDS[op] | optional:
         raise Refused("invalid_fields")
     if value["version"] != VERSION:
         raise Refused("invalid_version")
-    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId"):
+    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId",
+                 "parentWorkspaceId"):
         if name in value:
             handle(value[name])
     if "path" in value:
@@ -173,8 +188,8 @@ def validate_request(value):
 
 def owner_input(request):
     try:
-        keys = ("model", "prompt", "webSearch") if "webSearch" in request else ("model", "prompt")
-        body = json.dumps({key: request[key] for key in keys},
+        keys = ("model", "prompt", "webSearch", "scriptTools")
+        body = json.dumps({key: request[key] for key in keys if key in request},
                           ensure_ascii=False, separators=(",", ":")).encode()
     except UnicodeEncodeError:
         raise Refused("invalid-request") from None

@@ -381,6 +381,7 @@ async function startProtectedRuntimeWithEntries({
     enabled: settings.memberScripts === true,
     ownerCopilotEnabled:
       settings.ownerCopilotAllChats === true ||
+      settings.ownerCopilotScheduled === true ||
       settings.ownerCopilotChat !== undefined ||
       copilotTestSubject !== undefined,
     control: createMemberWorkerControl(),
@@ -447,6 +448,7 @@ async function startProtectedRuntimeWithEntries({
     ownerSubject: settings.ownerSubject,
     ownerCopilotChat: settings.ownerCopilotChat,
     ownerCopilotAllChats: settings.ownerCopilotAllChats,
+    ownerCopilotScheduled: settings.ownerCopilotScheduled,
     copilotTestSubject,
     reportReader:
       settings.reportReaderDigest && settings.ownerSubject && settings.testClientId

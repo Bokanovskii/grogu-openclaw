@@ -769,6 +769,7 @@ export function createProtectedHttp(options: {
   ownerSubject?: string;
   ownerCopilotChat?: string;
   ownerCopilotAllChats?: boolean;
+  ownerCopilotScheduled?: boolean;
   copilotTestSubject?: string;
   reportReader?: ReturnType<typeof import("./report-reader.js").createProtectedReportReader>;
   onRemoveSubject?: (subject: string) => void;
@@ -1030,7 +1031,7 @@ export function createProtectedHttp(options: {
   const memberCopilotCatalog = async (
     request: Request,
     authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
-    selection?: { accountGrantId?: string; required?: boolean; confinedTestChat?: boolean },
+    selection?: { accountGrantId?: string; required?: boolean; confinedTestTurn?: boolean },
   ): Promise<ProtectedModel[]> => {
     const delegated = hasClientCapability(
       request.headers,
@@ -1040,7 +1041,7 @@ export function createProtectedHttp(options: {
     const developmentRecipient =
       delegated && (await isDevelopmentModelRecipient(authority.profileId));
     const testRecipient =
-      developmentRecipient && selection?.confinedTestChat
+      developmentRecipient && selection?.confinedTestTurn
         ? await readCopilotTestAdmission(options.copilotTestSubject)
         : undefined;
     const testOwner =
@@ -1133,13 +1134,14 @@ export function createProtectedHttp(options: {
   const memberAutomationCatalog = async (
     request: Request,
     authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
+    confinedTestTurn = false,
   ) => {
     const catalog = catalogFor(request);
     if (!catalog || !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)) {
       return catalog;
     }
     const personalModels = modelAccounts.available()
-      ? await memberCopilotCatalog(request, authority)
+      ? await memberCopilotCatalog(request, authority, { confinedTestTurn })
       : [];
     return {
       ...catalog,
@@ -2384,7 +2386,7 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
-    ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled-pilot";
+    ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -2595,7 +2597,11 @@ export function createProtectedHttp(options: {
     ) {
       return invalid();
     }
-    const testCopilot = context.ownerCopilot === "test-grant" && data.accountGrantId !== undefined;
+    const scheduledCopilot =
+      context.ownerCopilot === "scheduled" || context.ownerCopilot === "scheduled-test-grant";
+    const testCopilot =
+      (context.ownerCopilot === "test-grant" || context.ownerCopilot === "scheduled-test-grant") &&
+      data.accountGrantId !== undefined;
     if (data.accountGrantId || context.fallbackModel?.accountGrantId) {
       const developmentRecipient = await isDevelopmentModelRecipient(profile.id);
       if (
@@ -2603,21 +2609,25 @@ export function createProtectedHttp(options: {
         (!testCopilot ||
           !developmentRecipient ||
           context.first ||
-          context.automationId ||
-          context.automationContextAccess !== undefined ||
+          (scheduledCopilot
+            ? !context.automationId ||
+              !context.automationRunId ||
+              context.automationContextAccess !== "isolated"
+            : context.automationId !== undefined ||
+              context.automationContextAccess !== undefined) ||
           context.specialistRetry ||
           context.fallbackModel)
       ) {
         throw new ProtectedError(
           403,
           "model_account_grant_unavailable",
-          "The test grant is available only in the confined SDK chat route.",
+          "The test grant is available only in the confined SDK route.",
         );
       }
     }
     const ownerCopilot =
       context.ownerCopilot === "owner" ||
-      ((context.ownerCopilot === "owner-wide" || context.ownerCopilot === "scheduled-pilot") &&
+      ((context.ownerCopilot === "owner-wide" || scheduledCopilot) &&
         data.accountGrantId === undefined) ||
       testCopilot;
     const pilot = context.privateConnectorCopilotPilot;
@@ -4301,11 +4311,8 @@ export function createProtectedHttp(options: {
                     ...(ownerCopilot && !ownerPrivate
                       ? {
                           ownerCopilot: {
-                            history:
-                              context.ownerCopilot === "scheduled-pilot" ? [] : before.messages,
-                            ...(context.ownerCopilot === "scheduled-pilot"
-                              ? { scheduled: true as const }
-                              : {}),
+                            history: scheduledCopilot ? [] : before.messages,
+                            ...(scheduledCopilot ? { scheduled: true as const } : {}),
                             ...(testCopilot
                               ? {
                                   testGrantId: serverAccount?.grant?.id,
@@ -5218,24 +5225,32 @@ export function createProtectedHttp(options: {
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
-    const scheduledPilot =
+    const eligibleScheduledCopilot =
       trigger === "scheduled" &&
       admission.contextAccess === "isolated" &&
       !managed &&
       !researchLane &&
       !closeScheduledPersonalRead &&
       definition.model.provider === "github-copilot" &&
-      !definition.model.accountGrantId &&
       !definition.fallbackModel &&
-      options.ownerCopilotChat === chatId &&
-      member.issuer === options.accessIssuer &&
-      member.subject === options.ownerSubject;
+      member.issuer === options.accessIssuer;
+    const scheduledCopilot = eligibleScheduledCopilot
+      ? definition.model.accountGrantId
+        ? member.subject === options.copilotTestSubject &&
+          definition.model.id === PROTECTED_MODEL_ACCOUNT_TEST_MODEL
+          ? ("scheduled-test-grant" as const)
+          : undefined
+        : member.subject === options.ownerSubject &&
+            (options.ownerCopilotScheduled || options.ownerCopilotChat === chatId)
+          ? ("scheduled" as const)
+          : undefined
+      : undefined;
     const turn = await startProtectedTurn({
       request,
       id: chatId,
       ...authority,
       timing: createProtectedTurnTiming(performance.now()),
-      ...(scheduledPilot ? { ownerCopilot: "scheduled-pilot" as const } : {}),
+      ownerCopilot: scheduledCopilot,
       textLimit: 32_000,
       automationId: automation.id,
       automationRunId: runId,
@@ -6316,9 +6331,10 @@ export function createProtectedHttp(options: {
               protectedAutomationAgentId,
             );
           }
-          if ("runScheduledRead" in start && typeof start.runScheduledRead === "function") {
+          const runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;
+          if (typeof runScheduledRead === "function") {
             if (isDeepStrictEqual(automationOperator, member)) {
-              const outcome = await start.runScheduledRead();
+              const outcome = await runScheduledRead();
               if (outcome === "private-consumed") {
                 throw new Error("Private scheduled Calendar publication is not available.");
               }
@@ -6341,7 +6357,7 @@ export function createProtectedHttp(options: {
             admission,
             chatCreation?.release,
             researchLane,
-            closeScheduledPersonalRead,
+            typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
           );
           if (turn.hostToolIntent) {
             attemptedPrivateHandoff = true;
@@ -7186,11 +7202,11 @@ export function createProtectedHttp(options: {
         (pathname === "/automations" && method === "POST") ||
         (method === "PATCH" && /^\/automations\/[^/]+$/u.test(pathname))
       ) {
-        automationCatalog = await memberAutomationCatalog(request, {
-          profileId: profile.id,
-          assertCurrent,
-          revalidate,
-        });
+        automationCatalog = await memberAutomationCatalog(
+          request,
+          { profileId: profile.id, assertCurrent, revalidate },
+          identity.kind === "development" && identity.subject === options.copilotTestSubject,
+        );
       }
       const storageLimit = (assert: () => void) =>
         storageLimitFor({ id: profile.id, owner: isOwner }, assert);
@@ -11353,7 +11369,7 @@ export function createProtectedHttp(options: {
               {
                 accountGrantId: data.accountGrantId,
                 required: true,
-                confinedTestChat:
+                confinedTestTurn:
                   identity.kind === "development" &&
                   identity.subject === options.copilotTestSubject,
               },

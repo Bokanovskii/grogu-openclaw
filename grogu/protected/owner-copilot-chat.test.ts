@@ -126,12 +126,22 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     }),
     201,
   );
-  async function waitForRun(trigger: "manual" | "scheduled") {
+  async function waitForRun(
+    trigger: "manual" | "scheduled",
+    request = automationCall,
+    automationId = automation.id,
+    expectedError?: string,
+  ) {
     for await (const _ of watch(stateDir, { recursive: true, signal: t.signal })) {
-      const { runs } = await ok(await automationCall(`/automations/${automation.id}/run-history`));
+      const { runs } = await ok(await request(`/automations/${automationId}/run-history`));
       const run = runs.find((entry: { trigger: string }) => entry.trigger === trigger);
+      if (expectedError && run?.status === "failed") {
+        assert.equal(run.errorCode, expectedError);
+        return run;
+      }
       assert.notEqual(run?.status, "failed", run?.errorCode);
       if (run?.delivery === "delivered") {
+        assert.equal(expectedError, undefined);
         assert.equal(run.status, "succeeded");
         return run;
       }
@@ -148,6 +158,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   accountChecks = 0;
   const prompts: string[] = [];
   const embeddedProviders: string[] = [];
+  const scheduledProfiles: string[] = [];
   const broker = createProtectedScriptBroker({
     onCleanupError(error) {
       throw new Error("Unexpected broker cleanup failure.", { cause: error });
@@ -183,7 +194,10 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       async runOwnerCopilotTurn(invocation, input) {
         await invocation.revalidate();
         if (input.automationTools) {
-          assert.equal(invocation.sessionId, runChatId);
+          scheduledProfiles.push(invocation.memberId);
+          if (invocation.memberId === fixture.id("admin")) {
+            assert.equal(invocation.sessionId, runChatId);
+          }
           assert.doesNotMatch(input.prompt, /Synthetic reply for the automation/u);
           assert.deepEqual(
             input.automationTools.map((tool) => tool.name),
@@ -645,25 +659,30 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   );
   assert.equal(prompts.length, 8);
   assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
-  await fixture.restart({ ownerCopilotChat: runChatId });
+  await fixture.restart({ ownerCopilotScheduled: true });
   t.after(() => t.mock.timers.reset());
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-  const { automation: beforeEnable } = await ok(
-    await automationCall(`/automations/${automation.id}`),
-  );
-  await ok(
-    await automationCall(`/automations/${automation.id}`, {
-      method: "PATCH",
-      headers: { "if-match": beforeEnable.version },
-      body: { enabled: true },
-    }),
-  );
-  const scheduled = waitForRun("scheduled");
-  t.mock.timers.tick(60_000);
-  const wake = Date.now();
-  t.mock.timers.reset();
-  t.mock.timers.enable({ apis: ["Date"], now: wake });
-  const run = await scheduled;
+  const runScheduled = async (request: typeof automationCall, id: string) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    const { automation: beforeEnable } = await ok(await request(`/automations/${id}`));
+    await ok(
+      await request(`/automations/${id}`, {
+        method: "PATCH",
+        headers: { "if-match": beforeEnable.version },
+        body: { enabled: true },
+      }),
+    );
+    const scheduled = waitForRun("scheduled", request, id);
+    t.mock.timers.tick(60_000);
+    const wake = Date.now();
+    t.mock.timers.reset();
+    t.mock.timers.enable({ apis: ["Date"], now: wake });
+    try {
+      return await scheduled;
+    } finally {
+      t.mock.timers.reset();
+    }
+  };
+  const run = await runScheduled(automationCall, automation.id);
   const { chat: main } = await ok(await automationCall(`/chats/${mainChatId}`));
   assert.equal(
     main.messages.filter((message: { text: string }) =>
@@ -674,5 +693,38 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.equal(run.runChatId, runChatId);
   const { automation: completed } = await ok(await automationCall(`/automations/${automation.id}`));
   assert.equal(completed.enabled, false);
+
+  await stopListener();
+  assert.equal((await maintainLunaTestGrant(settings, "grant")).status, "granted");
+  await fixture.restart({ copilotTestSubject: subjects.development });
+  const { grants: scheduledGrants } = await ok(await call("admin", grantPath, {}, delegation));
+  const scheduledGrant = scheduledGrants.find(
+    ({ status }: { status: string }) => status === "ready",
+  );
+  assert.ok(scheduledGrant);
+  const hiddenCall: typeof automationCall = (route, init) =>
+    call("development", route, init, `${automationCapabilities}, ${delegation}`);
+  const { automation: hidden } = await ok(
+    await hiddenCall("/automations", {
+      method: "POST",
+      body: {
+        name: "Scheduled SDK journey",
+        instructions: "Report the synthetic lighthouse result.",
+        whenToNotify: "Report a confirmed result.",
+        doneWhen: "The synthetic result is confirmed.",
+        agentId: "grogu",
+        model: { provider: "github-copilot", id: luna, accountGrantId: scheduledGrant.id },
+        contextAccess: "isolated",
+        schedule: { kind: "every", everyMs: 60_000 },
+        pacing: { minMs: 60_000, maxMs: 180_000 },
+      },
+    }),
+    201,
+  );
+  const deniedManual = waitForRun("manual", hiddenCall, hidden.id, "turn_failed");
+  await ok(await hiddenCall(`/automations/${hidden.id}/run`, { method: "POST" }), 202);
+  await deniedManual;
+  await runScheduled(hiddenCall, hidden.id);
+  assert.deepEqual(scheduledProfiles, [fixture.id("admin"), fixture.id("development")]);
   assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
 });

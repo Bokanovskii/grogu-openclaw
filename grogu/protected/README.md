@@ -888,21 +888,22 @@ stops the next update until someone inspects it.
 
 The configuration is a non-writable-by-group/others JSON file with these keys:
 
-| Key                    | Value                                                                                                                                                                                                                                                                                 |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stateDir`             | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                                                                                                                                                                                                         |
-| `origin`               | Exact HTTPS client origin, without a trailing slash.                                                                                                                                                                                                                                  |
-| `port`                 | Unprivileged loopback listener port.                                                                                                                                                                                                                                                  |
-| `accessIssuer`         | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                                                                                                                                                                                                            |
-| `accessAudience`       | Access application audience.                                                                                                                                                                                                                                                          |
-| `allowedSubjects`      | Legacy subjects imported once into admission storage; not a runtime allowlist.                                                                                                                                                                                                        |
-| `ownerSubject`         | Optional verified Access subject permitted to administer access. Admin is unavailable without it.                                                                                                                                                                                     |
-| `testClientId`         | Optional Access service-token client ID for the hidden test user.                                                                                                                                                                                                                     |
-| `memberScripts`        | Optional boolean. Only `true` enables the native member script broker for this instance at startup.                                                                                                                                                                                   |
-| `ownerCopilotChat`     | Optional existing chat UUID for the single-chat pilot. Requires `ownerSubject` and qualified worker media.                                                                                                                                                                            |
-| `ownerCopilotAllChats` | Optional boolean, off by default. `true` replaces the single-chat pilot with SDK routing for eligible foreground turns from the human owner. Requires `ownerSubject` and qualified worker media. Marked private chats, delegated accounts, and scheduled runs do not use this switch. |
-| `sparkySecret`         | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                        |
-| `storageLimits`        | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
+| Key                     | Value                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stateDir`              | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                                                                                                                                                                                                         |
+| `origin`                | Exact HTTPS client origin, without a trailing slash.                                                                                                                                                                                                                                  |
+| `port`                  | Unprivileged loopback listener port.                                                                                                                                                                                                                                                  |
+| `accessIssuer`          | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                                                                                                                                                                                                            |
+| `accessAudience`        | Access application audience.                                                                                                                                                                                                                                                          |
+| `allowedSubjects`       | Legacy subjects imported once into admission storage; not a runtime allowlist.                                                                                                                                                                                                        |
+| `ownerSubject`          | Optional verified Access subject permitted to administer access. Admin is unavailable without it.                                                                                                                                                                                     |
+| `testClientId`          | Optional Access service-token client ID for the hidden test user.                                                                                                                                                                                                                     |
+| `memberScripts`         | Optional boolean. Only `true` enables the native member script broker for this instance at startup.                                                                                                                                                                                   |
+| `ownerCopilotChat`      | Optional existing chat UUID for the single-chat pilot. Requires `ownerSubject` and qualified worker media.                                                                                                                                                                            |
+| `ownerCopilotAllChats`  | Optional boolean, off by default. `true` replaces the single-chat pilot with SDK routing for eligible foreground turns from the human owner. Requires `ownerSubject` and qualified worker media. Marked private chats, delegated accounts, and scheduled runs do not use this switch. |
+| `ownerCopilotScheduled` | Optional boolean, off by default. `true` routes eligible scheduled owner automations to the SDK without a run-chat allowlist. Requires `ownerSubject` and qualified worker media.                                                                                                     |
+| `sparkySecret`          | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                        |
+| `storageLimits`         | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
 
 The owner pilot selects a runner before starting the turn. Requests for extended
 context, attachments, unsupported reasoning, or other features the SDK cannot
@@ -917,12 +918,12 @@ account credential. Leave the owner-wide switch off until the matching runtime
 and worker media are qualified. Turning it on does not enable additional tools
 or grant access to any connector.
 
-The single-chat `ownerCopilotChat` pilot can also name one existing isolated
-owner automation run chat. Only a scheduled occurrence using the owner's own
-Copilot account and matching worker media is eligible. Manual runs, member
-context, research, scheduled private reads, delegated accounts, and configured
-fallbacks stay on the embedded runner. The owner-wide chat switch never
-selects automation runs.
+Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
+With the switch off, the `ownerCopilotChat` pilot can still name one existing
+isolated owner automation run chat. Only a scheduled occurrence using the
+owner's own Copilot account and matching worker media is eligible. Manual runs,
+member context, research, connector-marked runs, delegated accounts, and
+configured fallbacks are outside owner SDK routing.
 
 The pilot has fresh context, a 60-second worker limit, and up to four tool calls.
 The host applies notification, pacing, and completion decisions. The worker
@@ -934,6 +935,10 @@ When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.
 The test account stays out of the people directory. It can use the confined
 worker for a plain-text turn in an existing test chat with that exact grant.
+It can also use that grant for an isolated scheduled automation, without a
+fallback model. This test lane does not require the owner rollout switch.
+Manual runs cannot use the test grant, and scheduled test runs cannot fall
+back to the embedded runner.
 Revoke the grant after the test. The Copilot credential stays on the host.
 
 Public web search is off by default. Only after search-capable worker media

@@ -106,7 +106,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
-    { stateDir, accessIssuer, maxChatsPerUser: 8, maxFileBytes: 16 * 1024 },
+    { stateDir, accessIssuer, maxChatsPerUser: 9, maxFileBytes: 16 * 1024 },
   );
   const { call, ok } = fixture;
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
@@ -244,8 +244,10 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
               { type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 },
             ]);
             assert.ok(!input.prompt.includes(INLINE_PNG_BASE64));
-            await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
-            return "The worker used the image.";
+            if (!input.documentTool) {
+              await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
+              return "The worker used the image.";
+            }
           } catch (error) {
             imageFailure = error;
             throw error;
@@ -275,7 +277,9 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
             });
             await assert.rejects(read({ id: randomUUID() }), { code: "attachment_not_found" });
             input.onProviderUsage?.({ input: 7, output: 2 });
-            return "The worker read the saved document.";
+            return input.images
+              ? "The worker used the image and read the document."
+              : "The worker read the saved document.";
           } catch (error) {
             documentFailure = error;
             throw error;
@@ -1229,4 +1233,42 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   );
   assert.match(await standard.text(), /"code":"provider_unavailable"/u);
   assert.equal(extendedDispatches, 1);
+
+  const { chat: mixedChat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const mixedTurn = () =>
+    call(
+      "admin",
+      `/chats/${mixedChat.id}/turns`,
+      {
+        method: "POST",
+        body: {
+          ...ownerWideBody,
+          text: "",
+          requestId: randomUUID(),
+          attachments: [
+            { name: "proof.png", mimeType: "image/png", data: INLINE_PNG_BASE64 },
+            {
+              name: "proof.txt",
+              mimeType: "text/plain",
+              data: Buffer.from(documentText).toString("base64"),
+            },
+          ],
+        },
+      },
+      `${f15Capabilities}, chat-attachments-v1`,
+    );
+  documentsReady = false;
+  assert.match(await (await mixedTurn()).text(), /"code":"provider_unavailable"/u);
+  assert.equal(imageDispatches, 1);
+  documentsReady = true;
+  const mixed = await mixedTurn();
+  const mixedReply = await mixed.text();
+  if (imageFailure || documentFailure) {
+    throw imageFailure ?? documentFailure;
+  }
+  assert.equal(mixed.status, 200, mixedReply);
+  assert.match(mixedReply, /The worker used the image and read the document\./u);
+  assert.match(mixedReply, /"type":"done"/u);
+  assert.equal(imageDispatches, 2);
+  assert.equal(documentDispatches, 3);
 });

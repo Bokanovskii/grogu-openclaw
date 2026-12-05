@@ -933,8 +933,9 @@ delegated accounts, and older worker media keep their existing routes.
 
 An eligible owner turn with new images can use the SDK when the selected
 model accepts images. The host adds the admitted images to the Copilot
-request; the worker receives no image bytes or paths. Image history and mixed
-image/document uploads still use the embedded runner.
+request; the worker receives no image bytes or paths. New images can accompany
+documents if the document set fits the same limits and the worker supports
+document reads. Image history still uses the embedded runner.
 
 Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
 With the switch off, the `ownerCopilotChat` pilot can still name one existing

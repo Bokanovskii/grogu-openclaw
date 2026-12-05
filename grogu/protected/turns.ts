@@ -1371,17 +1371,16 @@ async function runOwnerCopilotChat(
   const currentImages =
     ordinaryOwnerCopilot &&
     accountModel?.definition.input?.includes("image") &&
-    currentAttachments.length > 0 &&
-    currentAttachments.every(({ metadata }) => metadata.kind === "image");
+    currentAttachments.some(({ metadata }) => metadata.kind === "image");
+  const documentAttachments = attachments.filter(({ kind }) => kind === "document");
   // Keep the entire document set readable within eight pages.
-  const attachmentBytes = attachments.reduce((sum, item) => sum + item.size, 0);
+  const documentBytes = documentAttachments.reduce((sum, item) => sum + item.size, 0);
   const documents =
-    attachments.length > 0 &&
-    attachments.length <= 4 &&
-    attachmentBytes <= 12 * 1024 &&
-    attachments.every(({ kind }) => kind === "document") &&
+    documentAttachments.length > 0 &&
+    documentAttachments.length <= 4 &&
+    documentBytes <= 12 * 1024 &&
     ordinaryOwnerCopilot
-      ? attachments
+      ? documentAttachments
       : undefined;
   const route =
     provider === "sparky" && baseUrl && !turn.input.account && !credential
@@ -1455,10 +1454,12 @@ async function runOwnerCopilotChat(
     turn.mentionedAgents.length ||
     turn.specialistRetry ||
     turn.sessionEntry?.protectedSideForkedAt ||
-    (currentAttachments.length && !documents && !currentImages) ||
+    currentAttachments.some(({ metadata }) =>
+      metadata.kind === "image" ? !currentImages : !documents,
+    ) ||
     history.some(
       (message) =>
-        (message.attachments?.length && !documents) ||
+        message.attachments?.some(({ kind }) => kind !== "document" || !documents) ||
         message.files?.length ||
         message.widgets?.length,
     )

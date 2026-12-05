@@ -145,6 +145,12 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
           assert.ok(input.onReasoningSummary);
           await input.onReasoningSummary("Checking the answer.");
         }
+        if (input.prompt === "Plain delegated Luna proof.") {
+          assert.equal(input.skills?.catalog[0]?.id, "travel-dashboard");
+          const skill = input.skills?.catalog[0];
+          assert.ok(skill && input.skills);
+          await input.skills.onRead("call_skill", skill.name);
+        }
         const reply = [
           "First reply.",
           "Second reply.",
@@ -398,7 +404,9 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     delegation,
   );
   assert.equal(plainDelegatedTurn.status, 200);
-  assert.match(await plainDelegatedTurn.text(), /"type":"delta","text":"Plain delegated reply\."/);
+  const plainStream = await plainDelegatedTurn.text();
+  assert.match(plainStream, /"type":"delta","text":"Plain delegated reply\."/);
+  assert.match(plainStream, /"id":"call_skill"[^\n]*"status":"done"/);
   assert.deepEqual(searchCalls, []);
   fixture.useCanonicalTurns(
     createCanonicalProtectedTurns({ ...canonicalOptions, copilotTestWebSearch: true }),

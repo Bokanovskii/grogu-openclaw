@@ -29,9 +29,10 @@ function readTurn(path) {
       !turn ||
       typeof turn !== "object" ||
       Object.keys(turn).some(
-        (key) => !["model", "prompt", "webSearch", "scriptTools"].includes(key),
+        (key) => !["model", "prompt", "webSearch", "skillsRead", "scriptTools"].includes(key),
       ) ||
       ("webSearch" in turn && turn.webSearch !== true) ||
+      ("skillsRead" in turn && turn.skillsRead !== true) ||
       ("scriptTools" in turn &&
         (!Array.isArray(turn.scriptTools) ||
           turn.scriptTools.length !== 2 ||
@@ -64,6 +65,17 @@ const webSearchTool = {
     type: "object",
     properties: { query: { type: "string" } },
     required: ["query"],
+    additionalProperties: false,
+  },
+};
+
+const skillsReadTool = {
+  name: "skills_read",
+  description: "Load the full instructions for a skill by its exact listed name.",
+  parameters: {
+    type: "object",
+    properties: { name: { type: "string", minLength: 1, maxLength: 80 } },
+    required: ["name"],
     additionalProperties: false,
   },
 };
@@ -208,9 +220,11 @@ export async function runOwnerCopilotTurn({ inputPath, socketPath, workPath, sig
       prompt: turn.prompt,
       directory,
       baseUrl: `${origin}/v1`,
-      tools: [...(turn.webSearch ? [webSearchTool] : []), ...(turn.scriptTools ?? [])].map((tool) =>
-        bindHostTool(tool, `${origin}${completionPath}`, signal),
-      ),
+      tools: [
+        ...(turn.webSearch ? [webSearchTool] : []),
+        ...(turn.skillsRead ? [skillsReadTool] : []),
+        ...(turn.scriptTools ?? []),
+      ].map((tool) => bindHostTool(tool, `${origin}${completionPath}`, signal)),
       timeoutMs: 60_000,
       signal,
       onDelta: (delta) => send({ type: "delta", text: delta }),

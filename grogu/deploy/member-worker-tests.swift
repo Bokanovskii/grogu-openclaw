@@ -241,6 +241,25 @@ try localProbe.validateResponse(
     "version": workerVersion, "op": "readiness.networkless", "requestId": requestID, "ready": true,
   ]))
 try localProbe.validateResponse(localProbe.notReady())
+let skillsProbe = try ControlRequest(
+  json(["version": workerVersion, "op": "readiness.ownerSkills", "requestId": requestID]))
+precondition(skillsProbe.isOptionalReadiness)
+try skillsProbe.validateResponse(
+  json(["version": workerVersion, "op": "readiness.ownerSkills", "requestId": requestID,
+    "ready": true]))
+try skillsProbe.validateResponse(skillsProbe.notReady())
+let ownerStart: [String: Any] = [
+  "version": workerVersion, "op": "owner.start", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "model": "fixture", "prompt": "Hello",
+  "skillsRead": true,
+]
+let skillStart = try ControlRequest(json(ownerStart))
+precondition(skillStart.requiresOwnerAdmission)
+expectRefusal {
+  var invalid = ownerStart
+  invalid["skillsRead"] = false
+  _ = try ControlRequest(json(invalid))
+}
 for hasPartialHeader in [false, true] {
   var pair: [Int32] = [0, 0]
   precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)

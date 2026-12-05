@@ -15,6 +15,9 @@ test("confined owner turn reads caller input and uses only the job inference soc
   const searchPrompt = "Use web search for synthetic weather.";
   const searchResult = "Only the host supplies this search result.";
   const scriptPrompt = "Stage a synthetic script.";
+  const skillPrompt = "Load the synthetic travel skill.";
+  const skillResult = "The host loaded the whole travel skill.";
+  const skillArgs = { name: "travel-dashboard" };
   const scriptArgs = { path: "proof.py", text: "print(42)" };
   const scriptTools = [
     {
@@ -38,6 +41,7 @@ test("confined owner turn reads caller input and uses only the job inference soc
   ];
   const searchRounds = [];
   const scriptRounds = [];
+  const skillRounds = [];
   let observed;
   const broker = createServer((request, response) => {
     request.setEncoding("utf8");
@@ -53,9 +57,10 @@ test("confined owner turn reads caller input and uses only the job inference soc
       const requestBody = JSON.parse(body);
       if (requestBody.type === "alcove.tool") {
         const script = requestBody.name === "temporary_file_write";
-        (script ? scriptRounds : searchRounds).push(requestBody);
+        const skill = requestBody.name === "skills_read";
+        (script ? scriptRounds : skill ? skillRounds : searchRounds).push(requestBody);
         response.end(
-          `data: ${JSON.stringify({ resultType: "success", textResultForLlm: script ? "Staged." : searchResult })}\n\n`,
+          `data: ${JSON.stringify({ resultType: "success", textResultForLlm: script ? "Staged." : skill ? skillResult : searchResult })}\n\n`,
         );
         return;
       }
@@ -70,9 +75,13 @@ test("confined owner turn reads caller input and uses only the job inference soc
       if (body.includes(scriptPrompt)) {
         scriptRounds.push(requestBody);
       }
+      if (body.includes(skillPrompt)) {
+        skillRounds.push(requestBody);
+      }
       const callSearch = body.includes(searchPrompt) && searchRounds.length === 1;
       const callScript = body.includes(scriptPrompt) && scriptRounds.length === 1;
-      for (const [choices, usage] of callSearch || callScript
+      const callSkill = body.includes(skillPrompt) && skillRounds.length === 1;
+      for (const [choices, usage] of callSearch || callScript || callSkill
         ? [
             [
               [
@@ -83,13 +92,19 @@ test("confined owner turn reads caller input and uses only the job inference soc
                     tool_calls: [
                       {
                         index: 0,
-                        id: callScript ? "call_stage" : "call_weather",
+                        id: callScript ? "call_stage" : callSkill ? "call_skill" : "call_weather",
                         type: "function",
                         function: {
-                          name: callScript ? "temporary_file_write" : "web_search",
+                          name: callScript
+                            ? "temporary_file_write"
+                            : callSkill
+                              ? "skills_read"
+                              : "web_search",
                           arguments: callScript
                             ? JSON.stringify(scriptArgs)
-                            : '{"query":"synthetic weather"}',
+                            : callSkill
+                              ? JSON.stringify(skillArgs)
+                              : '{"query":"synthetic weather"}',
                         },
                       },
                     ],
@@ -216,6 +231,25 @@ test("confined owner turn reads caller input and uses only the job inference soc
       ],
     );
     assert.deepEqual(receipts.at(-1), { type: "complete", text: "From the broker." });
+    await writeFile(
+      inputPath,
+      JSON.stringify({ model: "owner-proof", prompt: skillPrompt, skillsRead: true }),
+    );
+    await run();
+    const [skillRequest, skillCall, skillContinuation] = skillRounds;
+    assert.deepEqual(
+      skillRequest.tools.map(({ function: tool }) => tool.name),
+      ["skills_read"],
+    );
+    assert.deepEqual(skillCall, {
+      type: "alcove.tool",
+      id: "call_skill",
+      name: "skills_read",
+      arguments: skillArgs,
+    });
+    const skillMessage = skillContinuation.messages.findLast(({ role }) => role === "tool");
+    assert.equal(skillMessage.tool_call_id, "call_skill");
+    assert.ok(JSON.stringify(skillMessage.content).includes(skillResult));
   } finally {
     const closed = new Promise((resolve) => {
       broker.close(resolve);

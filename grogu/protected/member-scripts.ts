@@ -1112,6 +1112,7 @@ export function createProtectedScriptBroker(options: {
           | "onProviderUsage"
           | "resolveCredential"
           | "webSearch"
+          | "skills"
         > & {
           scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
         },
@@ -1120,8 +1121,8 @@ export function createProtectedScriptBroker(options: {
         unavailable();
       }
       const { signal, assertCurrent } = invocation;
-      const { webSearch, scripts, ...turnInput } = input;
-      if (webSearch && input.provider !== "github-copilot") {
+      const { webSearch, skills, scripts, ...turnInput } = input;
+      if ((webSearch || skills) && input.provider !== "github-copilot") {
         invalid();
       }
       if (closed || failure) {
@@ -1152,6 +1153,11 @@ export function createProtectedScriptBroker(options: {
       let paired: ProtectedScriptSession | undefined;
       try {
         await open(scope);
+        const admittedSkills =
+          skills?.catalog.length &&
+          (await options.control?.supportsOwnerSkills?.(() => owned(scope), scope.lifetime.signal))
+            ? skills
+            : undefined;
         const scriptTool =
           scripts &&
           input.provider === "github-copilot" &&
@@ -1231,11 +1237,13 @@ export function createProtectedScriptBroker(options: {
           onProviderUsage: input.onProviderUsage,
           resolveCredential: input.resolveCredential,
           webSearch,
+          skills: admittedSkills,
           scriptTool,
         });
         return await exchangeOwnerWorkerTurn({
           ...turnInput,
           ...(webSearch && { webSearch: true }),
+          ...(admittedSkills && { skillsRead: true }),
           ...(scriptTool && { scriptTools: ownerScriptTools }),
           infer,
           jobId: randomUUID(),

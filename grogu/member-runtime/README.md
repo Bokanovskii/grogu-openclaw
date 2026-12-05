@@ -57,7 +57,7 @@ The adapter does not sign in or receive credentials. The smoke does not expose
 the adapter to member jobs or enable owner chat routing.
 
 The separate `copilot-owner-turn.mjs` entry reads a bounded `{ model, prompt }`
-record with optional host-issued search and script capabilities from a fixed
+record with optional host-issued search, skill read, and script capabilities from a fixed
 read-only job mount. It sends completion and permitted tool requests only to
 the job's Unix inference socket and emits bounded text, usage, and completion
 records. The socket owner must validate the authorized model and current turn
@@ -70,6 +70,12 @@ per job and keeps the existing aggregate response limit and job deadline. A
 normal finish does not allow another request. The host admits at most three
 exact provider-issued tool calls and builds each follow-up from the host's
 result, not the guest's copy. Search remains separately gated.
+
+With matching worker media, the host offers `skills_read` from the selected
+agent's admitted catalog. The first request carries names and descriptions only.
+The host returns complete instructions for an exact admitted name on demand.
+Reading a skill does not grant the tools it describes or expose a filesystem
+path. Older worker media can still run turns without skill reads.
 
 When scripts are enabled and the installed worker supports pairing, Copilot
 can stage a temporary file and execute it. The host opens one separate,

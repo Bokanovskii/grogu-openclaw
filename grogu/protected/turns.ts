@@ -148,7 +148,7 @@ import {
 } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
-import { MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES } from "./member-worker-contract.js";
+import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
 import type { ProtectedCopilotModel } from "./models.js";
 import { ownerScriptTools, SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
@@ -1291,6 +1291,12 @@ async function runOwnerCopilotChat(
     : text;
   const allowedTools = turnAgentTools(turn, turn.agent);
   const useScripts = route.provider === "github-copilot" && scripts.availability(true).available;
+  const skillCatalog =
+    route.provider === "github-copilot" && allowedTools.includes("skills_read")
+      ? turn.agent.skills.filter(
+          (skill) => Buffer.byteLength(skill.guidance) <= MEMBER_WORKER_TOOL_RESULT_BYTES,
+        )
+      : [];
   const search =
     options.copilotTestWebSearch === true &&
     route.provider === "github-copilot" &&
@@ -1311,6 +1317,7 @@ async function runOwnerCopilotChat(
         model,
         prompt,
         ...(search && { webSearch: true }),
+        ...(skillCatalog.length && { skillsRead: true }),
         ...(useScripts && { scriptTools: ownerScriptTools }),
       }),
     ) >
@@ -1331,7 +1338,7 @@ async function runOwnerCopilotChat(
   const usage = makeZeroUsageSnapshot();
   let turnTokens: number | null = null;
   let hasGuestUsage = false;
-  const meteredByHost = Boolean(search || useScripts);
+  const meteredByHost = Boolean(search || useScripts || skillCatalog.length);
   const recordUsage = (round: NormalizedUsage) => {
     turn.assertCurrent();
     usage.input = round.input ?? 0;
@@ -1363,7 +1370,7 @@ async function runOwnerCopilotChat(
       assertCurrent: turn.assertCurrent,
       async revalidate() {
         await turn.revalidate();
-        if (useScripts) {
+        if (useScripts || skillCatalog.length) {
           await revalidateAccount?.();
         }
       },
@@ -1374,6 +1381,20 @@ async function runOwnerCopilotChat(
       prompt,
       ...route,
       ...(meteredByHost && { onProviderUsage: recordUsage }),
+      ...(skillCatalog.length && {
+        skills: {
+          catalog: skillCatalog,
+          async onRead(callId, name) {
+            const activity = projectActivity("skills_read", callId, "done");
+            if (!activity) {
+              throw new ProtectedError(502, "provider_failed", "Invalid skill tool call.");
+            }
+            const tool = activityToolName("skills_read");
+            const detail = projectToolInput("skills_read", { name });
+            await turn.activity({ ...activity, ...(tool && { tool }), ...(detail && { detail }) });
+          },
+        },
+      }),
       ...(useScripts && {
         scripts: {
           async observe(event) {
@@ -1435,7 +1456,7 @@ async function runOwnerCopilotChat(
             const content = result.content
               .flatMap((part) => (part.type === "text" ? [part.text] : []))
               .join("\n");
-            if (!content || Buffer.byteLength(content) > MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES) {
+            if (!content || Buffer.byteLength(content) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
               throw new ProtectedError(
                 502,
                 "provider_unavailable",
@@ -1607,7 +1628,7 @@ async function runOwnerCopilotChat(
   if (!saved) {
     throw new ProtectedError(500, "save_failed", "The Copilot reply could not be saved.");
   }
-  if (!search) {
+  if (!meteredByHost) {
     turn.usage(hasGuestUsage ? usage.totalTokens : null);
   }
   turn.answeringModel?.({

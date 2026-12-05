@@ -20,6 +20,7 @@ import {
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
   OWNER_MEMBER_CONTEXT_TOOL,
   OWNER_RESEARCH_TOOL,
+  OWNER_WEB_FETCH_TOOL,
   isOwnerPublicWebTool,
   OWNER_WORKER_EXTENDED_PROMPT,
   MemberWorkerFailure,
@@ -1139,12 +1140,14 @@ export function createProtectedScriptBroker(options: {
       signal.throwIfAborted();
       return supported === true && !closed && !failure && !testAdmission;
     },
-    async supportsOwnerWeb(assertCurrent: () => void, signal: AbortSignal) {
+    async supportsOwnerWeb(assertCurrent: () => void, signal: AbortSignal, fetch = false) {
       if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
         return false;
       }
       const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-      const supported = await options.control?.supportsOwnerWeb?.(assertCurrent, readySignal);
+      const supported = fetch
+        ? await options.control?.supportsOwnerFetch?.(assertCurrent, readySignal)
+        : await options.control?.supportsOwnerWeb?.(assertCurrent, readySignal);
       assertCurrent();
       signal.throwIfAborted();
       return supported === true && !closed && !failure && !testAdmission;
@@ -1241,7 +1244,14 @@ export function createProtectedScriptBroker(options: {
         ...(documentTool ? [documentTool] : (automationTools ?? [])),
         ...(publicWebTools ?? []),
       ];
-      if (publicWebTools?.length && !(await broker.supportsOwnerWeb(assertCurrent, signal))) {
+      if (
+        publicWebTools?.length &&
+        !(await broker.supportsOwnerWeb(
+          assertCurrent,
+          signal,
+          publicWebTools.some(({ name }) => name === OWNER_WEB_FETCH_TOOL),
+        ))
+      ) {
         unavailable();
       }
       const scope = openScope({

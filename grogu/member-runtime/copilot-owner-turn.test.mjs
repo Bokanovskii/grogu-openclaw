@@ -19,6 +19,7 @@ test("confined owner turn reads caller input and uses only the job inference soc
   const skillResult = "The host loaded the whole travel skill.";
   const skillArgs = { name: "travel-dashboard" };
   const browserPrompt = "Read a public page through the host.";
+  const fetchPrompt = "Fetch a public page through the host.";
   const browserResult = "The host read the public page.";
   const browserArgs = { url: "https://example.test/" };
   const scriptArgs = { path: "proof.py", text: "print(42)" };
@@ -60,7 +61,7 @@ test("confined owner turn reads caller input and uses only the job inference soc
       });
       const requestBody = JSON.parse(body);
       if (requestBody.type === "alcove.tool") {
-        if (requestBody.name === "browser_open") {
+        if (requestBody.name === "browser_open" || requestBody.name === "web_fetch") {
           browserRounds.push(requestBody);
           response.end(
             `data: ${JSON.stringify({ resultType: "success", textResultForLlm: browserResult })}\n\n`,
@@ -89,13 +90,14 @@ test("confined owner turn reads caller input and uses only the job inference soc
       if (body.includes(skillPrompt)) {
         skillRounds.push(requestBody);
       }
-      if (body.includes(browserPrompt)) {
+      if (body.includes(browserPrompt) || body.includes(fetchPrompt)) {
         browserRounds.push(requestBody);
       }
       const callSearch = body.includes(searchPrompt) && searchRounds.length === 1;
       const callScript = body.includes(scriptPrompt) && scriptRounds.length === 1;
       const callSkill = body.includes(skillPrompt) && skillRounds.length === 1;
-      const callBrowser = body.includes(browserPrompt) && browserRounds.length === 1;
+      const callBrowser =
+        (body.includes(browserPrompt) || body.includes(fetchPrompt)) && browserRounds.length === 1;
       for (const [choices, usage] of callSearch || callScript || callSkill || callBrowser
         ? [
             [
@@ -117,7 +119,9 @@ test("confined owner turn reads caller input and uses only the job inference soc
                         type: "function",
                         function: {
                           name: callBrowser
-                            ? "browser_open"
+                            ? body.includes(fetchPrompt)
+                              ? "web_fetch"
+                              : "browser_open"
                             : callScript
                               ? "temporary_file_write"
                               : callSkill
@@ -275,39 +279,45 @@ test("confined owner turn reads caller input and uses only the job inference soc
     const skillMessage = skillContinuation.messages.findLast(({ role }) => role === "tool");
     assert.equal(skillMessage.tool_call_id, "call_skill");
     assert.ok(JSON.stringify(skillMessage.content).includes(skillResult));
-    await writeFile(
-      inputPath,
-      JSON.stringify({
-        model: "owner-proof",
-        prompt: browserPrompt,
-        automationTools: [
-          {
-            name: "browser_open",
-            description: "Open a public page.",
-            parameters: {
-              type: "object",
-              properties: { url: { type: "string" } },
-              required: ["url"],
+    for (const [name, webPrompt] of [
+      ["browser_open", browserPrompt],
+      ["web_fetch", fetchPrompt],
+    ]) {
+      browserRounds.length = 0;
+      await writeFile(
+        inputPath,
+        JSON.stringify({
+          model: "owner-proof",
+          prompt: webPrompt,
+          automationTools: [
+            {
+              name,
+              description: "Read a public page.",
+              parameters: {
+                type: "object",
+                properties: { url: { type: "string" } },
+                required: ["url"],
+              },
             },
-          },
-        ],
-      }),
-    );
-    await run();
-    const [browserRequest, browserCall, browserContinuation] = browserRounds;
-    assert.deepEqual(
-      browserRequest.tools.map(({ function: tool }) => tool.name),
-      ["browser_open"],
-    );
-    assert.deepEqual(browserCall, {
-      type: "alcove.tool",
-      id: "call_open",
-      name: "browser_open",
-      arguments: browserArgs,
-    });
-    const browserMessage = browserContinuation.messages.findLast(({ role }) => role === "tool");
-    assert.equal(browserMessage.tool_call_id, "call_open");
-    assert.ok(JSON.stringify(browserMessage.content).includes(browserResult));
+          ],
+        }),
+      );
+      await run();
+      const [browserRequest, browserCall, browserContinuation] = browserRounds;
+      assert.deepEqual(
+        browserRequest.tools.map(({ function: tool }) => tool.name),
+        [name],
+      );
+      assert.deepEqual(browserCall, {
+        type: "alcove.tool",
+        id: "call_open",
+        name,
+        arguments: browserArgs,
+      });
+      const browserMessage = browserContinuation.messages.findLast(({ role }) => role === "tool");
+      assert.equal(browserMessage.tool_call_id, "call_open");
+      assert.ok(JSON.stringify(browserMessage.content).includes(browserResult));
+    }
   } finally {
     const closed = new Promise((resolve) => {
       broker.close(resolve);

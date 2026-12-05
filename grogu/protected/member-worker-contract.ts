@@ -122,7 +122,8 @@ export type MemberWorkerRequest =
         | "readiness.ownerResearch"
         | "readiness.ownerMemberContext"
         | "readiness.ownerDocuments"
-        | "readiness.ownerWeb";
+        | "readiness.ownerWeb"
+        | "readiness.ownerFetch";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -168,6 +169,7 @@ export type MemberWorkerControl = {
   supportsOwnerMemberContext?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerDocuments?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerWeb?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerFetch?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

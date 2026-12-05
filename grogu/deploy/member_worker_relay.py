@@ -81,7 +81,8 @@ class Relay:
                 raise Refused("not-ready")
             if op in ("readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
                       "readiness.ownerScheduled", "readiness.ownerResearch", "readiness.ownerMemberContext",
-                      "readiness.ownerDocuments", "readiness.ownerWeb", "owner.start") and not self.owner_turn:
+                      "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch",
+                      "owner.start") and not self.owner_turn:
                 raise Refused("not-ready")
             cleanup_op = op in ("workspace.close", "workspace.cancel", "workspace.status",
                                 "workspace.output", "network.exchange")
@@ -90,7 +91,7 @@ class Relay:
             if op in ("readiness", "readiness.networkless", "readiness.orchestration",
                       "readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
                       "readiness.ownerScheduled", "readiness.ownerResearch", "readiness.ownerMemberContext",
-                      "readiness.ownerDocuments", "readiness.ownerWeb"):
+                      "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch"):
                 return {"ready": True}
             execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start",
                                "owner.start")

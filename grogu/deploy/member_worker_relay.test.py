@@ -73,7 +73,8 @@ class FramingTest(unittest.TestCase):
         ]}
         self.assertEqual(protocol.validate_request(web), web)
         for op in ("readiness.ownerScheduled", "readiness.ownerResearch",
-                   "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb"):
+                   "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
+                   "readiness.ownerFetch"):
             readiness = request(op)
             for available in (True, False):
                 relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)

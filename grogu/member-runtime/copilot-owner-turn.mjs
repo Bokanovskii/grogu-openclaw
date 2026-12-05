@@ -119,6 +119,7 @@ const skillsReadTool = {
 function bindHostTool(tool, endpoint, signal) {
   return {
     ...tool,
+    ...(tool.name === "web_fetch" && { overridesBuiltInTool: true }),
     async handler(args, invocation) {
       const requestSignal = invocation.signal
         ? AbortSignal.any([signal, invocation.signal])

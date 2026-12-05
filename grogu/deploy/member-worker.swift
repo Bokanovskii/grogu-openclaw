@@ -34,8 +34,7 @@ func inspectPrivate(_ url: URL, directory: Bool) throws {
   )
 }
 
-func reserveDisk(stage: URL) throws -> URL {
-  let url = stage.appendingPathComponent("run/disk.img")
+func reserveDisk(rootImage: URL, at url: URL) throws {
   let fd = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
   try require(fd >= 0, "Cannot create the exclusive prototype disk.")
   defer { close(fd) }
@@ -46,7 +45,7 @@ func reserveDisk(stage: URL) throws -> URL {
   )
   try require(fcntl(fd, F_PREALLOCATE, &allocation) == 0, "Cannot reserve all 8 GiB on the host.")
   try require(ftruncate(fd, diskBytes) == 0, "Cannot set the fixed disk capacity.")
-  let input = try FileHandle(forReadingFrom: stage.appendingPathComponent("root.img"))
+  let input = try FileHandle(forReadingFrom: rootImage)
   defer { try? input.close() }
   var copied: Int64 = 0
   while let data = try input.read(upToCount: 1024 * 1024), !data.isEmpty {
@@ -66,7 +65,6 @@ func reserveDisk(stage: URL) throws -> URL {
   try require(
     info.st_size == diskBytes && Int64(info.st_blocks) * 512 >= diskBytes,
     "The host did not retain the complete 8 GiB reservation.")
-  return url
 }
 
 func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: Bool = false)
@@ -565,7 +563,8 @@ func exchangeHealth(fd: Int32) -> Bool {
             mkdir(stage.appendingPathComponent("run").path, 0o700) == 0,
             "A prototype run already owns this stage. Inspect it instead of replacing it.")
           ownsRun = true
-          let disk = try reserveDisk(stage: stage)
+          let disk = stage.appendingPathComponent("run/disk.img")
+          try reserveDisk(rootImage: stage.appendingPathComponent("root.img"), at: disk)
           let console = Pipe()
           let configuration = try makeConfiguration(
             stage: stage, disk: disk, console: console, control: operation != nil)

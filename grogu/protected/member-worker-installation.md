@@ -621,6 +621,34 @@ image pins must stay unchanged. The production media owner must first prove
 that the new seed takes effect on an already booted disk; a fresh-disk boot is
 not enough.
 
+For that pre-installation proof, use a fresh, private operator run stage and a
+separate administrator-owned input directory. `old/` contains the admitted old
+`kernel`, `initrd`, `seed.iso`, `control.iso`, and original root image, not the
+installed disk. `next/` contains the same kernel and initrd with reviewed
+replacement ISOs from a service-mode candidate that admits the fixed synthetic
+Copilot fixture. The generic production composition does not supply that
+fixture.
+
+In `pins.json`, record the SHA-256 of each file under `old` and `next`, and the
+diagnostic launcher SHA-256 under `worker`. The release owner independently
+admits the manifest digest and adopts the inputs and launcher into root custody.
+Use non-writable, ACL-free ancestors, root-owned mode `0750` input directories,
+mode `0440` input files, and a mode `0550` launcher. Grant read access only to
+the approved proof group. Keep the inputs unchanged until both boots settle.
+
+```sh
+bash grogu/deploy/member-worker-build.sh "$stage" --retained-proof
+/usr/bin/python3 -B -I grogu/deploy/member-worker-retained-proof.py "$stage" "$reviewed_inputs" "$pins_sha"
+```
+
+The diagnostic uses the real native boot protocol with a private operator peer,
+not the installed launchd socket or account. It requires the old guest to reach
+readiness without orchestration, then boots the replacement against the same
+disposable disk. It requires an ordered fixed Copilot stream, confirmed workspace
+and VM settlement, and disk removal for a passing receipt. Do not retry or remove
+the proof disk if shutdown or ownership is uncertain. This is not installed
+acceptance.
+
 The installer validates the existing custody and stages the candidate before
 stopping launchd. It checks disk headroom again after staging and persistently
 disables the fixed launchd job so a host reboot cannot boot unverified media.

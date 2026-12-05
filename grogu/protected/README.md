@@ -970,10 +970,9 @@ notification tools and can make at most eight tool calls. A finding can be
 staged for Main or an exact linked chat using the topic's current delivery context. The host
 still checks, commits, and delivers it. This does not add connector access.
 
-With compatible worker software, eligible owner Copilot turns can use `web_fetch`
-where their agent already allows it. The host reads public pages with no saved
-credentials, private network access, fetch provider fallback, or file writes.
-If the runtime enables fresh browsing and admits the turn, the host also offers
+`web_fetch` is temporarily withheld from confined Copilot turns because the
+installed SDK rejects the host tool during startup. Embedded web fetch is unchanged.
+If the runtime enables fresh browsing and admits the turn, the host still offers
 `browser_open`, `browser_snapshot`, `browser_follow_link`, and `browser_back`.
 These tools use the existing read-only browser. The browser does not share logins
 or persist after the turn. Old worker software keeps the SDK route without these

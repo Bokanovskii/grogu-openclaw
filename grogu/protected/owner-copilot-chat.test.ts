@@ -287,21 +287,10 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
             assert.equal(input.publicWebTools, undefined);
             return "Older media keeps this reply.";
           }
-          const fetch = input.publicWebTools?.find((tool) => tool.name === "web_fetch");
           const browser = input.publicWebTools?.find((tool) => tool.name === "browser_open");
-          assert.ok(fetch && browser);
+          assert.ok(browser);
+          assert.ok(!input.publicWebTools?.some((tool) => tool.name === "web_fetch"));
           assert.equal(input.webSearch, undefined);
-          assert.match(
-            (
-              await fetch.execute(
-                "call_blocked",
-                { url: "https://127.0.0.1/" },
-                invocation.assertCurrent,
-                invocation.signal,
-              )
-            ).content[0]?.text ?? "",
-            /public web fetch policy/u,
-          );
           const page = await browser.execute(
             "call_browser",
             { url: "https://example.test/" },

@@ -309,6 +309,22 @@ try status.validateResponse(
     statusResponse.merging([
       "state": "cancelled", "settled": false,
     ]) { _, new in new }))
+let outputObject: [String: Any] = [
+  "version": workerVersion, "op": "workspace.output", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "offset": 0, "limit": 16,
+]
+let outputRequest = try ControlRequest(json(outputObject))
+let outputResponse: [String: Any] = [
+  "version": workerVersion, "op": "workspace.output", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "data": "", "totalBytes": 0, "eof": false,
+]
+try outputRequest.validateResponse(json(outputResponse))
+try outputRequest.validateResponse(
+  json(outputResponse.merging(["data": "YQ==", "totalBytes": 1]) { _, new in new }))
+expectRefusal {
+  try outputRequest.validateResponse(
+    json(outputResponse.merging(["data": "YQ==", "totalBytes": 2, "eof": true]) { _, new in new }))
+}
 expectRefusal {
   _ = try ControlRequest(
     Data(

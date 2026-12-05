@@ -1,10 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../infra/kysely-sync.js";
 import {
   openSqliteStorageText,
   protectedStorageValueContext,
+  sealSqliteStoragePlaintext,
 } from "../storage/sqlite-encryption.js";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
@@ -21,9 +26,10 @@ const chatSharePinSchema = z.strictObject({
   title: z.string().max(200),
   updatedAt: z.int().nonnegative(),
 });
+export type ProtectedChatSharePin = z.infer<typeof chatSharePinSchema>;
 export type ProtectedChatShareView =
   | { kind: "live" }
-  | { kind: "pinned"; pin: z.infer<typeof chatSharePinSchema> }
+  | { kind: "pinned"; pin: ProtectedChatSharePin }
   | { kind: "invalid" };
 export type ProtectedChatShareExpectation = ProtectedChatRef & { view: ProtectedChatShareView };
 export type ProtectedChatShareTarget = ProtectedChatShareExpectation & {
@@ -41,6 +47,33 @@ type ShareReadTables = {
     granted_at: number;
   };
 };
+
+const pinContext = (ref: ProtectedChatRef) =>
+  protectedStorageValueContext("protected_chat_share_pins", "pin_json", [
+    ref.ownerProfileId,
+    ref.chatId,
+  ]);
+
+export function writeProtectedChatSharePin(
+  db: DatabaseSync,
+  ref: ProtectedChatRef,
+  pin: ProtectedChatSharePin,
+): void {
+  const pinJson = sealSqliteStoragePlaintext(
+    db,
+    JSON.stringify(chatSharePinSchema.parse(pin)),
+    pinContext(ref),
+  );
+  executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<ShareReadTables>(db)
+      .insertInto("protected_chat_share_pins")
+      .values({ owner_profile_id: ref.ownerProfileId, chat_id: ref.chatId, pin_json: pinJson })
+      .onConflict((conflict) =>
+        conflict.columns(["owner_profile_id", "chat_id"]).doUpdateSet({ pin_json: pinJson }),
+      ),
+  );
+}
 
 export function hasProtectedChatShareGrant(
   db: DatabaseSync,
@@ -97,14 +130,7 @@ export function readProtectedChatShareView(
   }
   let json: string;
   try {
-    json = openSqliteStorageText(
-      db,
-      row.pin_json,
-      protectedStorageValueContext("protected_chat_share_pins", "pin_json", [
-        ref.ownerProfileId,
-        ref.chatId,
-      ]),
-    );
+    json = openSqliteStorageText(db, row.pin_json, pinContext(ref));
   } catch {
     return { kind: "invalid" };
   }

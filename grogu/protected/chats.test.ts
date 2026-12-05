@@ -13,6 +13,7 @@ import {
   createSessionEntryWithTranscript,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
+  patchSessionEntryCore,
   replaceTranscriptEvents,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
@@ -1688,7 +1689,12 @@ void test("a pinned shared chat reads only the verified native history, without 
   const events = await rawEvents(parent.id);
   const { generation } = await readSessionTranscriptWatermarkAsync(scope);
   assert.ok(generation);
+  const epoch = randomUUID();
+  await patchSessionEntryCore(scope, () => ({ protectedShareDisclosureEpoch: epoch }), {
+    preserveActivity: true,
+  });
   const reference = {
+    epoch,
     eventCount: events.length,
     digest: digestTranscriptRecords(events),
     generation,

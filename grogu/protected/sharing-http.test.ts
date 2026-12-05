@@ -64,6 +64,7 @@ import {
 } from "../../packages/gateway-protocol/src/protected.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
 import {
+  appendTranscriptEvent,
   appendTranscriptMessages,
   loadTranscriptEvents,
   patchSessionEntryCore,
@@ -4485,6 +4486,256 @@ void test("a restored share without its required native epoch match cannot claim
   assert.equal((await call("recipient", `${sharedPath}/artifacts`)).status, 404);
 });
 
+void test("explicit reshare fences the old projection and keeps a split pin denied after restart", async (t) => {
+  const origin = "https://alcove.example";
+  const directory = await mkdtemp(
+    path.join(process.env.OPENCLAW_PROTECTED_ISOLATED_SOCKET_DIR ?? "/tmp", "gsr-"),
+  );
+  const socketPath = path.join(directory, "entry.sock");
+  const transport = createProtectedRuntimeDisclosureTransport(socketPath);
+  const fixture = await createSharingFixture(t, undefined, undefined, {
+    proxyDisclosures: transport.register,
+  });
+  const { chats, databasePath, id, call, ok, restart } = fixture;
+  await fixture.app.startAutomations(() => {});
+  let bound = transport.bind(fixture.app, t.signal);
+  const listen = async (server: Server) => {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return `http://127.0.0.1:${address.port}`;
+  };
+  const runtimeUrl = await listen(
+    createProtectedServer(origin, (request, settled) => bound.fetch(request, settled)),
+  );
+  const finishRead = createDeferredCore();
+  let publicClosed = createDeferredCore();
+  const disclosures = createProtectedEntryDisclosures();
+  const entry = createProtectedReleaseEntry({
+    origin,
+    runtimeUrl,
+    disclosures,
+    async fetch(input, init) {
+      const response = await fetch(input, init);
+      if (!new Headers(init?.headers).has("x-test-hold") || !response.ok) {
+        return response;
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return new Response(
+        new ReadableStream({
+          start: (controller) => controller.enqueue(bytes),
+          async pull(controller) {
+            await finishRead.promise;
+            controller.close();
+          },
+        }),
+        response,
+      );
+    },
+  });
+  const control = await createProtectedDeploymentControl(
+    socketPath,
+    entry.control,
+    "entry",
+    disclosures,
+    (target, generation, signal, localClosed, publish) =>
+      entry.closeDisclosureAdmission(target, generation, signal, localClosed, (phase) => {
+        publish(phase);
+        if (phase === "closing") {
+          publicClosed.resolve();
+        }
+      }),
+  );
+  t.after(async () => {
+    finishRead.resolve();
+    await control.close();
+    await rm(directory, { recursive: true });
+  });
+  const publicUrl = await listen(createProtectedServer(origin, entry.fetch));
+  const remote = (member: Member, route: string, method = "GET", hold = false) =>
+    fetch(`${publicUrl}/api/protected/v1${route}`, {
+      method,
+      headers: {
+        origin,
+        "x-test-subject": subjects[member],
+        "x-grogu-profile": id(member),
+        "x-alcove-capabilities": "sharing-v1",
+        ...(hold && { "x-test-hold": "1" }),
+      },
+    });
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const owner = { profileId: id("owner"), assertCurrent() {} };
+  const scope = { ...chats.scope(owner, chat.id), sessionId: chat.id };
+  const epoch = async () => (await chats.readEntry(owner, chat.id)).protectedShareDisclosureEpoch;
+  const append = (text: string) =>
+    appendTranscriptMessages(scope, { messages: [{ message: { role: "user", content: text } }] });
+  const route = `/chats/${chat.id}/share`;
+  const shared = `/shared/chats/${owner.profileId}/${chat.id}`;
+  const publish = () => remote("owner", route, "POST");
+  const read = (member: Member = "recipient") => remote(member, shared);
+  const texts = async (response: Response) =>
+    (await ok(response)).chat.messages.map((message: ProtectedMessage) => message.text);
+  const sql = (statement: string) => {
+    const db = new DatabaseSync(databasePath);
+    try {
+      db.exec(statement);
+    } finally {
+      db.close();
+    }
+  };
+  await append("First published message");
+  const { share } = await ok(await publish());
+  assert.equal(await epoch(), undefined, "a new link remains live");
+  for (const member of ["recipient", "second"] as const) {
+    await ok(await remote(member, `/shares/${share.id}/claim`, "POST"));
+  }
+  const originalShare = (await ok(await call("owner", route))).share;
+  assert.equal((await call("owner", route, { method: "POST" })).status, 503);
+  assert.deepEqual((await ok(await publish())).share, originalShare);
+  const firstEpoch = await epoch();
+  assert.ok(firstEpoch);
+  await append("Next message");
+  assert.deepEqual(await texts(await read()), ["First published message"]);
+
+  const old = await remote("recipient", shared, "GET", true);
+  publicClosed = createDeferredCore();
+  const refresh = publish();
+  try {
+    await publicClosed.promise;
+    assert.equal(await epoch(), firstEpoch, "the native epoch cannot precede response settlement");
+    assert.equal((await read()).status, 503);
+  } finally {
+    finishRead.resolve();
+  }
+  assert.deepEqual(await texts(old), ["First published message"]);
+  assert.deepEqual((await ok(await refresh)).share, originalShare);
+  assert.notEqual(await epoch(), firstEpoch);
+  assert.deepEqual(await texts(await read()), ["First published message", "Next message"]);
+  assert.equal((await remote("recipient", `${shared}/artifacts`)).status, 404);
+
+  const goodEpoch = await epoch();
+  await append("Visible only after explicit recovery");
+  sql(`CREATE TRIGGER refuse_pin BEFORE UPDATE ON protected_chat_share_pins
+    BEGIN SELECT RAISE(ABORT, 'synthetic pin refusal'); END`);
+  try {
+    assert.equal((await publish()).ok, false);
+  } finally {
+    sql("DROP TRIGGER refuse_pin");
+  }
+  const splitEpoch = await epoch();
+  assert.ok(splitEpoch);
+  assert.notEqual(splitEpoch, goodEpoch, "the native marker precedes the failed shared write");
+  assert.equal((await read()).status, 404);
+  await restart();
+  bound = transport.bind(fixture.app, t.signal);
+  assert.equal(await epoch(), splitEpoch);
+  assert.equal((await read()).status, 404);
+  assert.deepEqual(await texts(await call("owner", `/chats/${chat.id}`)), [
+    "First published message",
+    "Next message",
+    "Visible only after explicit recovery",
+  ]);
+  assert.deepEqual((await ok(await publish())).share, originalShare);
+
+  const recoveredEpoch = await epoch();
+  await appendTranscriptEvent(scope, {
+    type: "compaction",
+    id: randomUUID(),
+    timestamp: new Date().toISOString(),
+    summary: "Not part of the published cutoff",
+  });
+  assert.equal(await epoch(), recoveredEpoch);
+  assert.equal((await texts(await read())).length, 3);
+  await replaceTranscriptEvents(scope, await loadTranscriptEvents(scope));
+  assert.equal(await epoch(), recoveredEpoch);
+  assert.equal((await read()).status, 404, "rewriting even identical bytes retires the pin");
+
+  let revokedLinkId: string | undefined;
+  for (const rotate of [true, false]) {
+    const pending = holdNextNativeReply(
+      t,
+      (command) =>
+        command.type === "session.entry.patch.commit" &&
+        isRecord(command.input) &&
+        isRecord(command.input.next) &&
+        typeof command.input.next.protectedShareDisclosureEpoch === "string",
+    );
+    const reshare = publish();
+    const release = await Promise.race([
+      pending,
+      reshare.then((response) => assert.fail(`Reshare returned early: ${response.status}`)),
+    ]);
+    try {
+      await ok(
+        await call("owner", rotate ? `${route}/recipients/${id("recipient")}` : route, {
+          method: "DELETE",
+        }),
+        rotate ? 200 : 204,
+      );
+    } finally {
+      release();
+    }
+    assert.equal((await reshare).status, 409);
+    t.mock.restoreAll();
+    assert.equal((await read("second")).status, 404);
+    const current = (await ok(await call("owner", route))).share;
+    if (rotate) {
+      assert.notEqual(current.id, originalShare.id);
+      revokedLinkId = current.id;
+      assert.deepEqual(
+        current.recipients,
+        originalShare.recipients.filter(
+          (grant: { personId: string }) => grant.personId !== id("recipient"),
+        ),
+      );
+      assert.equal(
+        (await remote("recipient", `/shares/${originalShare.id}/claim`, "POST")).status,
+        404,
+      );
+      assert.deepEqual((await ok(await publish())).share, current);
+      assert.equal((await read()).status, 404);
+      assert.equal((await read("second")).status, 200);
+    } else {
+      assert.equal(current, null);
+    }
+  }
+  const revokedEpoch = await epoch();
+  assert.ok(revokedEpoch);
+  assert.ok(revokedLinkId);
+  sql(`CREATE TRIGGER refuse_pin_insert BEFORE INSERT ON protected_chat_share_pins
+    BEGIN SELECT RAISE(ABORT, 'synthetic pin insert refusal'); END`);
+  try {
+    assert.equal((await publish()).ok, false);
+    assert.equal((await ok(await call("owner", route))).share, null);
+    assert.notEqual(await epoch(), undefined);
+  } finally {
+    sql("DROP TRIGGER refuse_pin_insert");
+  }
+  const { share: recreated } = await ok(await publish());
+  assert.notEqual(recreated.id, revokedLinkId);
+  const recreatedEpoch = await epoch();
+  assert.ok(recreatedEpoch);
+  assert.notEqual(recreatedEpoch, revokedEpoch);
+  assert.deepEqual(recreated.recipients, []);
+  await ok(await remote("recipient", `/shares/${recreated.id}/claim`, "POST"));
+  assert.deepEqual(await texts(await read()), [
+    "First published message",
+    "Next message",
+    "Visible only after explicit recovery",
+  ]);
+  assert.equal((await remote("second", `/shares/${revokedLinkId}/claim`, "POST")).status, 404);
+  assert.equal((await read("second")).status, 404);
+});
+
 void test("chat links grant live read-only access until revoked", async (t) => {
   const {
     stateDir,
@@ -4595,7 +4846,7 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   assert.match(share.id, /^[A-Za-z0-9_-]{43}$/u);
   assert.equal(share.path, `/s/${share.id}`);
   assert.deepEqual(share.recipients, []);
-  const again = await ok(await call("owner", `/chats/${chat.id}/share`, { method: "POST" }));
+  const again = await ok(await call("owner", `/chats/${chat.id}/share`));
   assert.equal(again.share.id, share.id);
   assert.equal((await call("recipient", `/chats/${chat.id}/share`)).status, 404);
 

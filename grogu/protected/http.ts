@@ -143,6 +143,10 @@ import { redactSensitiveText } from "../../src/logging/redact.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
+import {
+  matchesProtectedChatShare,
+  type ProtectedChatShareView,
+} from "../../src/state/protected-chat-share-view.js";
 import { protectedFeedbackRetentionMs, uuidPattern } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
@@ -285,7 +289,7 @@ import {
   createProtectedChatDisclosures,
   kindDisclosureHeader,
   personalConnectionsSettingsPath,
-  settingsFenceDisclosureKind,
+  entryFenceReadyKind,
   type ProtectedChatDisclosureKind,
   type ProtectedChatTarget,
   type ProtectedChatWriteAdmission,
@@ -6697,8 +6701,7 @@ export function createProtectedHttp(options: {
     onSettled?: OnProtectedResponseSettled,
     withClosedAdmission?: WithClosedProtectedChatAdmission,
   ): Promise<Response> => {
-    const settingsFenceReady =
-      request.headers.get(kindDisclosureHeader) === settingsFenceDisclosureKind;
+    const entryFenceReady = request.headers.get(kindDisclosureHeader) === entryFenceReadyKind;
     const holdAtEntry = options.proxyDisclosures?.(request);
     let automationCatalog = catalogFor(request);
     const timing = createProtectedTurnTiming(performance.now());
@@ -8144,7 +8147,7 @@ export function createProtectedHttp(options: {
         if (!isProtectedPersonalConnectionsSettingsUpdate(update)) {
           return invalid();
         }
-        if (update.enabled && !settingsFenceReady) {
+        if (update.enabled && !entryFenceReady) {
           return settingsUnavailable();
         }
         const owner = await settingsOwner();
@@ -9063,7 +9066,7 @@ export function createProtectedHttp(options: {
               current.assertOwner,
             );
             const host =
-              settingsFenceReady && !state?.enabled && lifecycleRevision
+              entryFenceReady && !state?.enabled && lifecycleRevision
                 ? qualifiedMessagesHost(owner, session.sessionHash)
                 : undefined;
             if (
@@ -11881,20 +11884,17 @@ export function createProtectedHttp(options: {
       const readShareView = async (
         owner: ReturnType<typeof ownerAuthority>,
         chatId: string,
-        view: import("../../src/state/protected-chat-share-view.js").ProtectedChatShareView,
+        view: ProtectedChatShareView,
       ) => {
         if (view.kind === "invalid") {
           return { kind: "unavailable" } as const;
         }
         try {
-          const entry = await chats.readEntry(owner, chatId);
           if (view.kind === "pinned") {
-            const chat =
-              entry.protectedShareDisclosureEpoch === view.pin.epoch
-                ? await chats.readPinnedSharedChat(owner, chatId, view.pin)
-                : undefined;
+            const chat = await chats.readPinnedSharedChat(owner, chatId, view.pin);
             return chat ? ({ kind: "pinned", chat } as const) : ({ kind: "unavailable" } as const);
           }
+          const entry = await chats.readEntry(owner, chatId);
           if (entry.protectedShareDisclosureEpoch !== undefined) {
             return { kind: "unavailable" } as const;
           }
@@ -12622,7 +12622,7 @@ export function createProtectedHttp(options: {
       }
       if (rest === "share" || rest?.startsWith("share/")) {
         requireSharing();
-        if ((await chats.read(authority, id)).main && method === "POST") {
+        if (isProtectedMainChat(chatEntry) && method === "POST") {
           throw new ProtectedError(403, "main_private", "Main is private and cannot be shared.");
         }
         const ref = { ownerProfileId: profile.id, chatId: id };
@@ -12636,7 +12636,6 @@ export function createProtectedHttp(options: {
           return json(response);
         }
         if (rest === "share" && method === "POST") {
-          holdLocalChatDisclosure(ref);
           if (runs.has(id) || mutations.has(id)) {
             throw new ProtectedError(409, "busy", "Try sharing again in a moment.");
           }
@@ -12644,11 +12643,113 @@ export function createProtectedHttp(options: {
           try {
             const now = Date.now();
             const existing = await sharing("protectedSharing.read", ref);
-            const created = existing
-              ? { share: existing }
-              : await storeSharingEntry(`chat-share:${id}:${now}`, () =>
-                  sharing("protectedSharing.create", { ...ref, now, storageOverheadBytes }),
-                );
+            const entry = existing ? chatEntry : await chats.readEntry(authority, id);
+            if (existing || entry.protectedShareDisclosureEpoch !== undefined) {
+              const { lifecycleRevision } = entry;
+              if (!entryFenceReady || !holdAtEntry || !withClosedAdmission) {
+                unavailable("The live disclosure fence is required to refresh this link.");
+              }
+              if (!lifecycleRevision) {
+                return notFound();
+              }
+              const result = await withClosedAdmission(
+                ref,
+                request.signal,
+                async (fence) => {
+                  const assertFenced = () => {
+                    assertCurrent();
+                    assertStorageHostCurrent?.();
+                    fence.assertCurrent(ref);
+                  };
+                  const resolve = (shareId: string) =>
+                    runProtectedSharing(
+                      options.stateDir,
+                      "protectedSharing.resolve",
+                      { profileId: profile.id, shareId },
+                      assertFenced,
+                    );
+                  const changed = () => {
+                    throw new ProtectedError(
+                      409,
+                      "share_changed",
+                      "The share changed. Reload it before sharing again.",
+                    );
+                  };
+                  await checkGrant(assertFenced);
+                  const current = existing && (await resolve(existing.shareId));
+                  if (
+                    existing &&
+                    (!current ||
+                      current.access !== "owner" ||
+                      current.ownerProfileId !== ref.ownerProfileId ||
+                      current.chatId !== ref.chatId ||
+                      current.view.kind === "invalid")
+                  ) {
+                    return changed();
+                  }
+                  return await chats.withRefreshedSharePin(
+                    { profileId: profile.id, assertCurrent: assertFenced },
+                    id,
+                    lifecycleRevision,
+                    fence.signal,
+                    async (pin) => {
+                      await checkGrant(assertFenced);
+                      let shareId: string;
+                      if (existing && current) {
+                        const committed = await runProtectedSharing(
+                          options.stateDir,
+                          "protectedSharing.refreshPin",
+                          { ...ref, shareId: existing.shareId, view: current.view, pin },
+                          assertFenced,
+                        );
+                        if (!committed) {
+                          return changed();
+                        }
+                        shareId = existing.shareId;
+                      } else {
+                        const created = await storeSharingEntry(`chat-share:${id}:${now}`, () =>
+                          runProtectedSharing(
+                            options.stateDir,
+                            "protectedSharing.create",
+                            { ...ref, now, storageOverheadBytes, pin },
+                            assertFenced,
+                          ),
+                        );
+                        if (!created) {
+                          return changed();
+                        }
+                        shareId = created.share.shareId;
+                      }
+                      const saved = await resolve(shareId);
+                      if (
+                        !saved ||
+                        !matchesProtectedChatShare(saved, { ...ref, view: { kind: "pinned", pin } })
+                      ) {
+                        return changed();
+                      }
+                      const share = await sharing("protectedSharing.read", ref);
+                      if (share?.shareId !== shareId) {
+                        return changed();
+                      }
+                      return share;
+                    },
+                  );
+                },
+                "refuse_active_writes",
+              );
+              if (result.status !== "completed") {
+                throw new ProtectedError(409, "busy", "Try sharing again in a moment.");
+              }
+              await revalidate();
+              const response: ProtectedChatShareResponse = {
+                share: projectProtectedChatShare(result.value),
+              };
+              return json(response);
+            }
+            holdLocalChatDisclosure(ref);
+            const created = await storeSharingEntry(`chat-share:${id}:${now}`, () =>
+              sharing("protectedSharing.create", { ...ref, now, storageOverheadBytes }),
+            );
             await revalidate();
             if (!created) {
               throw new ProtectedError(

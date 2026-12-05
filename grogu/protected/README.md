@@ -1961,6 +1961,20 @@ which records a durable read-only grant. Recipients list their grants with
 files, and widgets under `/api/protected/v1/shared/chats/:ownerId/:chatId`.
 They cannot write to, run, or pay for the chat.
 
+For an ordinary chat that already has a link, an explicit `POST .../share`
+refreshes the same link to the current committed chat history. It preserves the
+link ID and existing grants. The service waits for older recipient responses to
+settle before publishing the refreshed view. New messages are not included until
+the owner shares again. Pinned views do not serve linked files, widgets, or
+artifacts without proof of their exact version. `GET .../share` reads link
+information without changing the view.
+
+If the native chat and the share store do not agree on the saved cutoff, the
+link does not disclose chat content. The owner can retry the explicit share
+to publish a fresh cutoff. If the owner revoked the old link, sharing again
+creates a new link with a verified cutoff and no existing grants. The revoked
+link stays disabled. This does not change owner history, exports, or forks.
+
 `DELETE .../share/recipients/:personId` removes one recipient and rotates the
 link, so the removed member cannot claim the old URL again. `DELETE
 .../share` disables the link and revokes every grant. Renaming keeps the link.

@@ -156,7 +156,7 @@ def close_workspace(workspace):
     raise RuntimeError("The disposable workspace did not settle.")
 
 
-def owner_fixture():
+def owner_fixture(web_search=False):
     workspace = {"workspaceId": str(uuid.uuid4())}
     job = {**workspace, "jobId": str(uuid.uuid4())}
     require(exchange("workspace.open", **workspace, memberKey=str(uuid.uuid4())) == {"opened": True},
@@ -165,10 +165,9 @@ def owner_fixture():
     def inference(phase, **fields):
         return exchange("owner.inference", **job, action={"phase": phase, **fields})
 
-    try:
-        require(exchange("owner.start", **job, model=OWNER_MODEL, prompt=OWNER_PROMPT)
-                == {"accepted": True}, "The disposable owner job was not admitted.")
-        deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 60
+
+    def read_request():
         request = bytearray()
         total = None
         while time.monotonic() < deadline:
@@ -190,7 +189,26 @@ def owner_fixture():
                 break
         else:
             raise RuntimeError("The disposable SDK did not request inference.")
-        body = json.loads(request)
+        return json.loads(request)
+
+    def respond(stream, disposition):
+        require(inference("status", status=200) == {"accepted": True}
+                and inference("data", data=base64.b64encode(stream.encode()).decode("ascii"))
+                == {"accepted": True} and inference(disposition) == {"accepted": True},
+                "The disposable SDK refused the fixed inference response.")
+
+    def completion(frames):
+        return "".join(
+            "data: " + json.dumps({"id": OWNER_MODEL, "object": "chat.completion.chunk",
+                                  "created": 1, "model": OWNER_MODEL, **frame}) + "\n\n"
+            for frame in frames
+        ) + "data: [DONE]\n\n"
+
+    try:
+        require(exchange("owner.start", **job, model=OWNER_MODEL, prompt=OWNER_PROMPT,
+                         **({"webSearch": True} if web_search else {}))
+                == {"accepted": True}, "The disposable owner job was not admitted.")
+        body = read_request()
         users = [item["content"] for item in body["messages"] if item["role"] == "user"]
         require(body["model"] == OWNER_MODEL and body["stream"] is True
                 and users and isinstance(users[-1], str) and OWNER_PROMPT in users[-1],
@@ -198,23 +216,43 @@ def owner_fixture():
         require(exchange("workspace.output", **job, offset=0, limit=1024)
                 == {"data": "", "totalBytes": 0, "eof": False},
                 "The pending owner job lost its live output boundary.")
+        expected_tools = ["web_search"] if web_search else []
+        require([item["function"]["name"] for item in body.get("tools", [])] == expected_tools,
+                "The disposable SDK did not negotiate the expected tools.")
 
-        frames = (
+        if web_search:
+            call_id = "call_retained_weather"
+            query = "synthetic weather"
+            search_result = "Fixed result from the disposable host."
+            respond(completion((
+                {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [
+                    {"index": 0, "id": call_id, "type": "function", "function": {
+                        "name": "web_search", "arguments": json.dumps({"query": query}),
+                    }},
+                ]}, "finish_reason": None}]},
+                {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+            )), "continue")
+            require(read_request() == {
+                "type": "alcove.tool", "id": call_id, "name": "web_search",
+                "arguments": {"query": query},
+            }, "The disposable SDK did not send the exact search call through the job socket.")
+            respond("data: " + json.dumps({
+                "resultType": "success", "textResultForLlm": search_result,
+            }) + "\n\n", "continue")
+            follow_up = read_request()
+            last = follow_up["messages"][-1]
+            require(follow_up["model"] == OWNER_MODEL and follow_up["stream"] is True
+                    and last["role"] == "tool" and last["tool_call_id"] == call_id
+                    and search_result in json.dumps(last["content"]),
+                    "The disposable SDK did not feed the fixed host result into its next request.")
+
+        respond(completion((
             {"choices": [{"index": 0, "delta": {"role": "assistant", "content": OWNER_REPLY},
                           "finish_reason": None}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
             {"choices": [], "usage": {"prompt_tokens": 17, "completion_tokens": 4,
                                        "total_tokens": 21}},
-        )
-        stream = "".join(
-            "data: " + json.dumps({"id": OWNER_MODEL, "object": "chat.completion.chunk",
-                                  "created": 1, "model": OWNER_MODEL, **frame}) + "\n\n"
-            for frame in frames
-        ) + "data: [DONE]\n\n"
-        require(inference("status", status=200) == {"accepted": True}
-                and inference("data", data=base64.b64encode(stream.encode()).decode("ascii"))
-                == {"accepted": True} and inference("finish") == {"accepted": True},
-                "The disposable SDK refused the fixed inference response.")
+        )), "finish")
 
         output = bytearray()
         while time.monotonic() < deadline:
@@ -265,10 +303,11 @@ def probe(phase, child, owner_copilot=False):
         raise RuntimeError("The disposable worker did not reach boot-authenticated readiness.")
     expected = {"ready": True} if phase == "next" else {"error": "not-ready"}
     if owner_copilot:
-        require(exchange("readiness.owner") == expected,
+        owner_ready = {"ready": True} if owner_copilot == "search" else expected
+        require(exchange("readiness.owner") == owner_ready,
                 "The boot did not advertise the expected owner capability.")
-        if phase == "next":
-            return owner_fixture()
+        if owner_ready == {"ready": True}:
+            return owner_fixture(web_search=owner_copilot == "search" and phase == "next")
         require(exchange("owner.start", workspaceId=str(uuid.uuid4()), jobId=str(uuid.uuid4()),
                          model=OWNER_MODEL, prompt=OWNER_PROMPT) == expected,
                 "The legacy worker did not refuse owner execution.")
@@ -318,8 +357,11 @@ def run_boot(stage, launcher, phase, owner_copilot=False):
         listener.bind(ENDPOINT)
         listener.listen(4)
         try:
+            args = [str(launcher), str(stage), str(launcher.parent), phase, str(listener.fileno())]
+            if owner_copilot == "search" and phase == "old":
+                args.append("--previous-owner-media")
             child = subprocess.Popen(
-                [str(launcher), str(stage), str(launcher.parent), phase, str(listener.fileno())],
+                args,
                 pass_fds=(listener.fileno(),), stdout=subprocess.PIPE,
             )
             try:
@@ -348,8 +390,9 @@ def main(stage, inputs, pin, owner_copilot=False):
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
-    require(run_boot(stage, launcher, "old", owner_copilot) == 0,
-            "The legacy guest unexpectedly ran the selected Copilot job.")
+    old_count = run_boot(stage, launcher, "old", owner_copilot)
+    require((old_count > 0) if owner_copilot == "search" else (old_count == 0),
+            "The previous guest did not prove its expected Copilot route.")
     old = private(disk, stat.S_IFREG, 0o600)
     count = run_boot(stage, launcher, "next", owner_copilot)
     new = private(disk, stat.S_IFREG, 0o600)
@@ -362,6 +405,9 @@ def main(stage, inputs, pin, owner_copilot=False):
     receipt = {"oldBoot": True, "sameDisk": True, "events": count, "diskRemoved": True}
     if owner_copilot:
         receipt["ownerCopilot"] = True
+    if owner_copilot == "search":
+        receipt["oldOwnerEvents"] = old_count
+        receipt["ownerWebSearch"] = True
     print(json.dumps(receipt))
 
 
@@ -371,9 +417,11 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        require(len(sys.argv) == 4 or sys.argv[4:] == ["--owner-copilot"],
-                "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA [--owner-copilot]")
-        main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], len(sys.argv) == 5)
+        require(len(sys.argv) == 4 or sys.argv[4:] in (["--owner-copilot"], ["--owner-copilot-search"]),
+                "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
+                "[--owner-copilot|--owner-copilot-search]")
+        owner_mode = "search" if sys.argv[4:] == ["--owner-copilot-search"] else len(sys.argv) == 5
+        main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], owner_mode)
     except KeyboardInterrupt:
         sys.exit("Disposable proof interrupted; retain the run directory for reconciliation.")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:

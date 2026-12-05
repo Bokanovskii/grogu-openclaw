@@ -10,6 +10,8 @@ export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
 export const MEMBER_WORKER_TOOL_RESULT_BYTES = 24 * 1024;
+export const OWNER_WORKER_INFERENCE_REQUEST_BYTES = 96 * 1024;
+export const OWNER_WORKER_EXTENDED_PROMPT = "The host supplies the conversation for this turn.";
 export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
 
 const acceptanceSettlementSchema = Type.Object(

@@ -20,6 +20,8 @@ import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
+  OWNER_WORKER_EXTENDED_PROMPT,
+  OWNER_WORKER_INFERENCE_REQUEST_BYTES as requestLimit,
   OWNER_MEMBER_CONTEXT_TOOL,
   OWNER_RESEARCH_TOOL,
   ownerWorkerToolLimit,
@@ -27,7 +29,6 @@ import {
 import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.js";
 import { ownerScriptTools, type OwnerScriptToolName } from "./script-tools/contract.js";
 
-const requestLimit = 96 * 1024;
 const responseLimit = 4 * 1024 * 1024;
 const ownerAutomationNames = new Set<string>([
   ATTACHMENT_TOOL_NAME,
@@ -382,17 +383,18 @@ export function createOwnerWorkerInference(options: {
   ) => Promise<string>;
   automationTools?: readonly OwnerAutomationTool[];
   images?: readonly ImageContent[];
+  extendedContext?: { prompt: string; size: number; maxOutputTokens: number };
   fetch?: typeof globalThis.fetch;
 }) {
-  const { authority, model, reasoningEffort, resolveCredential } = options;
+  const { authority, model, reasoningEffort, resolveCredential, extendedContext } = options;
   const copilot = options.provider === "github-copilot";
   const images: ResponseInputImage[] = (options.images ?? []).map(({ mimeType, data }) => ({
     type: "input_image",
     image_url: `data:${mimeType};base64,${data}`,
     detail: "auto",
   }));
-  if (images.length && !copilot) {
-    throw new Error("Owner image inputs require Copilot Responses.");
+  if ((images.length || extendedContext) && !copilot) {
+    throw new Error("Owner image inputs and extended context require Copilot Responses.");
   }
   const webSearch = copilot ? options.webSearch : undefined;
   const skills = copilot ? options.skills : undefined;
@@ -556,16 +558,31 @@ export function createOwnerWorkerInference(options: {
         output: continuation.output,
       });
     } else if (copilot) {
-      const lastUser = images.length ? messages.findLastIndex(({ role }) => role === "user") : -1;
-      if (images.length && lastUser < 0) {
+      const needsHostInput = images.length > 0 || extendedContext !== undefined;
+      const lastUser = needsHostInput ? messages.findLastIndex(({ role }) => role === "user") : -1;
+      if (needsHostInput && lastUser < 0) {
         throw invalidRequest();
       }
       previousInput = messages.map(({ role, content }, index): CopilotInput => {
         const text =
           typeof content === "string" ? content : content.map((part) => part.text).join("");
-        return index === lastUser
-          ? { role: "user", content: [{ type: "input_text", text }, ...images] }
-          : { role, content: text };
+        if (index !== lastUser) {
+          return { role, content: text };
+        }
+        let prompt = text;
+        if (extendedContext) {
+          // The SDK may prepend its own context to the final user message.
+          if (
+            text !== OWNER_WORKER_EXTENDED_PROMPT &&
+            !text.endsWith(`\n\n${OWNER_WORKER_EXTENDED_PROMPT}`)
+          ) {
+            throw invalidRequest();
+          }
+          prompt = text.slice(0, -OWNER_WORKER_EXTENDED_PROMPT.length) + extendedContext.prompt;
+        }
+        return images.length
+          ? { role: "user", content: [{ type: "input_text", text: prompt }, ...images] }
+          : { role: "user", content: prompt };
       });
     }
     const onReasoningSummary =
@@ -581,6 +598,7 @@ export function createOwnerWorkerInference(options: {
             input: previousInput,
             stream: true,
             store: false,
+            ...(extendedContext && { max_output_tokens: extendedContext.maxOutputTokens }),
             ...(preserveReasoning && { include: ["reasoning.encrypted_content"] }),
             ...(offered.length
               ? {
@@ -605,6 +623,16 @@ export function createOwnerWorkerInference(options: {
             enable_thinking: false,
           },
     );
+    if (
+      extendedContext &&
+      Buffer.byteLength(body) > extendedContext.size - extendedContext.maxOutputTokens
+    ) {
+      throw new ProtectedError(
+        422,
+        "invalid_request",
+        "This turn exceeds its Copilot context budget.",
+      );
+    }
     const credential = await resolveCredential(signal);
     await authority.revalidate();
     check();

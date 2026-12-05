@@ -59,6 +59,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       },
     },
   });
+  let longContextSurcharge = true;
   t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
     namedExports: {
       ...copilotApi,
@@ -84,8 +85,8 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       isCopilotCatalogModelVisible: () => true,
       getCopilotCatalogContextSizes: () => ({
         options: [272_000, 872_000],
-        default: 272_000,
-        longContextSurcharge: true,
+        default: longContextSurcharge ? 272_000 : 872_000,
+        longContextSurcharge,
       }),
     },
   });
@@ -174,6 +175,8 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   accountChecks = 0;
   const prompts: string[] = [];
   const embeddedProviders: string[] = [];
+  const extendedText = `Extended context fixture. ${"漢".repeat(14_000)}`;
+  let extendedDispatches = 0;
   const documentText = `Synthetic document marker. ${"Page contents. ".repeat(188)}`;
   let documentsReady = false;
   let documentDispatches = 0;
@@ -225,6 +228,15 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       },
       async runOwnerCopilotTurn(invocation, input) {
         await invocation.revalidate();
+        if (input.extendedContext) {
+          extendedDispatches++;
+          assert.ok(input.prompt.includes(extendedText));
+          assert.ok(input.prompt.includes("First-turn owner-wide reply."));
+          assert.equal(input.extendedContext.size, 872_000);
+          assert.ok(input.onProviderUsage);
+          input.onProviderUsage({ input: 14_010, output: 4 });
+          return "Extended reply.";
+        }
         if (input.images) {
           imageDispatches++;
           try {
@@ -457,26 +469,6 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.equal(accountChecks, 0);
   const f15Capabilities =
     "sharing-v1, model-accounts-server-v1, model-context-v1, specialist-stream-v1, automation-conversations-v1";
-  const nonDefault = await call(
-    "admin",
-    `/chats/${chat.id}/turns`,
-    {
-      method: "POST",
-      body: {
-        text: "Use the embedded route for this context override.",
-        provider: "github-copilot",
-        model: luna,
-        account: "server",
-        thinking: "off",
-        contextSize: 872_000,
-      },
-    },
-    f15Capabilities,
-  );
-  assert.equal(nonDefault.status, 200);
-  assert.match(await nonDefault.text(), /"code":"provider_unavailable"/);
-  assert.deepEqual(embeddedProviders, ["github-copilot"]);
-  assert.equal(prompts.length, 0);
   for (const [text, reply, route] of [
     ["First question.", "First reply.", { provider: "sparky", model: "synthetic" }],
     ["What was my first question?", "Second reply.", { provider: "sparky", model: "synthetic" }],
@@ -763,7 +755,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.equal(revoked.status, 403);
   assert.equal(await fixture.errorCode(revoked), "model_account_grant_unavailable");
   assert.equal(prompts.length, 6);
-  assert.deepEqual(embeddedProviders, ["github-copilot"]);
+  assert.deepEqual(embeddedProviders, []);
 
   const { chat: secondChat } = await ok(
     await call("admin", "/chats", { method: "POST", body: {} }),
@@ -800,19 +792,25 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     ).text(),
     /"type":"delta","text":"Owner-wide reply\."/,
   );
-  assert.match(
-    await (
-      await call(
-        "admin",
-        "/first-turns",
-        { method: "POST", body: { ...ownerWideBody, requestId: randomUUID() } },
-        `${f15Capabilities}, first-turn-v1`,
-      )
-    ).text(),
-    /"type":"delta","text":"First-turn owner-wide reply\."/,
+  const firstOwnerResponse = await call(
+    "admin",
+    "/first-turns",
+    { method: "POST", body: { ...ownerWideBody, requestId: randomUUID() } },
+    `${f15Capabilities}, first-turn-v1`,
   );
+  const firstOwnerEvents = (await firstOwnerResponse.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(
+    firstOwnerEvents.some(
+      (event) => event.type === "delta" && event.text === "First-turn owner-wide reply.",
+    ),
+  );
+  const extendedChatId = firstOwnerEvents.find((event) => event.type === "start")?.chatId;
+  assert.equal(typeof extendedChatId, "string");
   assert.equal(prompts.length, 8);
-  assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
+  assert.deepEqual(embeddedProviders, ["github-copilot"]);
   await fixture.restart({ ownerCopilotScheduled: true });
   t.after(() => t.mock.timers.reset());
   const runScheduled = async (
@@ -890,7 +888,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   await deniedManual;
   await runScheduled(hiddenCall, hidden.id);
   assert.deepEqual(scheduledProfiles, [fixture.id("admin"), fixture.id("development")]);
-  assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
+  assert.deepEqual(embeddedProviders, ["github-copilot"]);
 
   await fixture.restart({ ownerCopilotScheduled: true });
   const research = await ok(await automationCall("/research"));
@@ -1186,4 +1184,49 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const imageHistory = await (await imageTurn("What was in the earlier image?", false)).text();
   assert.match(imageHistory, /"code":"provider_unavailable"/u);
   assert.equal(imageDispatches, 1);
+
+  longContextSurcharge = false;
+  const extended = await call(
+    "admin",
+    `/chats/${extendedChatId}/turns`,
+    {
+      method: "POST",
+      body: { ...ownerWideBody, text: extendedText, contextSize: 872_000 },
+    },
+    f15Capabilities,
+  );
+  assert.equal(extended.status, 200);
+  const extendedEvents = (await extended.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(extendedEvents.at(-1)?.type, "done", JSON.stringify(extendedEvents));
+  assert.ok(
+    extendedEvents.some((event) => event.type === "delta" && event.text === "Extended reply."),
+  );
+  assert.deepEqual(
+    extendedEvents.find((event) => event.type === "usage"),
+    {
+      type: "usage",
+      contextTokens: 14_010,
+      inputTokens: 14_010,
+      outputTokens: 4,
+      contextSize: 872_000,
+    },
+  );
+  const { usage: extendedUsage } = await ok(
+    await call("admin", `/chats/${extendedChatId}`, undefined, f15Capabilities),
+  );
+  assert.equal(extendedUsage?.contextSize, 872_000);
+  const standard = await call(
+    "admin",
+    `/chats/${extendedChatId}/turns`,
+    {
+      method: "POST",
+      body: { ...ownerWideBody, contextSize: 272_000 },
+    },
+    f15Capabilities,
+  );
+  assert.match(await standard.text(), /"code":"provider_unavailable"/u);
+  assert.equal(extendedDispatches, 1);
 });

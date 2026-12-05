@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createProtectedAgentCatalog } from "./agents.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
+import { OWNER_WORKER_EXTENDED_PROMPT } from "./member-worker-contract.js";
 import { createOwnerWorkerInference } from "./member-worker-owner-inference.js";
 
 const request = (model: string) =>
@@ -139,6 +140,34 @@ test("owner Copilot OAuth translates Responses into the installed SDK stream", a
     "\n\nFinal summary.",
   ]);
   assert.doesNotMatch(frames.join(""), /Private|summary|Checking/u);
+});
+
+test("owner extended context rejects an oversized provider request before credentials or dispatch", async (t) => {
+  const model = "fixture-model";
+  const infer = createOwnerWorkerInference({
+    authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
+    provider: "github-copilot",
+    baseUrl: "https://api.individual.githubcopilot.com",
+    model,
+    extendedContext: {
+      prompt: '"'.repeat(10_000),
+      size: 20_000,
+      maxOutputTokens: 1024,
+    },
+    resolveCredential: async () => assert.fail("Oversized input must not resolve credentials."),
+    fetch: async () => assert.fail("Oversized input must not reach Copilot."),
+  });
+  const guest = Buffer.from(
+    JSON.stringify({
+      model,
+      stream: true,
+      messages: [{ role: "user", content: OWNER_WORKER_EXTENDED_PROMPT }],
+    }),
+  );
+  await assert.rejects(infer(guest, t.signal).next(), {
+    code: "invalid_request",
+    message: "This turn exceeds its Copilot context budget.",
+  });
 });
 
 test("owner inference binds model and destination and refuses to replay provider backpressure", async (t) => {

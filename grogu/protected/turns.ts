@@ -105,6 +105,7 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { readWidgetDraftMetadata, WIDGET_DRAFT_MAX_CHARS } from "../../src/shared/widget-draft.js";
+import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { hostResultPostMessageSchema } from "../plugins/research-topics/member-publication.schema.js";
 import { nonblank } from "../plugins/research-topics/schema-fields.js";
@@ -251,6 +252,7 @@ export type ProtectedTurn = {
     scheduled?: true;
     history: readonly ProtectedMessage[];
     revalidateAccount?: () => Promise<void>;
+    resolveMemberResearchHistory?: HostSessionAccess["resolve"];
   };
   /** Admitted from the durable marker on the exact native chat, never from a tool grant. */
   privateReplay?: true;
@@ -277,7 +279,7 @@ export type ProtectedTurn = {
   automationChat?: AutomationsChatBindings;
   automationDraft?: AutomationsAuthoringBindings;
   researchTopics?: ResearchMemberBinding;
-  researchPass?: true;
+  researchPass?: ProtectedTopicOutcomeLane;
   replyContextText?: string;
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
@@ -1358,7 +1360,8 @@ async function runOwnerCopilotChat(
   const credential = turn.input.credential;
   const revalidateAccount = turn.ownerCopilot?.revalidateAccount;
   const scheduled = turn.ownerCopilot?.scheduled === true;
-  const memberContext = scheduled && turn.automationContextAccess === "member";
+  const memberContext =
+    scheduled && (turn.researchPass ?? turn.automationContextAccess) === "member";
   const attachments = turn.availableAttachments ?? [];
   const ordinaryOwnerCopilot =
     !scheduled &&
@@ -1442,11 +1445,8 @@ async function runOwnerCopilotChat(
     turn.privateReplay ||
     turn.automationDraft ||
     (scheduled
-      ? (turn.automationContextAccess !== "isolated" &&
-          (!memberContext ||
-            turn.researchPass ||
-            turn.input.accountGrantId ||
-            turn.sessionAccess.memoryDisabled)) ||
+      ? (!memberContext && turn.automationContextAccess !== "isolated") ||
+        (memberContext && (turn.input.accountGrantId || turn.sessionAccess.memoryDisabled)) ||
         route.provider !== "github-copilot"
       : turn.automationContextAccess !== undefined) ||
     (turn.researchPass && !scheduled) ||
@@ -1541,7 +1541,7 @@ async function runOwnerCopilotChat(
       !(await scripts.supportsOwnerScheduled(
         turn.assertCurrent,
         turn.signal,
-        turn.researchPass,
+        turn.researchPass !== undefined,
         memberContext,
       )))
   ) {

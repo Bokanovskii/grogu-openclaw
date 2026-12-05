@@ -958,14 +958,14 @@ request. The host does not include those reads in the starting prompt.
 History excludes private chats, side chats, authoring chats, and other
 automations' run chats. Older worker media uses the embedded runner.
 
-With `ownerCopilotScheduled` enabled and Research-capable worker media
-installed, the owner's isolated managed Research pass can use the same SDK
-runner with a compatible Copilot model. The scheduler still picks the due
-lane. Member-private Research, passes on older media, and passes whose first
-due topic is too large for the worker stay on the embedded runner. The SDK
-receives the admitted lane's topic tool, pacing and notification
-decisions, and at most eight tool calls. A finding can be staged for Main or
-an exact linked chat using the topic's current delivery context. The host
+With `ownerCopilotScheduled` enabled and matching worker media installed,
+the owner's managed Research can use the same SDK runner with a compatible
+Copilot model. The scheduler picks the lane and grants access only to that
+lane's topics. The member lane also gets the bounded, read-only context tool
+described above. Passes on older media and passes whose first due topic is too
+large for the worker stay on the embedded runner. The SDK receives pacing and
+notification tools and can make at most eight tool calls. A finding can be
+staged for Main or an exact linked chat using the topic's current delivery context. The host
 still checks, commits, and delivers it. This does not add connector, browser,
 or public fetch access to the SDK.
 

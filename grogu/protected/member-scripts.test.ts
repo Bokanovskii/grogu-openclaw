@@ -29,6 +29,8 @@ function fixture(
     ready: boolean;
     scriptsReady?: boolean;
     scheduledReady?: boolean;
+    researchReady?: boolean;
+    memberContextReady?: boolean;
     documentsReady?: boolean;
   },
 ) {
@@ -40,6 +42,8 @@ function fixture(
     supportsOwnerCopilot: ownerCopilot ? async () => ownerCopilot.ready : undefined,
     supportsOwnerScripts: ownerCopilot ? async () => ownerCopilot.scriptsReady === true : undefined,
     supportsOwnerScheduled: ownerCopilot?.scheduledReady ? async () => true : undefined,
+    supportsOwnerResearch: ownerCopilot?.researchReady ? async () => true : undefined,
+    supportsOwnerMemberContext: ownerCopilot?.memberContextReady ? async () => true : undefined,
     supportsOwnerDocuments: ownerCopilot?.documentsReady ? async () => true : undefined,
     async exchange(request, assertCurrent) {
       assertCurrent();
@@ -124,15 +128,27 @@ function fixture(
   return { broker, calls, statuses, errors };
 }
 
-test("scheduled media without Research support stays ineligible for Research", async () => {
-  const { broker, calls } = fixture(undefined, undefined, undefined, {
-    ready: true,
-    scheduledReady: true,
-  });
+test("the broker declines member Research when either worker capability is missing", async () => {
   const { signal, assertCurrent } = invocation().scope;
-  assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal), true);
-  assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal, true), false);
-  assert.deepEqual(calls, []);
+  for (const [researchReady, memberContextReady] of [
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const) {
+    const { broker, calls } = fixture(undefined, undefined, undefined, {
+      ready: true,
+      scheduledReady: true,
+      researchReady,
+      memberContextReady,
+    });
+    assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal), true);
+    assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal, true), researchReady);
+    assert.equal(
+      await broker.supportsOwnerScheduled(assertCurrent, signal, true, true),
+      researchReady && memberContextReady,
+    );
+    assert.deepEqual(calls, []);
+  }
 });
 
 function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = []) {

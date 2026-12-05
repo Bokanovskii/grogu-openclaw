@@ -13,16 +13,19 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The admitted replacement candidate was composed from
-`f3ea5d3fd0e145cbe237ddd20fa6f9bfa15cff71`, with synthetic Copilot relay closure
-`7c7daa1f3dc1fdd904742f7f51a69827eeca818c`.
+The owner-capable replacement combines guest media composed from
+`97085869d635ded1a96a8bd4da2e0a69d08f3375` with the native worker built from
+`386a417df96d1e9800f7037d9ecb12722791a26f`. The prior installed payload used
+the fixed synthetic Copilot fixture, not the owner entry.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The disposable
-two-boot proof qualified the new seed and control images on the same disk.
-The transition also adopts the independently verified arm64 service binary.
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The
+disposable owner proof booted both media generations on the same test disk,
+streamed three synthetic SDK events, and confirmed disk removal. It did not
+reproduce the earlier Docker startup exit or qualify the installed worker.
+The transition replaces only the worker, seed, and control files.
 The kernel, initrd, and root image pins stay unchanged.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.

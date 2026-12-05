@@ -1228,7 +1228,6 @@ async function runOwnerCopilotChat(
     !scripts ||
     !route ||
     turn.input.fallback ||
-    turn.input.contextSize !== undefined ||
     (turn.input.thinking !== undefined && turn.input.thinking !== "off") ||
     !text.trim() ||
     turn.privateReplay ||
@@ -1248,6 +1247,16 @@ async function runOwnerCopilotChat(
       422,
       "model_unavailable",
       "This pilot supports plain Sparky or your own server GitHub Copilot account, without reasoning or attachments.",
+    );
+  }
+  if (
+    turn.input.contextSize !== undefined &&
+    turn.input.contextSize !== accountModel?.model.contextSizes?.default
+  ) {
+    throw new ProtectedError(
+      422,
+      "context_size_unavailable",
+      "This pilot supports only the model's default context size.",
     );
   }
   const prompt = history.length

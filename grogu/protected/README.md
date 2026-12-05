@@ -903,6 +903,9 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `sparkySecret`     | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `storageLimits`    | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                                                                                                                                                                                                          |
 
+For the owner Copilot pilot, keep the model's default context size. The
+serialized worker input is limited to 32 KiB.
+
 Provision the Sparky key from the isolated service secret source. Never put a
 key, token, or refresh credential in this JSON file. Do not copy personal Grogu
 state or configuration. The profile/session stores are OpenClaw's canonical

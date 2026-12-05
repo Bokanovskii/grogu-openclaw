@@ -146,26 +146,39 @@ def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
     else:
         destination.mkdir(mode=0o755)
     with tarfile.open(archive_path) as archive:
-        entries = archive_entries(archive, limit).values()
+        entries = {destination / name: entry
+                   for name, entry in archive_entries(archive, limit).items()}
         if installed:
-            parents = {parent for entry in entries
-                       for parent in (destination / entry.name).parents
+            parents = {parent for path in entries for parent in path.parents
                        if parent != destination and parent.is_relative_to(destination)}
             for parent in parents:
                 require_root_path(parent, directory=True, mode=0o755)
-        installed_paths = set()
-        for entry in entries:
-            path = destination / entry.name
-            installed_paths.add(path)
-            installed_paths.update(parent for parent in path.parents if parent.is_relative_to(destination))
-            if installed:
+            require(set(destination.rglob("*")) == (entries.keys() | parents) - {destination},
+                    "Installed engine contains unknown paths or is incomplete.")
+            for path, entry in entries.items():
                 require_root_path(path, directory=entry.isdir(),
                                   mode=0o755 if entry.isdir() or entry.mode & 0o111 else 0o644)
-                if entry.isfile():
-                    require(path.stat().st_size == entry.size, "Installed engine bytes changed.")
-                    with archive.extractfile(entry) as source, path.open("rb") as current:
-                        while chunk := source.read(CHUNK_LIMIT):
-                            require(current.read(len(chunk)) == chunk, "Installed engine bytes changed.")
+        for path, entry in entries.items():
+            if installed:
+                if entry.isdir():
+                    continue
+                with archive.extractfile(entry) as source:
+                    if path.stat().st_size == entry.size:
+                        with path.open("rb") as current:
+                            while chunk := source.read(CHUNK_LIMIT):
+                                if current.read(len(chunk)) != chunk:
+                                    break
+                            else:
+                                continue
+                    # The verified media owns these cache bytes, not the retained disk.
+                    # No engine is running; an interrupted repair can be repeated at the next boot.
+                    source.seek(0)
+                    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_TRUNC)
+                    with os.fdopen(fd, "wb") as output:
+                        shutil.copyfileobj(source, output, CHUNK_LIMIT)
+                        output.flush()
+                        os.fsync(output.fileno())
+                    print(f"Restored retained engine cache file: {entry.name}", file=sys.stderr)
                 continue
             if entry.isdir():
                 path.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -176,9 +189,6 @@ def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
                     while chunk := source.read(CHUNK_LIMIT):
                         output.write(chunk)
                 path.chmod(0o755 if entry.mode & 0o111 else 0o644)
-        if installed:
-            require(set(destination.rglob("*")) == installed_paths - {destination},
-                    "Installed engine contains unknown paths.")
 
 
 def require_root_path(path, directory=False, mode=None):

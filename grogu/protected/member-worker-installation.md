@@ -621,6 +621,12 @@ image pins must stay unchanged. The production media owner must first prove
 that the new seed takes effect on an already booted disk; a fresh-disk boot is
 not enough.
 
+On boot, the guest checks the retained Docker and BuildKit cache against the
+verified read-only archives. It restores changed bytes only in known root-owned
+cache files before launching either engine. Unknown or incomplete cache trees,
+links, and unsafe ownership still refuse startup. The repair does not modify
+engine state directories.
+
 For that pre-installation proof, use a fresh, private operator run stage and a
 separate administrator-owned input directory. `old/` contains the admitted old
 `kernel`, `initrd`, `seed.iso`, `control.iso`, and original root image, not the

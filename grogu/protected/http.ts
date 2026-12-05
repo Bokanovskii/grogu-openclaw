@@ -5233,8 +5233,8 @@ export function createProtectedHttp(options: {
       managed && researchLane === "isolated" && options.ownerCopilotScheduled === true;
     const eligibleScheduledCopilot =
       trigger === "scheduled" &&
-      admission.contextAccess === "isolated" &&
       (isolatedResearchCopilot || (!managed && !researchLane)) &&
+      (admission.contextAccess === "isolated" || (!managed && options.ownerCopilotScheduled)) &&
       !closeScheduledPersonalRead &&
       definition.model.provider === "github-copilot" &&
       !definition.fallbackModel &&
@@ -5242,6 +5242,7 @@ export function createProtectedHttp(options: {
     const scheduledCopilot = eligibleScheduledCopilot
       ? definition.model.accountGrantId
         ? !managed &&
+          admission.contextAccess === "isolated" &&
           member.subject === options.copilotTestSubject &&
           definition.model.id === PROTECTED_MODEL_ACCOUNT_TEST_MODEL
           ? ("scheduled-test-grant" as const)

@@ -157,6 +157,7 @@ import {
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
+import type { OwnerAutomationTool } from "./member-worker-owner-inference.js";
 import type { ProtectedCopilotModel } from "./models.js";
 import { ownerScriptTools, SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
@@ -1206,7 +1207,9 @@ const scheduledResearchPost = Type.Object(
   { additionalProperties: false },
 );
 
-async function ownerScheduledTools(turn: ProtectedTurn) {
+async function ownerScheduledTools(
+  turn: ProtectedTurn,
+): Promise<OwnerAutomationTool[] | undefined> {
   const bindings = automationRunTools(turn, turn.assertCurrent);
   const postResult = turn.sessionAccess.postResult;
   const research = turn.researchPass ? turn.researchTopics : undefined;
@@ -1336,6 +1339,7 @@ async function runOwnerCopilotChat(
     baseUrl: string | undefined;
     resolveCredential: () => Promise<string>;
     copilotTestWebSearch: boolean | undefined;
+    memberMemory: ReturnType<typeof createProtectedMemberMemory> | undefined;
   },
 ) {
   const { scripts, baseUrl, resolveCredential } = options;
@@ -1345,6 +1349,7 @@ async function runOwnerCopilotChat(
   const credential = turn.input.credential;
   const revalidateAccount = turn.ownerCopilot?.revalidateAccount;
   const scheduled = turn.ownerCopilot?.scheduled === true;
+  const memberContext = scheduled && turn.automationContextAccess === "member";
   const route =
     provider === "sparky" && baseUrl && !turn.input.account && !credential
       ? { provider, baseUrl, resolveCredential }
@@ -1405,7 +1410,12 @@ async function runOwnerCopilotChat(
     turn.privateReplay ||
     turn.automationDraft ||
     (scheduled
-      ? turn.automationContextAccess !== "isolated" || route.provider !== "github-copilot"
+      ? (turn.automationContextAccess !== "isolated" &&
+          (!memberContext ||
+            turn.researchPass ||
+            turn.input.accountGrantId ||
+            turn.sessionAccess.memoryDisabled)) ||
+        route.provider !== "github-copilot"
       : turn.automationContextAccess !== undefined) ||
     (turn.researchPass && !scheduled) ||
     turn.replyContextText ||
@@ -1441,7 +1451,12 @@ async function runOwnerCopilotChat(
   if (
     scheduled &&
     (!automationTools ||
-      !(await scripts.supportsOwnerScheduled(turn.assertCurrent, turn.signal, turn.researchPass)))
+      !(await scripts.supportsOwnerScheduled(
+        turn.assertCurrent,
+        turn.signal,
+        turn.researchPass,
+        memberContext,
+      )))
   ) {
     return {
       ineligible: new ProtectedError(
@@ -1450,6 +1465,12 @@ async function runOwnerCopilotChat(
         "This scheduled run requires the matching Copilot worker.",
       ),
     };
+  }
+  if (automationTools && memberContext) {
+    const { createScheduledMemberContextTool } = await import("./scheduled-member-context.js");
+    automationTools.push(
+      createScheduledMemberContextTool(turn, options.config, options.memberMemory),
+    );
   }
   const prompt = scheduled
     ? [
@@ -1870,6 +1891,7 @@ export function createCanonicalProtectedTurns(options: {
         try {
           declined = await runOwnerCopilotChat(turn, {
             copilotTestWebSearch: options.copilotTestWebSearch,
+            memberMemory: options.memberMemory,
             config,
             agentDir: options.agentDir,
             scripts: options.scripts,

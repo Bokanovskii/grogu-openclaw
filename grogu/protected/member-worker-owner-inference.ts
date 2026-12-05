@@ -17,6 +17,7 @@ import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
+  OWNER_MEMBER_CONTEXT_TOOL,
   OWNER_RESEARCH_TOOL,
   ownerWorkerToolLimit,
 } from "./member-worker-contract.js";
@@ -31,6 +32,7 @@ const ownerAutomationNames = new Set<string>([
   NOTIFICATION_DECISION_TOOL_NAME,
   "sessions_send",
   OWNER_RESEARCH_TOOL,
+  OWNER_MEMBER_CONTEXT_TOOL,
 ]);
 export type OwnerAutomationTool = {
   name: string;

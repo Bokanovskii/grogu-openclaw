@@ -922,14 +922,22 @@ Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
 With the switch off, the `ownerCopilotChat` pilot can still name one existing
 isolated owner automation run chat. Only a scheduled occurrence using the
 owner's own Copilot account and matching worker media is eligible. Manual runs,
-member context, connector-marked runs, delegated accounts, and configured
-fallbacks are outside owner SDK routing.
+connector-marked runs, delegated accounts, and configured fallbacks are outside
+owner SDK routing.
 
 The pilot has fresh context, a 60-second worker limit, and up to four tool calls.
 The host applies notification, pacing, and completion decisions. The worker
 can request one marked post to Main; the host must confirm staging, and the
 existing scheduler delivers only after the run result commits. This grants
 no connector, cross-chat read, or linked-chat write access.
+
+With `ownerCopilotScheduled` enabled, matching member-context worker media
+also supports ordinary owner automations that use member context. This includes
+older definitions that omit `contextAccess`. The host gives the worker up to
+eight tool calls, including bounded, read-only memory and chat history on
+request. The host does not include those reads in the starting prompt.
+History excludes private chats, side chats, authoring chats, and other
+automations' run chats. Older worker media uses the embedded runner.
 
 With `ownerCopilotScheduled` enabled and Research-capable worker media
 installed, the owner's isolated managed Research pass can use the same SDK

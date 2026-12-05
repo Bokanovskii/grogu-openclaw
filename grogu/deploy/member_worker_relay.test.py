@@ -58,7 +58,14 @@ class FramingTest(unittest.TestCase):
                 protocol.validate_request({**start, "automationTools": definitions})
         research = {**start, "automationTools": [{**definition, "name": "research_topics"}]}
         self.assertEqual(protocol.validate_request(research), research)
-        for op in ("readiness.ownerScheduled", "readiness.ownerResearch"):
+        member = {**start, "automationTools": [
+            {**definition, "name": name}
+            for name in ("notification_decision", "next_check", "automation_complete",
+                         "sessions_send", "member_context")
+        ]}
+        self.assertEqual(protocol.validate_request(member), member)
+        for op in ("readiness.ownerScheduled", "readiness.ownerResearch",
+                   "readiness.ownerMemberContext"):
             readiness = request(op)
             for available in (True, False):
                 relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)

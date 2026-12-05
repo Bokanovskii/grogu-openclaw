@@ -3686,6 +3686,21 @@ matching reader release, since older readers cannot attest readiness. Keep
 Calendar disabled until the durable owner Settings authority and exact session
 provisioning are available and qualified. Leave Messages absent or disabled.
 
+For an enabled native Messages read, the reader service's config loader adds
+host layout rules:
+
+- `stateDir` must be its own directory, owned by UID 501 with mode `0700`, such as
+  `/private/var/db/ai.grogu.personal-reader/seaglass-state`. It cannot be the
+  admission directory or one of its ancestors.
+- The reader-side TLS directory must be owned by UID 501 with mode `0700`, and
+  the reader key must be mode `0600`. The dry lane's root-owned parent and
+  `0400` key layout fails here, so restore that layout before running the dry
+  lane again.
+- macOS holds the fixed launcher, not the Seaglass executable, responsible for
+  Full Disk Access. Grant Full Disk Access to
+  `/Library/PrivilegedHelperTools/ai.grogu.personal-reader`. Otherwise
+  Seaglass is denied access to the Messages database and the read fails.
+
 #### Personal reader release companion
 
 The fixed native launcher runs only in the UID 501 console login. For normal

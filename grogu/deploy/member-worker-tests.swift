@@ -577,6 +577,19 @@ precondition(coldWorker.starting)
 coldWorker.startup = startup
 precondition(!coldWorker.starting)
 _ = try startup.exchange(control: true)
+var unqualifiedPair: [Int32] = [0, 0]
+precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &unqualifiedPair) == 0)
+let proofStart = try ControlRequest(
+  json([
+    "version": workerVersion, "op": "orchestration.start", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID,
+  ]))
+coldWorker.dispatch(proofStart, client: unqualifiedPair[0])
+let unqualifiedRefusal = try FramedSocket(unqualifiedPair[1], seconds: 1).readFrame()
+try require(unqualifiedRefusal == proofStart.notReady() && !coldWorker.finishing,
+  "An ordinary ready reply enabled orchestration.")
+close(unqualifiedPair[0])
+close(unqualifiedPair[1])
 var expiredStartup = WorkerStartup(now: 0)
 expectRefusal { _ = try expiredStartup.begin(now: 120_000_000_000) }
 expiredStartup.close()

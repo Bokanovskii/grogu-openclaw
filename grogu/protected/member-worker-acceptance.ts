@@ -13,6 +13,7 @@ import type {
 } from "./member-scripts.js";
 import {
   MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES as outputBytes,
+  MEMBER_WORKER_ORCHESTRATION_PROOF_MS,
   MemberWorkerAdmissionFailure,
   MemberWorkerFailure,
   memberWorkerAdmissionCode,
@@ -92,8 +93,10 @@ const runtimePrograms = [
   },
 ] as const;
 const runtimeMilliseconds = runtimePrograms.length * (probeMilliseconds + cleanupMilliseconds);
+const orchestrationMilliseconds = MEMBER_WORKER_ORCHESTRATION_PROOF_MS + cleanupMilliseconds;
 export const memberWorkerAcceptanceControlMs =
   runtimeMilliseconds +
+  orchestrationMilliseconds +
   idleMilliseconds +
   2 * probeMilliseconds +
   3 * cleanupMilliseconds +
@@ -114,6 +117,7 @@ export type MemberWorkerAcceptanceEvidence = {
   outcome: "passed" | "failed";
   stage: string;
   runtimeChecks: (typeof runtimePrograms)[number]["check"][];
+  orchestrationProof?: Awaited<ReturnType<ProtectedScriptTestAdmission["runOrchestrationProof"]>>;
   before?: Probe;
   after?: Probe;
   idleElapsedNs?: string;
@@ -423,6 +427,7 @@ export async function runMemberWorkerAcceptance(options: {
   const deadline = setTimeout(
     () => lifetime.abort(),
     runtimeMilliseconds +
+      orchestrationMilliseconds +
       idleMilliseconds +
       2 * probeMilliseconds +
       2 * cleanupMilliseconds +
@@ -594,6 +599,10 @@ export async function runMemberWorkerAcceptance(options: {
       fail("admission");
     }
     options.admission?.assertCurrent();
+    if (options.admission) {
+      evidence.stage = "orchestration-proof";
+      evidence.orchestrationProof = await options.admission.runOrchestrationProof(signal);
+    }
     for (const program of runtimePrograms) {
       evidence.stage = `runtime-${program.check}`;
       const { session } = await runProgram(program);

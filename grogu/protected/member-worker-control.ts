@@ -124,26 +124,30 @@ export function createMemberWorkerControl(): MemberWorkerControl {
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   let active = 0;
-  const control: MemberWorkerControl = {
-    async supportsNetworklessExecution(assertCurrent, signal) {
-      const request = {
-        version: MEMBER_WORKER_VERSION,
-        requestId: randomUUID(),
-        op: "readiness.networkless",
-      } as const;
-      const reply = await control.exchange(request, assertCurrent, signal);
-      if (Value.Check(legacyControlRefusal, reply)) {
+  async function supports(
+    op: "readiness.networkless" | "readiness.orchestration",
+    assertCurrent: () => void,
+    signal: AbortSignal,
+  ) {
+    const request = { version: MEMBER_WORKER_VERSION, requestId: randomUUID(), op } as const;
+    const reply = await control.exchange(request, assertCurrent, signal);
+    if (Value.Check(legacyControlRefusal, reply)) {
+      return false;
+    }
+    try {
+      return parseMemberWorkerResponse(request, { ready: Type.Literal(true) }, reply).ready;
+    } catch (error) {
+      if (error instanceof MemberWorkerFailure && error.reason === "not-ready") {
         return false;
       }
-      try {
-        return parseMemberWorkerResponse(request, { ready: Type.Literal(true) }, reply).ready;
-      } catch (error) {
-        if (error instanceof MemberWorkerFailure && error.reason === "not-ready") {
-          return false;
-        }
-        throw error;
-      }
-    },
+      throw error;
+    }
+  }
+  const control: MemberWorkerControl = {
+    supportsNetworklessExecution: (assertCurrent, signal) =>
+      supports("readiness.networkless", assertCurrent, signal),
+    supportsOrchestrationProof: (assertCurrent, signal) =>
+      supports("readiness.orchestration", assertCurrent, signal),
     async exchange(request, assertCurrent, signal) {
       const admitted = () => {
         signal?.throwIfAborted();

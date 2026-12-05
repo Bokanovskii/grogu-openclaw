@@ -339,6 +339,16 @@ class BootstrapTests(unittest.TestCase):
             "seccompSha256": "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
         }
         self.assertEqual(prepare.production_relay_pins(sources), admitted)
+        original_relay = sources["member_worker_relay.py"]
+        for flag in (True, False, 1, "true"):
+            candidate = {**admitted, "copilotControlProof": flag}
+            sources["member_worker_relay.py"] = "PRODUCTION_PINS = " + repr(candidate) + "\n"
+            if flag is True:
+                self.assertEqual(prepare.production_relay_pins(sources), candidate)
+            else:
+                with self.assertRaisesRegex(ValueError, "remains disabled"):
+                    prepare.production_relay_pins(sources)
+        sources["member_worker_relay.py"] = original_relay
         loader = SimpleNamespace(util=SimpleNamespace(
             spec_from_file_location=lambda *args: SimpleNamespace(
                 loader=SimpleNamespace(exec_module=lambda module: None)),

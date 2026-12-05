@@ -37,6 +37,7 @@ COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 FIELDS = {
     "readiness": set(),
     "readiness.networkless": set(),
+    "readiness.orchestration": set(),
     "workspace.open": {"workspaceId", "memberKey"},
     "workspace.write": {
         "workspaceId", "path", "transferId", "offset", "totalBytes", "sha256", "data",

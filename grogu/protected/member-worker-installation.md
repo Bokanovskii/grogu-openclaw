@@ -211,6 +211,16 @@ The guest initializer and optional relay bootstrap adapter remain separate
 source prerequisites. Source checks do not satisfy production pins, real clock,
 guest boot, credential, or installed acceptance.
 
+The fixed Copilot fixture is off in the current production pins. A separately
+reviewed guest closure can opt in by pinning an accepted SDK image and setting
+the literal `copilotControlProof: true`. `readiness.orchestration` must then
+return a bound success over the authenticated ready exchange before Swift
+forwards start or exchange. Each such request still checks the current boot.
+The capability runs only the baked, networkless fixture and cannot carry a
+prompt, account, model, tools, or credentials. A normal ready reply does not
+enable it. Installed media adoption and protected-service acceptance remain
+separate gates.
+
 ## Private client and guest contract
 
 This source implements `member-worker-private-v1`.

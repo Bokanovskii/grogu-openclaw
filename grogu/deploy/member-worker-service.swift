@@ -235,9 +235,16 @@ func nativeDirectMembers(_ group: gid_t) -> [String] {
 struct ControlRequest {
   private static let copilotEventLimit = 32
   private static let copilotTextBytes = 512
+  private static let readinessOps: Set<String> = [
+    "readiness", "readiness.networkless", "readiness.orchestration",
+  ]
   let object: [String: Any]
   let op: String
   let bytes: Data
+  var isOptionalReadiness: Bool { op == "readiness.networkless" || op == "readiness.orchestration" }
+  var requiresOrchestrationAdmission: Bool {
+    op == "orchestration.start" || op == "orchestration.exchange"
+  }
 
   init(_ bytes: Data) throws {
     let object = try privateJSONObject(bytes)
@@ -246,12 +253,12 @@ struct ControlRequest {
     else { throw WorkerError.refused("Invalid private worker request.") }
     var keys: Set<String> = ["version", "requestId", "op"]
     try require(canonicalUUID(object["requestId"]), "A canonical request UUID is required.")
-    if op != "readiness" && op != "readiness.networkless" {
+    if !Self.readinessOps.contains(op) {
       keys.insert("workspaceId")
       try require(canonicalUUID(object["workspaceId"]), "A canonical workspace UUID is required.")
     }
     switch op {
-    case "readiness", "readiness.networkless", "workspace.close": break
+    case "readiness", "readiness.networkless", "readiness.orchestration", "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -319,10 +326,10 @@ struct ControlRequest {
   }
 
   func forwardResponse(
-    _ bytes: Data, to host: FramedSocket, onValidated: (Bool) -> Void = { _ in }
+    _ bytes: Data, to host: FramedSocket, onValidated: (Bool) throws -> Void = { _ in }
   ) throws {
     let accepted = try validateResponse(bytes)
-    onValidated(accepted)
+    try onValidated(accepted)
     try host.writeFrame(bytes)
   }
 
@@ -347,7 +354,7 @@ struct ControlRequest {
         ].contains(error), "Unknown guest error.")
     } else {
       switch op {
-      case "readiness", "readiness.networkless":
+      case "readiness", "readiness.networkless", "readiness.orchestration":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":
@@ -545,6 +552,7 @@ final class WorkerService: VMOwner {
   var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
   var bootConnection: VZVirtioSocketConnection?
   private var networklessAdmitted = false
+  private var orchestrationAdmitted = false
   override var starting: Bool { super.starting || !startup.admitted }
 
   init(
@@ -610,7 +618,7 @@ final class WorkerService: VMOwner {
       complete(client)
       return
     }
-    if starting || request.op.hasPrefix("orchestration.")
+    if starting || (request.requiresOrchestrationAdmission && !orchestrationAdmitted)
       || (request.op == "workspace.executeLocal" && !networklessAdmitted)
     {
       DispatchQueue.global().async {
@@ -662,24 +670,28 @@ final class WorkerService: VMOwner {
             guard case .ready(true) = proof.result else {
               throw WorkerError.refused("Guest lost admitted boot readiness.")
             }
-            let admitted = DispatchQueue.main.sync {
+            func bootCurrent() -> Bool {
               !self.finishing && !self.starting && self.startup.admitted
                 && DispatchTime.now().uptimeNanoseconds < proof.expiresAt
             }
-            try require(admitted, "Worker boot custody was revoked.")
+            try require(DispatchQueue.main.sync { bootCurrent() }, "Worker boot custody was revoked.")
             try guest.writeFrame(request.bytes)
             let response: Data
             do {
               response = try guest.readFrame()
-            } catch FramedSocket.EndOfStream.beforeFrame where request.op == "readiness.networkless" {
+            } catch FramedSocket.EndOfStream.beforeFrame where request.isOptionalReadiness {
               // Older guest relays close on unknown operations. Only this read-only
               // probe can translate clean EOF to a request-bound refusal.
               response = try request.notReady()
             }
             let host = try FramedSocket(client, seconds: 5)
             try request.forwardResponse(response, to: host) { accepted in
-              if request.op == "readiness.networkless" {
-                DispatchQueue.main.sync { self.networklessAdmitted = accepted }
+              if request.isOptionalReadiness || request.requiresOrchestrationAdmission {
+                try DispatchQueue.main.sync {
+                  try require(bootCurrent(), "Worker boot custody was revoked before reply.")
+                  if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
+                  if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
+                }
               }
             }
             DispatchQueue.main.async { self.complete(client) }

@@ -114,6 +114,23 @@ class Reader:
         return self.stop_ok
 
 
+class MacReaderStopTest(unittest.TestCase):
+    def test_stop_waits_for_service_release_after_bootout(self):
+        reader = control.MacReader(Path("/nonexistent"))
+        checks = iter([False, False, True])
+        reader.absent = lambda: False
+        reader.launchctl = lambda *args: 0
+        reader.clear = lambda: next(checks)
+        self.assertTrue(reader.stop(settle_s=1))
+
+    def test_stop_stays_uncertain_when_release_never_settles(self):
+        reader = control.MacReader(Path("/nonexistent"))
+        reader.absent = lambda: False
+        reader.launchctl = lambda *args: 0
+        reader.clear = lambda: False
+        self.assertFalse(reader.stop(settle_s=0.2))
+
+
 class ReaderControlTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())

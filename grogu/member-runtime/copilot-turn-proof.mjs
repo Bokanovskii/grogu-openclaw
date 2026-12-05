@@ -47,6 +47,16 @@ async function respond(request, response, server) {
     };
     response.write(`data: ${JSON.stringify(chunk)}\n\n`);
   }
+  response.write(
+    `data: ${JSON.stringify({
+      id: "worker-proof",
+      object: "chat.completion.chunk",
+      created: 1,
+      model,
+      choices: [],
+      usage: { prompt_tokens: 17, completion_tokens: 4, total_tokens: 21 },
+    })}\n\n`,
+  );
   response.end("data: [DONE]\n\n");
 }
 
@@ -66,6 +76,7 @@ export async function proveCopilotTurn(scratch, onDelta = () => {}) {
     await mkdir(completeDirectory, { mode: 0o700 });
     await mkdir(cancelDirectory, { mode: 0o700 });
     let text = "";
+    const usage = [];
     const result = await runCopilotTurn({
       directory: completeDirectory,
       model,
@@ -77,9 +88,14 @@ export async function proveCopilotTurn(scratch, onDelta = () => {}) {
         text += delta;
         onDelta(delta);
       },
+      onUsage: (record) => usage.push(record),
     });
     assert.equal(text, "Worker complete.");
     assert.equal(result, text);
+    assert.deepEqual(
+      usage.map(({ inputTokens, outputTokens }) => [inputTokens, outputTokens]),
+      [[17, 4]],
+    );
     const cancel = new AbortController();
     const held = once(server, "held-request", { signal: AbortSignal.timeout(5_000) });
     const cancelled = assert.rejects(

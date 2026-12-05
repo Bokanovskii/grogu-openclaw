@@ -21,6 +21,14 @@ const operatorSchema = z
     oauthDir: absolutePath,
     recoveryDir: absolutePath,
     releasesDir: absolutePath,
+    pnpmCachePrune: z
+      .object({
+        entry: absolutePath,
+        storeDir: absolutePath,
+        cacheDir: absolutePath,
+      })
+      .strict()
+      .optional(),
     gatewayPort: z.number().int().min(1).max(65535),
     gatewayUrl: z
       .string()

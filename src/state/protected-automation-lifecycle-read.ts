@@ -222,14 +222,15 @@ function dto(
 
 export function readProtectedAutomationLifecycle(
   database: OpenClawStateDatabase,
-  input: { profileId: string; automationId: string },
+  input: { profileId: string; automationId: string; runId?: string },
 ): ProtectedAutomationLifecycleRun[] | undefined {
   admit(database);
   if (!isOwner(database, input.profileId, input.automationId)) {
     return undefined;
   }
-  const chat = chatRow(database, input.automationId);
-  return runRows(database, input.automationId)
+  // A historical run must not be associated with a reused automation chat.
+  const chat = input.runId ? undefined : chatRow(database, input.automationId);
+  return runRows(database, input.automationId, input.runId)
     .slice(0, 50)
     .filter((row) => row.profile_id === input.profileId)
     .map((row) => dto(row, chat?.chat_id ?? null));

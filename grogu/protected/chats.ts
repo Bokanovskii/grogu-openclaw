@@ -410,6 +410,20 @@ function chargesChatBudget(entry: SessionEntry) {
   return !isProtectedMainChat(entry);
 }
 
+function readRunUsageReceipt(message: Record<string, unknown>) {
+  const receipt = message.protectedRunUsage;
+  if (
+    message.role === "assistant" &&
+    message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+    message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+    message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
+    isRecord(receipt)
+  ) {
+    return receipt;
+  }
+  return undefined;
+}
+
 function summarizeChat(entry: SessionEntry, selectedAgentId: string): ProtectedChatSummary {
   const side = sideOf(entry);
   const conversation = conversationOf(entry);
@@ -812,14 +826,8 @@ export function createProtectedChats(options: {
         }
         continue;
       }
-      const runReceipt = event.message.protectedRunUsage;
-      if (
-        event.message.role === "assistant" &&
-        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
-        isRecord(runReceipt)
-      ) {
+      const runReceipt = readRunUsageReceipt(event.message);
+      if (runReceipt) {
         if (reply?.id === runReceipt.responseId) {
           // Specialist rows use run-scoped activity ids, so main-run durations never match them.
           for (const message of messages.slice(turnMessageStart)) {
@@ -1463,6 +1471,26 @@ export function createProtectedChats(options: {
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
     readWithUsage,
+    async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId: string) {
+      const { entry, events } = await readTranscriptSource(authority, id);
+      const runIds = new Set<string>();
+      if (entry.protectedAutomationRunId) {
+        for (const event of events.slice(entry.protectedSideForkedAt?.eventCount ?? 0)) {
+          if (!isRecord(event) || !isRecord(event.message)) {
+            continue;
+          }
+          const receipt = readRunUsageReceipt(event.message);
+          if (receipt?.responseId === responseId && typeof receipt.runId === "string") {
+            runIds.add(receipt.runId);
+          }
+        }
+      }
+      return {
+        ...projectTranscriptSource(entry, events),
+        transcript: events,
+        runId: runIds.size === 1 ? runIds.values().next().value : undefined,
+      };
+    },
     async readSpecialistTasks(authority: ProtectedChatAuthority, id: string) {
       const { entry, events } = await readTranscriptSource(authority, id);
       return collectSpecialistTasks(events.slice(entry.protectedSideForkedAt?.eventCount ?? 0));
@@ -1782,18 +1810,11 @@ export function createProtectedChats(options: {
       const ownEvents = events.slice(entry.protectedSideForkedAt?.eventCount ?? 0);
       const responses = new Set<string>();
       for (const event of ownEvents) {
-        if (
-          !isRecord(event) ||
-          !isRecord(event.message) ||
-          event.message.role !== "assistant" ||
-          event.message.api !== OPENCLAW_TRANSCRIPT_ARTIFACT_API ||
-          event.message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
-          event.message.model !== OPENCLAW_DELIVERY_MIRROR_MODEL
-        ) {
+        if (!isRecord(event) || !isRecord(event.message)) {
           continue;
         }
-        const receipt = event.message.protectedRunUsage;
-        if (isRecord(receipt) && receipt.runId === source.runId) {
+        const receipt = readRunUsageReceipt(event.message);
+        if (receipt?.runId === source.runId) {
           if (typeof receipt.responseId !== "string" || !receipt.responseId) {
             throw new ProtectedError(
               409,

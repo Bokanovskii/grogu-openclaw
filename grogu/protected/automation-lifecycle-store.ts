@@ -514,6 +514,7 @@ export async function listProtectedAutomationLifecycleRuns(
   stateDir: string,
   automationId: string,
   authority: ReadAuthority,
+  runId?: string,
 ) {
   const context = captureProtectedStateWorkerContext(stateDir);
   const profileId = authority.profileId;
@@ -523,7 +524,7 @@ export async function listProtectedAutomationLifecycleRuns(
     (scope) =>
       scope.execute({
         type: "protectedAutomationLifecycle.runs",
-        input: { profileId, automationId },
+        input: { profileId, automationId, runId },
       }),
     {
       assertCurrent: () => {

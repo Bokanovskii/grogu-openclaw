@@ -335,6 +335,7 @@ import {
   listProtectedTelemetry,
   readProtectedTelemetryPage,
   readProtectedFeedbackReport,
+  readProtectedOwnerReportTelemetry,
   readProtectedFeedbackStorageUsage,
   removeProtectedChatFeedback,
   setProtectedFeedback,
@@ -7123,8 +7124,13 @@ export function createProtectedHttp(options: {
           await revalidate();
         }
       };
-      const readReportForDisclosure = async (reportId: string, checkAccess = revalidate) => {
-        let report = await readProtectedFeedbackReport(options.stateDir, reportId);
+      const readReportForDisclosure = async (
+        reportId: string,
+        checkAccess = revalidate,
+        ownerProfileId?: string,
+      ) => {
+        const read = () => readProtectedFeedbackReport(options.stateDir, reportId, ownerProfileId);
+        let report = await read();
         await checkAccess();
         if (report?.chatId) {
           await registerChatDisclosure({
@@ -7132,7 +7138,7 @@ export function createProtectedHttp(options: {
             chatId: report.chatId,
           });
           // A marker may have committed between the first read and the hold.
-          report = await readProtectedFeedbackReport(options.stateDir, reportId);
+          report = await read();
           await checkAccess();
         }
         return report;
@@ -7187,7 +7193,7 @@ export function createProtectedHttp(options: {
           reports.audit("rate-limited");
           throw new ProtectedError(429, "rate_limit", "Try again later.");
         }
-        const revalidateReport = async () => {
+        const resolveReportOwner = async () => {
           await revalidate();
           const owner = (await listProtectedAdmissions(options.stateDir)).find(
             (entry) =>
@@ -7215,15 +7221,29 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(404, "not_found", "Not found.");
           }
           assertCurrent();
+          return owner.profileId;
         };
         try {
-          await revalidateReport();
+          const ownerProfileId = await resolveReportOwner();
+          const assertReportOwner = () => {
+            assertCurrent();
+            if (deniedProfiles.has(ownerProfileId)) {
+              notFound();
+            }
+          };
+          const revalidateReport = async () => {
+            if ((await resolveReportOwner()) !== ownerProfileId) {
+              notFound();
+            }
+            assertReportOwner();
+          };
           if (listing) {
             const result = await listReportsForDisclosure(
               {
                 status: query.get("status") === "all" ? "all" : "open",
                 now: Date.now(),
                 allTime: {},
+                ownerProfileId,
               },
               revalidateReport,
             );
@@ -7233,24 +7253,127 @@ export function createProtectedHttp(options: {
               openCount: result.openCount,
             });
           }
-          const report = await readReportForDisclosure(reportId!, revalidateReport);
+          const report = await readReportForDisclosure(reportId!, revalidateReport, ownerProfileId);
           if (!report) {
-            reports.audit("not-found");
+            return notFound();
+          }
+          const summary = (current: ProtectedReportRecord) => ({
+            report: {
+              ...feedbackReportSummary(current),
+              description: redactFeedbackText(current.description).slice(0, 2000),
+            },
+          });
+          const owner = {
+            profileId: ownerProfileId,
+            assertCurrent: assertReportOwner,
+            revalidate: revalidateReport,
+          };
+          const readEvidence = async (chatId: string) => {
+            try {
+              return await chats.readOwnerReportChat(owner, chatId, report.responseId);
+            } catch (error) {
+              if (!(error instanceof ProtectedError && error.status === 404)) {
+                throw error;
+              }
+              return null;
+            }
+          };
+          const source =
+            report.evidence === "available" && report.chatId
+              ? await readEvidence(report.chatId)
+              : null;
+          if (!source) {
+            await revalidateReport();
+            reports.audit("read");
+            return json(
+              summary(
+                report.evidence === "available" ? { ...report, evidence: "deleted" } : report,
+              ),
+            );
+          }
+          const { runId: savedRunId, ...chatEvidence } = source;
+          const alert = source.chat.main
+            ? assistantResponse(source.chat.messages, report.responseId)?.automationAlert
+            : undefined;
+          const reportedAutomation =
+            report.automation ??
+            (alert ? { automationId: alert.automationId, runId: alert.runId } : undefined);
+          const telemetry = await readProtectedOwnerReportTelemetry(options.stateDir, {
+            profileId: ownerProfileId,
+            chatId: report.chatId,
+            ...(reportedAutomation ? { automationRunId: reportedAutomation.runId } : {}),
+          });
+          const automationId = source.chat.automationRun?.automationId;
+          const linkedRunId =
+            savedRunId ??
+            telemetry.runs.find(
+              (run) =>
+                run.feature === "automation" &&
+                run.chatId === report.chatId &&
+                run.responseId === report.responseId,
+            )?.id;
+          const linkedAutomation =
+            reportedAutomation ??
+            (automationId && linkedRunId ? { automationId, runId: linkedRunId } : undefined);
+          const [run] = linkedAutomation
+            ? ((await listProtectedAutomationLifecycleRuns(
+                options.stateDir,
+                linkedAutomation.automationId,
+                owner,
+                linkedAutomation.runId,
+              )) ?? [])
+            : [];
+          const automation = reportedAutomation ?? (run ? linkedAutomation : undefined);
+          let result = null;
+          if (run?.resultId) {
+            try {
+              ({ run: result } = await readProtectedAutomationRunRecord(
+                options.stateDir,
+                { automationId: run.automationId, id: run.resultId },
+                owner,
+              ));
+            } catch (error) {
+              if (!(error instanceof ProtectedError && error.status === 404)) {
+                throw error;
+              }
+            }
+          }
+          const current = await readProtectedFeedbackReport(
+            options.stateDir,
+            report.id,
+            ownerProfileId,
+          );
+          await revalidateReport();
+          if (!current) {
             return notFound();
           }
           reports.audit("read");
+          const data = summary(current);
+          if (
+            current.evidence !== "available" ||
+            current.chatId !== report.chatId ||
+            current.responseId !== report.responseId
+          ) {
+            return json(data);
+          }
           return json({
             report: {
-              ...feedbackReportSummary(report),
-              description: redactFeedbackText(report.description).slice(0, 2000),
-              ...(report.automation && report.evidence !== "member_removed"
-                ? { automation: report.automation }
-                : {}),
+              ...data.report,
+              chatId: current.chatId,
+              responseId: current.responseId,
+              ...(automation ? { automation } : {}),
             },
+            ...chatEvidence,
+            telemetry,
+            ...(automation ? { automationRun: { run: run ?? null, result } } : {}),
           });
         } catch (error) {
-          reports.audit("failed");
-          throw error;
+          const failure = error instanceof ProtectedError ? error : null;
+          reports.audit(failure?.status === 404 ? "not-found" : "failed");
+          throw (
+            failure ??
+            new ProtectedError(500, "report_unavailable", "The report could not be read.")
+          );
         }
       }
       if (

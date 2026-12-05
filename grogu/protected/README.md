@@ -1466,12 +1466,20 @@ chat, shell history, or source. Restart the listener to apply the grant.
 
 The server stores only a digest bound to the configured owner and development
 service identity. The Cloudflare Access service credentials remain required.
+Issue a new grant if the old one could only read report summaries.
 From the MacBook, use `node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN`.
 Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the operator's
-credential helper. Add `--all` for recent reviewed reports, or a report ID for
-its redacted description. The grant cannot read chat transcripts, export
-evidence, or change a report. The API allows 30 requests per minute and logs
-outcomes without token or report text.
+credential helper. Add `--all` to include reviewed reports. Pass a report ID to
+read the description and full saved chat, including messages, tool calls and
+results, and recorded reasoning. The response includes retained model requests,
+timing, errors, and the linked automation run when available. Deleted or expired
+evidence, and telemetry that the service never recorded, do not appear.
+
+The grant reads only reports that the configured owner submitted. It cannot
+change a report or open an arbitrary chat. It includes retained reports on
+owner-private chats, such as chats with Messages or Gmail content. Keep command
+output private. The API allows 30 requests per minute and logs outcomes without
+the token or transcript.
 
 To revoke access, stop the listener, run `report-reader revoke`, then restart
 the listener. Issuing another grant replaces the old token.
@@ -1482,10 +1490,10 @@ run. Main alert reports do not capture a full chat or a preceding user prompt.
 For older reports, the owner can see the source when the exact original
 alert remains available; the service does not backfill old rows.
 
-Reports from permanently owner-private chats cannot be submitted or read, including
-through the report-reader grant. Existing reports with an exact owner and chat
-match are omitted from lists and counts, not deleted. New turns on those chats
-do not contribute to protected Usage. Detailed Usage omits retained runs with
+Alcove still blocks new feedback submissions from permanently owner-private chats.
+The admin feedback view omits existing reports from those chats from its lists
+and counts without deleting them. New turns on those chats do not contribute
+to protected Usage. Detailed Usage omits retained runs with
 an exact match; historical daily totals and runs whose chat IDs were already
 cleared cannot be separated by chat and remain unchanged.
 Report responses hold their exact chat targets at the runtime and public entry

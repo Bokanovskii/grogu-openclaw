@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import shutil
 import signal
@@ -36,6 +37,8 @@ BASE_REF = "docker.io/library/ubuntu@" + BASE_DIGEST
 MEDIA = Path("/mnt/grogu-inputs")
 ARTIFACT_LIMIT = 2 * 1024**3
 CHUNK_LIMIT = 1024**2
+SERVICE_FREE_BYTES = 256 * 1024**2
+RUNTIME_IMAGE_NAME = "docker.io/library/grogu-runtime"
 END = 0
 DAEMONS = []
 EVIDENCE = {}
@@ -69,6 +72,11 @@ def sha(path):
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def require_service_space():
+    if shutil.disk_usage("/").free < SERVICE_FREE_BYTES:
+        raise OSError(errno.ENOSPC, "Guest runtime disk is below its startup space floor.")
 
 
 def execute(args, seconds=120, limit=256 * 1024, check=True):
@@ -550,14 +558,30 @@ def build():
 
 
 def import_runtime(archive, image_digest, inventory=True):
-    import_oci(archive, "docker.io/library/grogu-runtime")
-    image_ref = "docker.io/library/grogu-runtime@" + image_digest
+    import_oci(archive, RUNTIME_IMAGE_NAME)
+    image_ref = RUNTIME_IMAGE_NAME + "@" + image_digest
     execute(docker("image", "inspect", image_ref))
     EVIDENCE["imageRef"] = image_ref
     if inventory:
         EVIDENCE["systemPackages"] = job(image_ref, ["cat", "/opt/system-packages.tsv"])
         require(EVIDENCE["systemPackages"]["exit"] == 0, "Installed image package inventory failed.")
     return image_ref
+
+
+def prune_service_images(current):
+    # An interrupted boot can leave stored containers referencing an older image.
+    if (execute(docker("ps", "--all", "--quiet"))[1].strip()
+            or execute(ctr("containers", "list", "--quiet"))[1].strip()):
+        return False
+    pattern = re.escape(RUNTIME_IMAGE_NAME.encode()) + rb"@sha256:[0-9a-f]{64}"
+    obsolete = [
+        ref.decode("ascii")
+        for ref in execute(ctr("images", "list", "--quiet"))[1].splitlines()
+        if re.fullmatch(pattern, ref) and ref != current.encode("ascii")
+    ]
+    if obsolete:
+        execute(ctr("images", "rm", "--sync", *obsolete), seconds=30)
+    return True
 
 
 def job(image, command, browser=False):
@@ -991,6 +1015,8 @@ class GuestBoot:
         phase = "bootstrap"
         try:
             END = self.deadline
+            execute(["systemctl", "restart", "systemd-journald.service"], seconds=10)
+            execute(["journalctl", "--rotate", "--vacuum-size=64M"], seconds=10)
             bootstrap()
             phase = "media"
             require(IMAGE_DIGEST == self.pins["image"].split("@", 1)[1]
@@ -1004,11 +1030,17 @@ class GuestBoot:
             inspect_service_oci(MEDIA / "inputs.tar", IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
             phase = "image-import"
+            pruned = prune_service_images(self.pins["image"])
+            if pruned:
+                require_service_space()
             image = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST, inventory=False)
             require(image == self.pins["image"], "Imported image differs from production admission.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
             phase = "engine"
             engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
+            if not pruned:
+                prune_service_images(image)
+            require_service_space()
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
                 if OWNER_COPILOT:

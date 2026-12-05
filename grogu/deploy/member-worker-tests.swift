@@ -561,7 +561,7 @@ do {
   _ = try readyExchange.validate(json(failedBootReply), sent: readySent, received: readyReceived)
   fatalError("A terminal failure was admitted.")
 } catch WorkerError.refused(let reason) {
-  precondition(reason == "Guest initialization failed in image-import (no-space).")
+  precondition(reason == "Guest initialization failed in image-import (disk_full).")
 }
 for change in [
   ["ready": true], ["bootId": requestID], ["control": true],
@@ -572,7 +572,7 @@ for change in [
       json(failedBootReply.merging(change) { _, new in new }), sent: readySent, received: readyReceived)
     fatalError("An invalid failure frame was admitted.")
   } catch WorkerError.refused(let reason) {
-    precondition(reason != "Guest initialization failed in image-import (no-space).")
+    precondition(reason != "Guest initialization failed in image-import (disk_full).")
   }
 }
 try require(

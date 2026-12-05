@@ -515,11 +515,11 @@ class BootstrapTests(unittest.TestCase):
         image = "sha256:" + "a" * 64
         image_ref = "docker.io/library/grogu-runtime@" + image
         seccomp = "b" * 64
-        for seed, media_owner, no_space in (
-            (False, False, False), (True, False, False), (False, True, False),
-            (True, True, False), (True, True, True),
+        for seed, media_owner, failure in (
+            (False, False, None), (True, False, "media"), (False, True, "media"),
+            (True, True, None), (True, True, "import-error"), (True, True, "space-floor"),
         ):
-            with self.subTest(seed=seed, media_owner=media_owner):
+            with self.subTest(seed=seed, media_owner=media_owner, failure=failure):
                 pins = {"image": image_ref, "seccompSha256": seccomp, "copilotControlProof": True}
                 if seed:
                     pins["ownerCopilot"] = True
@@ -534,16 +534,22 @@ class BootstrapTests(unittest.TestCase):
                     "member_worker_relay_engine": SimpleNamespace(Engine=lambda *_: engine),
                     "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
                 }
+                free = 16 * 1024**2 if failure == "space-floor" else 1024**3
                 with patch.dict(sys.modules, modules), \
-                        patch.multiple(control, bootstrap=MagicMock(), IMAGE_DIGEST=image,
+                        patch.object(control.shutil, "disk_usage", return_value=SimpleNamespace(free=free)), \
+                        patch.multiple(control, execute=MagicMock(return_value=(0, b"")),
+                                       bootstrap=MagicMock(), IMAGE_DIGEST=image,
                                        COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
                                        EVIDENCE={"seccompSHA256": seccomp},
                                        inspect_service_oci=MagicMock(),
                                        import_runtime=MagicMock(
                                            return_value=image_ref,
-                                           side_effect=OSError(28, "private path") if no_space else None)):
+                                           side_effect=OSError(28, "private path")
+                                           if failure == "import-error" else None)):
                     boot.initialize()
-                if no_space or seed != media_owner:
+                    if failure == "space-floor":
+                        control.import_runtime.assert_not_called()
+                if failure:
                     self.assertEqual(boot.phase, "failed")
                     relay.assert_not_called()
                     ready = {"version": "member-worker-boot-v1", "op": "ready",
@@ -551,15 +557,47 @@ class BootstrapTests(unittest.TestCase):
                     with patch.object(control.os, "geteuid", return_value=0):
                         result = boot.reply(ready)
                         self.assertIs(result["ready"], False)
-                        self.assertEqual(result["failure"],
-                                         {"phase": "image-import", "reason": "no-space"} if no_space
-                                         else {"phase": "media", "reason": "refused"})
+                        self.assertEqual(result["failure"], {
+                            "phase": "media" if failure == "media" else "image-import",
+                            "reason": "refused" if failure == "media" else "no-space",
+                        })
                         with self.assertRaisesRegex(ValueError, "custody is unavailable"):
                             boot.reply({**ready, "control": True})
                 else:
                     self.assertEqual(boot.phase, "ready")
                     relay.assert_called_once_with(engine, copilot_proof=True,
                                                  **({"owner_turn": True} if seed else {}))
+
+    def test_runtime_cache_retirement_preserves_current_and_container_references(self):
+        current = "docker.io/library/grogu-runtime@sha256:" + "a" * 64
+        old = "docker.io/library/grogu-runtime@sha256:" + "b" * 64
+        other = "docker.io/library/other@sha256:" + "c" * 64
+        refs = {current, old, other}
+        docker_containers = b"created-not-started\n"
+        containers = b""
+
+        def run(args, **_):
+            if args == control.docker("ps", "--all", "--quiet"):
+                return 0, docker_containers
+            self.assertEqual(args[1:5], ["--address", "/run/grogu/containerd.sock", "--namespace", "grogu"])
+            if args[5:] == ["containers", "list", "--quiet"]:
+                return 0, containers
+            if args[5:] == ["images", "list", "--quiet"]:
+                return 0, "\n".join(sorted(refs)).encode()
+            self.assertEqual(args[5:8], ["images", "rm", "--sync"])
+            refs.difference_update(args[8:])
+            return 0, b""
+
+        with patch.object(control, "execute", side_effect=run):
+            control.prune_service_images(current)
+            self.assertEqual(refs, {current, old, other})
+            docker_containers = b""
+            containers = b"stored-container\n"
+            control.prune_service_images(current)
+            self.assertEqual(refs, {current, old, other})
+            containers = b""
+            control.prune_service_images(current)
+            self.assertEqual(refs, {current, other})
 
     def test_installed_engine_reuse_repairs_owned_bytes_and_refuses_unknown_paths(self):
         with tempfile.TemporaryDirectory() as directory:

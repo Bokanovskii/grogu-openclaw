@@ -129,7 +129,8 @@ struct BootExchange {
         ["bootstrap", "media", "image-import", "engine"].contains(phase),
         let reason = diagnostic["reason"] as? String, ["refused", "no-space"].contains(reason)
       else { throw WorkerError.refused("Invalid guest startup diagnostic.") }
-      throw WorkerError.refused("Guest initialization failed in \(phase) (\(reason)).")
+      let label = reason == "no-space" ? "disk_full" : reason
+      throw WorkerError.refused("Guest initialization failed in \(phase) (\(label)).")
     }
     try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
     if op == "clock" {

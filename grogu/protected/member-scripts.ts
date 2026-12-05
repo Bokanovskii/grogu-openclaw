@@ -15,6 +15,7 @@ import { createScriptBufferBudget, type ScriptBufferReservation } from "./member
 import {
   MEMBER_WORKER_VERSION as version,
   MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
+  MEMBER_WORKER_ORCHESTRATION_PROOF_MS,
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
@@ -921,6 +922,7 @@ export function createProtectedScriptBroker(options: {
       const lifetime = new AbortController();
       const signal = AbortSignal.any([owner.signal, lifetime.signal]);
       let retiring = false;
+      let orchestrationAttempted = false;
       const assertCurrent = () => {
         owner.assertCurrent();
         signal.throwIfAborted();
@@ -962,6 +964,83 @@ export function createProtectedScriptBroker(options: {
             signal: AbortSignal.any([signal, abort]),
           });
         },
+        async runOrchestrationProof(abort: AbortSignal) {
+          assertCurrent();
+          if (orchestrationAttempted) {
+            unavailable();
+          }
+          orchestrationAttempted = true;
+          const proofSignal = AbortSignal.any([
+            signal,
+            abort,
+            AbortSignal.timeout(MEMBER_WORKER_ORCHESTRATION_PROOF_MS),
+          ]);
+          const admitted = await options.control?.supportsOrchestrationProof?.(
+            assertCurrent,
+            proofSignal,
+          );
+          assertCurrent();
+          proofSignal.throwIfAborted();
+          if (!admitted) {
+            return { outcome: "unavailable" } as const;
+          }
+          const scope = openScope({ ...invocation, signal: proofSignal });
+          let afterSequence = 0;
+          try {
+            await open(scope);
+            const jobId = randomUUID();
+            await command(
+              scope,
+              { op: "orchestration.start", jobId },
+              { accepted: Type.Literal(true) },
+            );
+            let text = "";
+            for (;;) {
+              await check(scope);
+              const { complete, event } = await command(
+                scope,
+                { op: "orchestration.exchange", jobId, afterSequence },
+                {
+                  complete: Type.Optional(Type.Boolean()),
+                  event: Type.Optional(
+                    Type.Object(
+                      {
+                        sequence: Type.Integer({ minimum: 1, maximum: 32 }),
+                        text: Type.String({ minLength: 1, maxLength: 512 }),
+                      },
+                      { additionalProperties: false },
+                    ),
+                  ),
+                },
+              );
+              if (event) {
+                if (
+                  complete !== undefined ||
+                  event.sequence !== afterSequence + 1 ||
+                  Buffer.byteLength(event.text) > 512
+                ) {
+                  throw new MemberWorkerFailure("invalid-request");
+                }
+                afterSequence = event.sequence;
+                text += event.text;
+              } else if (complete === true) {
+                if (text !== "Worker complete.") {
+                  throw new MemberWorkerFailure("execution-failed");
+                }
+                break;
+              } else if (complete === false) {
+                await pause(50, undefined, { signal: proofSignal });
+              } else {
+                throw new MemberWorkerFailure("invalid-request");
+              }
+            }
+          } finally {
+            await close(scope);
+          }
+          assertCurrent();
+          proofSignal.throwIfAborted();
+          return { outcome: "passed", events: afterSequence } as const;
+        },
         async retire() {
           retiring = true;
           lifetime.abort();
@@ -984,7 +1063,7 @@ export function createProtectedScriptBroker(options: {
     shutdown,
   };
 
-  function openSession(invocation: ScriptInvocation) {
+  function openScope(invocation: ScriptInvocation) {
     if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
     }
@@ -1046,6 +1125,11 @@ export function createProtectedScriptBroker(options: {
     };
     invocation.signal.addEventListener("abort", abort, { once: true });
     scope.removeAbort = () => invocation.signal.removeEventListener("abort", abort);
+    return scope;
+  }
+
+  function openSession(invocation: ScriptInvocation) {
+    const scope = openScope(invocation);
     let executions = 0;
     const bindings: ScriptBindings = {
       version: 1,

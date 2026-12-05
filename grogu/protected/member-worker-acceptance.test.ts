@@ -6,6 +6,7 @@ import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scr
 import {
   MemberWorkerAcceptanceFailure,
   createProtectedMemberWorkerAcceptance,
+  memberWorkerAcceptanceControlMs,
   runMemberWorkerAcceptance,
   type MemberWorkerAcceptanceEvidence,
 } from "./member-worker-acceptance.js";
@@ -463,6 +464,89 @@ test("restricted test admission mints only held synthetic identities and refuses
   await broker.shutdown();
 });
 
+test("operator admission runs only the fixed boot-qualified stream and closes its workspace", async () => {
+  for (const mode of ["unavailable", "out-of-order", "ready"] as const) {
+    const operations: string[] = [];
+    let workspace: string | undefined;
+    let job: string | undefined;
+    const broker = createProtectedScriptBroker({
+      enabled: false,
+      control: {
+        async supportsOrchestrationProof(current) {
+          current();
+          return mode !== "unavailable";
+        },
+        async exchange(request, current) {
+          current();
+          const { op } = request;
+          operations.push(op);
+          if (op === "readiness") {
+            return { ...request, ready: true };
+          }
+          if (op === "workspace.open") {
+            workspace = request.workspaceId;
+            const { memberKey: _memberKey, ...binding } = request;
+            return { ...binding, opened: true };
+          }
+          assert.ok("workspaceId" in request);
+          assert.equal(request.workspaceId, workspace);
+          if (op === "orchestration.start") {
+            job = request.jobId;
+            return { ...request, accepted: true };
+          }
+          if (op === "orchestration.exchange") {
+            assert.equal(request.jobId, job);
+            const { afterSequence, ...binding } = request;
+            if (afterSequence === 0) {
+              return {
+                ...binding,
+                event: { sequence: mode === "out-of-order" ? 2 : 1, text: "Worker " },
+              };
+            }
+            if (afterSequence === 1) {
+              return { ...binding, event: { sequence: 2, text: "complete." } };
+            }
+            assert.equal(afterSequence, 2);
+            return { ...binding, complete: true };
+          }
+          assert.equal(op, "workspace.close");
+          return { ...request, closing: true, settled: true };
+        },
+      },
+      onCleanupError(error) {
+        throw error;
+      },
+    });
+    const signal = new AbortController().signal;
+    const admission = await broker.admitTest({ signal, assertCurrent() {} });
+    try {
+      if (mode === "out-of-order") {
+        await assert.rejects(admission.runOrchestrationProof(signal), /invalid-request/u);
+      } else {
+        assert.deepEqual(
+          await admission.runOrchestrationProof(signal),
+          mode === "ready" ? { outcome: "passed", events: 2 } : { outcome: "unavailable" },
+        );
+      }
+      assert.deepEqual(operations, [
+        "readiness",
+        ...(mode === "unavailable"
+          ? []
+          : [
+              "workspace.open",
+              "orchestration.start",
+              "orchestration.exchange",
+              ...(mode === "ready" ? ["orchestration.exchange", "orchestration.exchange"] : []),
+              "workspace.close",
+            ]),
+      ]);
+    } finally {
+      await admission.retire();
+      await broker.shutdown();
+    }
+  }
+});
+
 test("service drain or shutdown cancels the held idle test and permanently closes admission", async (t) => {
   const f = await fixture(t, { restricted: true });
   await f.idle();
@@ -796,7 +880,7 @@ test("late evidence retention cannot produce a passing workflow receipt", async 
 
 test("a stalled authority callback is bounded before any workspace admission", async (t) => {
   const f = await fixture(t, { revalidate: () => new Promise<void>(() => {}) });
-  f.advance(1_996_000);
+  f.advance(memberWorkerAcceptanceControlMs);
   const result = await f.observed;
   assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
   assert.equal(result.error.evidence.failure, "aborted");

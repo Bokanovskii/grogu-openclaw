@@ -62,8 +62,11 @@ def production_relay_pins(sources):
     except (ValueError, TypeError) as error:
         raise ValueError("The relay production admission must be literal data.") from error
     root = source_owner("member_worker_resources").GUEST_ROOT
-    if (not isinstance(pins, dict) or set(pins) != {"image", "seccomp", "seccompSha256"}
-            or not all(isinstance(value, str) for value in pins.values())
+    base = {"image", "seccomp", "seccompSha256"}
+    if (not isinstance(pins, dict)
+            or (set(pins) != base and (set(pins) != base | {"copilotControlProof"}
+                                      or pins["copilotControlProof"] is not True))
+            or not all(isinstance(pins[name], str) for name in base)
             or pins["seccomp"] != str(root / "seccomp.json")
             or not pins["image"].startswith("docker.io/library/grogu-runtime@sha256:")
             or len(pins["image"].removeprefix("docker.io/library/grogu-runtime@sha256:")) != 64

@@ -251,6 +251,10 @@ class FramingTest(unittest.TestCase):
             if copilot:
                 self.assertEqual(relay_module.Relay(relay.engine).dispatch(begin)["error"],
                                  "not-ready")
+                probe = request("readiness.orchestration")
+                self.assertEqual(relay_module.Relay(relay.engine).dispatch(probe)["error"],
+                                 "not-ready")
+                self.assertTrue(relay.dispatch(probe)["ready"])
 
             def docker_command(args, **_):
                 if "create" in args:

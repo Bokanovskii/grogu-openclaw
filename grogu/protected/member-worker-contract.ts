@@ -5,6 +5,7 @@ import { ProtectedError } from "./errors.js";
 import type { HostNetworkExchange } from "./member-network/contract.js";
 
 export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
+export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
 export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
@@ -77,6 +78,8 @@ export type WorkspaceRequest =
       path: string;
     }
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
+  | { op: "orchestration.start"; jobId: string }
+  | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
   | { op: "workspace.output"; jobId: string; offset: number; limit: number }
   | { op: "workspace.close" };
 
@@ -85,7 +88,7 @@ export type MemberWorkerRequest =
   | {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
-      op: "readiness" | "readiness.networkless";
+      op: "readiness" | "readiness.networkless" | "readiness.orchestration";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -99,6 +102,7 @@ export type MemberWorkerControl = {
     assertCurrent: () => void,
     signal: AbortSignal,
   ) => Promise<boolean>;
+  supportsOrchestrationProof?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

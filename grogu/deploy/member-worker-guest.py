@@ -927,7 +927,8 @@ class GuestBoot:
             engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
-                self.relay = Relay(engine)
+                self.relay = (Relay(engine, copilot_proof=True)
+                              if self.pins.get("copilotControlProof") is True else Relay(engine))
                 self.phase = "ready"
                 engine = None
         except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError,

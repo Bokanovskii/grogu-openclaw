@@ -8228,7 +8228,8 @@ async function proveExistingChatPrivacy(
           {
             method: "POST",
             headers: {
-              "x-alcove-capabilities": `${capabilities},model-accounts-server-v1,${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY}`,
+              // Live clients also negotiate automation chat on Main turns.
+              "x-alcove-capabilities": `${capabilities},model-accounts-server-v1,${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY},automations-chat-v1`,
             },
           },
         );

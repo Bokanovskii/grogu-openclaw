@@ -193,7 +193,7 @@ def owner_fixture():
         body = json.loads(request)
         users = [item["content"] for item in body["messages"] if item["role"] == "user"]
         require(body["model"] == OWNER_MODEL and body["stream"] is True
-                and len(users) == 1 and isinstance(users[0], str) and OWNER_PROMPT in users[0],
+                and users and isinstance(users[-1], str) and OWNER_PROMPT in users[-1],
                 "The disposable SDK changed the proof model or prompt.")
         require(exchange("workspace.output", **job, offset=0, limit=1024)
                 == {"data": "", "totalBytes": 0, "eof": False},

@@ -43,7 +43,10 @@ class BootstrapTests(unittest.TestCase):
     def test_owner_proof_checks_returned_usage_and_closes_the_workspace(self):
         body = json.dumps({
             "model": "owner-proof", "stream": True,
-            "messages": [{"role": "user", "content": "Use this exact disposable worker proof request."}],
+            "messages": [
+                {"role": "user", "content": "SDK context."},
+                {"role": "user", "content": "Use this exact disposable worker proof request."},
+            ],
         }).encode()
 
         def encoded(data):

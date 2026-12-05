@@ -9,7 +9,7 @@ const model = "worker-proof";
 const completion = "Complete the synthetic turn.";
 const cancellation = "Hold the synthetic turn.";
 
-async function respond(request, response, server) {
+async function respond(request, response, server, scratch, prefixes) {
   assert.equal(request.method, "POST");
   assert.equal(request.url, "/v1/chat/completions");
   assert.equal(request.headers.authorization, undefined);
@@ -23,6 +23,14 @@ async function respond(request, response, server) {
   const body = JSON.parse(Buffer.concat(parts));
   assert.equal(body.model, model);
   assert.equal(body.tools?.length ?? 0, 0);
+  const system = body.messages[0];
+  assert.equal(system?.role, "system");
+  assert.equal(typeof system.content, "string");
+  const prefix = system.content.split("\n\n", 1)[0];
+  assert.match(prefix, /^You are Alcove,/);
+  assert.ok(Buffer.byteLength(prefix) < 400, "The shared Alcove prefix grew too long.");
+  assert.ok(!prefix.includes(scratch), "Scratch paths are not part of the prefix.");
+  prefixes.push(prefix);
   const prompt = JSON.stringify(
     body.messages.findLast((message) => message.role === "user").content,
   );
@@ -61,8 +69,9 @@ async function respond(request, response, server) {
 }
 
 export async function proveCopilotTurn(scratch, onDelta = () => {}) {
+  const prefixes = [];
   const server = createServer((request, response) => {
-    void respond(request, response, server).catch((error) => {
+    void respond(request, response, server, scratch, prefixes).catch((error) => {
       response.destroy();
       server.emit("error", error);
     });
@@ -114,6 +123,8 @@ export async function proveCopilotTurn(scratch, onDelta = () => {}) {
       held,
       cancelled.then(() => assert.fail("The turn settled before reaching the provider.")),
     ]);
+    assert.equal(prefixes.length, 2);
+    assert.equal(prefixes[0], prefixes[1]);
     assert.equal(response.destroyed, false, "Provider disconnected before cancellation.");
     const closed = once(response, "close", { signal: AbortSignal.timeout(5_000) });
     cancel.abort();

@@ -8,7 +8,7 @@ const windowMs = 60_000;
 
 function digest(token: string, ownerSubject: string, testClientId: string): Buffer {
   return createHash("sha256")
-    .update(JSON.stringify(["protected-report-reader-v1", ownerSubject, testClientId, token]))
+    .update(JSON.stringify(["protected-report-reader-v2", ownerSubject, testClientId, token]))
     .digest();
 }
 

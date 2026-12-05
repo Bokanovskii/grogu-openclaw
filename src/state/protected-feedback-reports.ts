@@ -492,13 +492,15 @@ function reportRecord(
   };
 }
 
-const visibleReports = (db: DatabaseSync, queries: Db) =>
-  queries
-    .selectFrom("protected_feedback_reports as r")
-    .where(isNotProtectedOwnerPrivateChat(db, "r.profile_id", "r.chat_id"));
+const visibleReports = (db: DatabaseSync, queries: Db, ownerProfileId?: string) => {
+  const reports = queries.selectFrom("protected_feedback_reports as r");
+  return ownerProfileId !== undefined
+    ? reports.where("r.profile_id", "=", ownerProfileId)
+    : reports.where(isNotProtectedOwnerPrivateChat(db, "r.profile_id", "r.chat_id"));
+};
 
-const reportSelect = (db: DatabaseSync, queries: Db) =>
-  visibleReports(db, queries)
+const reportSelect = (db: DatabaseSync, queries: Db, ownerProfileId?: string) =>
+  visibleReports(db, queries, ownerProfileId)
     .leftJoin("user_profiles as p", "p.id", "r.profile_id")
     .selectAll("r")
     .select("p.display_name");
@@ -509,12 +511,13 @@ export function listProtectedFeedbackReports(
     status: "open" | "all";
     now: number;
     allTime?: { cursor?: { at: number; id: string } };
+    ownerProfileId?: string;
   },
 ) {
   ensureProtectedFeedbackSchema(database);
   const queries = getNodeSqliteKysely<FeedbackDatabase>(database.db);
   const cutoff = input.now - protectedFeedbackRetentionMs;
-  const open = visibleReports(database.db, queries)
+  const open = visibleReports(database.db, queries, input.ownerProfileId)
     .select(["r.profile_id", "r.chat_id", sql<number>`count(*)`.as("count")])
     .where("r.status", "=", "open")
     .groupBy(["r.profile_id", "r.chat_id"]);
@@ -522,29 +525,27 @@ export function listProtectedFeedbackReports(
     database.db,
     input.allTime ? open : open.where("r.created_at", ">", cutoff),
   ).rows;
-  let list = reportSelect(database.db, queries)
+  const list = reportSelect(database.db, queries, input.ownerProfileId)
+    .$if(input.status === "open", (query) => query.where("r.status", "=", "open"))
     .orderBy("r.created_at", "desc")
     .orderBy("r.id", "desc");
-  if (input.status === "open") {
-    list = list.where("r.status", "=", "open");
-  }
   const cursor = input.allTime?.cursor;
-  if (cursor) {
-    list = list.where(sql<boolean>`(r.created_at, r.id) < (${cursor.at}, ${cursor.id})`);
-  }
   const pageSize = 50;
+  const pageQuery = cursor
+    ? list.where(sql<boolean>`(r.created_at, r.id) < (${cursor.at}, ${cursor.id})`)
+    : list;
   const rows = executeSqliteQuerySync(
     database.db,
-    input.allTime ? list.limit(pageSize + 1) : list.where("r.created_at", ">", cutoff),
+    input.allTime ? pageQuery.limit(pageSize + 1) : pageQuery.where("r.created_at", ">", cutoff),
   ).rows;
   const page = input.allTime ? rows.slice(0, pageSize) : rows;
   const last = page.at(-1);
   return {
     reports: page.map((row) => reportRecord(database.db, row, input.now)),
     openCount: openGroups.reduce((count, row) => count + row.count, 0),
-    targets: [...openGroups, ...rows].map(({ profile_id, chat_id }) => ({
-      ownerProfileId: profile_id,
-      chatId: chat_id,
+    targets: [...openGroups, ...rows].map(({ profile_id: ownerProfileId, chat_id: chatId }) => ({
+      ownerProfileId,
+      chatId,
     })),
     nextCursor:
       last && rows.length > page.length
@@ -556,22 +557,20 @@ export function listProtectedFeedbackReports(
 export function readProtectedFeedbackReport(
   database: OpenClawStateDatabase,
   id: string,
+  ownerProfileId?: string,
 ): ProtectedReportRecord | undefined {
   ensureProtectedFeedbackSchema(database);
+  const queries = getNodeSqliteKysely<FeedbackDatabase>(database.db);
   const row = executeSqliteQuerySync(
     database.db,
-    reportSelect(database.db, getNodeSqliteKysely<FeedbackDatabase>(database.db)).where(
-      "r.id",
-      "=",
-      id,
-    ),
+    reportSelect(database.db, queries, ownerProfileId).where("r.id", "=", id),
   ).rows[0];
   if (!row) {
     return undefined;
   }
   const reference = executeSqliteQuerySync(
     database.db,
-    getNodeSqliteKysely<FeedbackDatabase>(database.db)
+    queries
       .selectFrom("protected_report_chat_evidence")
       .select("reference")
       .where("report_id", "=", id),

@@ -7,8 +7,20 @@ const service = "ai.grogu.alcove-report-reader";
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { origin: { type: "string" }, all: { type: "boolean" } },
+    options: {
+      origin: { type: "string" },
+      all: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
   });
+  if (values.help) {
+    process.stdout.write(
+      "Usage: node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN [--all | REPORT_ID]\n" +
+        "Lists the owner's reports. REPORT_ID prints the full retained chat and run evidence as JSON.\n" +
+        "Report details can contain private Messages or Gmail data. Keep the output private.\n",
+    );
+    return;
+  }
   const [id] = positionals;
   const origin = new URL(values.origin ?? "");
   if (
@@ -48,7 +60,7 @@ async function main() {
       Authorization: `Bearer ${token}`,
     },
     redirect: "error",
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(id ? 60_000 : 15_000),
   });
   if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) {
     await response.body?.cancel();

@@ -10362,27 +10362,127 @@ void test("shared recipients see which tools ran but not the owner's step detail
     ...connectorRows.map(({ id, kind, label, status }) => ({ id, kind, label, status })),
   ]);
 });
-void test("the revocable reports grant reads only redacted reports through the admitted service identity", async (t) => {
+void test("the revocable reports grant reads the configured owner's full chat, even when private", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
   const reportReader = () =>
     createProtectedReportReader({ digest, ownerSubject: subjects.admin, testClientId });
-  const { call, ok, stateDir, id, restart } = await createSharingFixture(t, undefined, undefined, {
-    reportReader: reportReader(),
-  });
+  const { call, ok, stateDir, id, restart, chats, databasePath } = await createSharingFixture(
+    t,
+    undefined,
+    undefined,
+    { reportReader: reportReader() },
+  );
+  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const chatId: string = chat.id;
+  const profileId = id("admin");
+  await appendTranscriptMessages(
+    { ...chats.scope({ profileId, assertCurrent() {} }, chatId), sessionId: chatId },
+    {
+      messages: [
+        { message: { role: "user", content: "Synthetic question" } },
+        {
+          message: {
+            role: "assistant",
+            provider: "sparky",
+            model: "synthetic",
+            content: [
+              { type: "thinking", thinking: "Synthetic reasoning" },
+              { type: "toolCall", id: "synthetic-call", name: "lookup", arguments: { key: "a" } },
+            ],
+            stopReason: "toolUse",
+          },
+        },
+        {
+          message: {
+            role: "toolResult",
+            toolCallId: "synthetic-call",
+            toolName: "lookup",
+            content: [{ type: "text", text: "Synthetic tool result" }],
+          },
+        },
+        { message: { role: "assistant", content: "Synthetic answer", stopReason: "stop" } },
+      ],
+    },
+  );
+  const owned = await ok(await call("admin", `/chats/${chatId}`));
+  const responseId: string = owned.chat.messages.at(-1).id;
+  const now = Date.now();
+  const runId = randomUUID();
+  const requestId = randomUUID();
+  const recordRun = (memberProfileId: string, turnId: string, request: string) =>
+    recordProtectedUsage(stateDir, {
+      profileId: memberProfileId,
+      runId: turnId,
+      chatId,
+      model: "sparky/synthetic",
+      messages: 1,
+      tokens: 1,
+      failed: true,
+      now,
+      telemetry: {
+        id: turnId,
+        profileId: memberProfileId,
+        memberLabel: "Synthetic member",
+        createdAt: now,
+        origin: "chat",
+        agentId: "grogu",
+        status: "failed",
+        chatId,
+        responseId,
+        errorCode: "provider_failed",
+        reasoningSummaryChars: null,
+        admissionMs: 3,
+        providerStartMs: 7,
+        firstOutputMs: null,
+        firstVisibleMs: null,
+        completionMs: 42,
+        files: [],
+        requests: [
+          {
+            requestId: request,
+            provider: "sparky",
+            model: "synthetic",
+            outcome: "failed",
+            usageSource: null,
+            wallDurationMs: 35,
+            inputTokens: null,
+            outputTokens: null,
+            cacheReadTokens: null,
+            cacheWriteTokens: null,
+            reasoningTokens: null,
+          },
+        ],
+        storageOverheadBytes: 0,
+      },
+    });
+  await recordRun(profileId, runId, requestId);
+  await recordRun(id("owner"), randomUUID(), randomUUID());
   const description = "The research result was not specific.";
-  const seeded = await submitProtectedFeedbackReport(stateDir, {
-    profileId: id("owner"),
-    memberLabel: "Synthetic member",
-    chatId: randomUUID(),
-    responseId: randomUUID(),
-    submissionId: randomUUID(),
-    category: "other",
-    description,
-    now: Date.now(),
-    storageOverheadBytes: 1024,
-  });
-  assert.ok(seeded.kind === "created");
+  const seed = (memberProfileId: string) =>
+    submitProtectedFeedbackReport(stateDir, {
+      profileId: memberProfileId,
+      memberLabel: "Synthetic member",
+      chatId,
+      responseId,
+      submissionId: randomUUID(),
+      category: "other",
+      description,
+      now: Date.now(),
+      storageOverheadBytes: 1024,
+    });
+  const seeded = await seed(profileId);
+  const foreign = await seed(id("owner"));
+  assert.ok(seeded.kind === "created" && foreign.kind === "created");
+  // The private marker can outlive an older, otherwise-retained report.
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.prepare(
+      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+    ).run(profileId, chatId);
+  } finally {
+    db.close();
+  }
   const route = "/report-reader/reports";
   const headers = { Authorization: `Bearer ${token}` };
   assert.equal((await call("owner", route, { headers })).status, 404);
@@ -10401,13 +10501,55 @@ void test("the revocable reports grant reads only redacted reports through the a
     403,
   );
   const list = await ok(await call("development", route, { headers }));
-  assert.equal(list.reports[0]?.id, seeded.report.id);
+  assert.deepEqual(
+    list.reports.map((report: { id: string }) => report.id),
+    [seeded.report.id],
+  );
+  assert.equal(list.openCount, 1);
+  assert.equal(
+    (await call("development", `${route}/${foreign.report.id}`, { headers })).status,
+    404,
+  );
   const detail = await ok(await call("development", `${route}/${seeded.report.id}`, { headers }));
   assert.equal(detail.report.description, description);
-  assert.equal(detail.report.chatId, undefined);
-  assert.equal(detail.report.metrics, undefined);
+  assert.equal(detail.chat.id, chatId);
+  assert.equal(detail.report.responseId, responseId);
+  assert.match(JSON.stringify(detail.transcript), /Synthetic reasoning/u);
+  assert.match(JSON.stringify(detail.transcript), /Synthetic tool result/u);
+  assert.match(JSON.stringify(detail.transcript), /Synthetic answer/u);
+  assert.match(JSON.stringify(detail.transcript), /"name":"lookup"/u);
+  assert.deepEqual(
+    detail.telemetry.runs.map(
+      ({
+        id: turnId,
+        errorCode,
+        completionMs,
+      }: {
+        id: string;
+        errorCode: string;
+        completionMs: number;
+      }) => ({ id: turnId, errorCode, completionMs }),
+    ),
+    [{ id: runId, errorCode: "provider_failed", completionMs: 42 }],
+  );
+  assert.deepEqual(
+    detail.telemetry.requests.map(
+      ({
+        requestId: modelRequestId,
+        provider,
+        model,
+        wallDurationMs,
+      }: {
+        requestId: string;
+        provider: string;
+        model: string;
+        wallDurationMs: number;
+      }) => ({ requestId: modelRequestId, provider, model, wallDurationMs }),
+    ),
+    [{ requestId, provider: "sparky", model: "synthetic", wallDurationMs: 35 }],
+  );
   assert.equal(detail.report.status, "open");
-  for (let index = 0; index < 28; index++) {
+  for (let index = 0; index < 27; index++) {
     assert.equal((await call("development", route, { headers })).status, 200);
   }
   assert.equal((await call("development", route, { headers })).status, 429);
@@ -10547,7 +10689,6 @@ void test("exact private markers hide retained reports and telemetry without rew
   for (const [member, route, request, capabilities] of [
     ["admin", reports, {}, caps],
     ["admin", reports, {}, "feedback-v1"],
-    ["development", grant, reader, ""],
   ] as const) {
     const list = await ok(await call(member, route, request, capabilities));
     assert.deepEqual(
@@ -10580,11 +10721,9 @@ void test("exact private markers hide retained reports and telemetry without rew
     ).status,
     404,
   );
-  assert.equal(
-    (await ok(await call("development", `${grant}/${visible.report.id}`, reader, ""))).report
-      .description,
-    "Synthetic unrelated description",
-  );
+  const scoped = await ok(await call("development", grant, reader, ""));
+  assert.deepEqual(scoped.reports, []);
+  assert.equal(scoped.openCount, 0);
   const replay = {
     method: "POST",
     body: {
@@ -10982,13 +11121,74 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
 });
 
 void test("Main reports bind the alert provenance rather than an unrelated chat prompt", async (t) => {
-  const { call, ok, stateDir, id, chats } = await createSharingFixture(t);
-  const profileId = id("owner");
+  const testClientId = "d".repeat(32) + ".access";
+  const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
+  const { call, ok, stateDir, id, chats } = await createSharingFixture(t, undefined, undefined, {
+    reportReader: createProtectedReportReader({
+      digest,
+      ownerSubject: subjects.admin,
+      testClientId,
+    }),
+  });
+  const profileId = id("admin");
   const capabilities = "feedback-v1, report-chat-v1, automation-conversations-v1";
-  const main = await ok(await call("owner", "/conversations/main", {}, capabilities));
-  const automationId = randomUUID();
+  const main = await ok(await call("admin", "/conversations/main", {}, capabilities));
+  const catalog = await ok(await call("admin", "/automations/catalog"));
+  const { automation } = await ok(
+    await call("admin", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic report automation",
+        instructions: "Summarize synthetic material.",
+        whenToNotify: "Only when useful.",
+        agentId: catalog.defaultAgentId,
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 60_000 },
+      },
+    }),
+    201,
+  );
+  const automationId: string = automation.id;
   const runId = randomUUID();
   const now = Date.now();
+  const lifecycle: ProtectedAutomationLifecycleAuthority = {
+    profileId,
+    revalidate: async () => {},
+    assertCurrent() {},
+    enrollPublication: () => ({ finish: () => {} }),
+    reserveStorage: async () => ({ settle: () => {}, release: () => {} }),
+    reserveReplacement: async () => ({ settle: () => {}, release: () => {} }),
+    reserveBatchReplacement: async () => ({ settle: () => {}, release: () => {} }),
+    reserveRecipient: async () => ({ settle: () => {}, release: () => {} }),
+    retireStorage: () => {},
+    retainUncertainCommit: () => assert.fail("Unexpected lifecycle reconciliation."),
+  };
+  assert.equal(
+    (
+      await writeProtectedAutomationLifecycle(
+        stateDir,
+        { kind: "provision", profileId, automationId },
+        lifecycle,
+      )
+    ).status,
+    "committed",
+  );
+  const queued = await writeProtectedAutomationLifecycle(
+    stateDir,
+    {
+      kind: "queue",
+      profileId,
+      automationId,
+      runId,
+      definitionRevision: Number(automation.version),
+      contextAccess: "member",
+      trigger: "manual",
+      scheduledAtMs: now,
+      now,
+    },
+    lifecycle,
+  );
+  assert.equal(queued.status, "committed");
   const recordRun = (telemetryRunId: string, origin: "automation" | "chat") =>
     recordProtectedUsage(stateDir, {
       profileId,
@@ -11036,7 +11236,7 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
     );
     const response = await ok(
       await call(
-        "owner",
+        "admin",
         `/chats/${main.chatId}/responses/${receipt.messageId}/reports`,
         {
           method: "POST",
@@ -11055,9 +11255,14 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
     const route = `/admin/reports/${response.report.id}`;
     const detail = await ok(await call("admin", route, {}, capabilities));
     assert.deepEqual(detail.report.automation, source);
-    return { route, detail };
+    const ownerDetail = await ok(
+      await call("development", `/report-reader/reports/${response.report.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    return { route, detail, ownerDetail };
   };
-  const { route, detail } = await reportAlert(runId);
+  const { route, detail, ownerDetail } = await reportAlert(runId);
   assert.equal(detail.report.metrics.id, runId);
   assert.equal(detail.report.evidence.prompt, "");
   assert.equal(detail.report.evidence.response, "A synthetic Research finding.");
@@ -11065,6 +11270,71 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
     state: "unavailable",
     reason: "not_included",
   });
+  assert.deepEqual(ownerDetail.report.automation, { automationId, runId });
+  assert.equal(ownerDetail.automationRun.run.id, runId);
+  assert.equal(ownerDetail.automationRun.run.status, "queued");
+  assert.deepEqual(
+    ownerDetail.telemetry.runs.map((run: { id: string }) => run.id),
+    [runId],
+  );
   const unrelated = await reportAlert(chatRunId);
   assert.equal(unrelated.detail.report.metrics, null);
+  assert.deepEqual(unrelated.ownerDetail.telemetry.runs, []);
+  assert.equal(unrelated.ownerDetail.automationRun.run, null);
+
+  const runChatId = randomUUID();
+  const owner = { profileId, assertCurrent() {} };
+  await chats.create(owner, automation.name, automation.agentId, undefined, {
+    chatId: runChatId,
+    automationId,
+  });
+  await appendTranscriptMessages(
+    { ...chats.scope(owner, runChatId), sessionId: runChatId },
+    {
+      messages: [
+        { message: { role: "user", content: "A synthetic automation prompt." } },
+        {
+          message: {
+            role: "assistant",
+            content: "A synthetic automation reply.",
+            stopReason: "stop",
+          },
+        },
+      ],
+    },
+  );
+  const { chat, entry } = await chats.readWithUsage(owner, runChatId);
+  const reply = chat.messages.at(-1);
+  assert.ok(reply);
+  await chats.saveRunUsage(owner, runChatId, {
+    runId,
+    responseId: reply.id,
+    parentLifecycleRevision: entry.lifecycleRevision ?? null,
+    requests: [],
+  });
+  const submitted = await ok(
+    await call(
+      "admin",
+      `/chats/${runChatId}/responses/${reply.id}/reports`,
+      {
+        method: "POST",
+        body: {
+          submissionId: randomUUID(),
+          category: "other",
+          description: "Explain the run chat reply.",
+          includeEvidence: true,
+        },
+      },
+      capabilities,
+    ),
+    201,
+  );
+  const runChatDetail = await ok(
+    await call("development", `/report-reader/reports/${submitted.report.id}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  assert.deepEqual(runChatDetail.telemetry.runs, []);
+  assert.deepEqual(runChatDetail.report.automation, { automationId, runId });
+  assert.equal(runChatDetail.automationRun.run.id, runId);
 });

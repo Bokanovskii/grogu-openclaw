@@ -97,6 +97,7 @@ export function listProtectedFeedbackReports(
     status: "open" | "all";
     now: number;
     allTime?: { cursor?: { at: number; id: string } };
+    ownerProfileId?: string;
   },
 ) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
@@ -112,10 +113,20 @@ export function expireProtectedReportEvidence(stateDir: string, now: number) {
   });
 }
 
-export function readProtectedFeedbackReport(stateDir: string, id: string) {
+export function readProtectedFeedbackReport(stateDir: string, id: string, ownerProfileId?: string) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.readReport",
-    input: { id },
+    input: { id, ownerProfileId },
+  });
+}
+
+export function readProtectedOwnerReportTelemetry(
+  stateDir: string,
+  input: { profileId: string; chatId: string; automationRunId?: string },
+) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedFeedback.ownerReportTelemetry",
+    input,
   });
 }
 

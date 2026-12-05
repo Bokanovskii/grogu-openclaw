@@ -116,15 +116,13 @@ function timestamp(value: number) {
     throw new Error("Protected automation timestamp is invalid.");
   }
 }
-export function runRows(database: OpenClawStateDatabase, automationId: string) {
-  return executeSqliteQuerySync(
-    database.db,
-    typed(database.db)
-      .selectFrom("protected_automation_run_lifecycle")
-      .selectAll()
-      .where("automation_id", "=", automationId)
-      .orderBy("sequence", "desc"),
-  ).rows;
+export function runRows(database: OpenClawStateDatabase, automationId: string, runId?: string) {
+  const runs = typed(database.db)
+    .selectFrom("protected_automation_run_lifecycle")
+    .selectAll()
+    .where("automation_id", "=", automationId)
+    .orderBy("sequence", "desc");
+  return executeSqliteQuerySync(database.db, runId ? runs.where("id", "=", runId) : runs).rows;
 }
 export function chatRow(database: OpenClawStateDatabase, automationId: string) {
   return executeSqliteQuerySync(

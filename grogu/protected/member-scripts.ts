@@ -1084,7 +1084,7 @@ export function createProtectedScriptBroker(options: {
       input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
         Pick<
           Parameters<typeof createOwnerWorkerInference>[0],
-          "provider" | "baseUrl" | "reasoningEffort" | "resolveCredential"
+          "provider" | "baseUrl" | "reasoningEffort" | "onReasoningSummary" | "resolveCredential"
         >,
     ) {
       if (!options.ownerCopilotEnabled || testAdmission) {
@@ -1128,6 +1128,7 @@ export function createProtectedScriptBroker(options: {
           provider: input.provider,
           baseUrl: input.baseUrl,
           reasoningEffort: input.reasoningEffort,
+          onReasoningSummary: input.onReasoningSummary,
           resolveCredential: input.resolveCredential,
         });
         return await exchangeOwnerWorkerTurn({

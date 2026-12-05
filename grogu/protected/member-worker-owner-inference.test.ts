@@ -16,10 +16,14 @@ const request = (model: string) =>
 
 test("owner Copilot OAuth translates Responses into the installed SDK stream", async (t) => {
   const model = "gpt-6-luna";
+  const summaries: string[] = [];
   const infer = createOwnerWorkerInference({
     authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
     provider: "github-copilot",
-    reasoningEffort: "none",
+    reasoningEffort: "medium",
+    async onReasoningSummary(text: string) {
+      summaries.push(text);
+    },
     baseUrl: "https://api.individual.githubcopilot.com",
     model,
     resolveCredential: async () => "fixture-oauth-token",
@@ -31,10 +35,12 @@ test("owner Copilot OAuth translates Responses into the installed SDK stream", a
         input: [{ role: "user", content: "Hi" }],
         stream: true,
         store: false,
-        reasoning: { effort: "none" },
+        reasoning: { effort: "medium", summary: "auto" },
       });
       return new Response(
         [
+          'data: {"type":"response.reasoning_text.delta","delta":"Private reasoning."}\n\n',
+          'data: {"type":"response.reasoning_summary_text.delta","delta":"Checking the answer."}\n\n',
           'data: {"type":"response.output_text.delta","delta":"Hi back."}\n\n',
           'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}\n\n',
         ].join(""),
@@ -44,6 +50,7 @@ test("owner Copilot OAuth translates Responses into the installed SDK stream", a
   });
   const frames = [];
   for await (const frame of infer(request(model), t.signal)) {
+    assert.deepEqual(summaries, ["Checking the answer."]);
     frames.push(...Buffer.from(frame).toString().trim().split("\n\n"));
   }
   assert.equal(frames.pop(), "data: [DONE]");

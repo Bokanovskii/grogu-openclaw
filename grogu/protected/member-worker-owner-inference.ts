@@ -64,6 +64,7 @@ async function* copilotCompletionFrames(
   body: ReadableStream<Uint8Array>,
   model: string,
   signal: AbortSignal,
+  onReasoningSummary?: (text: string) => Promise<void>,
 ) {
   const controller = new AbortController();
   const id = "confined-copilot-response";
@@ -85,6 +86,13 @@ async function* copilotCompletionFrames(
         }
         if (event.delta) {
           yield choice({ role: "assistant", content: event.delta }, null);
+        }
+      } else if (event.type === "response.reasoning_summary_text.delta" && onReasoningSummary) {
+        if (typeof event.delta !== "string") {
+          throw responseFailure();
+        }
+        if (event.delta) {
+          await onReasoningSummary(event.delta);
         }
       } else if (event.type === "response.completed") {
         if (!isRecord(event.response) || event.response.status !== "completed") {
@@ -131,6 +139,7 @@ export function createOwnerWorkerInference(options: {
   authority: OwnerInferenceAuthority;
   provider?: "sparky" | "github-copilot";
   reasoningEffort?: string;
+  onReasoningSummary?: (text: string) => Promise<void>;
   baseUrl: string;
   model: string;
   resolveCredential: (signal: AbortSignal) => Promise<string>;
@@ -193,6 +202,8 @@ export function createOwnerWorkerInference(options: {
     }
     // Rebuild the provider payload. Guest headers and request options are not authority.
     const messages = textMessages(request.messages);
+    const onReasoningSummary =
+      reasoningEffort && reasoningEffort !== "none" ? options.onReasoningSummary : undefined;
     const body = JSON.stringify(
       copilot
         ? {
@@ -204,7 +215,14 @@ export function createOwnerWorkerInference(options: {
             })),
             stream: true,
             store: false,
-            ...(reasoningEffort === undefined ? {} : { reasoning: { effort: reasoningEffort } }),
+            ...(reasoningEffort === undefined
+              ? {}
+              : {
+                  reasoning: {
+                    effort: reasoningEffort,
+                    ...(onReasoningSummary && { summary: "auto" }),
+                  },
+                }),
           }
         : {
             model,
@@ -304,6 +322,13 @@ export function createOwnerWorkerInference(options: {
           ),
           model,
           signal,
+          onReasoningSummary
+            ? async (text) => {
+                check();
+                signal.throwIfAborted();
+                await onReasoningSummary(text);
+              }
+            : undefined,
         )
       : raw;
     for await (const frame of frames) {

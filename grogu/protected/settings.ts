@@ -46,6 +46,7 @@ export function parseRuntimeSettings(value: unknown) {
     browser,
     memberScripts,
     ownerCopilotChat,
+    ownerCopilotAllChats,
     copilotTestWebSearch,
     localPersonalConnections,
     privateConnectorCopilotOrigin,
@@ -73,6 +74,8 @@ export function parseRuntimeSettings(value: unknown) {
     (browser !== undefined && browser !== "fresh") ||
     (memberScripts !== undefined && typeof memberScripts !== "boolean") ||
     (copilotTestWebSearch !== undefined && typeof copilotTestWebSearch !== "boolean") ||
+    (ownerCopilotAllChats !== undefined && typeof ownerCopilotAllChats !== "boolean") ||
+    (ownerCopilotAllChats === true && ownerSubject === undefined) ||
     (ownerCopilotChat !== undefined &&
       (typeof ownerCopilotChat !== "string" ||
         !subjectPattern.test(ownerCopilotChat) ||
@@ -108,6 +111,7 @@ export function parseRuntimeSettings(value: unknown) {
     ...(browser === "fresh" ? { browser } : {}),
     ...(memberScripts === undefined ? {} : { memberScripts }),
     ...(ownerCopilotChat === undefined ? {} : { ownerCopilotChat }),
+    ...(ownerCopilotAllChats === true ? { ownerCopilotAllChats } : {}),
     ...(copilotTestWebSearch === true ? { copilotTestWebSearch } : {}),
     ...(localPersonalConnections === undefined ? {} : { localPersonalConnections }),
     ...(privateConnectorCopilotOrigin === undefined ? {} : { privateConnectorCopilotOrigin }),

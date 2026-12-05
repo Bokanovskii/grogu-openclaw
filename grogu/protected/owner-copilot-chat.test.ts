@@ -166,6 +166,9 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
           "Luna reply.",
           "Plain delegated reply.",
           "Delegated reply.",
+          undefined,
+          "Owner-wide reply.",
+          "First-turn owner-wide reply.",
         ][prompts.length - 1];
         assert.ok(reply);
         await input.onEvent({ type: "delta", text: reply });
@@ -506,4 +509,53 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.equal(await fixture.errorCode(revoked), "model_account_grant_unavailable");
   assert.equal(prompts.length, 6);
   assert.deepEqual(embeddedProviders, ["github-copilot"]);
+
+  const { chat: secondChat } = await ok(
+    await call("admin", "/chats", { method: "POST", body: {} }),
+  );
+  const ownerWideBody = {
+    text: "An owner chat with no individually configured UUID.",
+    provider: "github-copilot",
+    model: luna,
+    account: "server",
+    thinking: "medium",
+  };
+  await fixture.restart();
+  assert.match(
+    await (
+      await call(
+        "admin",
+        `/chats/${secondChat.id}/turns`,
+        { method: "POST", body: ownerWideBody },
+        f15Capabilities,
+      )
+    ).text(),
+    /"code":"provider_unavailable"/,
+  );
+  assert.equal(prompts.length, 6);
+  await fixture.restart({ ownerCopilotAllChats: true });
+  assert.match(
+    await (
+      await call(
+        "admin",
+        `/chats/${secondChat.id}/turns`,
+        { method: "POST", body: ownerWideBody },
+        f15Capabilities,
+      )
+    ).text(),
+    /"type":"delta","text":"Owner-wide reply\."/,
+  );
+  assert.match(
+    await (
+      await call(
+        "admin",
+        "/first-turns",
+        { method: "POST", body: { ...ownerWideBody, requestId: randomUUID() } },
+        `${f15Capabilities}, first-turn-v1`,
+      )
+    ).text(),
+    /"type":"delta","text":"First-turn owner-wide reply\."/,
+  );
+  assert.equal(prompts.length, 8);
+  assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
 });

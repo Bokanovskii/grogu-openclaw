@@ -380,7 +380,9 @@ async function startProtectedRuntimeWithEntries({
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
     ownerCopilotEnabled:
-      settings.ownerCopilotChat !== undefined || copilotTestSubject !== undefined,
+      settings.ownerCopilotAllChats === true ||
+      settings.ownerCopilotChat !== undefined ||
+      copilotTestSubject !== undefined,
     control: createMemberWorkerControl(),
     loadBrowserModule: loadGuestBrowserModule,
     onCleanupError: (error) => {
@@ -444,6 +446,7 @@ async function startProtectedRuntimeWithEntries({
     accessIssuer,
     ownerSubject: settings.ownerSubject,
     ownerCopilotChat: settings.ownerCopilotChat,
+    ownerCopilotAllChats: settings.ownerCopilotAllChats,
     copilotTestSubject,
     reportReader:
       settings.reportReaderDigest && settings.ownerSubject && settings.testClientId

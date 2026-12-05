@@ -125,7 +125,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
   const gid = process.getgid?.();
   let active = 0;
   async function supports(
-    op: "readiness.networkless" | "readiness.orchestration",
+    op: "readiness.networkless" | "readiness.orchestration" | "readiness.owner",
     assertCurrent: () => void,
     signal: AbortSignal,
   ) {
@@ -148,6 +148,8 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       supports("readiness.networkless", assertCurrent, signal),
     supportsOrchestrationProof: (assertCurrent, signal) =>
       supports("readiness.orchestration", assertCurrent, signal),
+    supportsOwnerCopilot: (assertCurrent, signal) =>
+      supports("readiness.owner", assertCurrent, signal),
     async exchange(request, assertCurrent, signal) {
       const admitted = () => {
         signal?.throwIfAborted();

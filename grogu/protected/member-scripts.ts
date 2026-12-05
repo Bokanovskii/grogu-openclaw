@@ -27,6 +27,8 @@ import {
   type MemberWorkerRequest,
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
+import { createOwnerWorkerInference } from "./member-worker-owner-inference.js";
+import { exchangeOwnerWorkerTurn } from "./member-worker-owner-turn.js";
 import {
   isScriptExecute,
   isScriptInput,
@@ -111,6 +113,7 @@ function conflict(message: string): never {
 export function createProtectedScriptBroker(options: {
   control?: MemberWorkerControl;
   enabled?: boolean;
+  ownerCopilotEnabled?: boolean;
   loadBrowserModule?: () => Promise<Uint8Array>;
   /** Cleanup failures stay visible and retain custody. The listener records these failures. */
   onCleanupError: (error: unknown) => void;
@@ -1057,6 +1060,54 @@ export function createProtectedScriptBroker(options: {
         unavailable();
       }
       return openSession(invocation);
+    },
+    async runOwnerCopilotTurn(
+      invocation: ScriptInvocation,
+      input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
+        Pick<Parameters<typeof createOwnerWorkerInference>[0], "baseUrl" | "resolveCredential">,
+    ) {
+      if (!options.ownerCopilotEnabled || testAdmission) {
+        unavailable();
+      }
+      const { signal, assertCurrent } = invocation;
+      await prepare(assertCurrent);
+      signal.throwIfAborted();
+      const admitted = await options.control?.supportsOwnerCopilot?.(
+        assertCurrent,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      );
+      assertCurrent();
+      signal.throwIfAborted();
+      if (!admitted || testAdmission) {
+        unavailable();
+      }
+      const scope = openScope({
+        ...invocation,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+        inputs: [],
+      });
+      try {
+        await open(scope);
+        const infer = createOwnerWorkerInference({
+          authority: {
+            signal: scope.lifetime.signal,
+            assertCurrent: () => owned(scope),
+            revalidate: () => check(scope),
+          },
+          model: input.model,
+          baseUrl: input.baseUrl,
+          resolveCredential: input.resolveCredential,
+        });
+        return await exchangeOwnerWorkerTurn({
+          ...input,
+          infer,
+          jobId: randomUUID(),
+          signal: scope.lifetime.signal,
+          command: (operation, fields) => command(scope, operation, fields),
+        });
+      } finally {
+        await close(scope);
+      }
     },
     closeTurn,
     releaseTurn,

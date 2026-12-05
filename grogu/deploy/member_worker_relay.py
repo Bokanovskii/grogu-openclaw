@@ -43,9 +43,10 @@ def external_error(error):
 
 
 class Relay:
-    def __init__(self, engine, *, copilot_proof=False):
+    def __init__(self, engine, *, copilot_proof=False, owner_turn=False):
         self.engine = engine
         self.copilot_proof = copilot_proof
+        self.owner_turn = owner_turn
         self.workspaces = {}
         self.closed = OrderedDict()
         self.opening = set()
@@ -70,18 +71,23 @@ class Relay:
             return self.open_workspace(request)
         if op == "network.exchange":
             return self.network_exchange(request)
+        if op == "owner.inference":
+            return self.owner_inference(request)
         with self.lock:
             orchestration = op in ("readiness.orchestration", "orchestration.start",
                                    "orchestration.exchange")
             if orchestration and not self.copilot_proof:
                 raise Refused("not-ready")
+            if op in ("readiness.owner", "owner.start") and not self.owner_turn:
+                raise Refused("not-ready")
             cleanup_op = op in ("workspace.close", "workspace.cancel", "workspace.status",
                                 "workspace.output", "network.exchange")
             if (self.stopping or not self.engine.available) and not cleanup_op:
                 raise Refused("not-ready")
-            if op in ("readiness", "readiness.networkless", "readiness.orchestration"):
+            if op in ("readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner"):
                 return {"ready": True}
-            execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start")
+            execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start",
+                               "owner.start")
             identity = request["workspaceId"]
             if identity in self.closed:
                 if op == "workspace.close":
@@ -149,8 +155,8 @@ class Relay:
                                 "eof": job.settled and request["offset"] + len(data) == len(job.text)}
             if job is not None and not job.status()["settled"]:
                 raise Refused("conflict")
-            if ((job is not None and job.copilot_proof)
-                    or (op == "orchestration.start" and workspace.used_jobs)):
+            if ((job is not None and job.request["op"] in ("orchestration.start", "owner.start"))
+                    or (op in ("orchestration.start", "owner.start") and workspace.used_jobs)):
                 raise Refused("conflict")
             if workspace.file_busy:
                 raise Refused("conflict")
@@ -186,6 +192,31 @@ class Relay:
         finally:
             with self.lock:
                 workspace.file_busy = False
+
+    def owner_inference(self, request):
+        with self.lock:
+            workspace = self.workspaces.get(request["workspaceId"])
+            if not self.owner_turn or self.stopping or workspace is None or workspace.closing:
+                raise Refused("not-ready")
+            job = workspace.job
+            if job is None or job.identity != request["jobId"]:
+                raise Refused("not-found")
+            with job.lock:
+                job._require_current(workspace, job.identity)
+                inference = job.inference
+                if not job.owner_turn:
+                    raise Refused("not-ready")
+                if inference is None:
+                    if request["action"]["phase"] == "poll":
+                        return {"pending": True}
+                    raise Refused("not-ready")
+        result = inference.exchange(request["action"])
+        with self.lock, job.lock:
+            if (request["action"]["phase"] != "finish"
+                    or not job.settled or job.cancel.is_set()
+                    or workspace.job is not job or workspace.closing):
+                job._require_current(workspace, job.identity)
+        return result
 
     def network_exchange(self, request):
         with self.lock:

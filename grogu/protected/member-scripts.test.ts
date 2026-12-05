@@ -17,12 +17,14 @@ function fixture(
   reply?: (request: MemberWorkerRequest) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
   supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
+  ownerCopilot?: { ready: boolean },
 ) {
   const calls: MemberWorkerRequest[] = [];
   const statuses = new Map<string, "running" | "exited">();
   const errors: unknown[] = [];
   const control: MemberWorkerControl = {
     supportsNetworklessExecution,
+    supportsOwnerCopilot: ownerCopilot ? async () => ownerCopilot.ready : undefined,
     async exchange(request, assertCurrent) {
       assertCurrent();
       calls.push(request);
@@ -79,6 +81,8 @@ function fixture(
           case "network.exchange":
             result = { messages: [] };
             break;
+          default:
+            assert.fail(`Unexpected worker operation: ${request.op}`);
         }
       }
       assertCurrent();
@@ -97,6 +101,7 @@ function fixture(
   };
   const broker = makeBroker({
     enabled: true,
+    ownerCopilotEnabled: ownerCopilot !== undefined,
     control,
     onCleanupError: (error) => errors.push(error),
   });
@@ -127,6 +132,155 @@ function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = 
     } satisfies ScriptInvocation,
   };
 }
+
+test("owner Copilot refuses old worker media before sending input or resolving credentials", async () => {
+  const { broker, calls } = fixture(undefined, undefined, undefined, { ready: false });
+  const { scope } = invocation();
+  await assert.rejects(
+    broker.runOwnerCopilotTurn(scope, {
+      model: "sparky/example",
+      prompt: "Owner turn",
+      baseUrl: "https://provider.test/v1",
+      resolveCredential: async () => assert.fail("Unadmitted worker requested a credential"),
+      onEvent: () => assert.fail("Unadmitted worker emitted output"),
+    }),
+    { code: "script_unavailable" },
+  );
+  assert.deepEqual(
+    calls.map(({ op }) => op),
+    ["readiness"],
+  );
+});
+
+test("owner Copilot keeps provider backpressure authoritative and closes the worker workspace", async (t) => {
+  const model = "sparky/example";
+  const body = Buffer.from(
+    JSON.stringify({ model, stream: true, messages: [{ role: "user", content: "Owner turn" }] }),
+  );
+  const provider = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 429 }),
+  );
+  const { broker, calls } = fixture(
+    async (call) => {
+      switch (call.op) {
+        case "owner.start":
+          return { accepted: true };
+        case "owner.inference":
+          assert.equal(call.action.phase, "poll");
+          return { data: body.toString("base64"), offset: 0, totalBytes: body.length };
+        case "workspace.output":
+          return { data: "", eof: false, totalBytes: 0 };
+        default:
+          return undefined;
+      }
+    },
+    undefined,
+    undefined,
+    { ready: true },
+  );
+  const { scope } = invocation();
+  await assert.rejects(
+    broker.runOwnerCopilotTurn(scope, {
+      model,
+      prompt: "Owner turn",
+      baseUrl: "https://provider.test/v1",
+      resolveCredential: async () => "synthetic-credential",
+      onEvent: () => assert.fail("Rejected turn emitted output"),
+    }),
+    { code: "provider_busy" },
+  );
+  assert.equal(provider.mock.callCount(), 1);
+  assert.equal(calls.at(-1)?.op, "workspace.close");
+});
+
+test("owner Copilot streams split UTF-8 frames and waits for terminal settlement", async (t) => {
+  const model = "sparky/example";
+  const request = Buffer.from(
+    JSON.stringify({ model, stream: true, messages: [{ role: "user", content: "Owner turn" }] }),
+  );
+  const response = "data: [DONE]\n\n";
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(response, { headers: { "content-type": "text/event-stream" } }),
+  );
+  const text = "Caf\u00e9";
+  const output = Buffer.from(
+    JSON.stringify({ type: "delta", text }) +
+      "\n" +
+      JSON.stringify({ type: "usage", outputTokens: 2 }) +
+      "\n" +
+      JSON.stringify({ type: "complete", text }) +
+      "\n",
+  );
+  const split = output.indexOf(0xc3) + 1;
+  let finished = false;
+  const { broker, calls } = fixture(
+    async (call) => {
+      switch (call.op) {
+        case "owner.start":
+          return { accepted: true };
+        case "owner.inference":
+          switch (call.action.phase) {
+            case "poll":
+              return { offset: 0, totalBytes: request.length, data: request.toString("base64") };
+            case "data":
+              assert.equal(Buffer.from(call.action.data, "base64").toString(), response);
+              break;
+            case "finish":
+              finished = true;
+              break;
+          }
+          return { accepted: true };
+        case "workspace.output": {
+          const end = call.offset === 0 ? split : output.length;
+          return {
+            data: finished ? output.subarray(call.offset, end).toString("base64") : "",
+            totalBytes: finished ? output.length : 0,
+            eof: finished && end === output.length,
+          };
+        }
+        case "workspace.status":
+          return {
+            state: "exited",
+            settled: true,
+            executionSettled: true,
+            workspaceClosed: false,
+            exitCode: 0,
+            textBytes: output.length,
+            textTruncated: false,
+          };
+        default:
+          return undefined;
+      }
+    },
+    undefined,
+    undefined,
+    { ready: true },
+  );
+  const { scope } = invocation();
+  const events: unknown[] = [];
+  assert.equal(
+    await broker.runOwnerCopilotTurn(scope, {
+      model,
+      prompt: "Owner turn",
+      baseUrl: "https://provider.test/v1",
+      resolveCredential: async () => "synthetic-credential",
+      onEvent: (event) => events.push(event),
+    }),
+    text,
+  );
+  assert.deepEqual(events, [
+    { type: "delta", text },
+    { type: "usage", outputTokens: 2 },
+  ]);
+  assert.deepEqual(
+    calls.slice(-2).map(({ op }) => op),
+    ["workspace.status", "workspace.close"],
+  );
+});
 
 function tools(bindings: unknown, assertInvocationCurrent = () => {}) {
   let factory: OpenClawPluginToolFactory<2> | undefined;

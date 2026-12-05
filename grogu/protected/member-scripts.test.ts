@@ -12,7 +12,11 @@ import { createNotificationDecisionTool } from "./automations-chat/notification-
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { loadGuestBrowserModule, validateGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
-import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-contract.js";
+import {
+  OWNER_WORKER_EXTENDED_PROMPT,
+  type MemberWorkerControl,
+  type MemberWorkerRequest,
+} from "./member-worker-contract.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import scriptPlugin from "./script-tools/index.js";
 import { projectToolResult } from "./tool-events.js";
@@ -391,9 +395,13 @@ test("owner Copilot streams split UTF-8 frames and waits for terminal settlement
 async function provePairedSdkScript(
   t: TestContext,
   stopAt?: "workspace.open" | "workspace.executeLocal",
+  extended = false,
 ) {
   const model = "fixture-model";
   const path = "proof.py";
+  const prompt = "Run the fixture.";
+  const fullPrompt = `Extended history: ${"Earlier turn. ".repeat(24_000)}\n${prompt}`;
+  const sdkPrefix = "<current_datetime>2026-01-01T00:00:00Z</current_datetime>\n\n";
   const tool = (id: string, name: string, args: object) => ({
     type: "function_call",
     status: "completed",
@@ -406,7 +414,9 @@ async function provePairedSdkScript(
   const input = {
     model,
     stream: true,
-    messages: [{ role: "user", content: "Run the fixture." }],
+    messages: [
+      { role: "user", content: extended ? sdkPrefix + OWNER_WORKER_EXTENDED_PROMPT : prompt },
+    ],
   };
   const runTool = (call: typeof write) => ({
     type: "alcove.tool",
@@ -479,7 +489,7 @@ async function provePairedSdkScript(
   const payloads: Record<string, unknown>[] = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     payloads.push(JSON.parse(String(init.body)));
-    if (!stopAt) {
+    if (!stopAt && !extended) {
       assert.equal(new Headers(init.headers).get("Copilot-Vision-Request"), "true");
     }
     const call = round === 0 ? write : round === 2 ? execute : undefined;
@@ -493,14 +503,16 @@ async function provePairedSdkScript(
   });
   const result = broker.runOwnerCopilotTurn(scope, {
     model,
-    prompt: "Run the fixture.",
+    prompt: extended ? fullPrompt : prompt,
     provider: "github-copilot",
     baseUrl: "https://api.individual.githubcopilot.com",
     resolveCredential: async () => "synthetic",
     scripts: { observe: async () => {} },
-    ...(!stopAt && {
-      images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
-    }),
+    ...(extended && { extendedContext: { size: 872_000, maxOutputTokens: 1024 } }),
+    ...(!stopAt &&
+      !extended && {
+        images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+      }),
     onEvent() {},
   });
   if (stopAt) {
@@ -526,21 +538,32 @@ async function provePairedSdkScript(
     assert.ok(Array.isArray(providerInput));
     assert.deepEqual(
       providerInput.find(({ role }) => role === "user"),
-      {
-        role: "user",
-        content: [
-          { type: "input_text", text: "Run the fixture." },
-          {
-            type: "input_image",
-            image_url: `data:image/png;base64,${INLINE_PNG_BASE64}`,
-            detail: "auto",
+      extended
+        ? { role: "user", content: sdkPrefix + fullPrompt }
+        : {
+            role: "user",
+            content: [
+              { type: "input_text", text: "Run the fixture." },
+              {
+                type: "input_image",
+                image_url: `data:image/png;base64,${INLINE_PNG_BASE64}`,
+                detail: "auto",
+              },
+            ],
           },
-        ],
-      },
     );
   }
   assert.ok(calls.some(({ op }) => op === "owner.start"));
   assert.ok(!JSON.stringify(calls).includes(INLINE_PNG_BASE64));
+  if (extended) {
+    assert.ok(
+      calls.some(
+        (call) => call.op === "owner.start" && call.prompt === OWNER_WORKER_EXTENDED_PROMPT,
+      ),
+    );
+    assert.ok(!JSON.stringify(calls).includes("Extended history:"));
+    assert.ok(payloads.every((payload) => payload.max_output_tokens === 1024));
+  }
   const continued = JSON.stringify(payloads[2]?.input);
   assert.match(continued, /"exitCode\\":0/u);
   assert.match(continued, /42/u);
@@ -569,6 +592,9 @@ async function provePairedSdkScript(
 
 test("owner SDK stages and executes a script in one paired networkless workspace", (t) =>
   provePairedSdkScript(t));
+
+test("owner SDK keeps extended context on the host through tool continuations", (t) =>
+  provePairedSdkScript(t, undefined, true));
 
 for (const stopAt of ["workspace.open", "workspace.executeLocal"] as const) {
   test(`stopping a paired SDK script during ${stopAt} leaves the broker ready`, (t) =>

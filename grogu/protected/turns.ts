@@ -161,7 +161,11 @@ import {
 } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
-import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
+import {
+  MEMBER_WORKER_TOOL_RESULT_BYTES,
+  OWNER_WORKER_EXTENDED_PROMPT,
+  OWNER_WORKER_INFERENCE_REQUEST_BYTES,
+} from "./member-worker-contract.js";
 import type { OwnerAutomationTool } from "./member-worker-owner-inference.js";
 import type { ProtectedCopilotModel } from "./models.js";
 import { ownerScriptTools, SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
@@ -1467,15 +1471,31 @@ async function runOwnerCopilotChat(
       ),
     };
   }
+  const size = turn.input.contextSize;
+  const contextSizes = accountModel?.model.contextSizes;
+  const selectsLongTier =
+    size !== undefined && contextSizes !== undefined && size === Math.max(...contextSizes.options);
+  const maxOutputTokens = accountModel?.definition.maxTokens;
+  const extendedContext =
+    selectsLongTier &&
+    ordinaryOwnerCopilot &&
+    !attachments.length &&
+    !currentAttachments.length &&
+    maxOutputTokens !== undefined &&
+    Number.isSafeInteger(maxOutputTokens) &&
+    maxOutputTokens > 0
+      ? { size, maxOutputTokens }
+      : undefined;
   if (
-    turn.input.contextSize !== undefined &&
-    turn.input.contextSize !== accountModel?.model.contextSizes?.default
+    size !== undefined &&
+    !extendedContext &&
+    (size !== contextSizes?.default || (ordinaryOwnerCopilot && selectsLongTier))
   ) {
     return {
       ineligible: new ProtectedError(
         422,
         "context_size_unavailable",
-        "This pilot supports only the model's default context size.",
+        "Extended context requires a compatible model and an ordinary owner text chat.",
       ),
     };
   }
@@ -1560,6 +1580,20 @@ async function runOwnerCopilotChat(
         ])}`
       : userText;
   const prompt = documents ? `${attachmentGuidance(documents)}\n\n${conversation}` : conversation;
+  // Count serialized bytes conservatively and leave room for the guest envelope and output.
+  if (
+    extendedContext &&
+    Buffer.byteLength(JSON.stringify(prompt)) + OWNER_WORKER_INFERENCE_REQUEST_BYTES >
+      extendedContext.size - extendedContext.maxOutputTokens
+  ) {
+    return {
+      ineligible: new ProtectedError(
+        422,
+        "invalid_request",
+        "This conversation is too long for the Copilot pilot.",
+      ),
+    };
+  }
   const allowedTools = turnAgentTools(turn, turn.agent);
   const useScripts = route.provider === "github-copilot" && scripts.availability(true).available;
   const skillCatalog =
@@ -1586,7 +1620,7 @@ async function runOwnerCopilotChat(
     Buffer.byteLength(
       JSON.stringify({
         model,
-        prompt,
+        prompt: extendedContext ? OWNER_WORKER_EXTENDED_PROMPT : prompt,
         ...(search && { webSearch: true }),
         ...(skillCatalog.length && { skillsRead: true }),
         ...(useScripts && { scriptTools: ownerScriptTools }),
@@ -1619,7 +1653,9 @@ async function runOwnerCopilotChat(
   const usage = makeZeroUsageSnapshot();
   let turnTokens: number | null = null;
   let hasGuestUsage = false;
-  const meteredByHost = Boolean(search || useScripts || skillCatalog.length || hostTools);
+  const meteredByHost = Boolean(
+    extendedContext || search || useScripts || skillCatalog.length || hostTools,
+  );
   const recordUsage = (round: NormalizedUsage) => {
     turn.assertCurrent();
     usage.input = round.input ?? 0;
@@ -1661,6 +1697,7 @@ async function runOwnerCopilotChat(
       model,
       prompt,
       ...route,
+      ...(extendedContext && { extendedContext }),
       ...(currentImages && { images: protectedAttachmentImages(currentAttachments) }),
       ...(automationTools && { automationTools }),
       ...(documentTool && { documentTool }),
@@ -1911,6 +1948,9 @@ async function runOwnerCopilotChat(
   turn.assertCurrent();
   if (!saved) {
     throw new ProtectedError(500, "save_failed", "The Copilot reply could not be saved.");
+  }
+  if (extendedContext) {
+    turn.contextBudget(extendedContext.size);
   }
   if (!meteredByHost) {
     turn.usage(hasGuestUsage ? usage.totalTokens : null);

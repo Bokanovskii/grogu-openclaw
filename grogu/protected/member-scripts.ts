@@ -20,6 +20,7 @@ import {
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
   OWNER_MEMBER_CONTEXT_TOOL,
   OWNER_RESEARCH_TOOL,
+  OWNER_WORKER_EXTENDED_PROMPT,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
   decodeMemberWorkerChunk,
@@ -1153,16 +1154,30 @@ export function createProtectedScriptBroker(options: {
         > & {
           scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
           documentTool?: OwnerAutomationTool;
+          extendedContext?: { size: number; maxOutputTokens: number };
         },
     ) {
       if (!options.ownerCopilotEnabled || testAdmission) {
         unavailable();
       }
       const { signal, assertCurrent } = invocation;
-      const { webSearch, skills, scripts, documentTool, images, automationTools, ...turnInput } =
-        input;
+      const {
+        webSearch,
+        skills,
+        scripts,
+        documentTool,
+        images,
+        extendedContext,
+        automationTools,
+        ...turnInput
+      } = input;
       if (
-        ((webSearch || skills || documentTool || images?.length || automationTools) &&
+        ((webSearch ||
+          skills ||
+          documentTool ||
+          images?.length ||
+          extendedContext ||
+          automationTools) &&
           input.provider !== "github-copilot") ||
         (documentTool && automationTools)
       ) {
@@ -1298,10 +1313,12 @@ export function createProtectedScriptBroker(options: {
           skills: admittedSkills,
           scriptTool,
           images,
+          ...(extendedContext && { extendedContext: { ...extendedContext, prompt: input.prompt } }),
           automationTools: hostTools,
         });
         return await exchangeOwnerWorkerTurn({
           ...turnInput,
+          ...(extendedContext && { prompt: OWNER_WORKER_EXTENDED_PROMPT }),
           ...(webSearch && { webSearch: true }),
           ...(admittedSkills && { skillsRead: true }),
           ...(scriptTool && { scriptTools: ownerScriptTools }),

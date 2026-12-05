@@ -905,9 +905,9 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `sparkySecret`          | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                        |
 | `storageLimits`         | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
 
-The owner pilot selects a runner before starting the turn. Requests for extended
-context, unsupported attachments, unsupported reasoning, or other features the SDK cannot
-handle stay on the embedded runner. The serialized SDK input is limited to 32
+The owner pilot selects a runner before starting the turn. Unsupported
+attachments, reasoning, and other features the SDK cannot handle stay on the
+embedded runner. The serialized worker input is limited to 32
 KiB. An SDK error after selection does not retry the turn on the embedded
 runner. The hidden test grant remains SDK-only.
 
@@ -917,6 +917,13 @@ reasoning level and streams any summary the provider sends. The host keeps the
 account credential. Leave the owner-wide switch off until the matching runtime
 and worker media are qualified. Turning it on does not enable additional tools
 or grant access to any connector.
+
+Ordinary owner text chats can select an extended context size offered by the
+Copilot model. The host sends the conversation to Copilot and reports the
+selected budget with provider usage. The worker receives a short placeholder,
+not the conversation history. The host applies a conservative byte limit to
+leave room for output and tool calls. Chats that exceed the initial limit or
+combine extended context with attachments still use the embedded runner.
 
 With compatible worker media, an ordinary owner Copilot chat with up to four
 text documents totaling at most 12 KiB can use the SDK route. The worker sees

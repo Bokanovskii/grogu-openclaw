@@ -3,6 +3,7 @@ import { Stream } from "openai/streaming";
 import { buildCopilotRuntimeHeaders } from "../../extensions/github-copilot/runtime-identity.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
+import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.js";
 
 const requestLimit = 96 * 1024;
 const responseLimit = 4 * 1024 * 1024;
@@ -139,6 +140,7 @@ async function* copilotCompletionFrames(
   onToolCall?: (tool: Omit<PendingSearch, "output">) => void,
 ) {
   const controller = new AbortController();
+  const projectSummary = onReasoningSummary && createOwnerReasoningSummary(onReasoningSummary);
   const id = "confined-copilot-response";
   const chunk = (fields: object) =>
     Buffer.from(
@@ -159,17 +161,11 @@ async function* copilotCompletionFrames(
         if (event.delta) {
           yield choice({ role: "assistant", content: event.delta }, null);
         }
-      } else if (event.type === "response.reasoning_summary_text.delta" && onReasoningSummary) {
-        if (typeof event.delta !== "string") {
-          throw responseFailure();
-        }
-        if (event.delta) {
-          await onReasoningSummary(event.delta);
-        }
       } else if (event.type === "response.completed") {
         if (!isRecord(event.response) || event.response.status !== "completed") {
           throw responseFailure();
         }
+        await projectSummary?.(event);
         const tool = onToolCall ? completedWebSearch(event.response.output) : undefined;
         if (tool && onToolCall) {
           onToolCall(tool);
@@ -212,6 +208,8 @@ async function* copilotCompletionFrames(
         return;
       } else if (event.type === "response.failed" || event.type === "response.incomplete") {
         throw responseFailure();
+      } else if (projectSummary) {
+        await projectSummary(event);
       }
     }
   } catch (error) {

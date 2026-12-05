@@ -41,8 +41,11 @@ test("owner Copilot OAuth translates Responses into the installed SDK stream", a
         [
           'data: {"type":"response.reasoning_text.delta","delta":"Private reasoning."}\n\n',
           'data: {"type":"response.reasoning_summary_text.delta","delta":"Checking the answer."}\n\n',
+          'data: {"type":"response.reasoning_summary_text.done","text":"Checking the answer. Verified."}\n\n',
+          'data: {"type":"response.reasoning_summary_part.done","part":{"type":"summary_text","text":"Checking the answer. Verified."}}\n\n',
           'data: {"type":"response.output_text.delta","delta":"Hi back."}\n\n',
-          'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}\n\n',
+          'data: {"type":"response.output_item.done","output_index":1,"item":{"type":"reasoning","summary":[{"type":"summary_text","text":"Checking sources."}],"content":[{"type":"reasoning_text","text":"Private item."}]}}\n\n',
+          'data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Checking the answer. Verified."}]},{"type":"reasoning","summary":[{"type":"summary_text","text":"Checking sources."}]},{"type":"reasoning","summary":[{"type":"summary_text","text":"Final summary."}],"encrypted_content":"private"}],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}\n\n',
         ].join(""),
         { headers: { "content-type": "text/event-stream" } },
       );
@@ -50,7 +53,7 @@ test("owner Copilot OAuth translates Responses into the installed SDK stream", a
   });
   const frames = [];
   for await (const frame of infer(request(model), t.signal)) {
-    assert.deepEqual(summaries, ["Checking the answer."]);
+    assert.equal(summaries[0], "Checking the answer.");
     frames.push(...Buffer.from(frame).toString().trim().split("\n\n"));
   }
   assert.equal(frames.pop(), "data: [DONE]");
@@ -58,6 +61,13 @@ test("owner Copilot OAuth translates Responses into the installed SDK stream", a
   assert.equal(events[0].choices[0].delta.content, "Hi back.");
   assert.equal(events[1].choices[0].finish_reason, "stop");
   assert.equal(events[2].usage.total_tokens, 9);
+  assert.deepEqual(summaries, [
+    "Checking the answer.",
+    " Verified.",
+    "\n\nChecking sources.",
+    "\n\nFinal summary.",
+  ]);
+  assert.doesNotMatch(frames.join(""), /Private|summary|Checking/u);
 });
 
 test("owner inference binds model and destination and refuses to replay provider backpressure", async (t) => {

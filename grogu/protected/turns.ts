@@ -1352,6 +1352,7 @@ async function runOwnerCopilotChat(
     config: OpenClawConfig;
     agentDir: string;
     scripts: ProtectedScriptBroker | undefined;
+    browser: ProtectedBrowserBroker | undefined;
     baseUrl: string | undefined;
     resolveCredential: () => Promise<string>;
     copilotTestWebSearch: boolean | undefined;
@@ -1598,7 +1599,28 @@ async function runOwnerCopilotChat(
       createScheduledMemberContextTool(turn, options.config, options.memberMemory),
     );
   }
-  const hostTools = documentTool ? [documentTool] : automationTools;
+  const allowedTools = turnAgentTools(turn, turn.agent);
+  const canFetch =
+    allowedTools.includes("web_fetch") && options.config.tools?.web?.fetch?.enabled !== false;
+  const browser = turn.browserAccess === "fresh" ? options.browser : undefined;
+  const webReady =
+    route.provider === "github-copilot" &&
+    !turn.input.accountGrantId &&
+    (canFetch || browser !== undefined) &&
+    (await scripts.supportsOwnerWeb(turn.assertCurrent, turn.signal));
+  const webFetchTool =
+    webReady && canFetch
+      ? (await import("./owner-web-fetch.js")).createOwnerWebFetchTool(turn)
+      : undefined;
+  const webBrowser =
+    webReady && browser
+      ? (await import("./owner-web-browser.js")).createOwnerWebBrowser(browser, turn)
+      : undefined;
+  const publicWebTools = [...(webFetchTool ? [webFetchTool] : []), ...(webBrowser?.tools ?? [])];
+  const hostTools = [
+    ...(documentTool ? [documentTool] : (automationTools ?? [])),
+    ...publicWebTools,
+  ];
   const userText = text.trim() ? text : "The current message has attachments but no text.";
   const transcript = history.filter(
     (message) => message.role === "user" || message.status === "complete",
@@ -1666,7 +1688,6 @@ async function runOwnerCopilotChat(
       imageHistory.push({ role: "user", text: message.text, images });
     }
   }
-  const allowedTools = turnAgentTools(turn, turn.agent);
   const useScripts = route.provider === "github-copilot" && scripts.availability(true).available;
   const skillCatalog =
     route.provider === "github-copilot" && allowedTools.includes("skills_read")
@@ -1696,7 +1717,7 @@ async function runOwnerCopilotChat(
         ...(search && { webSearch: true }),
         ...(skillCatalog.length && { skillsRead: true }),
         ...(useScripts && { scriptTools: ownerScriptTools }),
-        ...(hostTools && {
+        ...(hostTools.length > 0 && {
           automationTools: hostTools.map(({ name, description, parameters }) => ({
             name,
             description,
@@ -1728,7 +1749,7 @@ async function runOwnerCopilotChat(
   let turnTokens: number | null = null;
   let hasGuestUsage = false;
   const meteredByHost = Boolean(
-    extendedContext || search || useScripts || skillCatalog.length || hostTools,
+    extendedContext || search || useScripts || skillCatalog.length || hostTools.length,
   );
   const recordUsage = (round: NormalizedUsage) => {
     turn.assertCurrent();
@@ -1752,7 +1773,7 @@ async function runOwnerCopilotChat(
     details: { results: ReturnType<typeof projectToolResult>["sources"] };
     timestamp: number;
   }[] = [];
-  const reply = await scripts.runOwnerCopilotTurn(
+  const pendingReply = scripts.runOwnerCopilotTurn(
     {
       memberId: turn.profileId,
       sessionId: turn.target.nativeSessionId,
@@ -1761,7 +1782,7 @@ async function runOwnerCopilotChat(
       assertCurrent: turn.assertCurrent,
       async revalidate() {
         await turn.revalidate();
-        if (useScripts || skillCatalog.length || hostTools) {
+        if (useScripts || skillCatalog.length || hostTools.length) {
           await revalidateAccount?.();
         }
       },
@@ -1776,6 +1797,7 @@ async function runOwnerCopilotChat(
       ...(historicalImages.length && { imageHistory }),
       ...(automationTools && { automationTools }),
       ...(documentTool && { documentTool }),
+      ...(publicWebTools.length > 0 && { publicWebTools }),
       ...(meteredByHost && { onProviderUsage: recordUsage }),
       ...(skillCatalog.length && {
         skills: {
@@ -1787,7 +1809,11 @@ async function runOwnerCopilotChat(
             }
             const tool = activityToolName("skills_read");
             const detail = projectToolInput("skills_read", { name });
-            await turn.activity({ ...activity, ...(tool && { tool }), ...(detail && { detail }) });
+            await turn.activity({
+              ...activity,
+              ...(tool && { tool }),
+              ...(detail && { detail }),
+            });
           },
         },
       }),
@@ -1923,6 +1949,7 @@ async function runOwnerCopilotChat(
       },
     },
   );
+  const reply = await pendingReply.finally(() => webBrowser?.close());
   await turn.revalidate();
   if (!meteredByHost) {
     usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
@@ -2082,6 +2109,7 @@ export function createCanonicalProtectedTurns(options: {
             config,
             agentDir: options.agentDir,
             scripts: options.scripts,
+            browser: options.browser,
             baseUrl: config.models?.providers?.sparky?.baseUrl,
             resolveCredential: options.resolveSparkyKey,
           });

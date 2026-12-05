@@ -110,7 +110,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
-    { stateDir, accessIssuer, maxChatsPerUser: 9, maxFileBytes: 16 * 1024 },
+    { stateDir, accessIssuer, maxChatsPerUser: 10, maxFileBytes: 16 * 1024 },
   );
   const { call, ok } = fixture;
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
@@ -188,6 +188,10 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   let extendedDispatches = 0;
   const documentText = `Synthetic document marker. ${"Page contents. ".repeat(188)}`;
   let documentsReady = false;
+  let webReady = false;
+  let browserSessions = 0;
+  let browserCloses = 0;
+  const webPrompt = "Check a public page through the host.";
   let documentDispatches = 0;
   let documentFailure: unknown;
   let imageDispatches = 0;
@@ -220,6 +224,43 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       },
     ],
     resolveSparkyKey: async () => assert.fail("Credentials are resolved by the real broker only."),
+    browser: {
+      async shutdown() {},
+      openSession({ snapshotPageChars }) {
+        if (snapshotPageChars !== undefined) {
+          browserSessions++;
+        }
+        const page = {
+          status: "ok" as const,
+          httpStatus: 200,
+          readiness: "settled" as const,
+          url: "https://example.test/",
+          title: "Synthetic title",
+          snapshot: "A synthetic browser marker.",
+          truncated: false,
+          snapshotOffset: 0,
+          snapshotTotalChars: 27,
+          captureLimited: false,
+        };
+        return {
+          bindings: {
+            browser: "fresh" as const,
+            async open({ url }) {
+              assert.equal(url, page.url);
+              return page;
+            },
+            snapshot: async () => page,
+            followLink: async () => page,
+            back: async () => page,
+          },
+          async close() {
+            if (snapshotPageChars !== undefined) {
+              browserCloses++;
+            }
+          },
+        };
+      },
+    },
     memberMemory,
     sharedTurnRuntime: {
       async warm() {},
@@ -233,11 +274,43 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       async supportsOwnerDocuments() {
         return documentsReady;
       },
+      async supportsOwnerWeb() {
+        return webReady;
+      },
       async supportsOwnerScheduled(...args: Parameters<typeof broker.supportsOwnerScheduled>) {
         return !args[3] || memberContextReady;
       },
       async runOwnerCopilotTurn(invocation, input) {
         await invocation.revalidate();
+        if (input.prompt.includes(webPrompt)) {
+          if (!webReady) {
+            assert.equal(input.publicWebTools, undefined);
+            return "Older media keeps this reply.";
+          }
+          const fetch = input.publicWebTools?.find((tool) => tool.name === "web_fetch");
+          const browser = input.publicWebTools?.find((tool) => tool.name === "browser_open");
+          assert.ok(fetch && browser);
+          assert.equal(input.webSearch, undefined);
+          assert.match(
+            (
+              await fetch.execute(
+                "call_blocked",
+                { url: "https://127.0.0.1/" },
+                invocation.assertCurrent,
+                invocation.signal,
+              )
+            ).content[0]?.text ?? "",
+            /public web fetch policy/u,
+          );
+          const page = await browser.execute(
+            "call_browser",
+            { url: "https://example.test/" },
+            invocation.assertCurrent,
+            invocation.signal,
+          );
+          assert.match(page.content[0]?.text ?? "", /A synthetic browser marker/u);
+          return "The fresh browser read the page.";
+        }
         if (input.extendedContext) {
           extendedDispatches++;
           assert.ok(input.prompt.includes(extendedText));
@@ -298,6 +371,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
                 "document",
                 args,
                 invocation.assertCurrent,
+                invocation.signal,
               );
               const text = result?.content[0]?.text;
               assert.ok(text);
@@ -325,7 +399,12 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
             const tool = input.automationTools?.find((candidate) => candidate.name === name);
             assert.ok(tool);
             return JSON.stringify(
-              await tool.execute(`call_${name}_${++toolCall}`, args, invocation.assertCurrent),
+              await tool.execute(
+                `call_${name}_${++toolCall}`,
+                args,
+                invocation.assertCurrent,
+                invocation.signal,
+              ),
             );
           };
           const memberContext = input.automationTools.some(({ name }) => name === "member_context");
@@ -1415,6 +1494,21 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     f15Capabilities,
   );
   assert.match(await extendedWithMedia.text(), /"code":"provider_unavailable"/u);
+  const { chat: webChat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const webTurn = () =>
+    call(
+      "admin",
+      `/chats/${webChat.id}/turns`,
+      { method: "POST", body: { ...ownerWideBody, text: webPrompt } },
+      f15Capabilities,
+    );
+  assert.match(await (await webTurn()).text(), /Older media keeps this reply\./u);
+  assert.equal(browserSessions, 0);
+  webReady = true;
+  assert.match(await (await webTurn()).text(), /The fresh browser read the page\./u);
+  assert.equal(browserSessions, 1);
+  assert.equal(browserCloses, 1);
+
   assert.equal(routeBatches.length, 0);
   await fixture.stop();
   const totals: Record<string, number> = {};
@@ -1426,7 +1520,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     }
   }
   assert.deepEqual(totals, {
-    sdk: 7,
+    sdk: 9,
     "worker-unavailable": 2,
     "unsupported-attachment": 1,
     "saved-image-unavailable": 2,

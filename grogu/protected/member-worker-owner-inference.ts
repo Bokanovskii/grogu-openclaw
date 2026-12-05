@@ -24,6 +24,7 @@ import {
   OWNER_WORKER_INFERENCE_REQUEST_BYTES as requestLimit,
   OWNER_MEMBER_CONTEXT_TOOL,
   OWNER_RESEARCH_TOOL,
+  isOwnerPublicWebTool,
   ownerWorkerToolLimit,
 } from "./member-worker-contract.js";
 import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.js";
@@ -47,6 +48,7 @@ export type OwnerAutomationTool = {
     callId: string,
     args: unknown,
     assertCurrent: () => void,
+    signal: AbortSignal,
   ) => Promise<{ content: readonly { type: string; text?: string }[] }>;
 };
 const webSearchTool = {
@@ -427,7 +429,9 @@ export function createOwnerWorkerInference(options: {
   const scriptTool = copilot ? options.scriptTool : undefined;
   const automationTools = copilot ? (options.automationTools ?? []) : [];
   if (
-    automationTools.some(({ name }) => !ownerAutomationNames.has(name)) ||
+    automationTools.some(
+      ({ name }) => !ownerAutomationNames.has(name) && !isOwnerPublicWebTool(name),
+    ) ||
     new Set(automationTools.map(({ name }) => name)).size !== automationTools.length
   ) {
     throw new Error("Invalid owner automation tool binding.");
@@ -522,10 +526,15 @@ export function createOwnerWorkerInference(options: {
       } else if (script && scriptTool) {
         output = await scriptTool(script.name, call.call_id, args, signal);
       } else if (automation) {
-        const result = await automation.execute(call.call_id, args, () => {
-          check();
-          signal.throwIfAborted();
-        });
+        const result = await automation.execute(
+          call.call_id,
+          args,
+          () => {
+            check();
+            signal.throwIfAborted();
+          },
+          signal,
+        );
         output = collectTextContentBlocks(result.content).join("\n");
       } else {
         throw invalidRequest();

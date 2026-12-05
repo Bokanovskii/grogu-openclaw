@@ -134,7 +134,8 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       | "readiness.ownerScheduled"
       | "readiness.ownerResearch"
       | "readiness.ownerMemberContext"
-      | "readiness.ownerDocuments",
+      | "readiness.ownerDocuments"
+      | "readiness.ownerWeb",
     assertCurrent: () => void,
     signal: AbortSignal,
   ) {
@@ -171,6 +172,8 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       supports("readiness.ownerMemberContext", assertCurrent, signal),
     supportsOwnerDocuments: (assertCurrent, signal) =>
       supports("readiness.ownerDocuments", assertCurrent, signal),
+    supportsOwnerWeb: (assertCurrent, signal) =>
+      supports("readiness.ownerWeb", assertCurrent, signal),
     async exchange(request, assertCurrent, signal) {
       const admitted = () => {
         signal?.throwIfAborted();

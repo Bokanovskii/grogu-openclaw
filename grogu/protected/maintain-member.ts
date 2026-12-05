@@ -45,7 +45,7 @@ export function maintenanceEmail(input: string) {
  */
 export async function withOfflineProtectedMember<T>(
   settings: ReturnType<typeof parseRuntimeSettings>,
-  email: string,
+  selector: string | { configuredOwner: true },
   purpose: string,
   use: (member: {
     profileId: string;
@@ -78,8 +78,10 @@ export async function withOfflineProtectedMember<T>(
     const workerContext = captureProtectedStateWorkerContext(stateDir);
     context = workerContext;
     await prepareProtectedSharedState(stateDir, owner.assertCurrent);
-    const candidates = (await listProtectedAdmissions(stateDir)).filter(
-      (entry) => entry.email !== null && normalizeProtectedEmail(entry.email) === email,
+    const candidates = (await listProtectedAdmissions(stateDir)).filter((entry) =>
+      typeof selector === "string"
+        ? entry.email !== null && normalizeProtectedEmail(entry.email) === selector
+        : Boolean(settings.ownerSubject) && entry.subject === settings.ownerSubject,
     );
     owner.assertCurrent();
     const [candidate] = candidates;
@@ -94,7 +96,7 @@ export async function withOfflineProtectedMember<T>(
     ) {
       refuseMaintenance(
         "member_unavailable",
-        "Exactly one active, bound human member must match the email.",
+        "Exactly one active, bound human member must match the maintenance target.",
       );
     }
     const member = { ...candidate, profileId: candidate.profileId, subject: candidate.subject };

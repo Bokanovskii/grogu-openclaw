@@ -5,10 +5,18 @@ import { id, node, ProtectedProviderSchema } from "./protected-fields.js";
 export const PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY = "model-accounts-server-v1";
 export const PROTECTED_AUTOMATION_MODELS_CAPABILITY = "automations-models-v1";
 export const PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY = "model-account-delegation-v1";
+export const PROTECTED_MODEL_ACCOUNT_TEST_MODEL = "gpt-6-luna";
 export const ProtectedModelAccountGrantPartySchema = node({
   personId: id,
   displayName: Type.String({ minLength: 1, maxLength: 40 }),
 });
+export const ProtectedModelAccountTestRecipientResponseSchema = Type.Union([
+  node({ recipient: Type.Null() }),
+  node({
+    recipient: ProtectedModelAccountGrantPartySchema,
+    modelId: Type.Literal(PROTECTED_MODEL_ACCOUNT_TEST_MODEL),
+  }),
+]);
 export const ProtectedModelAccountGrantSchema = node({
   id,
   grantor: ProtectedModelAccountGrantPartySchema,

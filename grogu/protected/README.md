@@ -906,6 +906,20 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 For the owner Copilot pilot, keep the model's default context size. The
 serialized worker input is limited to 32 KiB.
 
+When member scripts and the hidden Access test account are enabled, the owner
+can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.
+The test account stays out of the people directory. It can use the confined
+worker for a plain-text turn in an existing test chat with that exact grant.
+Revoke the grant after the test. The Copilot credential stays on the host.
+
+For approved unattended tests, stop the protected listener and run
+`sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run luna-test-grant grant`.
+The command selects only the configured owner, hidden test identity, and
+GPT-6 Luna. It logs the action and returns status without credentials. Restart
+the listener, run the proof in an existing non-Main chat, then stop it and run
+the same command with `revoke`. The test grant cannot run a first turn,
+automation, specialist retry, or fallback through the ordinary runner.
+
 Provision the Sparky key from the isolated service secret source. Never put a
 key, token, or refresh credential in this JSON file. Do not copy personal Grogu
 state or configuration. The profile/session stores are OpenClaw's canonical

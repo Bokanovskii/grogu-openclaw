@@ -123,6 +123,40 @@ async function main() {
   resolveProtectedStorageKeyFile();
   const configDir = path.dirname(configPath);
   const runtimePath = path.join(configDir, "protected.json");
+  const withSettingsLock = <T>(run: () => Promise<T>) =>
+    withFileLock(
+      runtimePath,
+      {
+        retries: { retries: 5, factor: 2, minTimeout: 25, maxTimeout: 300 },
+        stale: 10_000,
+        staleRecovery: "remove-if-definitely-stale",
+      },
+      run,
+    );
+  if (action === "luna-test-grant" && (arg === "grant" || arg === "revoke") && rest.length === 0) {
+    const { maintainLunaTestGrant } = await import("./maintain-luna-test-grant.js");
+    const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
+    const { publicError } = await import("./errors.js");
+    try {
+      // The state owner refuses contention immediately, so this cannot wait on a config writer.
+      const result = await withSettingsLock(async () => {
+        const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+        if (settings.stateDir !== stateDir) {
+          throw new MaintenanceRefused("Alcove config state directory mismatch.");
+        }
+        return withConsoleLogsRoutedToStderr(() => maintainLunaTestGrant(settings, arg));
+      });
+      console.error(
+        `[protected-maintenance] luna-test-grant ${result.operation}: ${result.status}`,
+      );
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    } catch (error) {
+      const { code, message } = publicError(error);
+      process.stderr.write(`${JSON.stringify({ error: code, message })}\n`);
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (action === "qualify-owner-copilot" && arg === undefined && rest.length === 0) {
     const { callProtectedDeploymentControl, ownerCopilotQualificationAction } =
       await import("./deployment-control.js");
@@ -560,28 +594,20 @@ async function main() {
       original: Readonly<Record<string, unknown>>,
     ) => object | undefined,
   ) =>
-    withFileLock(
-      runtimePath,
-      {
-        retries: { retries: 5, factor: 2, minTimeout: 25, maxTimeout: 300 },
-        stale: 10_000,
-        staleRecovery: "remove-if-definitely-stale",
-      },
-      async () => {
-        const original = await readSettingsJson(runtimePath);
-        if (!isRecord(original)) {
-          throw new Error("Invalid protected runtime settings");
-        }
-        const settings = parseRuntimeSettings(original);
-        if (settings.stateDir !== stateDir) {
-          throw new Error("Alcove config state directory mismatch.");
-        }
-        const next = change(settings, original);
-        if (next) {
-          await writeJsonAtomic(runtimePath, next, { mode: 0o600, durable: true });
-        }
-      },
-    );
+    withSettingsLock(async () => {
+      const original = await readSettingsJson(runtimePath);
+      if (!isRecord(original)) {
+        throw new Error("Invalid protected runtime settings");
+      }
+      const settings = parseRuntimeSettings(original);
+      if (settings.stateDir !== stateDir) {
+        throw new Error("Alcove config state directory mismatch.");
+      }
+      const next = change(settings, original);
+      if (next) {
+        await writeJsonAtomic(runtimePath, next, { mode: 0o600, durable: true });
+      }
+    });
   if (action === "report-reader" && (arg === "issue" || arg === "revoke") && !rest.length) {
     const [{ acquireProtectedStateOwner }, { issueProtectedReportReader }] = await Promise.all([
       import("./state-owner.js"),
@@ -1000,7 +1026,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, qualify-owner-copilot, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

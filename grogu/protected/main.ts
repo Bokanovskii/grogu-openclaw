@@ -373,9 +373,14 @@ async function startProtectedRuntimeWithEntries({
   const memberMemory = createProtectedMemberMemory();
   startupTrace.mark("protected.owner-alias-reader");
   const browser = settings.browser === "fresh" ? createProtectedBrowserBroker() : undefined;
+  const copilotTestSubject =
+    settings.memberScripts && settings.ownerSubject && settings.testClientId
+      ? protectedTestClientSubject(settings.testClientId)
+      : undefined;
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
-    ownerCopilotEnabled: settings.ownerCopilotChat !== undefined,
+    ownerCopilotEnabled:
+      settings.ownerCopilotChat !== undefined || copilotTestSubject !== undefined,
     control: createMemberWorkerControl(),
     loadBrowserModule: loadGuestBrowserModule,
     onCleanupError: (error) => {
@@ -439,6 +444,7 @@ async function startProtectedRuntimeWithEntries({
     accessIssuer,
     ownerSubject: settings.ownerSubject,
     ownerCopilotChat: settings.ownerCopilotChat,
+    copilotTestSubject,
     reportReader:
       settings.reportReaderDigest && settings.ownerSubject && settings.testClientId
         ? (await import("./report-reader.js")).createProtectedReportReader({

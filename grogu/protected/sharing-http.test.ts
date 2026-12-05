@@ -6683,7 +6683,15 @@ async function proveExistingChatPrivacy(
   const toolResults: string[] = [];
   const offered: string[][] = [];
   const revoked = new AbortController();
-  let probe: "ordinary" | "all" | "isolated" | "revoke" | "replay" | "invalid-args" = "ordinary";
+  let probe:
+    | "ordinary"
+    | "all"
+    | "isolated"
+    | "revoke"
+    | "replay"
+    | "invalid-args"
+    | "messages-failure"
+    | "messages-empty" = "ordinary";
   let afterMainGrant: (() => Promise<void>) | undefined;
   let summarizedPrivateHistory = false;
   const egressProbe = "SYNTHETIC_TOOL_EGRESS_PROBE";
@@ -6839,11 +6847,17 @@ async function proveExistingChatPrivacy(
         return;
       }
       offered.push(probeTools(body));
+      const forcedTool =
+        probe === "revoke"
+          ? calendarTool
+          : probe === "messages-failure" || probe === "messages-empty"
+            ? messagesTool
+            : undefined;
       const calls =
         probe === "all"
           ? syntheticConnectorNames
-          : probe === "revoke"
-            ? [syntheticConnectorNames[0]!]
+          : forcedTool
+            ? [forcedTool]
             : user.includes(calendarPrompt) && probeTools(body).includes(calendarTool)
               ? [calendarTool]
               : user.includes(messagesPrompt) && probeTools(body).includes(messagesTool)
@@ -6926,6 +6940,12 @@ async function proveExistingChatPrivacy(
         if (probe === "revoke") {
           revoked.abort();
         }
+        if (probe === "messages-failure" && name === messagesTool) {
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: "RAW_MESSAGES_FAILURE_CANARY" }],
+          };
+        }
         return { content: [{ type: "text" as const, text: JSON.stringify(reply) }] };
       },
     },
@@ -6969,16 +6989,19 @@ async function proveExistingChatPrivacy(
               offset: 0,
               has_more: false,
               next_offset: null,
-              messages: [
-                {
-                  message_id: 1,
-                  chat_id: 1,
-                  ts: 150,
-                  is_from_me: false,
-                  sender: "RAW_SENDER_CANARY",
-                  has_attachment: false,
-                },
-              ],
+              messages:
+                probe === "messages-empty"
+                  ? []
+                  : [
+                      {
+                        message_id: 1,
+                        chat_id: 1,
+                        ts: 150,
+                        is_from_me: false,
+                        sender: "RAW_SENDER_CANARY",
+                        has_attachment: false,
+                      },
+                    ],
             },
           ),
           operation: { sinceTs: 100, beforeTs: 200, limit: 1 },
@@ -7099,6 +7122,23 @@ async function proveExistingChatPrivacy(
     await expectTurn(await sendConnectorTurn());
     assert.deepEqual(offered.at(-1)?.toSorted(), syntheticConnectorNames);
     assert.deepEqual(connectorCalls.toSorted(), syntheticConnectorNames);
+
+    probe = "messages-failure";
+    await expectTurn(await sendConnectorTurn());
+    const failedMessages = JSON.parse(toolResults.at(-1)!)[0].content;
+    assert.deepEqual(JSON.parse(failedMessages), {
+      status: "unavailable",
+      message: "The private connection read was not released.",
+    });
+    assert.doesNotMatch(canonical.requests.at(-1)!, /RAW_MESSAGES_FAILURE_CANARY/u);
+    assert.match(canonical.requests.at(-1)!, /Never infer zero/u);
+
+    probe = "messages-empty";
+    await expectTurn(await sendConnectorTurn());
+    const emptyMessages = JSON.parse(JSON.parse(toolResults.at(-1)!)[0].content);
+    assert.equal(emptyMessages.status, "ok");
+    assert.ok(emptyMessages.result.includes('{"messages":[],"hasMore":false}'));
+
     assert.equal(sdkLog.length, ordinarySdkLogCount);
     await assertPrivateDiagnostics();
     return;
@@ -8197,7 +8237,8 @@ async function proveExistingChatPrivacy(
                   },
                   async read(...args) {
                     const result = await binding.read(...args);
-                    held.resolve(result);
+                    assert.equal(result.status, "ok");
+                    held.resolve(result.text);
                     await deliver.promise;
                     return result;
                   },
@@ -8967,7 +9008,7 @@ async function proveExistingChatPrivacy(
       });
       const result = toolResults.at(-1);
       assert.ok(result);
-      assert.ok(JSON.parse(result)[0].content.includes(payload), result);
+      assert.ok(JSON.parse(JSON.parse(result)[0].content).result.includes(payload), result);
       assert.doesNotMatch(toolResults.at(-1)!, /sender|message_id|chat_id|has_attachment/u);
 
       const proposal = await ok(await settings("", "POST", selection), 201);

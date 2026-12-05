@@ -138,6 +138,7 @@ import {
 import {
   isMainConnectorLoopback,
   MAIN_CONNECTOR_PLUGIN_ID,
+  MAIN_CONNECTOR_RESULT_GUIDANCE,
 } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
@@ -1805,6 +1806,7 @@ export function createCanonicalProtectedTurns(options: {
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
           ...(turn.privateReplay ? [privateReplayToolGuidance] : []),
+          ...(mainConnectors ? [MAIN_CONNECTOR_RESULT_GUIDANCE] : []),
           ...(turn.replyContextText ? [turn.replyContextText] : []),
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
           ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),

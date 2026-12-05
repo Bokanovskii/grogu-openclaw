@@ -1,9 +1,13 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
-import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { jsonResult, textResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { MAIN_CONNECTOR_PLUGIN_ID, MAIN_CONNECTOR_TOOL_NAMES } from "./contract.ts";
+import {
+  MAIN_CONNECTOR_PLUGIN_ID,
+  MAIN_CONNECTOR_READ_NOT_RELEASED,
+  MAIN_CONNECTOR_TOOL_NAMES,
+} from "./contract.ts";
 
 const parameters = Type.Object({}, { additionalProperties: false });
 const descriptions = {
@@ -48,19 +52,39 @@ export default definePluginEntry({
               if (!Value.Check(parameters, args)) {
                 throw new Error("This read does not accept model-supplied arguments.");
               }
-              let result: unknown;
               try {
-                result = await read(name, signal);
+                const outcome: unknown = await read(name, signal);
                 signal?.throwIfAborted();
+                if (!outcome || typeof outcome !== "object" || !("status" in outcome)) {
+                  throw new Error(MAIN_CONNECTOR_READ_NOT_RELEASED);
+                }
+                if (outcome.status === "unavailable") {
+                  context.assertInvocationCurrent();
+                  return jsonResult({
+                    status: "unavailable",
+                    message: MAIN_CONNECTOR_READ_NOT_RELEASED,
+                  });
+                }
+                if (
+                  outcome.status !== "ok" ||
+                  !("text" in outcome) ||
+                  typeof outcome.text !== "string"
+                ) {
+                  throw new Error(MAIN_CONNECTOR_READ_NOT_RELEASED);
+                }
+                // This check also binds released data to the private transport's revocation guard.
                 assertReleaseCurrent(name);
+                context.assertInvocationCurrent();
+                return textResult(
+                  JSON.stringify({
+                    status: "ok",
+                    result: wrapExternalContent(outcome.text, { source: "api" }),
+                  }),
+                  undefined,
+                );
               } catch {
-                throw new Error("The private connection read was not released.");
+                throw new Error(MAIN_CONNECTOR_READ_NOT_RELEASED);
               }
-              context.assertInvocationCurrent();
-              if (typeof result !== "string") {
-                throw new Error("The private connection read was not released.");
-              }
-              return textResult(wrapExternalContent(result, { source: "api" }), undefined);
             },
           }));
         },

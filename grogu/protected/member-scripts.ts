@@ -1152,6 +1152,7 @@ export function createProtectedScriptBroker(options: {
           | "webSearch"
           | "skills"
           | "images"
+          | "imageHistory"
           | "automationTools"
         > & {
           scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
@@ -1169,6 +1170,7 @@ export function createProtectedScriptBroker(options: {
         scripts,
         documentTool,
         images,
+        imageHistory,
         extendedContext,
         automationTools,
         ...turnInput
@@ -1178,6 +1180,7 @@ export function createProtectedScriptBroker(options: {
           skills ||
           documentTool ||
           images?.length ||
+          imageHistory ||
           extendedContext ||
           automationTools) &&
           input.provider !== "github-copilot") ||
@@ -1315,6 +1318,7 @@ export function createProtectedScriptBroker(options: {
           skills: admittedSkills,
           scriptTool,
           images,
+          imageHistory,
           ...(extendedContext && { extendedContext: { ...extendedContext, prompt: input.prompt } }),
           automationTools: hostTools,
         });

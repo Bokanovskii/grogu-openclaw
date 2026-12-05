@@ -11,6 +11,7 @@ import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
 import { isRastermillError } from "rastermill";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import { FsSafeError } from "../../src/infra/fs-safe.js";
 import {
   getImageMetadata,
   MAX_IMAGE_INPUT_PIXELS,
@@ -20,6 +21,7 @@ import { readPersistedMediaFacts } from "../../src/media/media-facts.js";
 import { buildPersistedUserTurnMessage } from "../../src/sessions/user-turn-transcript.message.js";
 import { buildRunUserTurnIdempotencyKey } from "../../src/sessions/user-turn-transcript.metadata.js";
 import type { PersistedUserTurnMessage } from "../../src/sessions/user-turn-transcript.types.js";
+import { StorageValueCorruptionError } from "../../src/storage/encryption.js";
 import type { AttachmentBindings } from "./attachment-tools/contract.js";
 import { chatArtifactsDirectory, isChatAttachmentFilename } from "./chat-files.js";
 import { ProtectedError } from "./errors.js";
@@ -191,6 +193,47 @@ export function protectedAttachmentImages(
       mimeType: metadata.mimeType,
       data: bytes.toString("base64"),
     }));
+}
+
+export async function readSavedAttachmentImage(
+  files: AuthorizedUserFiles,
+  metadata: ProtectedAttachment,
+  revalidate: () => Promise<void>,
+): Promise<ImageContent | undefined> {
+  if (
+    metadata.kind !== "image" ||
+    !protectedAttachmentPolicy(null).imageMimeTypes.includes(metadata.mimeType)
+  ) {
+    return undefined;
+  }
+  try {
+    await revalidate();
+    const path = attachmentPath(metadata);
+    const stat = await files.stat(path);
+    if (!stat.isFile || stat.size !== metadata.size) {
+      return undefined;
+    }
+    const bytes = await files.read(path);
+    const mimeType = await detectMime({ buffer: bytes });
+    await revalidate();
+    if (bytes.length !== metadata.size || mimeType !== metadata.mimeType) {
+      return undefined;
+    }
+    return { type: "image", mimeType, data: bytes.toString("base64") };
+  } catch (error) {
+    if (
+      error instanceof StorageValueCorruptionError ||
+      (error instanceof FsSafeError &&
+        (error.code === "not-found" ||
+          error.code === "invalid-path" ||
+          error.code === "too-large")) ||
+      (error instanceof ProtectedError && error.code === "attachment_invalid")
+    ) {
+      await revalidate();
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 export function protectedUserMessage(input: {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, watch } from "node:fs/promises";
+import { mkdir, readFile, rm, watch, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
@@ -9,11 +9,15 @@ import {
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import {
+  authorizedUserFilesDirectory,
+  createAuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { captureEnv } from "../../src/test-utils/env.js";
 import { parseRequest } from "../plugins/research-topics/schema.js";
+import { attachmentPath } from "./attachments.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createStorageAdmission } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
@@ -187,6 +191,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   let documentDispatches = 0;
   let documentFailure: unknown;
   let imageDispatches = 0;
+  let imageHistoryDispatches = 0;
   let imageFailure: unknown;
   const scheduledProfiles: string[] = [];
   const memberMemory = createProtectedMemberMemory();
@@ -241,6 +246,30 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
           assert.ok(input.onProviderUsage);
           input.onProviderUsage({ input: 14_010, output: 4 });
           return "Extended reply.";
+        }
+        if (input.imageHistory) {
+          imageHistoryDispatches++;
+          try {
+            const imageMessage = input.imageHistory.findIndex(
+              (message) => message.role === "user" && message.images.length > 0,
+            );
+            assert.deepEqual(input.imageHistory[imageMessage], {
+              role: "user",
+              text: "",
+              images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+            });
+            assert.deepEqual(input.imageHistory[imageMessage + 1], {
+              role: "assistant",
+              text: "The worker used the image.",
+            });
+            assert.ok(!input.prompt.includes(INLINE_PNG_BASE64));
+            assert.equal(input.images?.length ?? 0, imageHistoryDispatches - 1);
+            await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
+            return "The worker used earlier images.";
+          } catch (error) {
+            imageFailure = error;
+            throw error;
+          }
         }
         if (input.images) {
           imageDispatches++;
@@ -1236,8 +1265,52 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   }
   assert.match(imageReply, /The worker used the image\./u);
   assert.match(imageReply, /"type":"done"/u);
-  const imageHistory = await (await imageTurn("What was in the earlier image?", false)).text();
-  assert.match(imageHistory, /"code":"provider_unavailable"/u);
+  for (const upload of [false, true]) {
+    const imageHistory = await (await imageTurn("What was in the earlier image?", upload)).text();
+    if (imageFailure) {
+      throw imageFailure;
+    }
+    assert.match(imageHistory, /The worker used earlier images\./u);
+    assert.match(imageHistory, /"type":"done"/u);
+  }
+  const { chat: savedImageChat } = await ok(
+    await call(
+      "admin",
+      `/chats/${secondChat.id}`,
+      undefined,
+      `${f15Capabilities}, chat-attachments-v1`,
+    ),
+  );
+  const savedImage = savedImageChat.messages.find(
+    (message: { attachments?: unknown[] }) => message.attachments?.length,
+  )?.attachments[0];
+  assert.ok(savedImage);
+  const imagePath = attachmentPath(savedImage);
+  const storedPath = path.join(
+    fixture.usersRoot.rootReal,
+    authorizedUserFilesDirectory(owner.profileId),
+    imagePath,
+  );
+  const sealed = await readFile(storedPath);
+  const corrupt = Buffer.from(sealed);
+  corrupt[corrupt.length - 1] = (corrupt.at(-1) ?? 0) ^ 1;
+  await writeFile(storedPath, corrupt);
+  const damagedImage = await (await imageTurn("What was in the damaged image?", false)).text();
+  assert.match(damagedImage, /"code":"provider_unavailable"/u);
+  const imageFiles = await createAuthorizedUserFiles({
+    ...owner,
+    usersRoot: fixture.usersRoot,
+    maxBytes: null,
+    encryption: fixture.encryption,
+  });
+  try {
+    await imageFiles.removeFile(imagePath);
+  } finally {
+    imageFiles.dispose();
+  }
+  const missingImage = await (await imageTurn("What was in the missing image?", false)).text();
+  assert.match(missingImage, /"code":"provider_unavailable"/u);
+  assert.equal(imageHistoryDispatches, 2);
   assert.equal(imageDispatches, 1);
 
   longContextSurcharge = false;

@@ -110,6 +110,28 @@ type CopilotInput =
   | OwnerToolCall
   | { type: "function_call_output"; call_id: string; output: string };
 
+export type OwnerImageHistory = readonly (
+  | { role: "assistant"; text: string }
+  | { role: "user"; text: string; images: readonly ImageContent[] }
+)[];
+
+function copilotUserMessage(text: string, images: readonly ImageContent[]): CopilotInput {
+  if (!images.length) {
+    return { role: "user", content: text };
+  }
+  return {
+    role: "user",
+    content: [
+      { type: "input_text", text },
+      ...images.map(({ mimeType, data }): ResponseInputImage => ({
+        type: "input_image",
+        image_url: `data:${mimeType};base64,${data}`,
+        detail: "auto",
+      })),
+    ],
+  };
+}
+
 function readWebSearchQuery(value: unknown): string | undefined {
   if (
     !isRecord(value) ||
@@ -383,17 +405,20 @@ export function createOwnerWorkerInference(options: {
   ) => Promise<string>;
   automationTools?: readonly OwnerAutomationTool[];
   images?: readonly ImageContent[];
+  imageHistory?: OwnerImageHistory;
   extendedContext?: { prompt: string; size: number; maxOutputTokens: number };
   fetch?: typeof globalThis.fetch;
 }) {
   const { authority, model, reasoningEffort, resolveCredential, extendedContext } = options;
   const copilot = options.provider === "github-copilot";
-  const images: ResponseInputImage[] = (options.images ?? []).map(({ mimeType, data }) => ({
-    type: "input_image",
-    image_url: `data:${mimeType};base64,${data}`,
-    detail: "auto",
-  }));
-  if ((images.length || extendedContext) && !copilot) {
+  const { images = [], imageHistory } = options;
+  const hasImages = images.length > 0 || imageHistory !== undefined;
+  const historyInput = imageHistory?.map((message): CopilotInput =>
+    message.role === "user"
+      ? copilotUserMessage(message.text, message.images)
+      : { role: "assistant", content: message.text },
+  );
+  if ((hasImages || extendedContext) && !copilot) {
     throw new Error("Owner image inputs and extended context require Copilot Responses.");
   }
   const webSearch = copilot ? options.webSearch : undefined;
@@ -558,7 +583,7 @@ export function createOwnerWorkerInference(options: {
         output: continuation.output,
       });
     } else if (copilot) {
-      const needsHostInput = images.length > 0 || extendedContext !== undefined;
+      const needsHostInput = hasImages || extendedContext !== undefined;
       const lastUser = needsHostInput ? messages.findLastIndex(({ role }) => role === "user") : -1;
       if (needsHostInput && lastUser < 0) {
         throw invalidRequest();
@@ -580,10 +605,11 @@ export function createOwnerWorkerInference(options: {
           }
           prompt = text.slice(0, -OWNER_WORKER_EXTENDED_PROMPT.length) + extendedContext.prompt;
         }
-        return images.length
-          ? { role: "user", content: [{ type: "input_text", text: prompt }, ...images] }
-          : { role: "user", content: prompt };
+        return copilotUserMessage(prompt, images);
       });
+      if (historyInput) {
+        previousInput.splice(lastUser, 0, ...historyInput);
+      }
     }
     const onReasoningSummary =
       reasoningEffort && reasoningEffort !== "none" ? options.onReasoningSummary : undefined;
@@ -651,7 +677,7 @@ export function createOwnerWorkerInference(options: {
           ? buildCopilotRuntimeHeaders({
               headers: {
                 "x-initiator": continuation ? "agent" : "user",
-                ...(images.length && { "Copilot-Vision-Request": "true" }),
+                ...(hasImages && { "Copilot-Vision-Request": "true" }),
               },
             })
           : {}),

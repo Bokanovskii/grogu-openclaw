@@ -931,11 +931,14 @@ the current chat's document list and requests bounded text pages from the host.
 It does not get filesystem access. Larger document sets, private chats,
 delegated accounts, and older worker media keep their existing routes.
 
-An eligible owner turn with new images can use the SDK when the selected
-model accepts images. The host adds the admitted images to the Copilot
-request; the worker receives no image bytes or paths. New images can accompany
+An eligible owner turn can use the SDK with new or earlier images when the
+selected model accepts images. The host reads only saved images from that
+chat, keeps each image with its original user message, and adds them to the
+Copilot request. The worker receives no image bytes or paths. New and saved
+images share the model's count limit and a 2 MiB total. Missing, changed, or
+oversized image sets stay on the embedded runner. Images can accompany
 documents if the document set fits the same limits and the worker supports
-document reads. Image history still uses the embedded runner.
+document reads.
 
 Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
 With the switch off, the `ownerCopilotChat` pilot can still name one existing

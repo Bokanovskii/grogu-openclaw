@@ -24,6 +24,13 @@ export type StorageValueEncryption = {
   dispose(): void;
 };
 
+export class StorageValueCorruptionError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "StorageValueCorruptionError";
+  }
+}
+
 function sealValue(value: Buffer, key: Buffer, iv: Buffer, aad: Buffer): Buffer {
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   cipher.setAAD(aad);
@@ -34,7 +41,16 @@ function openValue(value: Buffer, key: Buffer, iv: Buffer, aad: Buffer): Buffer 
   const decipher = createDecipheriv("aes-256-gcm", key, iv);
   decipher.setAAD(aad);
   decipher.setAuthTag(value.subarray(-TAG_BYTES));
-  return Buffer.concat([decipher.update(value.subarray(0, -TAG_BYTES)), decipher.final()]);
+  const plaintext = decipher.update(value.subarray(0, -TAG_BYTES));
+  let final: Buffer;
+  try {
+    final = decipher.final();
+  } catch (error) {
+    throw new StorageValueCorruptionError("Encrypted storage value authentication failed.", {
+      cause: error,
+    });
+  }
+  return Buffer.concat([plaintext, final]);
 }
 
 /** Each bounded value has a fresh data key; its caller-owned context binds both key and content. */
@@ -65,7 +81,7 @@ export function createStorageValueEncryption(masterKey: Buffer): StorageValueEnc
   };
   const plaintextSize = (storedBytes: number) => {
     if (!Number.isSafeInteger(storedBytes) || storedBytes < VALUE_OVERHEAD_BYTES) {
-      throw new Error("Truncated encrypted storage value.");
+      throw new StorageValueCorruptionError("Truncated encrypted storage value.");
     }
     return storedBytes - VALUE_OVERHEAD_BYTES;
   };
@@ -90,7 +106,7 @@ export function createStorageValueEncryption(masterKey: Buffer): StorageValueEnc
     const owner = contextBytes(context);
     plaintextSize(value.length);
     if (!value.subarray(0, VALUE_MAGIC.length).equals(VALUE_MAGIC)) {
-      throw new Error("Invalid encrypted storage value.");
+      throw new StorageValueCorruptionError("Invalid encrypted storage value.");
     }
     const nonceEnd = VALUE_MAGIC.length + VALUE_NONCE_BYTES;
     const keyEnd = nonceEnd + VALUE_KEY_BYTES + TAG_BYTES;

@@ -528,6 +528,14 @@ async function provePairedSdkScript(
     ...(!stopAt &&
       !extended && {
         images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+        imageHistory: [
+          {
+            role: "user",
+            text: "Earlier user image.",
+            images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+          },
+          { role: "assistant", text: "Earlier assistant answer." },
+        ],
       }),
     onEvent() {},
   });
@@ -552,25 +560,34 @@ async function provePairedSdkScript(
   assert.equal(payloads.length, 3);
   for (const { input: providerInput } of payloads) {
     assert.ok(Array.isArray(providerInput));
+    const conversation = providerInput.filter(
+      ({ role }) => role === "user" || role === "assistant",
+    );
+    const visionPart = {
+      type: "input_image",
+      image_url: `data:image/png;base64,${INLINE_PNG_BASE64}`,
+      detail: "auto",
+    };
     assert.deepEqual(
-      providerInput.find(({ role }) => role === "user"),
+      conversation,
       extended
-        ? { role: "user", content: sdkPrefix + fullPrompt }
-        : {
-            role: "user",
-            content: [
-              { type: "input_text", text: "Run the fixture." },
-              {
-                type: "input_image",
-                image_url: `data:image/png;base64,${INLINE_PNG_BASE64}`,
-                detail: "auto",
-              },
-            ],
-          },
+        ? [{ role: "user", content: sdkPrefix + fullPrompt }]
+        : [
+            {
+              role: "user",
+              content: [{ type: "input_text", text: "Earlier user image." }, visionPart],
+            },
+            { role: "assistant", content: "Earlier assistant answer." },
+            {
+              role: "user",
+              content: [{ type: "input_text", text: "Run the fixture." }, visionPart],
+            },
+          ],
     );
   }
   assert.ok(calls.some(({ op }) => op === "owner.start"));
   assert.ok(!JSON.stringify(calls).includes(INLINE_PNG_BASE64));
+  assert.ok(!JSON.stringify(calls).includes("Earlier user image."));
   if (extended) {
     assert.ok(
       calls.some(

@@ -121,8 +121,10 @@ import {
   protectedAttachmentImages,
   protectedUserMessage,
   protectedModelAttachments,
+  protectedAttachmentPolicy,
   createAttachmentBindings,
   attachmentGuidance,
+  readSavedAttachmentImage,
   type PreparedAttachment,
 } from "./attachments.js";
 import { createAutomationCompleteTool } from "./automations-chat/automation-complete.js";
@@ -167,7 +169,7 @@ import {
   OWNER_WORKER_EXTENDED_PROMPT,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
 } from "./member-worker-contract.js";
-import type { OwnerAutomationTool } from "./member-worker-owner-inference.js";
+import type { OwnerAutomationTool, OwnerImageHistory } from "./member-worker-owner-inference.js";
 import type { ProtectedCopilotModel } from "./models.js";
 import { ownerScriptTools, SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
@@ -1371,10 +1373,16 @@ async function runOwnerCopilotChat(
     !turn.input.accountGrantId &&
     provider === "github-copilot";
   const currentAttachments = turn.input.attachments ?? [];
-  const currentImages =
-    ordinaryOwnerCopilot &&
-    accountModel?.definition.input?.includes("image") &&
-    currentAttachments.some(({ metadata }) => metadata.kind === "image");
+  const imageCapable = ordinaryOwnerCopilot && accountModel?.definition.input?.includes("image");
+  const currentImages = currentAttachments.filter(({ metadata }) => metadata.kind === "image");
+  const historicalImages = history.flatMap((message) =>
+    (message.attachments ?? []).filter(({ kind }) => kind === "image"),
+  );
+  const imageCount = currentImages.length + historicalImages.length;
+  const imageBytes = [...historicalImages, ...currentImages.map(({ metadata }) => metadata)].reduce(
+    (sum, { size }) => sum + size,
+    0,
+  );
   const documentAttachments = attachments.filter(({ kind }) => kind === "document");
   // Keep the entire document set readable within eight pages.
   const documentBytes = documentAttachments.reduce((sum, item) => sum + item.size, 0);
@@ -1441,7 +1449,7 @@ async function runOwnerCopilotChat(
     (route.provider === "sparky" &&
       turn.input.thinking !== undefined &&
       turn.input.thinking !== "off") ||
-    (!text.trim() && !currentImages && (!documents || !currentAttachments.length)) ||
+    (!text.trim() && !currentImages.length && (!documents || !currentAttachments.length)) ||
     turn.privateReplay ||
     turn.automationDraft ||
     (scheduled
@@ -1454,12 +1462,17 @@ async function runOwnerCopilotChat(
     turn.mentionedAgents.length ||
     turn.specialistRetry ||
     turn.sessionEntry?.protectedSideForkedAt ||
-    currentAttachments.some(({ metadata }) =>
-      metadata.kind === "image" ? !currentImages : !documents,
-    ) ||
+    (imageCount > 0 &&
+      (!imageCapable ||
+        imageCount >
+          protectedModelAttachments(provider, accountModel?.definition.input).maxImages ||
+        imageBytes > protectedAttachmentPolicy(null).maxTotalBytes)) ||
+    (!documents && currentAttachments.some(({ metadata }) => metadata.kind === "document")) ||
     history.some(
       (message) =>
-        message.attachments?.some(({ kind }) => kind !== "document" || !documents) ||
+        message.attachments?.some(({ kind }) =>
+          kind === "image" ? message.role !== "user" : !documents,
+        ) ||
         message.files?.length ||
         message.widgets?.length,
     )
@@ -1561,6 +1574,9 @@ async function runOwnerCopilotChat(
   }
   const hostTools = documentTool ? [documentTool] : automationTools;
   const userText = text.trim() ? text : "The current message has attachments but no text.";
+  const transcript = history.filter(
+    (message) => message.role === "user" || message.status === "complete",
+  );
   const conversation = scheduled
     ? [
         turnAgentPrompt(turn, turn.agent),
@@ -1574,13 +1590,12 @@ async function runOwnerCopilotChat(
       ].join("\n\n")
     : history.length
       ? `Continue the following conversation and answer its last user message.\n${JSON.stringify([
-          ...history
-            .filter((message) => message.role === "user" || message.status === "complete")
-            .map((message) => ({ role: message.role, text: message.text })),
+          ...transcript.map((message) => ({ role: message.role, text: message.text })),
           { role: "user", text: userText },
         ])}`
       : userText;
-  const prompt = documents ? `${attachmentGuidance(documents)}\n\n${conversation}` : conversation;
+  const documentPrefix = documents ? `${attachmentGuidance(documents)}\n\n` : "";
+  const prompt = documentPrefix + conversation;
   // Count serialized bytes conservatively and leave room for the guest envelope and output.
   if (
     extendedContext &&
@@ -1594,6 +1609,34 @@ async function runOwnerCopilotChat(
         "This conversation is too long for the Copilot pilot.",
       ),
     };
+  }
+  const imageHistory: OwnerImageHistory[number][] = [];
+  if (historicalImages.length) {
+    const files = restrictChatFiles(turn.files, new Set([turn.id]));
+    for (const message of transcript) {
+      if (message.role === "assistant") {
+        imageHistory.push({ role: "assistant", text: message.text });
+        continue;
+      }
+      const images = [];
+      for (const metadata of message.attachments ?? []) {
+        if (metadata.kind !== "image") {
+          continue;
+        }
+        const image = await readSavedAttachmentImage(files, metadata, turn.revalidate);
+        if (!image) {
+          return {
+            ineligible: new ProtectedError(
+              422,
+              "attachment_changed",
+              "A previous image is unavailable for the Copilot pilot.",
+            ),
+          };
+        }
+        images.push(image);
+      }
+      imageHistory.push({ role: "user", text: message.text, images });
+    }
   }
   const allowedTools = turnAgentTools(turn, turn.agent);
   const useScripts = route.provider === "github-copilot" && scripts.availability(true).available;
@@ -1696,10 +1739,11 @@ async function runOwnerCopilotChat(
     },
     {
       model,
-      prompt,
+      prompt: historicalImages.length ? documentPrefix + userText : prompt,
       ...route,
       ...(extendedContext && { extendedContext }),
-      ...(currentImages && { images: protectedAttachmentImages(currentAttachments) }),
+      ...(currentImages.length && { images: protectedAttachmentImages(currentImages) }),
+      ...(historicalImages.length && { imageHistory }),
       ...(automationTools && { automationTools }),
       ...(documentTool && { documentTool }),
       ...(meteredByHost && { onProviderUsage: recordUsage }),

@@ -906,7 +906,7 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `storageLimits`         | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
 
 The owner pilot selects a runner before starting the turn. Requests for extended
-context, attachments, unsupported reasoning, or other features the SDK cannot
+context, unsupported attachments, unsupported reasoning, or other features the SDK cannot
 handle stay on the embedded runner. The serialized SDK input is limited to 32
 KiB. An SDK error after selection does not retry the turn on the embedded
 runner. The hidden test grant remains SDK-only.
@@ -917,6 +917,12 @@ reasoning level and streams any summary the provider sends. The host keeps the
 account credential. Leave the owner-wide switch off until the matching runtime
 and worker media are qualified. Turning it on does not enable additional tools
 or grant access to any connector.
+
+With compatible worker media, an ordinary owner Copilot chat with up to four
+text documents totaling at most 12 KiB can use the SDK route. The worker sees
+the current chat's document list and requests bounded text pages from the host.
+It does not get filesystem access. Images, larger document sets, private chats,
+delegated accounts, and older worker media keep their existing routes.
 
 Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
 With the switch off, the `ownerCopilotChat` pilot can still name one existing

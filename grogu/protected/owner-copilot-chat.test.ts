@@ -104,7 +104,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
-    { stateDir, accessIssuer, maxChatsPerUser: 8 },
+    { stateDir, accessIssuer, maxChatsPerUser: 8, maxFileBytes: 16 * 1024 },
   );
   const { call, ok } = fixture;
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
@@ -173,6 +173,10 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   accountChecks = 0;
   const prompts: string[] = [];
   const embeddedProviders: string[] = [];
+  const documentText = `Synthetic document marker. ${"Page contents. ".repeat(188)}`;
+  let documentsReady = false;
+  let documentDispatches = 0;
+  let documentFailure: unknown;
   const scheduledProfiles: string[] = [];
   const memberMemory = createProtectedMemberMemory();
   cleanup.defer(() => memberMemory.close());
@@ -210,11 +214,44 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     },
     scripts: {
       ...broker,
+      async supportsOwnerDocuments() {
+        return documentsReady;
+      },
       async supportsOwnerScheduled(...args: Parameters<typeof broker.supportsOwnerScheduled>) {
         return !args[3] || memberContextReady;
       },
       async runOwnerCopilotTurn(invocation, input) {
         await invocation.revalidate();
+        if (input.documentTool) {
+          documentDispatches++;
+          try {
+            const id = /"id":"([^"]+)","name":"proof\.txt"/u.exec(input.prompt)?.[1];
+            assert.ok(id);
+            assert.ok(!input.prompt.includes(documentText.slice(0, 40)));
+            const read = async (args: object) => {
+              const result = await input.documentTool?.execute(
+                "document",
+                args,
+                invocation.assertCurrent,
+              );
+              const text = result?.content[0]?.text;
+              assert.ok(text);
+              return JSON.parse(text);
+            };
+            const first = await read({ id });
+            assert.equal(first.text, documentText.slice(0, first.nextOffset));
+            assert.ok(first.nextOffset > 0 && first.nextOffset < documentText.length);
+            assert.deepEqual(await read({ id, offset: first.nextOffset }), {
+              text: documentText.slice(first.nextOffset),
+            });
+            await assert.rejects(read({ id: randomUUID() }), { code: "attachment_not_found" });
+            input.onProviderUsage?.({ input: 7, output: 2 });
+            return "The worker read the saved document.";
+          } catch (error) {
+            documentFailure = error;
+            throw error;
+          }
+        }
         if (input.automationTools) {
           let toolCall = 0;
           const execute = async (name: string, args: unknown) => {
@@ -1044,4 +1081,64 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   });
   assert.equal(memberContextDispatches, 2);
   assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
+
+  await fixture.restart({ ownerCopilotAllChats: true });
+  const documentTurn = (
+    text: string,
+    attachments?: { name: string; mimeType: string; data: string }[],
+  ) =>
+    call(
+      "admin",
+      `/chats/${chat.id}/turns`,
+      {
+        method: "POST",
+        body: {
+          text,
+          provider: "github-copilot",
+          model: luna,
+          account: "server",
+          requestId: randomUUID(),
+          attachments,
+        },
+      },
+      `${f15Capabilities}, chat-attachments-v1`,
+    );
+  documentsReady = true;
+  for (const response of [
+    () =>
+      documentTurn("", [
+        {
+          name: "proof.txt",
+          mimeType: "text/plain",
+          data: Buffer.from(documentText).toString("base64"),
+        },
+      ]),
+    () => documentTurn("Check the saved report again."),
+  ]) {
+    const body = await (await response()).text();
+    if (documentFailure) {
+      throw documentFailure;
+    }
+    assert.match(body, /The worker read the saved document\./u);
+    assert.match(body, /"type":"done"/u);
+  }
+  assert.equal(documentDispatches, 2);
+  documentsReady = false;
+  const beforeDocumentDecline = embeddedProviders.length;
+  const declinedDocument = await documentTurn("Check the saved report using older media.");
+  assert.match(await declinedDocument.text(), /"code":"provider_unavailable"/u);
+  documentsReady = true;
+  const oversizedDocument = await documentTurn("Keep this larger document on the embedded route.", [
+    {
+      name: "large.txt",
+      mimeType: "text/plain",
+      data: Buffer.alloc(12 * 1024 + 1, "x").toString("base64"),
+    },
+  ]);
+  assert.match(await oversizedDocument.text(), /"code":"provider_unavailable"/u);
+  assert.deepEqual(embeddedProviders.slice(beforeDocumentDecline), [
+    "github-copilot",
+    "github-copilot",
+  ]);
+  assert.equal(documentDispatches, 2);
 });

@@ -64,8 +64,10 @@ class FramingTest(unittest.TestCase):
                          "sessions_send", "member_context")
         ]}
         self.assertEqual(protocol.validate_request(member), member)
+        document = {**start, "automationTools": [{**definition, "name": "attachment_read"}]}
+        self.assertEqual(protocol.validate_request(document), document)
         for op in ("readiness.ownerScheduled", "readiness.ownerResearch",
-                   "readiness.ownerMemberContext"):
+                   "readiness.ownerMemberContext", "readiness.ownerDocuments"):
             readiness = request(op)
             for available in (True, False):
                 relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)

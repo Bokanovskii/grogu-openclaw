@@ -1,6 +1,7 @@
 import { ProtectedScriptExecutionStatusSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import { ProtectedError } from "./errors.js";
 import type { HostNetworkExchange } from "./member-network/contract.js";
 
@@ -116,7 +117,8 @@ export type MemberWorkerRequest =
         | "readiness.ownerSkills"
         | "readiness.ownerScheduled"
         | "readiness.ownerResearch"
-        | "readiness.ownerMemberContext";
+        | "readiness.ownerMemberContext"
+        | "readiness.ownerDocuments";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -129,7 +131,10 @@ export const OWNER_MEMBER_CONTEXT_TOOL = "member_context";
 
 export function ownerWorkerToolLimit(tools?: readonly { name: string }[]) {
   return tools?.some(
-    ({ name }) => name === OWNER_RESEARCH_TOOL || name === OWNER_MEMBER_CONTEXT_TOOL,
+    ({ name }) =>
+      name === OWNER_RESEARCH_TOOL ||
+      name === OWNER_MEMBER_CONTEXT_TOOL ||
+      name === ATTACHMENT_TOOL_NAME,
   )
     ? 8
     : tools?.length
@@ -150,6 +155,7 @@ export type MemberWorkerControl = {
   supportsOwnerScheduled?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerResearch?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerMemberContext?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerDocuments?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

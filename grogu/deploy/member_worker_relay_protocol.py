@@ -33,6 +33,7 @@ COPILOT_TEXT_BYTES = 512
 IDLE_SECONDS = 600
 OWNER_RESEARCH_TOOL = "research_topics"
 OWNER_MEMBER_CONTEXT_TOOL = "member_context"
+OWNER_DOCUMENT_TOOL = "attachment_read"
 HANDLE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
@@ -56,6 +57,7 @@ FIELDS = {
     "readiness.ownerScheduled": set(),
     "readiness.ownerResearch": set(),
     "readiness.ownerMemberContext": set(),
+    "readiness.ownerDocuments": set(),
     "owner.start": {"workspaceId", "jobId", "prompt", "model"},
     "owner.inference": {"workspaceId", "jobId", "action"},
     "workspace.status": {"workspaceId", "jobId"},
@@ -136,7 +138,8 @@ def validate_request(value):
                 or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
                            and tool["name"] in ("notification_decision", "next_check",
                                                 "automation_complete", "sessions_send",
-                                                OWNER_RESEARCH_TOOL, OWNER_MEMBER_CONTEXT_TOOL)
+                                                OWNER_RESEARCH_TOOL, OWNER_MEMBER_CONTEXT_TOOL,
+                                                OWNER_DOCUMENT_TOOL)
                            and isinstance(tool["description"], str) and isinstance(tool["parameters"], dict)
                            for tool in tools)
                 or len({tool["name"] for tool in tools}) != len(tools)):

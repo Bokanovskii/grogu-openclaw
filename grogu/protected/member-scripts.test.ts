@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
+import { ATTACHMENT_TOOL_NAME, AttachmentReadSchema } from "./attachment-tools/contract.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
@@ -19,7 +20,12 @@ function fixture(
   reply?: (request: MemberWorkerRequest) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
   supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
-  ownerCopilot?: { ready: boolean; scriptsReady?: boolean; scheduledReady?: boolean },
+  ownerCopilot?: {
+    ready: boolean;
+    scriptsReady?: boolean;
+    scheduledReady?: boolean;
+    documentsReady?: boolean;
+  },
 ) {
   const calls: MemberWorkerRequest[] = [];
   const statuses = new Map<string, "running" | "exited">();
@@ -29,6 +35,7 @@ function fixture(
     supportsOwnerCopilot: ownerCopilot ? async () => ownerCopilot.ready : undefined,
     supportsOwnerScripts: ownerCopilot ? async () => ownerCopilot.scriptsReady === true : undefined,
     supportsOwnerScheduled: ownerCopilot?.scheduledReady ? async () => true : undefined,
+    supportsOwnerDocuments: ownerCopilot?.documentsReady ? async () => true : undefined,
     async exchange(request, assertCurrent) {
       assertCurrent();
       calls.push(request);
@@ -195,6 +202,53 @@ test("owner automation decisions require matching media before opening a workspa
     calls.map(({ op }) => op),
     ["readiness"],
   );
+});
+
+test("owner document reads dispatch only with matching media", async () => {
+  for (const documentsReady of [false, true]) {
+    const stop = new Error("Stopped at owner.start.");
+    const { broker, calls } = fixture(
+      async (request) => {
+        if (request.op === "owner.start") {
+          assert.deepEqual(
+            request.automationTools?.map(({ name }) => name),
+            [ATTACHMENT_TOOL_NAME],
+          );
+          throw stop;
+        }
+        return undefined;
+      },
+      undefined,
+      undefined,
+      { ready: true, documentsReady },
+    );
+    const { scope } = invocation();
+    const run = broker.runOwnerCopilotTurn(scope, {
+      provider: "github-copilot",
+      model: "fixture-model",
+      prompt: "Read the attached document.",
+      baseUrl: "https://api.individual.githubcopilot.com",
+      resolveCredential: async () => assert.fail("Unexpected credential request"),
+      onEvent: () => assert.fail("Unexpected worker event"),
+      documentTool: {
+        name: ATTACHMENT_TOOL_NAME,
+        description: "Read an admitted document.",
+        parameters: AttachmentReadSchema,
+        execute: async () => assert.fail("Unexpected document read"),
+      },
+    });
+    if (documentsReady) {
+      await assert.rejects(run, (error) => error === stop);
+    } else {
+      await assert.rejects(run, { code: "script_unavailable" });
+    }
+    assert.deepEqual(
+      calls.map(({ op }) => op),
+      documentsReady
+        ? ["readiness", "workspace.open", "owner.start", "workspace.close"]
+        : ["readiness"],
+    );
+  }
 });
 
 test("owner Copilot keeps provider backpressure authoritative and closes the worker workspace", async (t) => {

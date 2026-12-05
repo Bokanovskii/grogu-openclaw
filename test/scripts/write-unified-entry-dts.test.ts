@@ -27,6 +27,7 @@ describe("write-unified-entry-dts", () => {
 
     expect(closure).toEqual(
       expect.arrayContaining([
+        "grogu/protected/runtime-source-archive.mjs",
         "scripts/lib/tsdown-declaration-generator-inputs.mts",
         "scripts/lib/tsdown-declaration-boundary.mts",
         "scripts/lib/plugin-sdk-entrypoints.json",
@@ -39,6 +40,7 @@ describe("write-unified-entry-dts", () => {
         "src/infra/update-managed-service-handoff-native-loader.ts",
       ]),
     );
+    expect(closure).not.toContain("grogu/protected/main.ts");
     expect(closure).not.toContain("scripts/lib/ci-node-test-plan.mts");
     expect(closure).not.toContain("src/infra/node_modules/koffi/indirect.cjs");
   });

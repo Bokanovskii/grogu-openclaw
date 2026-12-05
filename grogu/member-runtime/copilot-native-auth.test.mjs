@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { CopilotClient } from "@microsoft/copilot-sdk";
 
 test("native Claude bootstraps through GitHub sign-in without a custom provider", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-copilot-auth-"));
@@ -57,20 +58,40 @@ test("native Claude bootstraps through GitHub sign-in without a custom provider"
     /fine-grained GitHub token/u,
   );
   assert.deepEqual(attempts, []);
-  await assert.rejects(async () => {
-    const session = await createNativeCopilotSession({
-      ...args,
-      token: "github_pat_synthetic_not_a_token",
-    });
-    try {
-      await session.send({ prompt: "Reply with hello.", timeoutMs: 8_000, signal: args.signal });
-    } finally {
-      await session.close();
-    }
-  });
+  await assert.rejects(
+    createNativeCopilotSession({ ...args, token: "github_pat_synthetic_not_a_token" }),
+    /copilot_internal\/user/u,
+  );
   assert.ok(attempts.length > 0);
   assert.ok(
     attempts.every((target) => target === "api.github.com:443"),
     attempts.join(", "),
   );
+});
+
+test("a timed-out native send retires the session before a second turn can install tools", async (t) => {
+  const timeout = new Error("SDK send timed out");
+  const setTools = t.mock.fn(async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools,
+    on: () => () => {},
+    sendAndWait: async () => {
+      throw timeout;
+    },
+  }));
+  const stop = t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const signal = new AbortController().signal;
+  const session = await createNativeCopilotSession({
+    directory: process.cwd(),
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "claude-haiku-5.5",
+    token: "github_pat_synthetic_not_a_token",
+    signal,
+  });
+  const turn = { prompt: "Reply with hello.", timeoutMs: 8_000, signal };
+  await assert.rejects(session.send(turn), timeout);
+  await assert.rejects(session.send(turn), { name: "AbortError" });
+  assert.equal(setTools.mock.callCount(), 1);
+  assert.equal(stop.mock.callCount(), 1);
 });

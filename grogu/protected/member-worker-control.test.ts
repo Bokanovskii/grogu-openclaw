@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as nodeProcess from "node:process";
 import { test } from "node:test";
 import * as timers from "node:timers/promises";
 import {
@@ -74,6 +75,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   const originalConnect = net.createConnection;
   t.mock.module("node:process", {
     exports: {
+      ...nodeProcess,
       default: {
         ...process,
         getuid: () => 501,

@@ -9,6 +9,7 @@
 !smoke.py
 !smoke.mjs
 !browser-process.mjs
+!copilot-control-proof.mjs
 !copilot-turn.mjs
 !copilot-turn-proof.mjs
 !artifacts/

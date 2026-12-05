@@ -284,6 +284,14 @@ Diagnostic `relay-proof` uses P's producer with D's nine-module closure, where t
 F's producer targets P's closure with the restored production literal for `service`.
 Do not use F's producer for diagnostics or change previously consumed metadata.
 
+For the fixed SDK control proof, prepare fresh `relay-proof` media with
+`--copilot-control-proof` and the candidate OCI. This selects a separate pinned
+relay closure and does not change `service` media. The guest verifies that a
+framed start and exchange launch only the baked SDK fixture. It checks success,
+cancellation before launch, and rejection of an exchange after job cleanup.
+The proof uses a synthetic host peer inside the guest, not the installed host
+service. It does not expose turn text, run member tools, or use live credentials.
+
 For the separately admitted finite MCP browser proof, `relay-proof` also accepts `--browser-proof-artifact /absolute/private/browser.mjs`.
 That artifact must be a private single-link regular file of exactly 32910 bytes.
 Its SHA-256 must be `5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.

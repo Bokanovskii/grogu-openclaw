@@ -43,8 +43,9 @@ def external_error(error):
 
 
 class Relay:
-    def __init__(self, engine):
+    def __init__(self, engine, *, copilot_proof=False):
         self.engine = engine
+        self.copilot_proof = copilot_proof
         self.workspaces = {}
         self.closed = OrderedDict()
         self.opening = set()
@@ -70,13 +71,16 @@ class Relay:
         if op == "network.exchange":
             return self.network_exchange(request)
         with self.lock:
+            orchestration = op in ("orchestration.start", "orchestration.exchange")
+            if orchestration and not self.copilot_proof:
+                raise Refused("not-ready")
             cleanup_op = op in ("workspace.close", "workspace.cancel", "workspace.status",
                                 "workspace.output", "network.exchange")
             if (self.stopping or not self.engine.available) and not cleanup_op:
                 raise Refused("not-ready")
             if op in ("readiness", "readiness.networkless"):
                 return {"ready": True}
-            execution = op in ("workspace.execute", "workspace.executeLocal")
+            execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start")
             identity = request["workspaceId"]
             if identity in self.closed:
                 if op == "workspace.close":
@@ -91,6 +95,8 @@ class Relay:
             workspace = self.workspaces.get(identity)
             if workspace is None:
                 raise Refused("not-found")
+            if op == "orchestration.exchange" and workspace.settled:
+                raise Refused("not-found")
             if op == "workspace.close":
                 self.begin_close(workspace)
                 settled = workspace.settled
@@ -102,6 +108,17 @@ class Relay:
             if "jobId" in request and not execution:
                 if job is None or job.identity != request["jobId"]:
                     raise Refused("not-found")
+                if op == "orchestration.exchange":
+                    if not job.copilot_proof or workspace.closing:
+                        raise Refused("not-ready")
+                    with job.lock:
+                        if job.settled:
+                            if job.cancel.is_set() or job.state != "exited" or job.exit_code != 0:
+                                raise Refused("execution-failed")
+                            return {"complete": True}
+                        job._require_current(workspace, job.identity)
+                        job.activate.set()
+                        return {"complete": False}
                 if op == "workspace.status":
                     result = job.status()
                     result["executionSettled"] = result["settled"]
@@ -113,6 +130,8 @@ class Relay:
                     self.begin_close(workspace)
                     return {"cancelRequested": True, "settled": workspace.settled}
                 if op == "workspace.output":
+                    if job.copilot_proof:
+                        raise Refused("not-ready")
                     with job.lock:
                         if request["offset"] > len(job.text):
                             raise Refused("invalid_offset")
@@ -122,6 +141,9 @@ class Relay:
                                 "totalBytes": len(job.text),
                                 "eof": job.settled and request["offset"] + len(data) == len(job.text)}
             if job is not None and not job.status()["settled"]:
+                raise Refused("conflict")
+            if ((job is not None and job.copilot_proof)
+                    or (op == "orchestration.start" and workspace.used_jobs)):
                 raise Refused("conflict")
             if workspace.file_busy:
                 raise Refused("conflict")
@@ -136,8 +158,8 @@ class Relay:
                         raise Refused("capacity")
                 workspace.used_jobs.add(request["jobId"])
                 workspace.job = Job(self.engine, workspace, request,
-                                    networkless=op == "workspace.executeLocal")
-                if request["language"] == "browser":
+                                    networkless=op != "workspace.execute")
+                if request.get("language") == "browser":
                     try:
                         workspace.job._admit_browser()
                     except (OSError, ValueError, Refused):

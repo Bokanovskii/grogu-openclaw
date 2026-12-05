@@ -2615,8 +2615,10 @@ export function createProtectedHttp(options: {
       }
     }
     const ownerCopilot = context.ownerCopilot === "owner" || testCopilot;
+    const pilot = context.privateConnectorCopilotPilot;
     if (
       context.ownerCopilot === "owner" &&
+      !pilot &&
       data.provider === "github-copilot" &&
       (data.account !== "server" ||
         data.accountGrantId !== undefined ||
@@ -2638,7 +2640,6 @@ export function createProtectedHttp(options: {
         "This test grant supports only GPT-6 Luna.",
       );
     }
-    const pilot = context.privateConnectorCopilotPilot;
     const pilotOrdinary = pilot?.target.kind === "ordinary" ? pilot.target : undefined;
     const privateRouteUnavailable = () =>
       new ProtectedError(403, "model_unavailable", "The private model route is unavailable.");
@@ -4292,7 +4293,7 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
-                    ...(ownerCopilot
+                    ...(ownerCopilot && !ownerPrivate
                       ? {
                           ownerCopilot: {
                             history: before.messages,

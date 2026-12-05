@@ -2433,6 +2433,11 @@ fresh. The account response must provide the exact pinned `endpoints.api`;
 missing or different values are refused. Restart does not remove the stored chat
 marker or account selection, and replay does not grant connector reads.
 
+Chats with this privacy marker stay on the embedded runner even when selected
+for the confined Copilot SDK. The existing connector consent, account checks,
+and turn-only result rules still apply. The SDK worker does not receive these
+chats' prompts, connector results, or provider output.
+
 The same installed route accepts an exact native ordinary chat that already
 has the owner-private marker and no share links or grants. It uses Main's
 tool registration. Messages uses the current registered login and existing

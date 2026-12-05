@@ -912,6 +912,13 @@ The test account stays out of the people directory. It can use the confined
 worker for a plain-text turn in an existing test chat with that exact grant.
 Revoke the grant after the test. The Copilot credential stays on the host.
 
+Public web search is off by default. Only after search-capable worker media
+passes installed acceptance, set `copilotTestWebSearch` to `true` for the
+hidden test account. Its agent must also allow `web_search`. The host runs at
+most three searches per turn. A completed reply saves the search activity and
+source links, not the raw search output. The owner chat pilot does not get this
+tool.
+
 For approved unattended tests, stop the protected listener and run
 `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run luna-test-grant grant`.
 The command selects only the configured owner, hidden test identity, and

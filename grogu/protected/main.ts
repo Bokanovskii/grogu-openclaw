@@ -493,6 +493,7 @@ async function startProtectedRuntimeWithEntries({
       scripts,
       models,
       sharedTurnRuntime,
+      copilotTestWebSearch: settings.copilotTestWebSearch,
       resolveSparkyKey: () => resolveSecretRefString(sparkySecret, { config }),
     }),
   });

@@ -102,7 +102,7 @@ test("owner inference binds model and destination and refuses to replay provider
   assert.equal(dispatches, 1);
 });
 
-test("owner search consumes the provider's exact call and continues with only the host result", async (t) => {
+test("owner search continues with the exact host result and opaque provider reasoning", async (t) => {
   const model = "gpt-6-luna";
   const call = {
     type: "function_call",
@@ -111,6 +111,20 @@ test("owner search consumes the provider's exact call and continues with only th
     arguments: '{"query":"public weather"}',
   };
   const output = "Host-owned search result";
+  const reasoning = {
+    type: "reasoning",
+    id: "rs_1",
+    encrypted_content: "opaque-provider-reasoning",
+    summary: [{ type: "summary_text", text: "Reviewing the question." }],
+  };
+  const idlessReasoning = { type: "reasoning", encrypted_content: "opaque-idless-reasoning" };
+  const boundReasoning = {
+    type: "reasoning",
+    id: Buffer.from("fixture connection-scoped reasoning").toString("base64"),
+    encrypted_content: "opaque-connection-reasoning",
+    status: null,
+  };
+  const measured: Array<[number | undefined, number | undefined, number | undefined]> = [];
   let dispatches = 0;
   let searches = 0;
   const infer = createOwnerWorkerInference({
@@ -118,9 +132,14 @@ test("owner search consumes the provider's exact call and continues with only th
     provider: "github-copilot",
     baseUrl: "https://api.individual.githubcopilot.com",
     model,
+    reasoningEffort: "medium",
+    onProviderUsage: ({ input, output: generated, cacheRead }) =>
+      measured.push([input, generated, cacheRead]),
     resolveCredential: async () => "fixture-oauth-token",
-    webSearch: async (query) => {
+    webSearch: async (id, query) => {
       searches++;
+      assert.deepEqual(measured, [[9, 3, 2]]);
+      assert.equal(id, call.call_id);
       assert.equal(query, "public weather");
       return output;
     },
@@ -132,10 +151,14 @@ test("owner search consumes the provider's exact call and continues with only th
         ["web_search"],
       );
       assert.equal(body.parallel_tool_calls, false);
+      assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
       dispatches++;
       if (dispatches === 2) {
         assert.deepEqual(body.input, [
           { role: "user", content: "Hi" },
+          { ...reasoning, summary: [] },
+          { ...idlessReasoning, summary: [] },
+          { ...idlessReasoning, encrypted_content: boundReasoning.encrypted_content, summary: [] },
           call,
           { type: "function_call_output", call_id: "call_1", output },
         ]);
@@ -144,7 +167,14 @@ test("owner search consumes the provider's exact call and continues with only th
         type: "response.completed",
         response: {
           status: "completed",
-          output: dispatches === 1 ? [{ ...call, status: "completed" }] : [],
+          output:
+            dispatches === 1
+              ? [reasoning, idlessReasoning, boundReasoning, { ...call, status: "completed" }]
+              : [],
+          usage:
+            dispatches === 1
+              ? { input_tokens: 11, output_tokens: 3, input_tokens_details: { cached_tokens: 2 } }
+              : { input_tokens: 17, output_tokens: 4 },
         },
       };
       return new Response(`data: ${JSON.stringify(finish)}\n\n`, {
@@ -173,6 +203,9 @@ test("owner search consumes the provider's exact call and continues with only th
   const first = await collect(infer(request(model), t.signal));
   assert.match(first.frames, /"finish_reason":"tool_calls"/u);
   assert.match(first.frames, /"id":"call_1"/u);
+  assert.ok(!first.frames.includes(reasoning.encrypted_content));
+  assert.ok(!first.frames.includes(idlessReasoning.encrypted_content));
+  assert.ok(!first.frames.includes(boundReasoning.encrypted_content));
   assert.equal(first.disposition, "continue");
   await assert.rejects(relay({ ...rpc, arguments: { query: "different" } }).next(), {
     code: "invalid_request",
@@ -197,6 +230,10 @@ test("owner search consumes the provider's exact call and continues with only th
   await assert.rejects(infer(request(model), t.signal).next(), { code: "conflict" });
   assert.equal(dispatches, 2);
   assert.equal(searches, 1);
+  assert.deepEqual(measured, [
+    [9, 3, 2],
+    [17, 4, undefined],
+  ]);
 });
 
 test("owner inference revalidates authority after obtaining the credential", async (t) => {

@@ -38,6 +38,10 @@ import {
 } from "../../src/agents/request-model-credential.js";
 import { withRequestScopedChildExecution } from "../../src/agents/request-scoped-child-execution.js";
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
+import {
+  chargeTranscriptWrite,
+  hasTranscriptWriteBudget,
+} from "../../src/agents/sessions/transcript-write-budget.js";
 import { bindRequestOwnedSubagentExecution } from "../../src/agents/subagents/registry/subagent-registry-transient-content.js";
 import { spawnSubagentDirect } from "../../src/agents/subagents/spawn/subagent-spawn.js";
 import {
@@ -50,6 +54,7 @@ import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { createDefaultDeps } from "../../src/cli/deps.js";
 import { parseDurationMs } from "../../src/cli/parse-duration.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
+import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
 import { readSessionEntryReadOnlyInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
 import {
   appendExactAssistantMessageToSessionTranscript,
@@ -69,6 +74,7 @@ import { readLatestSessionUsageFromTranscriptAsync } from "../../src/gateway/ses
 import { onAgentEventForRun } from "../../src/infra/agent-events.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
+import { withGuardedFetchRequestAuthority } from "../../src/infra/net/fetch-request-authority.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
 import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
@@ -142,6 +148,7 @@ import {
 } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
+import { MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES } from "./member-worker-contract.js";
 import type { ProtectedCopilotModel } from "./models.js";
 import { SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { protectedTurnTimeoutMs } from "./settings.js";
@@ -1167,9 +1174,12 @@ function automationRunTools(turn: ProtectedTurn, assertCurrent: () => void) {
 async function runOwnerCopilotChat(
   turn: ProtectedTurn,
   options: {
+    config: OpenClawConfig;
+    agentDir: string;
     scripts: ProtectedScriptBroker | undefined;
     baseUrl: string | undefined;
     resolveCredential: () => Promise<string>;
+    copilotTestWebSearch: boolean | undefined;
   },
 ) {
   const { scripts, baseUrl, resolveCredential } = options;
@@ -1272,7 +1282,21 @@ async function runOwnerCopilotChat(
         { role: "user", text },
       ])}`
     : text;
-  if (Buffer.byteLength(JSON.stringify({ model, prompt })) > 32 * 1024) {
+  const search =
+    options.copilotTestWebSearch === true &&
+    route.provider === "github-copilot" &&
+    turn.ownerCopilot?.testGrantId &&
+    turnAgentTools(turn, turn.agent).includes("web_search")
+      ? (await import("../../src/agents/tools/web-search.js")).createWebSearchTool({
+          config: options.config,
+          agentDir: options.agentDir,
+          sandboxed: true,
+        })
+      : undefined;
+  if (
+    Buffer.byteLength(JSON.stringify({ model, prompt, ...(search && { webSearch: true }) })) >
+    32 * 1024
+  ) {
     throw new ProtectedError(
       422,
       "invalid_request",
@@ -1286,9 +1310,30 @@ async function runOwnerCopilotChat(
   turn.markStep("runnerStarting");
   turn.markTiming("providerRequestStartMs");
   const usage = makeZeroUsageSnapshot();
-  let hasUsage = false;
+  let turnTokens: number | null = null;
+  let hasGuestUsage = false;
+  const recordUsage = (round: NormalizedUsage) => {
+    turn.assertCurrent();
+    usage.input = round.input ?? 0;
+    usage.output = round.output ?? 0;
+    usage.cacheRead = round.cacheRead ?? 0;
+    usage.cacheWrite = round.cacheWrite ?? 0;
+    usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
+    const metered = (turnTokens ?? 0) + usage.totalTokens;
+    if (!Number.isSafeInteger(metered)) {
+      throw new ProtectedError(502, "provider_failed", "The model returned invalid usage.");
+    }
+    turnTokens = metered;
+    turn.usage(metered);
+  };
   let emitted = false;
   const reasoning: string[] = [];
+  const completedSearches: {
+    callId: string;
+    arguments: { query?: string };
+    details: { results: ReturnType<typeof projectToolResult>["sources"] };
+    timestamp: number;
+  }[] = [];
   const reply = await scripts.runOwnerCopilotTurn(
     {
       memberId: turn.profileId,
@@ -1303,6 +1348,77 @@ async function runOwnerCopilotChat(
       model,
       prompt,
       ...route,
+      ...(search && {
+        onProviderUsage: recordUsage,
+        async webSearch(callId: string, query: string, signal: AbortSignal) {
+          await turn.revalidate();
+          await revalidateAccount?.();
+          signal.throwIfAborted();
+          const activity = projectActivity("web_search", callId, "running");
+          if (!activity) {
+            throw new ProtectedError(502, "provider_unavailable", "Invalid web search call.");
+          }
+          const tool = activityToolName("web_search");
+          const detail = projectToolInput("web_search", { query });
+          const running = { ...activity, ...(tool && { tool }), ...(detail && { detail }) };
+          await turn.activity(running);
+          const startedAt = performance.now();
+          let outcome: ProtectedActivityDetail | undefined;
+          let complete = false;
+          try {
+            const result = await withGuardedFetchRequestAuthority(
+              () => {
+                signal.throwIfAborted();
+                turn.assertCurrent();
+              },
+              () => search.execute(callId, { query, count: 3 }, signal),
+            );
+            await turn.revalidate();
+            await revalidateAccount?.();
+            signal.throwIfAborted();
+            turn.assertCurrent();
+            if (isRecord(result.details) && result.details.kind === "error") {
+              throw new ProtectedError(502, "provider_unavailable", "Public web search failed.");
+            }
+            const content = result.content
+              .flatMap((part) => (part.type === "text" ? [part.text] : []))
+              .join("\n");
+            if (!content || Buffer.byteLength(content) > MEMBER_WORKER_WEB_SEARCH_RESULT_BYTES) {
+              throw new ProtectedError(
+                502,
+                "provider_unavailable",
+                "Invalid public search result.",
+              );
+            }
+            const { sources } = projectToolResult("web_search", result.details);
+            const details = { results: sources };
+            if (sources.length) {
+              await turn.sources(sources);
+            }
+            outcome = mergeActivityDetail(detail, projectToolOutcome("web_search", details));
+            completedSearches.push({
+              callId,
+              arguments: detail?.query ? { query: detail.query } : {},
+              details,
+              timestamp: Date.now(),
+            });
+            complete = true;
+            return content;
+          } finally {
+            turn.assertCurrent();
+            const elapsed = Math.max(0, Math.round(performance.now() - startedAt));
+            turn.toolTiming("search", elapsed);
+            turn.activityTimed(activity.id, elapsed);
+            await turn.activity({
+              ...running,
+              ...(outcome && { detail: outcome }),
+              status: complete ? "done" : "failed",
+              durationMs: elapsed,
+              finishedAt: Date.now(),
+            });
+          }
+        },
+      }),
       ...(route.provider === "github-copilot" &&
       turn.input.thinking &&
       turn.input.thinking !== "off"
@@ -1328,8 +1444,8 @@ async function runOwnerCopilotChat(
             emitted = true;
           }
           await turn.delta(event.text);
-        } else {
-          hasUsage = true;
+        } else if (!search) {
+          hasGuestUsage = true;
           usage.input = event.inputTokens ?? 0;
           usage.output = event.outputTokens ?? 0;
           usage.cacheRead = event.cacheReadTokens ?? 0;
@@ -1339,9 +1455,11 @@ async function runOwnerCopilotChat(
     },
   );
   await turn.revalidate();
-  usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
-  if (!Number.isSafeInteger(usage.totalTokens)) {
-    throw new ProtectedError(502, "provider_failed", "The model returned invalid usage.");
+  if (!search) {
+    usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
+    if (!Number.isSafeInteger(usage.totalTokens)) {
+      throw new ProtectedError(502, "provider_failed", "The model returned invalid usage.");
+    }
   }
   if (!emitted) {
     if (!reasoning.length) {
@@ -1350,31 +1468,96 @@ async function runOwnerCopilotChat(
     await turn.delta(reply);
     await turn.revalidate();
   }
-  const saved = await appendExactAssistantMessageToSessionTranscript({
-    ...turn.target,
-    expectedSessionId: turn.target.nativeSessionId,
+  const idempotencyKey = `protected-owner-copilot:${turn.runId}`;
+  const message: SessionTranscriptAssistantMessage = {
+    role: "assistant",
+    content: [
+      ...(reasoning.length ? [{ type: "thinking" as const, thinking: reasoning.join("") }] : []),
+      { type: "text", text: reply },
+    ],
+    api: route.provider === "github-copilot" ? "openai-responses" : "openai-completions",
+    provider,
+    model,
+    usage,
+    stopReason: "stop",
+    timestamp: Date.now(),
+  };
+  const appendGuards = {
     expectedLifecycleRevision: turn.target.lifecycleRevision,
-    idempotencyKey: `protected-owner-copilot:${turn.runId}`,
     assertCurrent: turn.assertCurrent,
-    message: {
-      role: "assistant",
-      content: [
-        ...(reasoning.length ? [{ type: "thinking" as const, thinking: reasoning.join("") }] : []),
-        { type: "text", text: reply },
-      ],
-      api: route.provider === "github-copilot" ? "openai-responses" : "openai-completions",
-      provider,
-      model,
-      usage,
-      stopReason: "stop",
-      timestamp: Date.now(),
-    },
-  });
+  };
+  const workerPreparation = hasTranscriptWriteBudget()
+    ? {
+        prepareMessageAfterIdempotencyCheck(candidate: unknown) {
+          chargeTranscriptWrite(candidate);
+          return candidate;
+        },
+      }
+    : undefined;
+  const saved = completedSearches.length
+    ? (
+        await appendTranscriptMessages(
+          { ...turn.target, sessionId: turn.target.nativeSessionId },
+          {
+            ...appendGuards,
+            touchSessionEntry: true,
+            updateMode: "inline",
+            messages: [
+              ...completedSearches.flatMap((result, index) => [
+                {
+                  ...message,
+                  content: [
+                    {
+                      type: "toolCall",
+                      id: result.callId,
+                      name: "web_search",
+                      arguments: result.arguments,
+                    },
+                  ],
+                  usage: makeZeroUsageSnapshot(),
+                  stopReason: "toolUse",
+                  timestamp: result.timestamp,
+                  excludeFromContext: true,
+                  idempotencyKey: `${idempotencyKey}:${index}:call`,
+                },
+                {
+                  role: "toolResult",
+                  toolCallId: result.callId,
+                  toolName: "web_search",
+                  content: [],
+                  details: result.details,
+                  isError: false,
+                  timestamp: result.timestamp,
+                  excludeFromContext: true,
+                  idempotencyKey: `${idempotencyKey}:${index}:result`,
+                },
+              ]),
+              { ...message, idempotencyKey },
+            ].map((entry) => ({
+              message: entry,
+              idempotencyLookup: "scan",
+              workerPreparation,
+            })),
+          },
+        )
+      ).length ===
+      completedSearches.length * 2 + 1
+    : (
+        await appendExactAssistantMessageToSessionTranscript({
+          ...turn.target,
+          ...appendGuards,
+          expectedSessionId: turn.target.nativeSessionId,
+          idempotencyKey,
+          message,
+        })
+      ).ok;
   turn.assertCurrent();
-  if (!saved.ok) {
+  if (!saved) {
     throw new ProtectedError(500, "save_failed", "The Copilot reply could not be saved.");
   }
-  turn.usage(hasUsage ? usage.totalTokens : null);
+  if (!search) {
+    turn.usage(hasGuestUsage ? usage.totalTokens : null);
+  }
   turn.answeringModel?.({
     provider,
     id: model,
@@ -1392,6 +1575,7 @@ export function createCanonicalProtectedTurns(options: {
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   browser?: ProtectedBrowserBroker;
   scripts?: ProtectedScriptBroker;
+  copilotTestWebSearch?: boolean;
 }) {
   // The runner still owns session ordering and cancellation. An open remote
   // stream must not spend any other chat's local execution capacity.
@@ -1414,6 +1598,9 @@ export function createCanonicalProtectedTurns(options: {
       if (turn.ownerCopilot) {
         try {
           return await runOwnerCopilotChat(turn, {
+            copilotTestWebSearch: options.copilotTestWebSearch,
+            config,
+            agentDir: options.agentDir,
             scripts: options.scripts,
             baseUrl: config.models?.providers?.sparky?.baseUrl,
             resolveCredential: options.resolveSparkyKey,

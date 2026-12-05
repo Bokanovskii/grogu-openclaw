@@ -18,7 +18,6 @@ import {
 } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationFollowerGrant } from "./protected-automation-sharing.js";
-import { readProtectedAutomation } from "./protected-automations.js";
 import { admitTopicOutcomes, topicOutcomeDatabase } from "./protected-topic-outcomes.js";
 
 /** Owner-only retained history, newest first. Foreign, unknown, or revoked ids return undefined. */
@@ -58,13 +57,6 @@ export function listProtectedPublicAutomationRuns(
       }
       const grant = readProtectedAutomationFollowerGrant(database, input);
       if (!grant) {
-        return undefined;
-      }
-      const automation = readProtectedAutomation(database, {
-        profileId: grant.ownerProfileId,
-        automationId: input.automationId,
-      });
-      if (automation?.definition.contextAccess !== "isolated") {
         return undefined;
       }
       let query = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db)

@@ -219,7 +219,8 @@ def verify_media():
     require(manifest.stat().st_size <= TEXT_LIMIT and sha(manifest) == MANIFEST_SHA,
             "Read-only manifest differs from the trusted seed pin.")
     data = json.loads(manifest.read_bytes())
-    COPILOT_CONTROL_PROOF = OPERATION == "relay-proof" and data.get("copilotControlProof") is True
+    COPILOT_CONTROL_PROOF = (OPERATION in ("relay-proof", "service")
+                             and data.get("copilotControlProof") is True)
     keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service") else set())
     if COPILOT_CONTROL_PROOF:
         keys.add("copilotControlProof")
@@ -953,6 +954,8 @@ class GuestBoot:
             require(IMAGE_DIGEST == self.pins["image"].split("@", 1)[1]
                     and EVIDENCE["seccompSHA256"] == self.pins["seccompSha256"],
                     "Guest media differs from production admission.")
+            require(COPILOT_CONTROL_PROOF == (self.pins.get("copilotControlProof") is True),
+                    "The production seed and control media disagree about the fixed Copilot fixture.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
             inspect_service_oci(MEDIA / "inputs.tar", IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
@@ -1053,7 +1056,7 @@ def service():
     from member_worker_relay import PRODUCTION_PINS, Service
     require(isinstance(PRODUCTION_PINS, dict),
             "Production guest admission is absent. Member execution remains disabled.")
-    BOOT = GuestBoot(PRODUCTION_PINS)
+    BOOT = GuestBoot(globals().get("SERVICE_PROOF_PINS", PRODUCTION_PINS))
     listener = Service(None, bootstrap=BOOT)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: listener.stop.set())

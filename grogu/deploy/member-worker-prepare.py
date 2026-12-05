@@ -45,7 +45,7 @@ def service_limits():
     return installer.LIMITS
 
 
-def production_relay_pins(sources):
+def production_relay_pins(sources, *, copilot_control_proof=False):
     if not isinstance(sources, dict) or set(sources) != set(RELAY_FILES):
         raise ValueError("Production composition needs its exact admitted relay closure.")
     try:
@@ -75,6 +75,12 @@ def production_relay_pins(sources):
             or len(pins["seccompSha256"]) != 64
             or any(c not in "0123456789abcdef" for c in pins["seccompSha256"])):
         raise ValueError("Production relay admission is absent or invalid. Composition remains disabled.")
+    if copilot_control_proof:
+        return {
+            **pins,
+            "image": "docker.io/library/grogu-runtime@sha256:7c6ca598e119676c4dae849d9c2a8283200386e2cb5ba08f5a2c81c36b3d8355",
+            "copilotControlProof": True,
+        }
     return pins
 
 
@@ -143,7 +149,8 @@ def relay_seed_files(sources, revision):
     return result
 
 
-def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None):
+def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None,
+                   *, copilot_control_proof=False):
     # NoCloud reads this trusted material from a read-only block device, not a host mount.
     if operation not in ("relay-proof", "service") and (relay_sources is not None or relay_revision is not None):
         raise ValueError("Only the fixed relay proof accepts published relay source.")
@@ -164,7 +171,9 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
         source = prefix + source
         if operation in ("relay-proof", "service"):
             if operation == "service":
-                production_relay_pins(relay_sources)
+                pins = production_relay_pins(relay_sources, copilot_control_proof=copilot_control_proof)
+                if copilot_control_proof:
+                    source = f"SERVICE_PROOF_PINS = {pins!r}\n" + source
             control += relay_seed_files(relay_sources, relay_revision)
             pins = {name: hashlib.sha256(text.encode()).hexdigest()
                     for name, text in relay_sources.items()}
@@ -240,11 +249,13 @@ write_files:
 """
 
 
-def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None):
+def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None,
+               *, copilot_control_proof=False):
     seed = stage / "seed"
     seed.mkdir(mode=0o700)
     probe = Path(__file__).with_name("member-worker-health.py").read_text()
-    user_data = seed_user_data(probe, operation, manifest_sha, relay_sources, relay_revision)
+    user_data = seed_user_data(probe, operation, manifest_sha, relay_sources, relay_revision,
+                              copilot_control_proof=copilot_control_proof)
     (seed / "user-data").write_text(user_data)
     instance = ("member-worker-service-" + hashlib.sha256(user_data.encode()).hexdigest()
                 if operation == "service" else "grogu-native-prototype-v1")

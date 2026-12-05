@@ -394,6 +394,17 @@ class BootstrapTests(unittest.TestCase):
                     process.assert_not_called()
                 self.assertFalse(stage.exists())
 
+    def test_service_copilot_composition_refuses_unqualified_archive_before_source_fetch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve() / "new-stage"
+            with patch.object(media.sys, "platform", "darwin"), \
+                    patch.object(media, "fetch_relay_sources") as fetch:
+                with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
+                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
+                                  copilot_control_proof=True)
+            fetch.assert_not_called()
+            self.assertFalse(stage.exists())
+
     def test_acknowledged_clock_start_failure_refuses_readiness_and_settles(self):
         hello = {"version": "member-worker-boot-v1", "op": "hello",
                  "bootId": "11111111-1111-4111-8111-111111111111"}
@@ -523,18 +534,25 @@ class BootstrapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
             identities = []
+            bodies = []
 
             def compose(args, **_):
                 seed = Path(args[-1])
                 identities.append((seed / "meta-data").read_text())
+                bodies.append((seed / "user-data").read_text())
                 Path(args[-2]).write_bytes(b"synthetic ISO")
 
             with patch.object(prepare.subprocess, "run", side_effect=compose):
                 for manifest in ("a" * 64, "a" * 64, "b" * 64):
                     prepare.write_seed(stage, "service", manifest, relay_sources, "c" * 40)
+                prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
+                                   copilot_control_proof=True)
             self.assertEqual(identities[0], identities[1])
             self.assertNotEqual(identities[0], identities[2])
             self.assertNotEqual(identities[0], "instance-id: member-worker-service-v1\n")
+            self.assertNotEqual(identities[2], identities[3])
+            self.assertNotIn("SERVICE_PROOF_PINS = ", bodies[2])
+            self.assertIn("SERVICE_PROOF_PINS = ", bodies[3])
 
     def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):

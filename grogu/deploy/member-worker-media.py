@@ -53,6 +53,15 @@ COPILOT_RELAY_SOURCE = (
         "member_worker_relay_protocol.py": "d59f2822a53fad7768479fbff240b18fcd5cf1cacc44dbadb4e47b1874d5253e",
     },
 )
+COPILOT_SERVICE_RELAY_SOURCE = (
+    "3cc3c58c529621c7f489b7fb528cfdadfccbc1e3",
+    {
+        **COPILOT_RELAY_SOURCE[1],
+        "member_worker_relay.py": "76cc600761bc1b93f63859f3c364782487f47069273a1d6fdac7711ac1d88f75",
+        "member_worker_relay_protocol.py": "5ce8f61c78164e6bdbf831d569d5727496efb753d326a5057abbb8d45c51d096",
+    },
+)
+COPILOT_SERVICE_ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"
 
 
 def digest(path):
@@ -137,12 +146,15 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         if operation != "relay-proof":
             raise ValueError("The fixed browser artifact is only for operator relay-proof.")
         read_browser_artifact(browser_proof_artifact)
-    if copilot_control_proof and (operation != "relay-proof" or browser_proof_artifact is not None):
+    if copilot_control_proof and (operation not in ("relay-proof", "service")
+                                  or browser_proof_artifact is not None):
         raise ValueError("The fixed Copilot control proof requires a separate admitted relay closure.")
     production = operation == "service"
     if production:
         if not stage.is_absolute() or stage.exists() or stage.is_symlink():
             raise ValueError("Production composition requires a new private stage, never a prototype.")
+        if copilot_control_proof and inputs_sha != COPILOT_SERVICE_ARCHIVE:
+            raise ValueError("The fixed Copilot fixture requires its exact qualified OCI archive.")
     else:
         private(stage, directory=True)
     if operation not in OPERATIONS and not production:
@@ -167,8 +179,10 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
-    revision, pins = COPILOT_RELAY_SOURCE if copilot_control_proof else (
-        RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
+    if copilot_control_proof:
+        revision, pins = COPILOT_SERVICE_RELAY_SOURCE if production else COPILOT_RELAY_SOURCE
+    else:
+        revision, pins = RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS
     relay_sources = (fetch_relay_sources(owner, revision, pins)
                      if operation in ("relay-proof", "service") else None)
     if browser_proof_artifact is not None:
@@ -182,7 +196,9 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     limits = owner.service_limits() if production else None
     media_limit = limits["control.iso"] if production else LIMIT
     if production:
-        pins = owner.production_relay_pins(relay_sources)
+        pins = owner.production_relay_pins(relay_sources, copilot_control_proof=copilot_control_proof)
+        if (pins.get("copilotControlProof") is True) != copilot_control_proof:
+            raise ValueError("Service relay pins differ from the selected Copilot proof mode.")
         admitted_digest = pins["image"].removeprefix("docker.io/library/grogu-runtime@")
         if image_digest and image_digest != admitted_digest:
             raise ValueError("A candidate cannot replace the relay owner's admitted image.")
@@ -259,7 +275,8 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     (stage / "control-manifest.sha256").chmod(0o600)
     owner.write_seed(stage, operation=operation, manifest_sha=digest(manifest),
                      relay_sources=relay_sources,
-                     relay_revision=revision if relay_sources is not None else None)
+                     relay_revision=revision if relay_sources is not None else None,
+                     copilot_control_proof=production and copilot_control_proof)
     for path in directory.iterdir():
         path.unlink()
     directory.rmdir()
@@ -337,7 +354,7 @@ if __name__ == "__main__":
     parser.add_argument("--browser-proof-artifact", type=Path,
                         help="Exact admitted per-job browser artifact; operator relay-proof only.")
     parser.add_argument("--copilot-control-proof", action="store_true",
-                        help="Run the fixed disposable SDK control proof; operator relay-proof only.")
+                        help="Select the fixed SDK control proof for relay-proof or service media.")
     parser.add_argument("--refresh-seed", action="store_true")
     parser.add_argument("--export-plan", action="store_true")
     args = parser.parse_args()

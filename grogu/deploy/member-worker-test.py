@@ -516,6 +516,26 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("path: /usr/local/lib/member_worker_resources.py", control_seed)
         self.assertIn("path: /usr/local/lib/member-worker-guest.py", control_seed)
 
+    def test_service_seed_changes_instance_identity_only_when_contents_change(self):
+        relay_sources = {
+            name: Path(__file__).with_name(name).read_text() for name in prepare.RELAY_FILES
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            identities = []
+
+            def compose(args, **_):
+                seed = Path(args[-1])
+                identities.append((seed / "meta-data").read_text())
+                Path(args[-2]).write_bytes(b"synthetic ISO")
+
+            with patch.object(prepare.subprocess, "run", side_effect=compose):
+                for manifest in ("a" * 64, "a" * 64, "b" * 64):
+                    prepare.write_seed(stage, "service", manifest, relay_sources, "c" * 40)
+            self.assertEqual(identities[0], identities[1])
+            self.assertNotEqual(identities[0], identities[2])
+            self.assertNotEqual(identities[0], "instance-id: member-worker-service-v1\n")
+
     def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):
             for name, trial, browser, tasks, shm in (
@@ -789,11 +809,24 @@ class BootstrapTests(unittest.TestCase):
             ]}))
             self.assertEqual(control.inspect_oci(layout, "sha256:" + manifest_sha),
                              "sha256:" + manifest_sha)
+            archive_path = Path(directory) / "control-inputs.tar"
+
+            def archive_layout():
+                with tarfile.open(archive_path, "w") as archive:
+                    for entry in layout.iterdir():
+                        archive.add(entry, arcname=entry.name)
+
+            archive_layout()
+            self.assertEqual(control.inspect_service_oci(archive_path, "sha256:" + manifest_sha),
+                             "sha256:" + manifest_sha)
             with self.assertRaisesRegex(ValueError, "The base digest changed"):
                 control.inspect_oci(layout, "sha256:" + config_sha)
             (blobs / config_sha).write_bytes(config + b"changed")
             with self.assertRaisesRegex(ValueError, "OCI content digest mismatch"):
                 control.inspect_oci(layout, "sha256:" + manifest_sha)
+            archive_layout()
+            with self.assertRaisesRegex(ValueError, "OCI content digest mismatch"):
+                control.inspect_service_oci(archive_path, "sha256:" + manifest_sha)
             (blobs / config_sha).write_bytes(config)
             (Path(directory) / "outside.json").write_bytes(config)
             manifest = json.dumps({"config": {"digest": "sha256:../../../outside.json",

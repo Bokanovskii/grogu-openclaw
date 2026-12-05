@@ -201,13 +201,13 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
     command = "member-worker-guest.py" if operation else "member-worker-health.py"
     run = f"  - [python3, -I, -S, /usr/local/lib/{command}]\n"
     if operation == "service":
-        control += """  - path: /etc/systemd/system/grogu-member-worker.service
+        control += """  - path: /etc/systemd/system/grogu-member-runtime.service
     owner: root:root
     permissions: '0600'
     content: |
       [Unit]
       Description=Grogu private member worker
-      After=local-fs.target
+      After=local-fs.target cloud-config.service
       [Service]
       Type=simple
       ExecStart=/usr/bin/python3 -B -I -S /usr/local/lib/member-worker-guest.py
@@ -218,7 +218,7 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
       WantedBy=multi-user.target
 """
         run = ("  - [systemctl, daemon-reload]\n"
-               "  - [systemctl, enable, --now, grogu-member-worker.service]\n")
+               "  - [systemctl, enable, --now, grogu-member-runtime.service]\n")
     return f"""#cloud-config
 users: []
 disable_root: true
@@ -244,9 +244,10 @@ def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, rel
     seed = stage / "seed"
     seed.mkdir(mode=0o700)
     probe = Path(__file__).with_name("member-worker-health.py").read_text()
-    (seed / "user-data").write_text(seed_user_data(
-        probe, operation, manifest_sha, relay_sources, relay_revision))
-    instance = "member-worker-service-v1" if operation == "service" else "grogu-native-prototype-v1"
+    user_data = seed_user_data(probe, operation, manifest_sha, relay_sources, relay_revision)
+    (seed / "user-data").write_text(user_data)
+    instance = ("member-worker-service-" + hashlib.sha256(user_data.encode()).hexdigest()
+                if operation == "service" else "grogu-native-prototype-v1")
     (seed / "meta-data").write_text(f"instance-id: {instance}\n")
     (seed / "network-config").write_text("version: 2\nethernets: {}\n")
     # The operator can replace only the settled stage's named seed, never a live run.

@@ -52,12 +52,16 @@ STOP_EXECUTION = threading.Event()
 BOOT = None
 
 
-def sha(path):
+def stream_sha(stream):
     hasher = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(CHUNK_LIMIT):
-            hasher.update(chunk)
+    while chunk := stream.read(CHUNK_LIMIT):
+        hasher.update(chunk)
     return hasher.hexdigest()
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return stream_sha(stream)
 
 
 def require(condition, message):
@@ -120,6 +124,21 @@ def execute(args, seconds=120, limit=256 * 1024, check=True):
             COMMANDS.discard(process)
 
 
+def archive_entries(archive, limit):
+    entries = {}
+    total = 0
+    for entry in archive:
+        path = Path(entry.name)
+        require(not path.is_absolute() and ".." not in path.parts
+                and (entry.isfile() or entry.isdir()) and path not in entries
+                and 0 <= entry.size <= limit and len(entry.name.encode()) <= 1024
+                and len(entries) < 20000, "Unsafe or excessive archive entry.")
+        total += entry.size
+        require(total <= limit, "Expanded archive exceeds its budget.")
+        entries[path] = entry
+    return entries
+
+
 def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
     installed = reuse and destination.exists()
     if installed:
@@ -127,20 +146,7 @@ def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
     else:
         destination.mkdir(mode=0o755)
     with tarfile.open(archive_path) as archive:
-        names = set()
-        total = 0
-        entries = []
-        for entry in archive:
-            path = Path(entry.name)
-            require(not path.is_absolute() and ".." not in path.parts
-                    and (entry.isfile() or entry.isdir()) and entry.name not in names
-                    and 0 <= entry.size <= limit
-                    and len(entry.name.encode()) <= 1024
-                    and len(entries) < 20000, "Unsafe or excessive archive entry.")
-            names.add(entry.name)
-            total += entry.size
-            require(total <= limit, "Expanded archive exceeds its budget.")
-            entries.append(entry)
+        entries = archive_entries(archive, limit).values()
         if installed:
             parents = {parent for entry in entries
                        for parent in (destination / entry.name).parents
@@ -382,29 +388,24 @@ def install_browser_profile():
     EVIDENCE["browserSeccompSHA256"] = sha(browser_seccomp)
 
 
-def inspect_oci(layout, expected=None):
-    def document(path, limit):
-        require(path.stat().st_size <= limit, "OCI metadata exceeds its byte budget.")
-        return json.loads(path.read_bytes())
-
+def inspect_oci_content(document, size, verified_blobs, expected):
     def blob(descriptor):
         digest = descriptor["digest"]
         require(isinstance(digest, str) and len(digest) == 71 and digest.startswith("sha256:")
                 and all(c in "0123456789abcdef" for c in digest[7:]),
                 "OCI descriptor has an unsafe digest.")
-        path = layout / "blobs/sha256" / digest[7:]
+        path = Path("blobs/sha256") / digest[7:]
         require(type(descriptor["size"]) is int and descriptor["size"] >= 0
-                and path.stat().st_size == descriptor["size"], "OCI descriptor byte count differs.")
+                and path in verified_blobs and size(path) == descriptor["size"],
+                "OCI descriptor byte count differs.")
         return path
 
-    require(document(layout / "oci-layout", 256) == {"imageLayoutVersion": "1.0.0"},
+    require(document(Path("oci-layout"), 256) == {"imageLayoutVersion": "1.0.0"},
             "Unknown OCI layout version.")
-    index = document(layout / "index.json", TEXT_LIMIT)
+    index = document(Path("index.json"), TEXT_LIMIT)
     descriptors = index["manifests"]
     if expected:
         require(len(descriptors) == 1 and descriptors[0]["digest"] == expected, "The base digest changed.")
-    for path in (layout / "blobs/sha256").iterdir():
-        require(path.is_file() and not path.is_symlink() and sha(path) == path.name, "OCI content digest mismatch.")
     descriptor = next(d for d in descriptors if d.get("platform", {}).get("os", "linux") == "linux"
                       and d.get("platform", {}).get("architecture", "arm64") == "arm64")
     digest = descriptor["digest"]
@@ -414,6 +415,42 @@ def inspect_oci(layout, expected=None):
     for item in manifest["layers"]:
         blob(item)
     return digest
+
+
+def inspect_oci(layout, expected=None):
+    def document(path, limit):
+        require((layout / path).stat().st_size <= limit, "OCI metadata exceeds its byte budget.")
+        return json.loads((layout / path).read_bytes())
+
+    blobs = set()
+    for path in (layout / "blobs/sha256").iterdir():
+        require(path.is_file() and not path.is_symlink() and sha(path) == path.name,
+                "OCI content digest mismatch.")
+        blobs.add(path.relative_to(layout))
+    return inspect_oci_content(document, lambda path: (layout / path).stat().st_size, blobs, expected)
+
+
+def inspect_service_oci(archive_path, expected):
+    # Production control media is read-only and pinned; do not retain another OCI on the VM disk.
+    with tarfile.open(archive_path, "r:") as archive:
+        entries = archive_entries(archive, ARTIFACT_LIMIT)
+
+        def document(path, limit):
+            entry = entries[path]
+            require(entry.isfile() and entry.size <= limit, "OCI metadata exceeds its byte budget.")
+            with archive.extractfile(entry) as stream:
+                return json.loads(stream.read())
+
+        blobs = set()
+        for path, entry in entries.items():
+            if path.parent != Path("blobs/sha256"):
+                continue
+            require(entry.isfile(), "OCI content digest mismatch.")
+            with archive.extractfile(entry) as stream:
+                require(stream_sha(stream) == path.name,
+                        "OCI content digest mismatch.")
+            blobs.add(path)
+        return inspect_oci_content(document, lambda path: entries[path].size, blobs, expected)
 
 
 def import_oci(archive, name):
@@ -917,9 +954,7 @@ class GuestBoot:
                     and EVIDENCE["seccompSHA256"] == self.pins["seccompSha256"],
                     "Guest media differs from production admission.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
-            layout = ROOT / "service-layout"
-            extract(MEDIA / "inputs.tar", layout, reuse=True)
-            inspect_oci(layout, IMAGE_DIGEST)
+            inspect_service_oci(MEDIA / "inputs.tar", IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
             image = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST, inventory=False)
             require(image == self.pins["image"], "Imported image differs from production admission.")

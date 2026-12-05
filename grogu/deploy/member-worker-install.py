@@ -35,7 +35,7 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "f2e7da4ee36575fad5ea3724ddcade328b95d07f25c950ae5fbeb61847fc0500",
+    "worker": "02d532b1953d76bf54c6c43fe28f8031cce61873c54d3e78b0fdad1f3642871e",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
     "seed.iso": "3abaf15759f6ce9339213217370093f7386316a9dac5da46de4941deb8eb862c",

@@ -50,6 +50,9 @@ It uses the same SDK turn adapter that accepts a caller's prompt and streams tex
 deltas and a projection of the SDK's token counts. The smoke checks the counts
 reported by the fixture and verifies that cancellation closes an in-flight provider response.
 Each turn gets a separate SDK session and scratch directory.
+The shared session setup starts the system prompt with a short, stable Alcove
+identity. The SDK keeps its safety rules and can append session context.
+Scratch paths and task-specific instructions are not part of the Alcove prefix.
 The adapter does not sign in or receive credentials. The smoke does not expose
 the adapter to member jobs or enable owner chat routing.
 

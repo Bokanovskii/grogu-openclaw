@@ -1,6 +1,12 @@
 import { addAbortListener } from "node:events";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
+const alcoveIdentity = [
+  "You are Alcove, an assistant for everyday work and research.",
+  "Answer directly in plain language. Use the tools available in this session when they help.",
+  "Load task-specific guidance when needed. Do not claim an action succeeded unless a tool confirms it.",
+].join("\n");
+
 async function withDisposableCopilotSession({ directory, model, baseUrl }, useSession) {
   const client = new CopilotClient({
     mode: "empty",
@@ -11,6 +17,14 @@ async function withDisposableCopilotSession({ directory, model, baseUrl }, useSe
     const session = await client.createSession({
       workingDirectory: directory,
       model,
+      systemMessage: {
+        mode: "customize",
+        sections: {
+          identity: { action: "replace", content: alcoveIdentity },
+          environment_context: { action: "remove" },
+          code_change_rules: { action: "remove" },
+        },
+      },
       github: { capi: { enabled: false }, telemetryEnabled: false },
       inference: {
         defaultProvider: "worker",

@@ -1,6 +1,7 @@
+import { addAbortListener } from "node:events";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
-export async function withDisposableCopilotSession({ directory, model, baseUrl }, useSession) {
+async function withDisposableCopilotSession({ directory, model, baseUrl }, useSession) {
   const client = new CopilotClient({
     mode: "empty",
     runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
@@ -27,4 +28,60 @@ export async function withDisposableCopilotSession({ directory, model, baseUrl }
   } finally {
     await client.stop();
   }
+}
+
+export async function runCopilotTurn({
+  directory,
+  model,
+  baseUrl,
+  prompt,
+  timeoutMs,
+  signal,
+  onDelta,
+}) {
+  signal.throwIfAborted();
+  return withDisposableCopilotSession({ directory, model, baseUrl }, async (session) => {
+    signal.throwIfAborted();
+    let deliveryError;
+    let abort;
+    const stop = () => {
+      abort ??= session.abort().then(
+        () => ({ ok: true }),
+        (error) => ({ ok: false, error }),
+      );
+    };
+    const unsubscribe = session.on("assistant.message_delta", (event) => {
+      if (event.agentId || signal.aborted || deliveryError) {
+        return;
+      }
+      try {
+        onDelta(event.data.deltaContent);
+      } catch (error) {
+        deliveryError = { error };
+        stop();
+      }
+    });
+    const cancellation = addAbortListener(signal, stop);
+    const outcome = await session.sendAndWait({ prompt }, timeoutMs).then(
+      (message) => ({ ok: true, message }),
+      (error) => ({ ok: false, error }),
+    );
+    cancellation[Symbol.dispose]();
+    unsubscribe();
+    const stopped = await abort;
+    if (stopped?.ok === false) {
+      throw stopped.error;
+    }
+    if (deliveryError) {
+      throw deliveryError.error;
+    }
+    signal.throwIfAborted();
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    if (!outcome.message) {
+      throw new Error("Copilot did not return an assistant response.");
+    }
+    return outcome.message.data.content;
+  });
 }

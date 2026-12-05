@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { withDisposableCopilotSession } from "./copilot-turn.mjs";
+import { runCopilotTurn } from "./copilot-turn.mjs";
 
 const model = "worker-proof";
 const completion = "Complete the synthetic turn.";
@@ -65,37 +65,47 @@ export async function proveCopilotTurn(scratch, onDelta = () => {}) {
     const cancelDirectory = join(scratch, "cancel");
     await mkdir(completeDirectory, { mode: 0o700 });
     await mkdir(cancelDirectory, { mode: 0o700 });
-    await withDisposableCopilotSession(
-      { directory: completeDirectory, model, baseUrl },
-      async (session) => {
-        let text = "";
-        session.on((event) => {
-          if (event.type === "assistant.message_delta") {
-            text += event.data.deltaContent;
-            onDelta(event.data.deltaContent);
-          }
-        });
-        const result = await session.sendAndWait({ prompt: completion }, 15_000);
-        assert.equal(text, "Worker complete.");
-        assert.equal(result?.data.content, text);
+    let text = "";
+    const result = await runCopilotTurn({
+      directory: completeDirectory,
+      model,
+      baseUrl,
+      prompt: completion,
+      timeoutMs: 15_000,
+      signal: AbortSignal.timeout(15_000),
+      onDelta: (delta) => {
+        text += delta;
+        onDelta(delta);
       },
+    });
+    assert.equal(text, "Worker complete.");
+    assert.equal(result, text);
+    const cancel = new AbortController();
+    const held = once(server, "held-request", { signal: AbortSignal.timeout(5_000) });
+    const cancelled = assert.rejects(
+      runCopilotTurn({
+        directory: cancelDirectory,
+        model,
+        baseUrl,
+        prompt: cancellation,
+        timeoutMs: 15_000,
+        signal: cancel.signal,
+        onDelta: () => assert.fail("Cancelled fixture must not stream."),
+      }),
+      { name: "AbortError" },
     );
-    await withDisposableCopilotSession(
-      { directory: cancelDirectory, model, baseUrl },
-      async (session) => {
-        const [[response]] = await Promise.all([
-          once(server, "held-request", { signal: AbortSignal.timeout(5_000) }),
-          session.send({ prompt: cancellation }),
-        ]);
-        assert.equal(response.destroyed, false, "Provider disconnected before cancellation.");
-        await Promise.all([
-          once(response, "close", { signal: AbortSignal.timeout(5_000) }),
-          session.abort(),
-        ]);
-      },
-    );
+    const [response] = await Promise.race([
+      held,
+      cancelled.then(() => assert.fail("The turn settled before reaching the provider.")),
+    ]);
+    assert.equal(response.destroyed, false, "Provider disconnected before cancellation.");
+    const closed = once(response, "close", { signal: AbortSignal.timeout(5_000) });
+    cancel.abort();
+    await Promise.all([closed, cancelled]);
   } finally {
     server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
   }
 }

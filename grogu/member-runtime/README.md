@@ -46,9 +46,11 @@ content checks.
 No package installation is permitted during member runs.
 
 The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.
-It checks streamed text and verifies that cancellation closes an in-flight provider response.
+It uses the same SDK turn adapter that accepts a caller's prompt and streams text
+deltas. The smoke verifies that cancelling the adapter closes an in-flight provider response.
 Each turn gets a separate SDK session and scratch directory.
-The smoke does not sign in, use credentials, or enable Copilot for member jobs.
+The adapter does not sign in or receive credentials. The smoke does not expose
+the adapter to member jobs or enable owner chat routing.
 
 Regenerate locks with normal package managers, then review their complete diff:
 

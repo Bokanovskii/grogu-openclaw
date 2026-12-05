@@ -280,7 +280,7 @@ struct ControlRequest {
         ["bash", "python", "node"].contains(language)
           || (op == "workspace.execute" && language == "browser"),
         "Execution requires a fixed guest language.")
-    case "workspace.status", "workspace.cancel":
+    case "workspace.status", "workspace.cancel", "orchestration.start", "orchestration.exchange":
       keys.insert("jobId")
     case "workspace.output":
       keys.formUnion(["jobId", "offset", "limit"])
@@ -363,9 +363,12 @@ struct ControlRequest {
       case "workspace.edit":
         keys.insert("writtenBytes")
         _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
-      case "workspace.execute", "workspace.executeLocal":
+      case "workspace.execute", "workspace.executeLocal", "orchestration.start":
         keys.insert("accepted")
         try require(try boolean(result["accepted"]), "Guest did not accept execution.")
+      case "orchestration.exchange":
+        keys.insert("complete")
+        _ = try boolean(result["complete"])
       case "workspace.status":
         keys.formUnion([
           "state", "settled", "executionSettled", "workspaceClosed", "exitCode", "textBytes",
@@ -584,13 +587,15 @@ final class WorkerService: VMOwner {
       complete(client)
       return
     }
-    if starting || (request.op == "workspace.executeLocal" && !networklessAdmitted) {
+    if starting || request.op.hasPrefix("orchestration.")
+      || (request.op == "workspace.executeLocal" && !networklessAdmitted)
+    {
       DispatchQueue.global().async {
         do {
           let host = try FramedSocket(client, seconds: 5)
           try host.writeFrame(request.notReady())
         } catch {
-          FileHandle.standardError.write(Data("Startup refusal could not be delivered.\n".utf8))
+          FileHandle.standardError.write(Data("Worker refusal could not be delivered.\n".utf8))
         }
         DispatchQueue.main.async { self.complete(client) }
       }

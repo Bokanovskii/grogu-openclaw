@@ -237,6 +237,18 @@ try localExecute.validateResponse(
   ]))
 localExecuteObject["language"] = "browser"
 expectRefusal { _ = try ControlRequest(json(localExecuteObject)) }
+for (op, key) in [("orchestration.start", "accepted"), ("orchestration.exchange", "complete")] {
+  let object: [String: Any] = [
+    "version": workerVersion, "op": op, "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID,
+  ]
+  let request = try ControlRequest(json(object))
+  try request.validateResponse(json(object.merging([key: true]) { _, new in new }))
+  expectRefusal { _ = try ControlRequest(json(object.merging(["path": "tool.mjs"]) { _, new in new })) }
+  expectRefusal {
+    try request.validateResponse(json(object.merging([key: "true"]) { _, new in new }))
+  }
+}
 let run = try ControlRequest(json(executeObject))
 for change in [
   ["jobId": "not-a-uuid"], ["language": "/bin/sh"], ["language": "Browser"],

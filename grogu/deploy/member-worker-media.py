@@ -44,6 +44,15 @@ RELAY_SOURCE_PINS = {
     "member_worker_relay_ipc.py": "448b8e00f67e15eed2c1c90b9b467a73f7c1a3e9c3963590ddde49d355caaf01",
     "member_worker_relay_proof.py": "9473f76e23ec4104910401284f188dd75f568ea8de6cbda283ec68d951b2ed4a",
 }
+COPILOT_RELAY_SOURCE = (
+    "c301e50c88bc243b5bc580dda429a84e4358eae7",
+    {
+        **RELAY_SOURCE_PINS,
+        "member_worker_relay.py": "b93fbccbb0336ae4642c64d4c8dd1b521a001c6d294bfa6dd8d7370891b75811",
+        "member_worker_relay_engine.py": "abd90ed8f0cac215b8f6fea9327d85325a89bd9bef340357b5a35e84ecdb93be",
+        "member_worker_relay_protocol.py": "2d9e01bc7a355cf54b2d82a72d7e63861b50e8d86488b236a1912b2a2f40af9c",
+    },
+)
 
 
 def digest(path):
@@ -121,13 +130,15 @@ def fetch_relay_sources(owner, revision, pins):
 
 
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
-            browser_proof_artifact=None):
+            browser_proof_artifact=None, *, copilot_control_proof=False):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise ValueError("Use the native operator Mac without sudo.")
     if browser_proof_artifact is not None:
         if operation != "relay-proof":
             raise ValueError("The fixed browser artifact is only for operator relay-proof.")
         read_browser_artifact(browser_proof_artifact)
+    if copilot_control_proof and (operation != "relay-proof" or browser_proof_artifact is not None):
+        raise ValueError("The fixed Copilot control proof requires a separate admitted relay closure.")
     production = operation == "service"
     if production:
         if not stage.is_absolute() or stage.exists() or stage.is_symlink():
@@ -156,7 +167,9 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
-    relay_sources = (fetch_relay_sources(owner, RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
+    revision, pins = COPILOT_RELAY_SOURCE if copilot_control_proof else (
+        RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS)
+    relay_sources = (fetch_relay_sources(owner, revision, pins)
                      if operation in ("relay-proof", "service") else None)
     if browser_proof_artifact is not None:
         try:
@@ -232,6 +245,8 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
             "operation": operation, "files": files}
     if image_digest:
         data["imageDigest"] = image_digest
+    if copilot_control_proof:
+        data["copilotControlProof"] = True
     manifest.write_text(json.dumps(data, sort_keys=True))
     subprocess.run([
         "/usr/bin/hdiutil", "makehybrid", "-iso", "-joliet", "-default-volume-name",
@@ -244,7 +259,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     (stage / "control-manifest.sha256").chmod(0o600)
     owner.write_seed(stage, operation=operation, manifest_sha=digest(manifest),
                      relay_sources=relay_sources,
-                     relay_revision=RELAY_SOURCE_REVISION if relay_sources is not None else None)
+                     relay_revision=revision if relay_sources is not None else None)
     for path in directory.iterdir():
         path.unlink()
     directory.rmdir()
@@ -321,12 +336,15 @@ if __name__ == "__main__":
     parser.add_argument("--image-digest")
     parser.add_argument("--browser-proof-artifact", type=Path,
                         help="Exact admitted per-job browser artifact; operator relay-proof only.")
+    parser.add_argument("--copilot-control-proof", action="store_true",
+                        help="Run the fixed disposable SDK control proof; operator relay-proof only.")
     parser.add_argument("--refresh-seed", action="store_true")
     parser.add_argument("--export-plan", action="store_true")
     args = parser.parse_args()
     try:
         if (args.refresh_seed or args.export_plan) and (args.inputs or args.inputs_sha256 or args.recipe
-                                                      or args.image_digest or args.browser_proof_artifact):
+                                                      or args.image_digest or args.browser_proof_artifact
+                                                      or args.copilot_control_proof):
             raise ValueError("Seed refresh and plan export do not accept build inputs.")
         if args.export_plan:
             if args.operation != "apt-plan" or args.refresh_seed:
@@ -336,6 +354,7 @@ if __name__ == "__main__":
             refresh_seed(args.stage, args.operation)
         else:
             prepare(args.stage, args.operation, args.inputs, args.inputs_sha256, args.recipe,
-                    args.image_digest, args.browser_proof_artifact)
+                    args.image_digest, args.browser_proof_artifact,
+                    copilot_control_proof=args.copilot_control_proof)
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"Control media preparation failed: {error}")

@@ -43,6 +43,8 @@ FIELDS = {
     "workspace.edit": {"workspaceId", "path", "start", "end", "data"},
     "workspace.execute": {"workspaceId", "jobId", "language", "path"},
     "workspace.executeLocal": {"workspaceId", "jobId", "language", "path"},
+    "orchestration.start": {"workspaceId", "jobId"},
+    "orchestration.exchange": {"workspaceId", "jobId"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
     "workspace.output": {"workspaceId", "jobId", "offset", "limit"},

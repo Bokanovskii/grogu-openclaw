@@ -39,6 +39,7 @@ END = 0
 DAEMONS = []
 EVIDENCE = {}
 IMAGE_DIGEST = None
+COPILOT_CONTROL_PROOF = False
 BROWSER_PROOF_BYTES = 32910
 BROWSER_PROOF_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
 ACTIVE = set()
@@ -202,7 +203,7 @@ def send_result(connection, report, artifact=None):
 
 
 def verify_media():
-    global IMAGE_DIGEST
+    global IMAGE_DIGEST, COPILOT_CONTROL_PROOF
     production = OPERATION == "service"
     MEDIA.mkdir(mode=0o700, exist_ok=production)
     if production:
@@ -212,7 +213,10 @@ def verify_media():
     require(manifest.stat().st_size <= TEXT_LIMIT and sha(manifest) == MANIFEST_SHA,
             "Read-only manifest differs from the trusted seed pin.")
     data = json.loads(manifest.read_bytes())
+    COPILOT_CONTROL_PROOF = OPERATION == "relay-proof" and data.get("copilotControlProof") is True
     keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service") else set())
+    if COPILOT_CONTROL_PROOF:
+        keys.add("copilotControlProof")
     require(set(data) == keys
             and data["kind"] == ("member-worker-service-v1" if production else "grogu-trusted-build-v1")
             and data["operation"] == OPERATION,
@@ -228,6 +232,7 @@ def verify_media():
                 and all(c in "0123456789abcdef" for c in IMAGE_DIGEST[7:]),
                 "Proof media lacks its exact image digest.")
     if OPERATION == "relay-proof" and "browser.mjs" in data["files"]:
+        require(not COPILOT_CONTROL_PROOF, "The Copilot control proof cannot carry a browser artifact.")
         require(data["files"]["browser.mjs"] == {
             "bytes": BROWSER_PROOF_BYTES, "sha256": BROWSER_PROOF_SHA256},
             "The browser proof artifact differs from its fixed size/hash admission.")
@@ -421,7 +426,8 @@ def build():
     extract(MEDIA / "recipe.tar", context, limit=2 * 1024**2)
     require({p.name for p in context.iterdir()} == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
-        "browser-process.mjs", "browser-process.test.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
+        "browser-process.mjs", "browser-process.test.mjs", "copilot-control-proof.mjs",
+        "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
         "requirements.txt", "smoke.mjs", "smoke.py", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")
@@ -712,6 +718,50 @@ def prove_jobs(image, sandbox_only=False):
     prove_browser()
 
 
+def prove_copilot_control(engine, evidence):
+    from member_worker_relay import Relay, Service
+    from member_worker_relay_proof import Client
+
+    relay = Relay(engine, copilot_proof=True)
+    client = Client(Service(relay), evidence)
+    evidence.update({"transport": "real framed socketpair, synthetic host CID", "completed": False})
+    try:
+        for cancel in (False, True):
+            client.stage("orchestration-cancel" if cancel else "orchestration-complete")
+            workspace, job, member = (str(uuid.uuid4()) for _ in range(3))
+            fields = {"workspaceId": workspace, "jobId": job}
+            require(client.call("workspace.open", workspaceId=workspace, memberKey=member).get("opened"),
+                    "Disposable control workspace did not open.")
+            require(client.call("orchestration.start", **fields).get("accepted"),
+                    "Fixed Copilot job was not admitted.")
+            wrong = {**fields, "jobId": str(uuid.uuid4())}
+            require(client.call("orchestration.exchange", **wrong).get("error") == "not-found",
+                    "A different job ID was admitted to exchange.")
+            if cancel:
+                require(client.call("workspace.cancel", **fields).get("cancelRequested"),
+                        "Disposable cancellation was not accepted.")
+                status = client.wait(workspace, job)
+                require(status["state"] == "cancelled" and status["workspaceClosed"]
+                        and status["exitCode"] is None, "Cancellation did not settle without launch.")
+            else:
+                require(client.call("orchestration.exchange", **fields).get("complete") is False,
+                        "First exchange did not activate its accepted job.")
+                status = client.wait(workspace, job)
+                require(status["state"] == "exited" and status["exitCode"] == 0,
+                        "The fixed Copilot job did not settle successfully.")
+                require(client.call("orchestration.exchange", **fields).get("complete") is True,
+                        "Exchange did not report the supervised outcome.")
+                require(client.call("workspace.output", **fields, offset=0, limit=1).get("error")
+                        == "not-ready", "The host could mistake stdout for an orchestration result.")
+                client.close(workspace)
+            require(client.call("orchestration.exchange", **fields).get("error") == "not-found",
+                    "A retired job was allowed to exchange.")
+        evidence.update({"successfulExecution": True, "cancelledBeforeLaunch": True,
+                         "lateExchangeRefused": True, "completed": True})
+    finally:
+        require(relay.shutdown(), "Disposable relay proof did not settle.")
+
+
 def prove_relay(image):
     source_hashes = {name: sha(Path(__file__).with_name(name)) for name in RELAY_SOURCE_SHA256}
     require(source_hashes == RELAY_SOURCE_SHA256, "The guest relay sources differ from the seed pins.")
@@ -721,14 +771,20 @@ def prove_relay(image):
     from member_worker_relay_protocol import Refused
     from member_worker_relay_proof import run
 
-    require(PRODUCTION_PINS is None, "The operator proof must not enable production pins.")
+    if COPILOT_CONTROL_PROOF:
+        require(PRODUCTION_PINS is None or image != PRODUCTION_PINS["image"],
+                "The Copilot control proof requires a separate candidate image.")
+    else:
+        require(PRODUCTION_PINS is None, "The operator proof must not enable production pins.")
     engine = None
     try:
         engine = Engine(image, ROOT / "seccomp.json", sha(MEDIA / "seccomp.json"))
         EVIDENCE["relaySourceRevision"] = RELAY_SOURCE_REVISION
         EVIDENCE["relay"] = {}
         wrapper = MEDIA / "browser.mjs"
-        if wrapper.exists():
+        if COPILOT_CONTROL_PROOF:
+            prove_copilot_control(engine, EVIDENCE["relay"])
+        elif wrapper.exists():
             from member_worker_relay_proof import run_mcp
             run_mcp(engine, wrapper.read_bytes(), EVIDENCE["relay"])
         else:

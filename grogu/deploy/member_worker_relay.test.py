@@ -212,7 +212,12 @@ class FramingTest(unittest.TestCase):
             with self.subTest(cancel=cancel):
                 self.exercise_local_execution(cancel)
 
-    def exercise_local_execution(self, cancel):
+    def test_disposable_orchestration_uses_fixed_entrypoint_and_rejects_late_exchange(self):
+        for cancel, state in ((False, "exited"), (False, "created"), (True, "exited")):
+            with self.subTest(cancel=cancel, state=state):
+                self.exercise_local_execution(cancel, copilot=True, state=state)
+
+    def exercise_local_execution(self, cancel, copilot=False, state="exited"):
         engine_module = sys.modules["member_worker_relay_engine"]
         create_entered, release_create = threading.Event(), threading.Event()
         with tempfile.TemporaryDirectory() as directory:
@@ -229,7 +234,8 @@ class FramingTest(unittest.TestCase):
             )
             workspace.close = lambda: setattr(workspace, "settled", True)
             relay = relay_module.Relay(
-                SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture")))
+                SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture")),
+                copilot_proof=copilot)
             relay.workspaces[WORKSPACE_ID] = workspace
             self.assertTrue(relay.dispatch(request("readiness.networkless"))["ready"])
             job = {"workspaceId": WORKSPACE_ID, "jobId": TRANSFER_ID}
@@ -237,6 +243,12 @@ class FramingTest(unittest.TestCase):
                 relay.dispatch(request("workspace.executeLocal", **job,
                                        language="browser", path="test.js"))
             self.assertIsNone(workspace.job)
+            begin = request("orchestration.start", **job) if copilot else request(
+                "workspace.executeLocal", **job, language="python", path="test.py")
+            exchange_turn = request("orchestration.exchange", **job)
+            if copilot:
+                self.assertEqual(relay_module.Relay(relay.engine).dispatch(begin)["error"],
+                                 "not-ready")
 
             def docker_command(args, **_):
                 if "create" in args:
@@ -245,7 +257,7 @@ class FramingTest(unittest.TestCase):
                     if not release_create.wait(timeout=2):
                         raise OSError("Fixture did not release create")
                 if "inspect" in args:
-                    return b'{"ExitCode":0}'
+                    return json.dumps({"ExitCode": 0, "Status": state, "Error": ""}).encode()
                 return b""
 
             create_args = []
@@ -260,9 +272,12 @@ class FramingTest(unittest.TestCase):
                     patch.object(engine_module.subprocess, "Popen",
                                  return_value=process) as start_process:
                     try:
-                        self.assertTrue(relay.dispatch(request(
-                            "workspace.executeLocal", **job, language="python", path="test.py",
-                        ))["accepted"])
+                        self.assertTrue(relay.dispatch(begin)["accepted"])
+                        if copilot:
+                            self.assertEqual(relay.dispatch({**exchange_turn, "jobId": REQUEST_ID})["error"],
+                                             "not-found")
+                            self.assertFalse(create_entered.is_set())
+                            self.assertFalse(relay.dispatch(exchange_turn)["complete"])
                         self.assertTrue(create_entered.wait(timeout=2))
                         exchange = request(
                             "network.exchange", **job, channelId=REQUEST_ID,
@@ -274,7 +289,11 @@ class FramingTest(unittest.TestCase):
                         self.assertIn(f"type=bind,source={workspace.mount}/work,target=/work",
                                       create_args[0])
                         self.assertEqual(create_args[0].count("--mount"), 1)
-                        worker.call.assert_called_once_with({"op": "script-check", "path": "test.py"})
+                        if copilot:
+                            self.assertEqual(create_args[0][-1], "/opt/member-runtime/copilot-control-proof.mjs")
+                            worker.call.assert_not_called()
+                        else:
+                            worker.call.assert_called_once_with({"op": "script-check", "path": "test.py"})
                         if cancel:
                             relay.dispatch(request("workspace.cancel", **job))
                     finally:
@@ -284,15 +303,25 @@ class FramingTest(unittest.TestCase):
                     self.assertFalse(workspace.job.thread.is_alive())
                     status = relay.dispatch(request("workspace.status", **job))
                     self.assertTrue(status["executionSettled"])
-                    self.assertEqual(status["state"], "cancelled" if cancel else "exited")
+                    expected = "cancelled" if cancel else "failed" if state != "exited" else "exited"
+                    self.assertEqual(status["state"], expected)
                     self.assertEqual(relay.dispatch(exchange)["error"], "not-ready")
                     self.assertTrue(any("rm" in call.args[0] for call in command.call_args_list))
                     if cancel:
                         start_process.assert_not_called()
+                        if copilot:
+                            self.assertIn(relay.dispatch(exchange_turn)["error"], ("conflict", "not-found"))
                     else:
                         start_process.assert_called_once()
                         result = relay.dispatch(request("workspace.output", **job, offset=0, limit=64))
-                        self.assertEqual(base64.b64decode(result["data"]), output)
+                        if copilot:
+                            self.assertEqual(result["error"], "not-ready")
+                            if state == "exited":
+                                self.assertTrue(relay.dispatch(exchange_turn)["complete"])
+                            else:
+                                self.assertEqual(relay.dispatch(exchange_turn)["error"], "execution-failed")
+                        else:
+                            self.assertEqual(base64.b64decode(result["data"]), output)
                     channel.assert_not_called()
 
     def exercise_delayed_execute_reply(self, delay, bind, slow_create):

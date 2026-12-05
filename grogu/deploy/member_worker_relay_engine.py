@@ -266,6 +266,8 @@ class Job:
         self.name = "grogu-relay-" + self.identity
         self.request = request
         self.cancel = threading.Event()
+        self.copilot_proof = request.get("op") == "orchestration.start"
+        self.activate = threading.Event() if self.copilot_proof else None
         self.state = "running"
         self.settled = False
         self.exit_code = None
@@ -283,6 +285,8 @@ class Job:
 
     def request_cancel(self):
         self.cancel.set()
+        if self.activate is not None:
+            self.activate.set()
         if self.network is not None:
             self.network.close()
 
@@ -345,7 +349,7 @@ class Job:
             args = container_args(self.name, self.workspace.name, self.engine.image,
                                   seccomp, self.workspace.mount / "work",
                                   network_socket, browser=self._browser_profile is not None)
-            if self.request["language"] == "browser":
+            if self.request.get("language") == "browser":
                 if not self._browser_inputs or self._browser_profile is None:
                     raise Refused("not-ready")
                 if self.workspace.worker.call({
@@ -384,8 +388,13 @@ class Job:
         failed = False
         create_attempted = False
         try:
-            browser = self.request["language"] == "browser"
-            if browser:
+            browser = self.request.get("language") == "browser"
+            if self.copilot_proof:
+                if not self.activate.wait(max(0, self.started + EXECUTION_SECONDS - time.monotonic())):
+                    raise Refused("not-ready")
+                with self.lock:
+                    self._require_current(self.workspace, self.identity)
+            elif browser:
                 if not self._browser_inputs:
                     raise Refused("not-ready")
             else:
@@ -393,14 +402,17 @@ class Job:
             if self.network is not None:
                 self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
                 self.network.start()
-            interpreter, *flags = LANGUAGES["node" if browser else self.request["language"]]
+            interpreter, *flags = LANGUAGES["node" if browser or self.copilot_proof
+                                            else self.request["language"]]
+            script = ("/opt/member-runtime/copilot-control-proof.mjs" if self.copilot_proof
+                      else "/work/" + self.request["path"])
             args = self._container_args()
             wall = time.time()
             remaining = max(0, self.started + EXECUTION_SECONDS - time.monotonic())
             deadline_ms = int((wall + remaining) * 1000)
             args += ["--env=GROGU_JOB_DEADLINE_UNIX_MS=" + str(deadline_ms),
                      "--label", LABEL, "--entrypoint", interpreter, self.engine.image,
-                     *flags, "/work/" + self.request["path"]]
+                     *flags, script]
             with self.lock:
                 self._require_current(self.workspace, self.identity)
             create_attempted = True
@@ -436,6 +448,8 @@ class Job:
                 if not failed and not self.cancel.is_set():
                     state = json.loads(command(docker("inspect", "--format={{json .State}}",
                                                        self.name)))
+                    if self.copilot_proof and (state.get("Status") != "exited" or state.get("Error") != ""):
+                        raise Refused("execution-failed")
                     self.exit_code = state["ExitCode"]
         except TaskBudgetRefused as error:
             logging.getLogger(__name__).error("Browser task budget admission refused: %s", error)
@@ -461,7 +475,7 @@ class Job:
                 if any(path.is_dir() and path != self.workspace.staging_group
                        for path in self.workspace.group.iterdir()):
                     raise Refused("not-ready")
-                if self.request["language"] == "browser":
+                if self.request.get("language") == "browser":
                     if self.workspace.worker.call({
                         "op": "browser-release", "jobId": self.identity,
                     }) != {"settled": True}:

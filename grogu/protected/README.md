@@ -921,8 +921,13 @@ or grant access to any connector.
 With compatible worker media, an ordinary owner Copilot chat with up to four
 text documents totaling at most 12 KiB can use the SDK route. The worker sees
 the current chat's document list and requests bounded text pages from the host.
-It does not get filesystem access. Images, larger document sets, private chats,
+It does not get filesystem access. Larger document sets, private chats,
 delegated accounts, and older worker media keep their existing routes.
+
+An eligible owner turn with new images can use the SDK when the selected
+model accepts images. The host adds the admitted images to the Copilot
+request; the worker receives no image bytes or paths. Image history and mixed
+image/document uploads still use the embedded runner.
 
 Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
 With the switch off, the `ownerCopilotChat` pilot can still name one existing

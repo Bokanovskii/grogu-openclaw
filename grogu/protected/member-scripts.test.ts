@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
 import { ATTACHMENT_TOOL_NAME, AttachmentReadSchema } from "./attachment-tools/contract.js";
@@ -478,6 +479,9 @@ async function provePairedSdkScript(
   const payloads: Record<string, unknown>[] = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     payloads.push(JSON.parse(String(init.body)));
+    if (!stopAt) {
+      assert.equal(new Headers(init.headers).get("Copilot-Vision-Request"), "true");
+    }
     const call = round === 0 ? write : round === 2 ? execute : undefined;
     const response = {
       type: "response.completed",
@@ -494,6 +498,9 @@ async function provePairedSdkScript(
     baseUrl: "https://api.individual.githubcopilot.com",
     resolveCredential: async () => "synthetic",
     scripts: { observe: async () => {} },
+    ...(!stopAt && {
+      images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+    }),
     onEvent() {},
   });
   if (stopAt) {
@@ -515,6 +522,25 @@ async function provePairedSdkScript(
   }
   assert.equal(await result, "Done.");
   assert.equal(payloads.length, 3);
+  for (const { input: providerInput } of payloads) {
+    assert.ok(Array.isArray(providerInput));
+    assert.deepEqual(
+      providerInput.find(({ role }) => role === "user"),
+      {
+        role: "user",
+        content: [
+          { type: "input_text", text: "Run the fixture." },
+          {
+            type: "input_image",
+            image_url: `data:image/png;base64,${INLINE_PNG_BASE64}`,
+            detail: "auto",
+          },
+        ],
+      },
+    );
+  }
+  assert.ok(calls.some(({ op }) => op === "owner.start"));
+  assert.ok(!JSON.stringify(calls).includes(INLINE_PNG_BASE64));
   const continued = JSON.stringify(payloads[2]?.input);
   assert.match(continued, /"exitCode\\":0/u);
   assert.match(continued, /42/u);

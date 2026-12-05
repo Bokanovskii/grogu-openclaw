@@ -1148,6 +1148,7 @@ export function createProtectedScriptBroker(options: {
           | "resolveCredential"
           | "webSearch"
           | "skills"
+          | "images"
           | "automationTools"
         > & {
           scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
@@ -1158,9 +1159,10 @@ export function createProtectedScriptBroker(options: {
         unavailable();
       }
       const { signal, assertCurrent } = invocation;
-      const { webSearch, skills, scripts, documentTool, automationTools, ...turnInput } = input;
+      const { webSearch, skills, scripts, documentTool, images, automationTools, ...turnInput } =
+        input;
       if (
-        ((webSearch || skills || documentTool || automationTools) &&
+        ((webSearch || skills || documentTool || images?.length || automationTools) &&
           input.provider !== "github-copilot") ||
         (documentTool && automationTools)
       ) {
@@ -1295,6 +1297,7 @@ export function createProtectedScriptBroker(options: {
           webSearch,
           skills: admittedSkills,
           scriptTool,
+          images,
           automationTools: hostTools,
         });
         return await exchangeOwnerWorkerTurn({

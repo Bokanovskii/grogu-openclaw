@@ -4764,6 +4764,12 @@ reauthorization-required outcome. The installed online custody accepts only
 access grants. Its OAuth request remains `access_type=online` and its exchange
 rejects refresh tokens.
 
+For a Settings search, HTTP 204 confirms that the listener accepted the
+one-time answer, not that Gmail finished the search. Before replaying an
+allowed request, custody revalidates the original admission and exact grant
+through the protected worker. An unrelated SQLite checkpoint does not replace
+that grant. A retired or replaced grant, or an invalid witness, prevents replay.
+
 The store must encrypt the grant in the existing protected storage owner,
 compare and replace by version in the writer transaction, and invalidate older
 operation authority when the write commits. Disconnect first replaces the grant

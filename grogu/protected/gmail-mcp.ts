@@ -175,7 +175,11 @@ export type AdmittedGmailMcpOperation = Readonly<{
   diagnostics?: Omit<GmailSearchProgress, "stage">;
 }> &
   (
-    | { readonly mode: "foreground"; readonly approveForm: GmailApprovalHandler }
+    | {
+        readonly mode: "foreground";
+        readonly approveForm: GmailApprovalHandler;
+        readonly revalidateApproval?: () => Promise<void>;
+      }
     | { readonly mode: "unattended" }
   );
 
@@ -483,8 +487,12 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     let approval;
     try {
       approval = await requestGmailApproval(operation, result);
-    } finally {
+    } catch (error) {
       assertCurrent();
+      throw error;
+    }
+    if (operation.mode === "foreground" && operation.revalidateApproval) {
+      await operation.revalidateApproval();
     }
     result = await post(2, { ...call, ...approval });
   }

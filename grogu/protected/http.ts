@@ -7212,19 +7212,23 @@ export function createProtectedHttp(options: {
           return json({ chat: { state: "unavailable", reason: "not_retained" } });
         }
         try {
-          const source = await chats.readReportChatSource(
+          const source = await chats.readRetainedReportChatSource(
             { profileId: report.member.personId, assertCurrent },
             report.chatId,
-            report.chatReference.eventCount,
+            report.chatReference,
           );
           await revalidate();
-          const chat = projectProtectedReportChat({
-            ...source,
-            reference: report.chatReference,
-            responseId: report.responseId,
-            reportedFileIds: report.files.map((file) => file.id),
-            ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
-          });
+          const chat = source
+            ? projectProtectedReportChat({
+                ...source,
+                reference: report.chatReference,
+                responseId: report.responseId,
+                reportedFileIds: report.files.map((file) => file.id),
+                ...(url.searchParams.has("cursor")
+                  ? { cursor: url.searchParams.get("cursor")! }
+                  : {}),
+              })
+            : { state: "unavailable", reason: "not_retained" };
           const current = await readProtectedFeedbackReport(options.stateDir, reportId);
           await revalidate();
           if (!current) {

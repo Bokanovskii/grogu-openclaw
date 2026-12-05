@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
 import type { ProtectedChat } from "@openclaw/gateway-protocol/protected";
 import { safeParseJson } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { redactToolPayloadText } from "../../src/logging/redact.js";
 import type { ProtectedReportChatReference } from "../../src/state/protected-feedback.js";
 import { ProtectedError } from "./errors.js";
+import { digestTranscriptRecords } from "./transcript-prefix.js";
 
 type Item = { id: string; at: number | null; reported: boolean } & (
   | {
@@ -37,22 +37,19 @@ type Item = { id: string; at: number | null; reported: boolean } & (
   | { kind: "notice"; text: string }
 );
 
-function digest(events: readonly unknown[]) {
-  const hash = createHash("sha256");
-  for (const event of events) {
-    hash.update(JSON.stringify(event));
-    hash.update("\n");
-  }
-  return hash.digest("hex");
-}
-
 export function captureProtectedReportChatReference(
   events: readonly unknown[],
   files: ProtectedReportChatReference["files"],
   capturedAt: number,
   title: string,
 ): ProtectedReportChatReference {
-  return { title, eventCount: events.length, digest: digest(events), files, capturedAt };
+  return {
+    title,
+    eventCount: events.length,
+    digest: digestTranscriptRecords(events),
+    files,
+    capturedAt,
+  };
 }
 
 export function projectProtectedReportChat(input: {
@@ -63,12 +60,8 @@ export function projectProtectedReportChat(input: {
   reportedFileIds: readonly string[];
   cursor?: string;
 }) {
-  const { reference } = input;
-  const events = input.events.slice(0, reference.eventCount);
-  if (events.length !== reference.eventCount || digest(events) !== reference.digest) {
-    return { state: "unavailable" as const, reason: "not_retained" as const };
-  }
-  const cursorScope = digest([reference, input.responseId]);
+  const { reference, events } = input;
+  const cursorScope = digestTranscriptRecords([reference, input.responseId]);
   let offset = 0;
   if (input.cursor !== undefined) {
     const match = /^([a-f0-9]{64}):([1-9][0-9]{0,8})$/u.exec(input.cursor);

@@ -35,19 +35,19 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "worker": "433497f579f301f0e9e0daae88b69bd811bac069323928f2abe660d9900617ad",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
+    "seed.iso": "eaed1a44f19fd09f5834fa8f567062760846488798a618258f4418a28f40711a",
+    "control.iso": "ab1f2eb4ddb479c4344b83b970c7bce28525dfa91e6327eb3e6686102f6a0bca",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "71a06b2dbada038c3941a91ef41fe6ef774cc795ed59f3290f7b2d2c7477ed70",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
     "seed.iso": "9f5b715d4db5172fac0f5c32f483e9e82026ed11227c6f304ee43d98af3e42fc",
     "control.iso": "dc4107670c23fec5dd34e7b9e269a9dea2b0126867cd3efb57f9191d0ba3db7a",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-}
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "bd3dc51de224653ee839c7e44c009de6e8cdc7fe568601ba6ddcc283459aaece",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
-    "seed.iso": "e04a6b12f44c12ee7bf9ea4477292e4d91beca0f788597fb26abf75385c61973",
-    "control.iso": "30b72a7a2dee9e9aff2b7ce4b0a7e5d18da7a759f5c62b369595e10468ba20c8",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_STAGE = ".payload-media-next"

@@ -2300,7 +2300,11 @@ export function createProtectedHttp(options: {
     privateConnectorCopilotPilot?: PrivateConnectorCopilotPilot;
     ordinaryConnectorTarget?: LocalMainConnectorHost["ordinary"];
     mainCalendar?: { model: string; sessionHash: string };
-    mainMessages?: { model: string; sessionHash: string; requiresConsent?: true };
+    mainMessages?: {
+      model: string;
+      sessionHash: string;
+      consentTarget?: { chatId: string; lifecycleRevision: string };
+    };
     mainGmail?: { model: string; sessionHash: string; expiresAt: number };
     closeScheduledPersonalRead?: () => void;
     sessionHash?: string;
@@ -3217,9 +3221,11 @@ export function createProtectedHttp(options: {
           },
         })
       : undefined;
-    // Automation changes can feed a later ordinary turn. A private turn may only inspect or propose.
+    // Automation bindings are not part of the private replay tool surface.
     const automationChat =
-      supportsAutomationsChat(request) && automationCatalog?.capabilities.automations.list
+      !ownerPrivate &&
+      supportsAutomationsChat(request) &&
+      automationCatalog?.capabilities.automations.list
         ? createProtectedAutomationsChatBindings({
             stateDir: options.stateDir,
             catalog: automationCatalog,
@@ -3227,7 +3233,6 @@ export function createProtectedHttp(options: {
             revalidate: checkRun,
             present: (automation) => presentAutomation(automation, request),
             ...(automationCatalog.capabilities.automations.create &&
-            !ownerPrivate &&
             !authoring &&
             !context.automationId
               ? {
@@ -3256,7 +3261,6 @@ export function createProtectedHttp(options: {
                 }
               : {}),
             ...(hasClientCapability(request.headers, protectedConversationsCapability) &&
-            !ownerPrivate &&
             !authoring &&
             !context.automationId
               ? {
@@ -3983,20 +3987,26 @@ export function createProtectedHttp(options: {
                     assertCurrent();
                   };
                   let releasedMessages: Awaited<ReturnType<typeof mainMessagesConsent.bind>>;
+                  let releasedGmail: Awaited<
+                    ReturnType<NonNullable<typeof ownerGmail>["prepareMainInboxRead"]>
+                  >;
                   if (pilot) {
                     await revalidateConnector();
                     privateReplayDestination = {
                       baseUrl: pilot.baseUrl,
-                      ...(mainMessages?.requiresConsent && {
-                        turnOnlyToolResults: ["recent_messages"],
-                      }),
+                      turnOnlyToolResults: [
+                        ...(mainMessages?.consentTarget ? (["recent_messages"] as const) : []),
+                        ...(mainGmail ? (["gmail_search_threads"] as const) : []),
+                      ],
                       assertCurrent() {
                         assertCurrent();
                         releasedMessages?.assertCurrent();
+                        releasedGmail?.assertCurrent();
                       },
                       async revalidate() {
                         await revalidateConnector();
                         await releasedMessages?.revalidate();
+                        await releasedGmail?.revalidate();
                       },
                     };
                   }
@@ -4022,22 +4032,38 @@ export function createProtectedHttp(options: {
                       signal: mainConnectorSignal,
                       revalidate: revalidateConnector,
                     };
+                    const consentTarget = mainMessages?.consentTarget;
                     const consent =
-                      mainMessages?.requiresConsent && foregroundAuthority
+                      consentTarget && foregroundAuthority
                         ? await mainMessagesConsent.bind(
                             {
+                              ...consentTarget,
                               ownerProfileId: profile.id,
-                              chatId: id,
                               owner: connectorOwner,
-                              lifecycleRevision: parentLifecycleRevision,
                             },
                             assertCurrent,
                           )
                         : undefined;
+                    const revalidateMessagesConsent = async () => {
+                      if (consentTarget && consentTarget.chatId !== id) {
+                        const mainEntry = await chats.readEntry(
+                          connectorAuthority,
+                          consentTarget.chatId,
+                        );
+                        if (
+                          mainEntry.archivedAt !== undefined ||
+                          mainEntry.lifecycleRevision !== consentTarget.lifecycleRevision ||
+                          !matchesPrivateConnectorChat(mainEntry, profile.id, undefined)
+                        ) {
+                          unauthorized();
+                        }
+                      }
+                      await consent?.revalidate();
+                    };
                     const messages =
                       mainMessages &&
                       foregroundAuthority &&
-                      (!mainMessages.requiresConsent || consent)
+                      (!mainMessages.consentTarget || consent)
                         ? await foregroundMessages?.prepareMainRead(
                             consent
                               ? {
@@ -4045,7 +4071,7 @@ export function createProtectedHttp(options: {
                                   assertCurrent: consent.assertCurrent,
                                   async revalidate() {
                                     await revalidateConnector();
-                                    await consent.revalidate();
+                                    await revalidateMessagesConsent();
                                   },
                                 }
                               : foregroundAuthority,
@@ -4067,7 +4093,15 @@ export function createProtectedHttp(options: {
                         revalidate: revalidateConnector,
                       },
                       operations,
-                      gmail,
+                      gmail && pilot
+                        ? {
+                            ...gmail,
+                            assertCurrent() {
+                              gmail.assertCurrent();
+                              releasedGmail = gmail;
+                            },
+                          }
+                        : gmail,
                       mainCalendar && foregroundAuthority
                         ? foregroundCalendar?.prepareMainRead(
                             foregroundAuthority,
@@ -4083,7 +4117,7 @@ export function createProtectedHttp(options: {
                               releasedMessages = {
                                 assertCurrent: messages.assertCurrent,
                                 async revalidate() {
-                                  await consent.revalidate();
+                                  await revalidateMessagesConsent();
                                   await messages.revalidate();
                                 },
                               };
@@ -11036,7 +11070,6 @@ export function createProtectedHttp(options: {
         if (
           !pilot &&
           !first &&
-          existingMain &&
           isOwner &&
           identity.kind === "human" &&
           replayOrigin &&
@@ -11056,7 +11089,11 @@ export function createProtectedHttp(options: {
             owner &&
             entry.lifecycleRevision &&
             entry.archivedAt === undefined &&
-            matchesPrivateConnectorChat(entry, profile.id, undefined)
+            matchesPrivateConnectorChat(
+              entry,
+              profile.id,
+              existingMain ? undefined : { chatId: id, lifecycleRevision: entry.lifecycleRevision },
+            )
           ) {
             const authProfileId = await modelAccounts.selectedAccountId({
               ...authority,
@@ -11071,7 +11108,11 @@ export function createProtectedHttp(options: {
                   subject: identity.subject,
                   revision: owner.revision,
                 },
-                target: { kind: "main", chatId: id, lifecycleRevision: entry.lifecycleRevision },
+                target: {
+                  kind: existingMain ? "main" : "ordinary",
+                  chatId: id,
+                  lifecycleRevision: entry.lifecycleRevision,
+                },
                 sessionHash: session.sessionHash,
                 authProfileId,
                 baseUrl: replayOrigin,
@@ -11091,6 +11132,8 @@ export function createProtectedHttp(options: {
             : existingMain)
             ? host
             : undefined;
+        const installedOrdinaryGmail =
+          installedReplay?.target.kind === "ordinary" && ownerGmail?.canSearch(profile.id);
         const gmailHost = ownerGmail ? forChat(options.localMainGmail) : undefined;
         const calendarHost = foregroundCalendar?.available(profile.id, session.sessionHash)
           ? forChat(localForegroundCalendarList?.main)
@@ -11101,6 +11144,25 @@ export function createProtectedHttp(options: {
             ? installedMainMessagesReader(installedReplay.owner, session.sessionHash)
             : forChat(messagesMain)
           : undefined;
+        let messagesConsentTarget: { chatId: string; lifecycleRevision: string } | undefined;
+        if (messagesHost && installedReplay) {
+          const main = mainInboxTarget(profile.id);
+          if (existingMain) {
+            messagesConsentTarget = installedReplay.target;
+          } else if (await chats.isOwnerPrivate(authority, main.chatId, true)) {
+            const entry = await chats.readEntry(authority, main.chatId);
+            if (
+              entry.archivedAt === undefined &&
+              entry.lifecycleRevision &&
+              matchesPrivateConnectorChat(entry, profile.id, undefined)
+            ) {
+              messagesConsentTarget = {
+                chatId: main.chatId,
+                lifecycleRevision: entry.lifecycleRevision,
+              };
+            }
+          }
+        }
         const syntheticHost = forChat(options.syntheticMainConnectors);
         const configuredHost = gmailHost ?? calendarHost ?? messagesHost ?? syntheticHost;
         const configuredOwner = privateConnectorCopilotPilot?.owner ?? configuredHost?.owner;
@@ -11129,10 +11191,10 @@ export function createProtectedHttp(options: {
           syntheticMainConnector:
             syntheticHost && matchesConnectorOwner(syntheticHost) ? syntheticHost : undefined,
           ordinaryConnectorTarget: configuredHost?.ordinary,
-          ...(gmailHost && matchesConnectorOwner(gmailHost)
+          ...(installedOrdinaryGmail || (gmailHost && matchesConnectorOwner(gmailHost))
             ? {
                 mainGmail: {
-                  model: gmailHost.model,
+                  model: gmailHost?.model ?? PRIVATE_CONNECTOR_COPILOT_MODEL,
                   sessionHash: session.sessionHash,
                   expiresAt: session.expiresAt,
                 },
@@ -11141,12 +11203,13 @@ export function createProtectedHttp(options: {
           ...(calendarHost && matchesConnectorOwner(calendarHost)
             ? { mainCalendar: { model: calendarHost.model, sessionHash: session.sessionHash } }
             : {}),
-          ...(messagesHost && matchesConnectorOwner(messagesHost)
+          ...(messagesHost &&
+          (installedReplay ? messagesConsentTarget : matchesConnectorOwner(messagesHost))
             ? {
                 mainMessages: {
                   model: messagesHost.model,
                   sessionHash: session.sessionHash,
-                  ...(installedReplay ? { requiresConsent: true as const } : {}),
+                  ...(messagesConsentTarget ? { consentTarget: messagesConsentTarget } : {}),
                 },
               }
             : {}),

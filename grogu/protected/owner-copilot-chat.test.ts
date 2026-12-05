@@ -11,14 +11,19 @@ import {
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { captureEnv } from "../../src/test-utils/env.js";
+import { parseRequest } from "../plugins/research-topics/schema.js";
+import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
+import { createStorageAdmission } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
 import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
+import { createProtectedResearchStorage } from "./research-storage.js";
 import { parseRuntimeSettings, sparkyRef } from "./settings.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
+import { protectedStorageMeasurement } from "./storage-measurement.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
 
@@ -131,10 +136,14 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     request = automationCall,
     automationId = automation.id,
     expectedError?: string,
+    previousRunId?: string,
   ) {
     for await (const _ of watch(stateDir, { recursive: true, signal: t.signal })) {
       const { runs } = await ok(await request(`/automations/${automationId}/run-history`));
-      const run = runs.find((entry: { trigger: string }) => entry.trigger === trigger);
+      const run = runs.find(
+        (entry: { trigger: string; id: string }) =>
+          entry.trigger === trigger && entry.id !== previousRunId,
+      );
       if (expectedError && run?.status === "failed") {
         assert.equal(run.errorCode, expectedError);
         return run;
@@ -155,6 +164,9 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const { chatId: mainChatId } = await ok(await automationCall("/conversations/main"));
   const stagedReport =
     "[[GROGU_NOTIFICATION]]\n💡 Lighthouse signal confirmed\n\nThe synthetic lighthouse is visible again.\n[[/GROGU_NOTIFICATION]]";
+  const researchReport =
+    "[[GROGU_NOTIFICATION]]\n☀️ Weather check complete\n\nThe synthetic weather changed.\n[[/GROGU_NOTIFICATION]]";
+  const researchObservation = "The synthetic forecast calls for sun.";
   accountChecks = 0;
   const prompts: string[] = [];
   const embeddedProviders: string[] = [];
@@ -194,6 +206,55 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       async runOwnerCopilotTurn(invocation, input) {
         await invocation.revalidate();
         if (input.automationTools) {
+          let toolCall = 0;
+          const execute = async (name: string, args: unknown) => {
+            const tool = input.automationTools?.find((candidate) => candidate.name === name);
+            assert.ok(tool);
+            return JSON.stringify(
+              await tool.execute(`call_${name}_${++toolCall}`, args, invocation.assertCurrent),
+            );
+          };
+          if (input.automationTools.some(({ name }) => name === "research_topics")) {
+            assert.equal(invocation.memberId, fixture.id("admin"));
+            assert.match(input.prompt, /least-served|fair due queue/u);
+            assert.deepEqual(
+              input.automationTools.map(({ name }) => name),
+              ["notification_decision", "next_check", "research_topics", "sessions_send"],
+            );
+            const due = await execute("research_topics", { action: "due", limit: 1 });
+            assert.match(due, /isolated-weather/u);
+            const before = JSON.parse(
+              await execute("research_topics", { action: "get", id: "isolated-weather" }),
+            ).details;
+            const checked = JSON.parse(
+              await execute("research_topics", {
+                action: "record_check",
+                id: "isolated-weather",
+                expectedRevision: before.revision,
+                operationId: "synthetic-weather-check",
+                observation: researchObservation,
+                workState: "monitoring",
+                monitoringReason: "Wait for the next forecast.",
+                nextDueAtMs: Date.now() + 86_400_000,
+              }),
+            ).details;
+            assert.equal(checked.serviceCount, before.serviceCount + 1);
+            assert.ok(JSON.stringify(checked.observations).includes(researchObservation));
+            assert.match(await execute("notification_decision", { notify: true }), /decided/u);
+            assert.match(
+              await execute("sessions_send", {
+                mode: "post",
+                sessionKey: "main",
+                contextId: checked.deliveryContextId,
+                message: researchReport,
+              }),
+              /pending-source-commit/u,
+            );
+            const { chat: main } = await ok(await automationCall(`/chats/${mainChatId}`));
+            assert.ok(!JSON.stringify(main.messages).includes("The synthetic weather changed."));
+            input.onProviderUsage?.({ input: 7, output: 2 });
+            return "A new forecast was checked and a report staged.";
+          }
           scheduledProfiles.push(invocation.memberId);
           if (invocation.memberId === fixture.id("admin")) {
             assert.equal(invocation.sessionId, runChatId);
@@ -203,13 +264,6 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
             input.automationTools.map((tool) => tool.name),
             ["notification_decision", "next_check", "automation_complete", "sessions_send"],
           );
-          const execute = async (name: string, args: unknown) => {
-            const tool = input.automationTools?.find((candidate) => candidate.name === name);
-            assert.ok(tool);
-            return JSON.stringify(
-              await tool.execute(`call_${name}`, args, invocation.assertCurrent),
-            );
-          };
           assert.match(await execute("notification_decision", { notify: true }), /decided/u);
           assert.match(await execute("next_check", { in: "2m" }), /proposed/u);
           assert.match(
@@ -661,8 +715,12 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
   await fixture.restart({ ownerCopilotScheduled: true });
   t.after(() => t.mock.timers.reset());
-  const runScheduled = async (request: typeof automationCall, id: string) => {
-    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const runScheduled = async (
+    request: typeof automationCall,
+    id: string,
+    options?: { cadenceMs: number; expectedError?: string; previousRunId?: string; now?: number },
+  ) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: options?.now ?? Date.now() });
     const { automation: beforeEnable } = await ok(await request(`/automations/${id}`));
     await ok(
       await request(`/automations/${id}`, {
@@ -671,8 +729,14 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
         body: { enabled: true },
       }),
     );
-    const scheduled = waitForRun("scheduled", request, id);
-    t.mock.timers.tick(60_000);
+    const scheduled = waitForRun(
+      "scheduled",
+      request,
+      id,
+      options?.expectedError,
+      options?.previousRunId,
+    );
+    t.mock.timers.tick(options?.cadenceMs ?? 60_000);
     const wake = Date.now();
     t.mock.timers.reset();
     t.mock.timers.enable({ apis: ["Date"], now: wake });
@@ -727,4 +791,93 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   await runScheduled(hiddenCall, hidden.id);
   assert.deepEqual(scheduledProfiles, [fixture.id("admin"), fixture.id("development")]);
   assert.deepEqual(embeddedProviders, ["github-copilot", "github-copilot"]);
+
+  await fixture.restart({ ownerCopilotScheduled: true });
+  const research = await ok(await automationCall("/research"));
+  const admission = createStorageAdmission({
+    ...protectedStorageMeasurement({
+      stateDir,
+      usersRoot: fixture.usersRoot,
+      encryption: fixture.encryption,
+      chats: fixture.chats,
+      maxFileBytes: 4096,
+    }),
+    limits: fixture.storageLimits,
+  });
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  const storage = createProtectedResearchStorage({
+    stateDir,
+    assertCurrent() {},
+    admit: (memberGrant, operation) =>
+      admission(
+        memberGrant.profileId,
+        memberGrant.assertCurrent,
+        operation,
+        fixture.storageLimits.userBytes,
+      ),
+    retireStoredData: (entries) =>
+      admission.retiredStoredData(entries.map((removed) => ({ removed }))),
+    enrollPublication: recovery.enrollPublication,
+    retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+  });
+  const authority = { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} };
+  const seedTopic = async (id: string, title: string, brief?: string) => {
+    const ledger = storage.ledger(authority, "isolated");
+    await storage.mutate(authority, "isolated", (assertCurrent, mutation) =>
+      ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: {
+              request: parseRequest({
+                action: "add",
+                id,
+                title,
+                ...(brief !== undefined ? { brief } : {}),
+              }),
+              now: Date.now(),
+            },
+          }),
+        assertCurrent,
+        true,
+        mutation,
+      ),
+    );
+  };
+  await seedTopic("isolated-weather", "Synthetic isolated weather topic");
+  cleanup.defer(() => storage.close());
+  await ok(
+    await automationCall(`/automations/${research.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": research.version },
+      body: { enabled: false, model: { provider: "github-copilot", id: luna } },
+    }),
+  );
+  const researchRun = await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+  });
+  const { chat: researchMain } = await ok(await automationCall(`/chats/${mainChatId}`));
+  assert.equal(
+    researchMain.messages.filter((message: { text: string }) =>
+      message.text.includes("The synthetic weather changed."),
+    ).length,
+    1,
+  );
+  const beforeLarge = await ok(await automationCall(`/automations/${research.automationId}`));
+  await ok(
+    await automationCall(`/automations/${research.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": beforeLarge.automation.version },
+      body: { enabled: false },
+    }),
+  );
+  await seedTopic("large-weather", "Next unchecked topic with a large brief", "x".repeat(30_000));
+  const beforeEmbedded = embeddedProviders.length;
+  await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+    expectedError: "turn_failed",
+    previousRunId: researchRun.id,
+    now: researchRun.finishedAtMs,
+  });
+  assert.deepEqual(embeddedProviders.slice(beforeEmbedded), ["github-copilot"]);
 });

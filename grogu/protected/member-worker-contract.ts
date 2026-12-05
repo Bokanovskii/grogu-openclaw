@@ -114,13 +114,20 @@ export type MemberWorkerRequest =
         | "readiness.owner"
         | "readiness.ownerScripts"
         | "readiness.ownerSkills"
-        | "readiness.ownerScheduled";
+        | "readiness.ownerScheduled"
+        | "readiness.ownerResearch";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
       workspaceId: string;
     });
+
+export const OWNER_RESEARCH_TOOL = "research_topics";
+
+export function ownerWorkerToolLimit(tools?: readonly { name: string }[]) {
+  return tools?.some(({ name }) => name === OWNER_RESEARCH_TOOL) ? 8 : tools?.length ? 4 : 3;
+}
 
 /** Implemented only by the fixed authenticated native transport, never an exec fallback. */
 export type MemberWorkerControl = {
@@ -133,6 +140,7 @@ export type MemberWorkerControl = {
   supportsOwnerScripts?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerSkills?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerScheduled?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerResearch?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

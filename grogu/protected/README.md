@@ -922,14 +922,25 @@ Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
 With the switch off, the `ownerCopilotChat` pilot can still name one existing
 isolated owner automation run chat. Only a scheduled occurrence using the
 owner's own Copilot account and matching worker media is eligible. Manual runs,
-member context, research, connector-marked runs, delegated accounts, and
-configured fallbacks are outside owner SDK routing.
+member context, connector-marked runs, delegated accounts, and configured
+fallbacks are outside owner SDK routing.
 
 The pilot has fresh context, a 60-second worker limit, and up to four tool calls.
 The host applies notification, pacing, and completion decisions. The worker
 can request one marked post to Main; the host must confirm staging, and the
 existing scheduler delivers only after the run result commits. This grants
 no connector, cross-chat read, or linked-chat write access.
+
+With `ownerCopilotScheduled` enabled and Research-capable worker media
+installed, the owner's isolated managed Research pass can use the same SDK
+runner with a compatible Copilot model. The scheduler still picks the due
+lane. Member-private Research, passes on older media, and passes whose first
+due topic is too large for the worker stay on the embedded runner. The SDK
+receives the admitted lane's topic tool, pacing and notification
+decisions, and at most eight tool calls. A finding can be staged for Main or
+an exact linked chat using the topic's current delivery context. The host
+still checks, commits, and delivers it. This does not add connector, browser,
+or public fetch access to the SDK.
 
 When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.

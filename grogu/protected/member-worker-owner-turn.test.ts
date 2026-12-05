@@ -17,13 +17,13 @@ test(
       model: "synthetic",
       prompt: "Record decisions and stage the result.",
       automationTools: [
-        { name: "notification_decision", description: "Record intent.", parameters: {} },
+        { name: "research_topics", description: "Check the admitted topic.", parameters: {} },
       ],
       signal: t.signal,
       async *infer(request) {
         assert.equal(Buffer.from(request).toString(), String(round));
         yield Buffer.from(`response ${round}`);
-        return round < 8 ? "continue" : undefined;
+        return round < 16 ? "continue" : undefined;
       },
       onEvent() {
         assert.fail("This fixture emits only the terminal result.");
@@ -40,7 +40,7 @@ test(
             if (action.phase === "poll") {
               payload = {
                 offset: 0,
-                totalBytes: 1,
+                totalBytes: Buffer.byteLength(String(round)),
                 data: Buffer.from(String(round)).toString("base64"),
               };
             } else {
@@ -80,11 +80,11 @@ test(
     assert.equal(await exchange, "Done");
     assert.deepEqual(
       phases,
-      Array.from({ length: 9 }, (_, index) => [
+      Array.from({ length: 17 }, (_, index) => [
         "poll",
         "status",
         "data",
-        index < 8 ? "continue" : "finish",
+        index < 16 ? "continue" : "finish",
       ]).flat(),
     );
   },

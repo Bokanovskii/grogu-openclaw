@@ -80,7 +80,8 @@ class Relay:
             if orchestration and not self.copilot_proof:
                 raise Refused("not-ready")
             if op in ("readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
-                      "readiness.ownerScheduled", "owner.start") and not self.owner_turn:
+                      "readiness.ownerScheduled", "readiness.ownerResearch",
+                      "owner.start") and not self.owner_turn:
                 raise Refused("not-ready")
             cleanup_op = op in ("workspace.close", "workspace.cancel", "workspace.status",
                                 "workspace.output", "network.exchange")
@@ -88,7 +89,7 @@ class Relay:
                 raise Refused("not-ready")
             if op in ("readiness", "readiness.networkless", "readiness.orchestration",
                       "readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
-                      "readiness.ownerScheduled"):
+                      "readiness.ownerScheduled", "readiness.ownerResearch"):
                 return {"ready": True}
             execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start",
                                "owner.start")

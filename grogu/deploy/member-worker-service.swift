@@ -238,6 +238,7 @@ struct ControlRequest {
   private static let readinessOps: Set<String> = [
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
     "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
+    "readiness.ownerResearch",
   ]
   let object: [String: Any]
   let op: String
@@ -267,6 +268,7 @@ struct ControlRequest {
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
+      "readiness.ownerResearch",
       "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
@@ -334,7 +336,8 @@ struct ControlRequest {
           Set(definitions.compactMap({ $0["name"] as? String })).count == definitions.count,
           definitions.allSatisfy({
             Set($0.keys) == ["name", "description", "parameters"]
-              && ["notification_decision", "next_check", "automation_complete", "sessions_send"].contains($0["name"] as? String ?? "")
+              && ["notification_decision", "next_check", "automation_complete", "sessions_send",
+                  "research_topics"].contains($0["name"] as? String ?? "")
               && $0["description"] is String && $0["parameters"] is [String: Any]
           })
         else { throw WorkerError.refused("Invalid owner automation tools.") }
@@ -421,7 +424,8 @@ struct ControlRequest {
     } else {
       switch op {
       case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-        "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled":
+        "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
+        "readiness.ownerResearch":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":

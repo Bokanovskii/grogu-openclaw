@@ -9,7 +9,7 @@ import struct
 import threading
 import time
 
-from member_worker_relay_protocol import CHUNK_BYTES, Refused, decode_chunk, integer
+from member_worker_relay_protocol import CHUNK_BYTES, OWNER_RESEARCH_TOOL, Refused, decode_chunk, integer
 
 
 REQUEST_BYTES = 96 * 1024
@@ -18,7 +18,7 @@ MAX_CONTINUATIONS = 7
 
 
 class OwnerInference:
-    def __init__(self, path, deadline, *, scheduled=False):
+    def __init__(self, path, deadline, *, automation_tools=()):
         self.path = path
         self.deadline = deadline
         self.condition = threading.Condition()
@@ -29,7 +29,8 @@ class OwnerInference:
         self.transferred = 0
         self.eof = False
         self.continuations = 0
-        self.max_continuations = 8 if scheduled else MAX_CONTINUATIONS
+        research = any(tool["name"] == OWNER_RESEARCH_TOOL for tool in automation_tools)
+        self.max_continuations = 16 if research else 8 if automation_tools else MAX_CONTINUATIONS
         self.rearm = False
         self.closed = False
         self.connection = None

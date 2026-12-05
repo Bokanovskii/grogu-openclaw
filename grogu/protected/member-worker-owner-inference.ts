@@ -15,18 +15,22 @@ import {
 } from "./automations-chat/contract.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
-import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
+import {
+  MEMBER_WORKER_TOOL_RESULT_BYTES,
+  OWNER_RESEARCH_TOOL,
+  ownerWorkerToolLimit,
+} from "./member-worker-contract.js";
 import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.js";
 import { ownerScriptTools, type OwnerScriptToolName } from "./script-tools/contract.js";
 
 const requestLimit = 96 * 1024;
 const responseLimit = 4 * 1024 * 1024;
-const toolLimit = 3;
 const ownerAutomationNames = new Set<string>([
   AUTOMATION_COMPLETE_TOOL_NAME,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
   "sessions_send",
+  OWNER_RESEARCH_TOOL,
 ]);
 export type OwnerAutomationTool = {
   name: string;
@@ -546,7 +550,7 @@ export function createOwnerWorkerInference(options: {
     const preserveReasoning = Boolean(
       definitions.length && reasoningEffort && reasoningEffort !== "none",
     );
-    const offered = toolCalls < toolLimit + Number(automationTools.length > 0) ? definitions : [];
+    const offered = toolCalls < ownerWorkerToolLimit(automationTools) ? definitions : [];
     const body = JSON.stringify(
       copilot
         ? {

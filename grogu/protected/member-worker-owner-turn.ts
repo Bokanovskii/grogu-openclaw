@@ -7,6 +7,7 @@ import {
   MEMBER_WORKER_TEXT_BYTES as textBytes,
   MemberWorkerFailure,
   decodeMemberWorkerChunk,
+  ownerWorkerToolLimit,
   readFields,
   statusFields,
   type WorkspaceRequest,
@@ -68,7 +69,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void | Promise<void>;
 }) {
   const { command, jobId, model, prompt, signal, infer, onEvent } = options;
-  const maxContinuations = options.automationTools?.length ? 8 : 7;
+  const maxContinuations = Math.max(7, 2 * ownerWorkerToolLimit(options.automationTools));
   const abort = new AbortController();
   const lifetime = AbortSignal.any([signal, abort.signal]);
   const inference = <T extends TProperties>(action: InferenceAction, fields: T) =>

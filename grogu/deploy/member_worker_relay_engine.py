@@ -468,7 +468,8 @@ class Job:
                 with self.lock:
                     self._require_current(self.workspace, self.identity)
                     self.inference = OwnerInference(
-                        inference_path, deadline, scheduled="automationTools" in self.request,
+                        inference_path, deadline,
+                        automation_tools=self.request.get("automationTools", ()),
                     )
                 args += ["--mount", f"type=bind,src={owner_input_path},dst=/run/grogu-copilot-input,readonly",
                          "--mount", f"type=bind,src={inference_path},dst=/run/grogu-copilot-inference.sock,readonly"]

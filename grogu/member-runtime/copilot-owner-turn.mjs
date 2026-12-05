@@ -52,6 +52,7 @@ function readTurn(path) {
                 "next_check",
                 "automation_complete",
                 "sessions_send",
+                "research_topics",
               ].includes(tool?.name) &&
               typeof tool.description === "string" &&
               tool.parameters &&

@@ -57,7 +57,7 @@ The adapter does not sign in or receive credentials. The smoke does not expose
 the adapter to member jobs or enable owner chat routing.
 
 The separate `copilot-owner-turn.mjs` entry reads a bounded `{ model, prompt }`
-record with an optional host-issued `webSearch: true` capability from a fixed
+record with optional host-issued search and script capabilities from a fixed
 read-only job mount. It sends completion and permitted tool requests only to
 the job's Unix inference socket and emits bounded text, usage, and completion
 records. The socket owner must validate the authorized model and current turn
@@ -67,10 +67,17 @@ worker job admission, or chat route.
 The relay accepts a second inference request only if the authenticated host
 explicitly continues the completed response. It accepts at most eight requests
 per job and keeps the existing aggregate response limit and job deadline. A
-normal finish does not allow another request. With the search capability, the
-SDK registers only `web_search`. The host admits at most three exact
-provider-issued calls, and builds each follow-up from the host's result, not
-the guest's copy. The current chat path does not issue this capability.
+normal finish does not allow another request. The host admits at most three
+exact provider-issued tool calls and builds each follow-up from the host's
+result, not the guest's copy. Search remains separately gated.
+
+When scripts are enabled and the installed worker supports pairing, Copilot
+can stage a temporary file and execute it. The host opens one separate,
+networkless workspace bound to the same live SDK turn and member. It reports
+the exit status and bounded output only after the native receipt confirms
+settlement, then retires scratch with the turn. This adds no browser, network,
+attachment, or durable file grant and does not change the two-workspace limit.
+Older worker media report no paired capability and do not offer these tools.
 
 Regenerate locks with normal package managers, then review their complete diff:
 

@@ -223,6 +223,17 @@ expectRefusal {
   invalid["action"] = ["phase": "continue", "limit": 256]
   _ = try ControlRequest(json(invalid))
 }
+let pairedOpen: [String: Any] = [
+  "version": workerVersion, "op": "workspace.open", "requestId": requestID,
+  "workspaceId": workspaceID, "memberKey": requestID, "parentWorkspaceId": jobID,
+]
+let paired = try ControlRequest(json(pairedOpen))
+precondition(paired.requiresOwnerAdmission)
+expectRefusal {
+  var invalid = pairedOpen
+  invalid["parentWorkspaceId"] = workspaceID
+  _ = try ControlRequest(json(invalid))
+}
 let localProbe = try ControlRequest(
   json(["version": workerVersion, "op": "readiness.networkless", "requestId": requestID]))
 try localProbe.validateResponse(

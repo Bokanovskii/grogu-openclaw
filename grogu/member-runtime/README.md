@@ -53,6 +53,13 @@ Each turn gets a separate SDK session and scratch directory.
 The adapter does not sign in or receive credentials. The smoke does not expose
 the adapter to member jobs or enable owner chat routing.
 
+The separate `copilot-owner-turn.mjs` entry reads a bounded `{ model, prompt }`
+record from a fixed read-only job mount. It sends completion requests only to
+the job's Unix inference socket and emits bounded text, usage, and completion
+records. The socket owner must validate the authorized model and current turn
+before forwarding a request. The image alone provides no broker socket,
+worker job admission, or chat route.
+
 Regenerate locks with normal package managers, then review their complete diff:
 
 ```sh

@@ -629,6 +629,13 @@ replacement ISOs from a service-mode candidate that admits the fixed synthetic
 Copilot fixture. The generic production composition does not supply that
 fixture.
 
+For the fixed SDK candidate, the media owner may compose `service` media with
+`--copilot-control-proof` and the qualified OCI archive and SHA-256. It accepts
+only the reviewed SDK image and relay closure, and the guest requires the
+seed and control manifest to agree on the proof mode. This generates
+candidate artifacts; it does not change installed payload pins or enable
+member or owner chat routing.
+
 In `pins.json`, record the SHA-256 of each file under `old` and `next`, and the
 diagnostic launcher SHA-256 under `worker`. The release owner independently
 admits the manifest digest and adopts the inputs and launcher into root custody.

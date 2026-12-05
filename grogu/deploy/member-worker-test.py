@@ -40,6 +40,23 @@ retained_proof = load("member-worker-retained-proof")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_failed_daemon_reports_only_the_bounded_printable_stderr_tail(self):
+        processes = []
+        with patch.multiple(control, DAEMONS=processes, END=time.monotonic() + 5,
+                            execute=MagicMock(return_value=(1, b""))):
+            with self.assertRaises(ValueError) as failure:
+                control.launch(
+                    [sys.executable, "-c",
+                     "import os; os.write(2, b'discarded' + b'x' * 8192 + b'\\x1b final startup error');"
+                     "raise SystemExit(23)"],
+                    ["unused-readiness-probe"],
+                )
+        self.assertIn("(status 23)", str(failure.exception))
+        self.assertIn("final startup error", str(failure.exception))
+        self.assertNotIn("discarded", str(failure.exception))
+        self.assertNotIn("\x1b", str(failure.exception))
+        self.assertLess(len(str(failure.exception)), 1200)
+
     def test_owner_proof_checks_returned_usage_and_closes_the_workspace(self):
         body = json.dumps({
             "model": "owner-proof", "stream": True,

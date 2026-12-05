@@ -91,6 +91,8 @@ A stop has five seconds to complete.
 An unconfirmed stop exits with an inspection instruction and retains disk custody.
 No command deletes another invocation's run directory.
 Guest diagnostics retain only the last 16 KiB in memory and print them on failure.
+If a trusted guest daemon exits before readiness, the guest reports its exit
+status and at most the last 1 KiB of printable startup stderr.
 
 Exit 64 rejects arguments, 65 rejects a handshake, 69 reports preparation or VM failure,
 70 reports unconfirmed stop, 74 reports cleanup failure, and 124 reports a deadline.

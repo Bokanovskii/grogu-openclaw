@@ -192,8 +192,16 @@ class MacReader:
             self.launchctl("kickstart", TARGET) == 0
         )
 
-    def stop(self):
-        return (self.absent() or self.launchctl("bootout", TARGET) == 0) and self.clear()
+    def stop(self, settle_s=5.0):
+        if not (self.absent() or self.launchctl("bootout", TARGET) == 0):
+            return False
+        # bootout returns before the service releases its admission marker and port.
+        deadline = time.monotonic() + settle_s
+        while not self.clear():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+        return True
 
 
 def status_launchctl(*args):

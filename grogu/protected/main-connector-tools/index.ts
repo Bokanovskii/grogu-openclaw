@@ -18,7 +18,7 @@ const descriptions = {
 export default definePluginEntry({
   id: MAIN_CONNECTOR_PLUGIN_ID,
   name: "Alcove Main Connectors",
-  description: "Exact read-only operations bound to one owner-private Main turn.",
+  description: "Exact read-only operations bound to one owner-private chat turn.",
   register(api) {
     api.registerTool(
       {

@@ -2381,7 +2381,7 @@ releasing each connector result, and refuses alternate credentials, delegates,
 fallbacks, redirects, and proxies. Marked replay without a current qualified
 destination is blocked, even if a turn requests no connector.
 
-For installed Main replay, the optional operator setting `privateConnectorCopilotOrigin`
+For installed private replay, the optional operator setting `privateConnectorCopilotOrigin`
 pins one exact public Copilot origin: `https://api.individual.githubcopilot.com`,
 `https://api.business.githubcopilot.com`, or `https://api.enterprise.githubcopilot.com`.
 Leave it absent until release qualification. It does not mark Main, enable a
@@ -2390,6 +2390,20 @@ human owner's current, explicitly selected own server account and qualifies it
 fresh. The account response must provide the exact pinned `endpoints.api`;
 missing or different values are refused. Restart does not remove the stored chat
 marker or account selection, and replay does not grant connector reads.
+
+The same installed route accepts an exact native ordinary chat that already
+has the owner-private marker and no share links or grants. It uses Main's
+tool registration. Messages uses the current registered login and existing
+Messages consent for Main. Gmail uses the existing online owner credential
+and bounded inbox read. Neither tool opens an approval prompt. If the reader
+or credential is unavailable, the private turn can continue without that tool.
+The tool results stay in that turn. The owner's reply stays in the private
+transcript, outside sharing, export, report evidence, and diagnostics.
+
+The public chat creation and first-turn routes do not reserve owner-private
+chats. This backend path does not open connector access to existing ordinary
+chats, convert them, or remove their shares. Scheduled and isolated automations
+do not use this path.
 
 On an installed release with the origin pinned, the existing maintenance helper
 can test account and catalog qualification without a live browser session:
@@ -2431,7 +2445,7 @@ compaction. Replies and summaries still save in the private transcript.
 Unmarked chats keep their normal diagnostics. This does not mark existing
 ordinary chats or grant them connector access.
 
-The installed route can supply only the
+Installed Main can supply the
 [Seaglass Main binding](#stage-the-installed-seaglass-registration). Its durable
 consent starts off. The first enable and the privacy marker commit together.
 Turning consent off retires outstanding Messages grants before the worker writes.

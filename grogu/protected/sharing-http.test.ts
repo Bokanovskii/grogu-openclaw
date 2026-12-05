@@ -23,6 +23,7 @@ import { Worker } from "node:worker_threads";
 import {
   PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
   PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
+  PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
   PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY,
@@ -5941,13 +5942,16 @@ async function proveExistingChatPrivacy(
     | "connectors"
     | "messages-reader"
     | "installed-seaglass"
+    | "installed-ordinary-connectors"
     | "ordinary-connectors"
     | "ordinary-replay"
     | "ordinary-transition" = "full",
 ) {
   const withOrdinaryConnectors = mode === "ordinary-connectors";
-  const withGmail = mode === "connectors" || withOrdinaryConnectors;
-  const installedSeaglass = mode === "installed-seaglass";
+  const installedOrdinary = mode === "installed-ordinary-connectors";
+  const installedSeaglass = mode === "installed-seaglass" || installedOrdinary;
+  const withCalendar = mode === "connectors" || withOrdinaryConnectors;
+  const withGmail = withCalendar || installedOrdinary;
   const modelId = installedSeaglass ? sparky.id : "synthetic";
   const connectorLogin = "a".repeat(64);
   const origin = withGmail ? "https://chat.bokanovski.com" : "https://alcove.example";
@@ -5998,6 +6002,7 @@ async function proveExistingChatPrivacy(
   const { call, ok, id, chats, stateDir, databasePath } = fixture;
   const capabilities = [
     "automation-conversations-v1,feedback-v1,sharing-v1,chat-attachments-v1",
+    ...(installedOrdinary ? ["automations-chat-v1"] : []),
     ...(mode === "ordinary-transition" ? ["side-chats-v1,files-v1,first-turn-v1"] : []),
   ].join(",");
   const chatId = protectedConversationId(id("admin"), "main");
@@ -6040,7 +6045,7 @@ async function proveExistingChatPrivacy(
       ],
     },
   });
-  let connectGmail: (() => Promise<void>) | undefined;
+  let connectGmail: ((privateConnectorCopilotOrigin?: string) => Promise<void>) | undefined;
   let restartGmail: (() => Promise<void>) | undefined;
   let bound = transport.bind(fixture.app, t.signal);
   if (gmailStore) {
@@ -6123,17 +6128,24 @@ async function proveExistingChatPrivacy(
       },
     });
     const { createOwnerGmail } = await import("./owner-gmail.js");
-    const installGmail = async (store: typeof gmailStore.store) => {
+    const installGmail = async (
+      store: typeof gmailStore.store,
+      privateConnectorCopilotOrigin?: string,
+    ) => {
       await fixture.restart({
         ...calendarOptions,
         ownerGmail: createOwnerGmail({ origin, operator, store }),
-        localMainGmail: {
-          owner,
-          model: "synthetic",
-          ...(ordinaryTarget && {
-            ordinary: { ...ordinaryTarget, sessionHash: connectorLogin },
-          }),
-        },
+        ...(privateConnectorCopilotOrigin
+          ? { privateConnectorCopilotOrigin, syntheticPrivateReplay: undefined }
+          : {
+              localMainGmail: {
+                owner,
+                model: "synthetic",
+                ...(ordinaryTarget && {
+                  ordinary: { ...ordinaryTarget, sessionHash: connectorLogin },
+                }),
+              },
+            }),
       });
       bound = transport.bind(fixture.app, t.signal);
     };
@@ -6144,9 +6156,9 @@ async function proveExistingChatPrivacy(
       );
     };
     let installed = false;
-    connectGmail = async () => {
+    connectGmail = async (privateConnectorCopilotOrigin) => {
       if (!installed) {
-        await installGmail(gmailStore.store);
+        await installGmail(gmailStore.store, privateConnectorCopilotOrigin);
         installed = true;
       }
       bearer = `synthetic-main-${randomUUID()}`;
@@ -6156,7 +6168,9 @@ async function proveExistingChatPrivacy(
           gmailConnectionRoute,
           {
             method: "POST",
-            ...(withOrdinaryConnectors && { headers: { "x-test-login": connectorLogin } }),
+            ...((withOrdinaryConnectors || installedOrdinary) && {
+              headers: { "x-test-login": connectorLogin },
+            }),
           },
           PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
         ),
@@ -6171,7 +6185,9 @@ async function proveExistingChatPrivacy(
           {
             headers: {
               "x-test-subject": owner.subject,
-              ...(withOrdinaryConnectors && { "x-test-login": connectorLogin }),
+              ...((withOrdinaryConnectors || installedOrdinary) && {
+                "x-test-login": connectorLogin,
+              }),
             },
           },
         ),
@@ -7674,7 +7690,7 @@ async function proveExistingChatPrivacy(
           messagesState === "unknown-retirement" ? { ...binding, runId: randomUUID() } : binding,
       };
     }
-    let reader = withGmail
+    let reader = withCalendar
       ? await listenLocalConnectionRpc(
           { ...tls.server, port: 18792 },
           async (payload, rpcContext) => {
@@ -7834,7 +7850,7 @@ async function proveExistingChatPrivacy(
               }
             },
           },
-          ...(withGmail && {
+          ...(withCalendar && {
             calendarReader: {
               id: registration.connectionId,
               generation: registration.registrationGeneration,
@@ -7877,7 +7893,7 @@ async function proveExistingChatPrivacy(
     ) {
       const baseUrl = "https://api.individual.githubcopilot.com";
       const model = "gpt-6-luna";
-      const qualifiedAnswer = "Synthetic reply from the qualified Messages preview.";
+      const qualifiedAnswer = "SYNTHETIC_PRIVATE_QUALIFIED_REPLY";
       const previewPlaceholder = "This tool result was available only in the original turn.";
       const readPin = "/private/etc/ai.grogu.personal-reader-runtime.json";
       const paths = {
@@ -7994,18 +8010,27 @@ async function proveExistingChatPrivacy(
       const token = "synthetic-seaglass-copilot";
       const requests: string[] = [];
       let callId: string;
-      let offeredThisTurn = false;
+      const calledThisTurn = new Set<string>();
       let messagesOffered = false;
+      let gmailOffered = false;
       let lastToolOutput = "";
       let qualifiedEndpoint: string | undefined = baseUrl;
       let accountReads = 0;
       let catalogReads = 0;
       let beforeCatalog: (() => Promise<void>) | undefined;
       const realFetch = globalThis.fetch;
+      const googleOrigins = new Set([
+        "https://oauth2.googleapis.com",
+        "https://www.googleapis.com",
+      ]);
       let completed = false;
       installFixtureFetch(
         t,
         async (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (googleOrigins.has(new URL(url).origin)) {
+            return realFetch(input, init);
+          }
           const request = new Request(input, init);
           if (
             [entryUrl, runtimeUrl].includes(new URL(request.url).origin) ||
@@ -8039,24 +8064,24 @@ async function proveExistingChatPrivacy(
           requests.push(body);
           const payload = JSON.parse(body);
           assert.equal(payload.model, model);
-          const names = (payload.tools ?? []).map(({ name }: { name: string }) => name);
-          messagesOffered = names.includes(messagesTool);
+          const names = new Set((payload.tools ?? []).map(({ name }: { name: string }) => name));
+          messagesOffered = names.has(messagesTool);
+          gmailOffered = names.has(gmailTool);
           lastToolOutput = JSON.stringify(
             payload.input.findLast((item: { type: string }) => item.type === "function_call_output")
               ?.output ?? "",
           );
-          assert.deepEqual(
-            names.filter((name: string) => connectorNames.has(name)),
-            messagesOffered ? [messagesTool] : [],
+          assert.ok(!names.has(calendarTool));
+          const invoke = [messagesTool, gmailTool].find(
+            (name) => names.has(name) && !calledThisTurn.has(name),
           );
-          const invoke = messagesOffered && !offeredThisTurn;
           if (invoke) {
-            offeredThisTurn = true;
+            calledThisTurn.add(invoke);
           }
           const part = {
             type: "output_text",
             text:
-              messagesOffered && lastToolOutput.includes("isFromMe")
+              lastToolOutput.includes("isFromMe") || lastToolOutput.includes(gmailSubject)
                 ? qualifiedAnswer
                 : "Synthetic Main answer.",
             annotations: [],
@@ -8064,9 +8089,9 @@ async function proveExistingChatPrivacy(
           const item = invoke
             ? {
                 type: "function_call",
-                id: "fc_seaglass",
-                call_id: callId,
-                name: messagesTool,
+                id: `fc_${invoke}`,
+                call_id: `${callId}_${invoke}`,
+                name: invoke,
                 arguments: "{}",
               }
             : { type: "message", id: "msg_seaglass", role: "assistant", content: [part] };
@@ -8131,6 +8156,10 @@ async function proveExistingChatPrivacy(
             await resumeWriter.promise;
           }
           const grant = turn.mainConnectorGrant;
+          if (probe === "isolated") {
+            assert.ok(grant, "The negative control must supply a real grant.");
+            return canonical.turns.run({ ...turn, automationContextAccess: "isolated" });
+          }
           if (!holdResult || !grant) {
             return canonical.turns.run(turn);
           }
@@ -8180,11 +8209,11 @@ async function proveExistingChatPrivacy(
         },
         { context: captureProtectedStateWorkerContext(stateDir) },
       );
-      const sendLuna = (login = sessionId) => {
+      const sendLuna = (login = sessionId, destination = chatId, overrides?: object) => {
         callId = `synthetic_${randomUUID().replaceAll("-", "")}`;
-        offeredThisTurn = false;
+        calledThisTurn.clear();
         return remote(
-          `/chats/${chatId}/turns`,
+          `/chats/${destination}/turns`,
           undefined,
           {
             text: messagesPrompt,
@@ -8192,13 +8221,14 @@ async function proveExistingChatPrivacy(
             model,
             account: "server",
             requestId: randomUUID(),
+            ...overrides,
           },
           "admin",
           login,
           {
             method: "POST",
             headers: {
-              "x-alcove-capabilities": `${capabilities},model-accounts-server-v1`,
+              "x-alcove-capabilities": `${capabilities},model-accounts-server-v1,${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY}`,
             },
           },
         );
@@ -8236,6 +8266,15 @@ async function proveExistingChatPrivacy(
         return error;
       };
       const { id: admissionId, profileId, issuer, subject, revision } = owner;
+      const confirm = { enabled: true, confirmMainPrivate: true };
+      if (installedOrdinary) {
+        assert.ok(connectGmail);
+        await connectGmail(baseUrl);
+        await expectSettings(await settings(confirm), settingsOn);
+        await proveInstalledOrdinaryConnectors();
+        completed = true;
+        return;
+      }
       const readConsent = (lifecycleRevision = mainLifecycleRevision) =>
         runProtectedSharing(
           stateDir,
@@ -8255,7 +8294,6 @@ async function proveExistingChatPrivacy(
       );
       assert.equal(catalogReads, 0, "Discovery must not contact the provider.");
       assert.equal(launches, 0, "Discovery must not launch the reader.");
-      const confirm = { enabled: true, confirmMainPrivate: true };
       legacySettingsEntry = true;
       try {
         await expectSettingsError(
@@ -8652,6 +8690,128 @@ async function proveExistingChatPrivacy(
       assert.deepEqual([launches, retirements], [2, 2]);
       assertSafeReplay();
       completed = true;
+      return;
+
+      async function proveInstalledOrdinaryConnectors() {
+        const privateChat = await chats.create(
+          owner,
+          "Synthetic private ordinary chat",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          "owner-private",
+        );
+        const { lifecycleRevision } = await chats.readEntry(owner, privateChat.id);
+        assert.ok(lifecycleRevision);
+        ordinaryTarget = { chatId: privateChat.id, lifecycleRevision };
+        const { chat: ordinary } = await ok(
+          await remote("/chats", undefined, { title: "Synthetic shareable ordinary chat" }),
+        );
+        const { share } = await ok(await remote(`/chats/${ordinary.id}/share`, undefined, {}));
+        await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+        const route = `/chats/${privateChat.id}`;
+        const modelBefore = requests.length;
+        const operationsBefore = [launches, gmailCalls.length] as const;
+        assert.equal((await sendLuna(sessionId, privateChat.id, { model: "other" })).status, 403);
+        assert.equal(
+          (await sendLuna(sessionId, privateChat.id, { accountGrantId: randomUUID() })).status,
+          403,
+        );
+        const foreignTurn = await remote(
+          `${route}/turns`,
+          undefined,
+          { text: messagesPrompt, provider: "sparky", model: modelId },
+          "recipient",
+        );
+        assert.equal(foreignTurn.status, 404);
+        fixtureSql((db) => {
+          db.prepare("INSERT INTO protected_chat_share_grants VALUES (?, ?, ?, ?)").run(
+            profileId,
+            privateChat.id,
+            id("recipient"),
+            Date.now(),
+          );
+        });
+        try {
+          assert.equal((await sendLuna(sessionId, privateChat.id)).status, 403);
+        } finally {
+          fixtureSql((db) => {
+            db.prepare(
+              "DELETE FROM protected_chat_share_grants WHERE owner_profile_id = ? AND chat_id = ?",
+            ).run(profileId, privateChat.id);
+          });
+        }
+        assert.equal(requests.length, modelBefore);
+        probe = "isolated";
+        try {
+          const isolated = await sendLuna(sessionId, privateChat.id);
+          assert.equal(isolated.status, 200);
+          assert.match(await isolated.text(), /"code":"operation_failed"/u);
+        } finally {
+          probe = "ordinary";
+        }
+        assert.equal(requests.length, modelBefore);
+        assert.deepEqual([launches, gmailCalls.length], operationsBefore);
+        const beforeOrdinary = requests.length;
+        await expectTurn(await sendLuna(sessionId, privateChat.id));
+        assert.deepEqual([messagesOffered, gmailOffered], [true, true]);
+        const operationsAfter = [operationsBefore[0] + 1, operationsBefore[1] + 1];
+        assert.deepEqual([launches, gmailCalls.length], operationsAfter);
+        assert.ok(requests.slice(beforeOrdinary).some((request) => request.includes("isFromMe")));
+        assert.match(requests.at(-1)!, new RegExp(gmailSubject, "u"));
+        assert.doesNotMatch(requests.at(-1)!, new RegExp(rawGmail, "u"));
+        const ownerView = await ok(await remote(route));
+        const response = ownerView.chat.messages.at(-1);
+        assert.equal(response.text, qualifiedAnswer);
+        const savedOrdinary = JSON.stringify(
+          await loadTranscriptEvents({
+            ...chats.scope(owner, privateChat.id),
+            sessionId: privateChat.id,
+          }),
+        );
+        assert.ok(savedOrdinary.includes(previewPlaceholder));
+        assert.doesNotMatch(savedOrdinary, /isFromMe|SYNTHETIC_GMAIL_CANARY/u);
+
+        await expectTurn(
+          await remote(`/chats/${ordinary.id}/turns`, undefined, {
+            text: ordinaryPrompt,
+            provider: "sparky",
+            model: modelId,
+          }),
+        );
+        assertNoConnectorTools();
+        assert.deepEqual([launches, gmailCalls.length], operationsAfter);
+        assert.equal((await remote(`${route}/share`, undefined, {})).status, 403);
+        assert.equal(
+          (await call("recipient", `/shared/chats/${id("admin")}/${privateChat.id}`)).status,
+          404,
+        );
+        assert.equal(
+          (
+            await call(
+              "admin",
+              `${route}/responses/${response.id}/reports`,
+              {
+                method: "POST",
+                body: {
+                  submissionId: randomUUID(),
+                  category: "wrong",
+                  description: qualifiedAnswer,
+                  includeEvidence: true,
+                },
+              },
+              "feedback-v1, report-chat-v1",
+            )
+          ).status,
+          404,
+        );
+        const exported = await (await remote("/export")).text();
+        assert.ok(exported.includes(ordinary.id));
+        assert.ok(!exported.includes(privateChat.id) && !exported.includes(qualifiedAnswer));
+        await ok(await call("recipient", `/shared/chats/${id("admin")}/${ordinary.id}`));
+        await assertPrivateDiagnostics();
+      }
     }
     const proveCalendar = async (connect: () => Promise<void>) => {
       assert.equal(await marker(), true);
@@ -9132,6 +9292,9 @@ void test("marked Main and reviewed Settings share the sealed Messages reader", 
 
 void test("installed Seaglass offers the sealed reader only to the pinned marked Main", (t) =>
   proveExistingChatPrivacy(t, "installed-seaglass"));
+
+void test("installed Messages and Gmail use the exact owner-private ordinary chat route", (t) =>
+  proveExistingChatPrivacy(t, "installed-ordinary-connectors"));
 
 void test("existing ordinary chat connectors use the exact durable privacy transition", (t) =>
   proveExistingChatPrivacy(t, "ordinary-connectors"));

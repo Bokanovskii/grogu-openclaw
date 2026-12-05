@@ -124,6 +124,15 @@ cloud-final, so guest initialization alone is too late to prevent it.
 The prototype and finite operator command lines stay unchanged. This does not
 delete backups, create another cleanup scheduler, or change installed state.
 
+For replacement media, the production seed derives its NoCloud instance ID
+from the complete guest configuration. A changed seed runs the guest setup
+again on the retained disk. The native boot masks the old
+`grogu-member-worker.service` unit so cached code cannot answer boot requests.
+The reviewed seed installs `grogu-member-runtime.service` after the cloud-init
+configuration stage. The guest verifies OCI contents directly on the pinned,
+read-only control medium rather than treating a previously extracted layout
+as the current image. This does not remove existing guest state.
+
 The native service owns the live host clock; the sole guest initializer owns
 setting and admitting guest time. Neither the broker nor member requests can
 choose a clock, boot identity, command, or seed epoch. Production preparation

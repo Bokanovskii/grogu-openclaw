@@ -154,12 +154,13 @@ let production = try makeConfiguration(
 guard let productionBoot = production.bootLoader as? VZLinuxBootLoader,
   let prototypeBoot = configuration.bootLoader as? VZLinuxBootLoader
 else { fatalError("Linux boot loader is absent.") }
-let backupMasks = [
+let productionMasks = [
   "systemd.mask=dpkg-db-backup.service", "systemd.mask=dpkg-db-backup.timer",
+  "systemd.mask=grogu-member-worker.service",
 ]
 let productionArguments = productionBoot.commandLine.split(separator: " ").map(String.init)
-precondition(backupMasks.allSatisfy { productionArguments.contains($0) })
-precondition(backupMasks.allSatisfy { !prototypeBoot.commandLine.contains($0) })
+precondition(productionMasks.allSatisfy { productionArguments.contains($0) })
+precondition(productionMasks.allSatisfy { !prototypeBoot.commandLine.contains($0) })
 let operatorConfiguration = try makeConfiguration(
   stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true)
 guard let operatorBoot = operatorConfiguration.bootLoader as? VZLinuxBootLoader else {

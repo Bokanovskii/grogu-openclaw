@@ -237,7 +237,7 @@ struct ControlRequest {
   private static let copilotTextBytes = 512
   private static let readinessOps: Set<String> = [
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-    "readiness.ownerScripts", "readiness.ownerSkills",
+    "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerAutomations",
   ]
   let object: [String: Any]
   let op: String
@@ -266,7 +266,7 @@ struct ControlRequest {
     }
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-      "readiness.ownerScripts", "readiness.ownerSkills",
+      "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerAutomations",
       "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
@@ -327,6 +327,17 @@ struct ControlRequest {
           definitions.allSatisfy({ Set($0.keys) == ["name", "description", "parameters"]
             && $0["description"] is String && $0["parameters"] is [String: Any] })
         else { throw WorkerError.refused("Invalid owner script capability.") }
+      }
+      if let tools = object["automationTools"] {
+        keys.insert("automationTools")
+        guard let definitions = tools as? [[String: Any]], (1...3).contains(definitions.count),
+          Set(definitions.compactMap({ $0["name"] as? String })).count == definitions.count,
+          definitions.allSatisfy({
+            Set($0.keys) == ["name", "description", "parameters"]
+              && ["notification_decision", "next_check", "automation_complete"].contains($0["name"] as? String ?? "")
+              && $0["description"] is String && $0["parameters"] is [String: Any]
+          })
+        else { throw WorkerError.refused("Invalid owner automation tools.") }
       }
       guard let model = object["model"] as? String, (1...128).contains(model.utf8.count),
         model.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-".contains($0) }),
@@ -410,7 +421,7 @@ struct ControlRequest {
     } else {
       switch op {
       case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-        "readiness.ownerScripts", "readiness.ownerSkills":
+        "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerAutomations":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":

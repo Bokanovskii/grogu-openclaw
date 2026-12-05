@@ -42,6 +42,26 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
+        definition = {"name": "notification_decision", "description": "Record intent.",
+                      "parameters": {"type": "object"}}
+        start = request("owner.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                        model="fixture-model", prompt="Make a decision.",
+                        automationTools=[definition])
+        self.assertEqual(protocol.validate_request(start), start)
+        for definitions in (
+            [{**definition, "name": "sessions_send"}],
+            [definition, definition],
+            [{**definition, "credential": "not a tool definition"}],
+        ):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**start, "automationTools": definitions})
+        readiness = request("readiness.ownerAutomations")
+        for available in (True, False):
+            relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)
+            self.assertEqual(relay.dispatch(readiness),
+                             {**readiness, **({"ready": True} if available else {"error": "not-ready"})})
+
     def test_paired_script_requires_live_same_member_owner_and_has_no_network(self):
         cancel = threading.Event()
         parent_job = SimpleNamespace(

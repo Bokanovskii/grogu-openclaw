@@ -7,7 +7,9 @@ import {
   isAutomationCompleteParameters,
 } from "./contract.ts";
 
-export function createAutomationCompleteTool(context: OpenClawPluginToolContext<2>) {
+export function createAutomationCompleteTool(
+  context: Pick<OpenClawPluginToolContext<2>, "toolRuntimeBindings" | "assertInvocationCurrent">,
+) {
   const bindings = context.toolRuntimeBindings?.[AUTOMATIONS_CHAT_PLUGIN_ID];
   if (
     typeof bindings !== "object" ||

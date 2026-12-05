@@ -29,10 +29,33 @@ function readTurn(path) {
       !turn ||
       typeof turn !== "object" ||
       Object.keys(turn).some(
-        (key) => !["model", "prompt", "webSearch", "skillsRead", "scriptTools"].includes(key),
+        (key) =>
+          ![
+            "model",
+            "prompt",
+            "webSearch",
+            "skillsRead",
+            "scriptTools",
+            "automationTools",
+          ].includes(key),
       ) ||
       ("webSearch" in turn && turn.webSearch !== true) ||
       ("skillsRead" in turn && turn.skillsRead !== true) ||
+      ("automationTools" in turn &&
+        (!Array.isArray(turn.automationTools) ||
+          turn.automationTools.length < 1 ||
+          turn.automationTools.length > 3 ||
+          !turn.automationTools.every(
+            (tool) =>
+              ["notification_decision", "next_check", "automation_complete"].includes(tool?.name) &&
+              typeof tool.description === "string" &&
+              tool.parameters &&
+              typeof tool.parameters === "object" &&
+              !Array.isArray(tool.parameters) &&
+              Object.keys(tool).length === 3,
+          ) ||
+          new Set(turn.automationTools.map(({ name }) => name)).size !==
+            turn.automationTools.length)) ||
       ("scriptTools" in turn &&
         (!Array.isArray(turn.scriptTools) ||
           turn.scriptTools.length !== 2 ||
@@ -224,6 +247,7 @@ export async function runOwnerCopilotTurn({ inputPath, socketPath, workPath, sig
         ...(turn.webSearch ? [webSearchTool] : []),
         ...(turn.skillsRead ? [skillsReadTool] : []),
         ...(turn.scriptTools ?? []),
+        ...(turn.automationTools ?? []),
       ].map((tool) => bindHostTool(tool, `${origin}${completionPath}`, signal)),
       timeoutMs: 60_000,
       signal,

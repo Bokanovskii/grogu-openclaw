@@ -89,6 +89,7 @@ export type WorkspaceRequest =
       webSearch?: true;
       skillsRead?: true;
       scriptTools?: readonly { name: string; description: string; parameters: object }[];
+      automationTools?: readonly { name: string; description: string; parameters: object }[];
     }
   | {
       op: "owner.inference";
@@ -112,7 +113,8 @@ export type MemberWorkerRequest =
         | "readiness.orchestration"
         | "readiness.owner"
         | "readiness.ownerScripts"
-        | "readiness.ownerSkills";
+        | "readiness.ownerSkills"
+        | "readiness.ownerAutomations";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -130,6 +132,7 @@ export type MemberWorkerControl = {
   supportsOwnerCopilot?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerScripts?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerSkills?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerAutomations?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

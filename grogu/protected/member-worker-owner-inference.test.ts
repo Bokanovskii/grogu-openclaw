@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createProtectedAgentCatalog } from "./agents.js";
+import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
+import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import { createOwnerWorkerInference } from "./member-worker-owner-inference.js";
 
 const request = (model: string) =>
@@ -20,6 +22,68 @@ const noScriptInstruction = {
   content:
     "Script execution is unavailable in this chat. If asked to run a script, say you cannot run it here. Do not claim that any script ran or invent results.",
 };
+
+test("owner automation decisions execute only the exact completed call and cannot be replayed", async (t) => {
+  const model = "fixture-model";
+  const decisions: boolean[] = [];
+  const tool = createNotificationDecisionTool({
+    assertInvocationCurrent: () => t.signal.throwIfAborted(),
+    toolRuntimeBindings: {
+      [AUTOMATIONS_CHAT_PLUGIN_ID]: {
+        decideNotification: (notify: boolean) => decisions.push(notify),
+      },
+    },
+  });
+  assert.ok(tool);
+  const call = {
+    type: "function_call",
+    call_id: "call_notify",
+    name: tool.name,
+    arguments: '{"notify":false}',
+    status: "completed",
+  };
+  const infer = createOwnerWorkerInference({
+    authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
+    provider: "github-copilot",
+    baseUrl: "https://api.individual.githubcopilot.com",
+    model,
+    resolveCredential: async () => "synthetic",
+    automationTools: [tool],
+    fetch: async () =>
+      new Response(
+        `data: ${JSON.stringify({
+          type: "response.completed",
+          response: { status: "completed", output: [call] },
+        })}\n\n`,
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  });
+  const invoke = (notify: boolean) =>
+    infer(
+      Buffer.from(
+        JSON.stringify({
+          type: "alcove.tool",
+          id: call.call_id,
+          name: call.name,
+          arguments: { notify },
+        }),
+      ),
+      t.signal,
+    );
+  await assert.rejects(invoke(false).next(), { code: "invalid_request" });
+  for await (const _ of infer(request(model), t.signal)) {
+    // The tool is admitted only after the provider response settles.
+  }
+  await assert.rejects(invoke(true).next(), { code: "invalid_request" });
+  assert.deepEqual(decisions, []);
+  const result: Uint8Array[] = [];
+  for await (const frame of invoke(false)) {
+    result.push(frame);
+  }
+  assert.match(Buffer.concat(result).toString(), /decided/);
+  await assert.rejects(invoke(false).next(), { code: "invalid_request" });
+  assert.deepEqual(decisions, [false]);
+});
 
 test("owner Copilot OAuth translates Responses into the installed SDK stream", async (t) => {
   const model = "gpt-6-luna";

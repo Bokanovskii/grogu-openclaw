@@ -51,7 +51,7 @@ FIELDS = {
     "orchestration.exchange": {"workspaceId", "jobId", "afterSequence"},
     "readiness.ownerScripts": set(),
     "readiness.ownerSkills": set(),
-    "readiness.ownerAutomations": set(),
+    "readiness.ownerScheduled": set(),
     "owner.start": {"workspaceId", "jobId", "prompt", "model"},
     "owner.inference": {"workspaceId", "jobId", "action"},
     "workspace.status": {"workspaceId", "jobId"},
@@ -128,9 +128,10 @@ def validate_request(value):
     if op == "owner.start" and "automationTools" in value:
         optional.add("automationTools")
         tools = value["automationTools"]
-        if (not isinstance(tools, list) or not 1 <= len(tools) <= 3
+        if (not isinstance(tools, list) or not 1 <= len(tools) <= 4
                 or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
-                           and tool["name"] in ("notification_decision", "next_check", "automation_complete")
+                           and tool["name"] in ("notification_decision", "next_check",
+                                                "automation_complete", "sessions_send")
                            and isinstance(tool["description"], str) and isinstance(tool["parameters"], dict)
                            for tool in tools)
                 or len({tool["name"] for tool in tools}) != len(tools)):

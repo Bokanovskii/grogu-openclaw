@@ -114,7 +114,7 @@ export type MemberWorkerRequest =
         | "readiness.owner"
         | "readiness.ownerScripts"
         | "readiness.ownerSkills"
-        | "readiness.ownerAutomations";
+        | "readiness.ownerScheduled";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
@@ -132,7 +132,7 @@ export type MemberWorkerControl = {
   supportsOwnerCopilot?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerScripts?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   supportsOwnerSkills?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerAutomations?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerScheduled?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

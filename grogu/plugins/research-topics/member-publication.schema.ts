@@ -51,6 +51,8 @@ export function isHostResultSource(value: unknown): value is Static<typeof hostR
   return Check(hostResultSourceSchema, value);
 }
 
+export const hostResultPostMessageSchema = nonblank(8_000);
+
 const hostResultPostSchema = object({
   source: hostResultSourceSchema,
   topic: Type.Optional(hostResultTopicSchema),
@@ -61,7 +63,7 @@ const hostResultPostSchema = object({
   }),
   mainSession: Type.Optional(object(session)),
   operationId: nonblank(128),
-  message: nonblank(8_000),
+  message: hostResultPostMessageSchema,
   now: timestamp,
 });
 

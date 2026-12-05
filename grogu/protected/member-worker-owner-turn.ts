@@ -18,7 +18,6 @@ type OwnerCommand = <T extends TProperties>(
 ) => Promise<Static<TObject<T>>>;
 
 const requestBytes = 96 * 1024;
-const maxContinuations = 7;
 const inferenceFields = {
   pending: Type.Optional(Type.Literal(true)),
   data: Type.Optional(Type.String()),
@@ -69,6 +68,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void | Promise<void>;
 }) {
   const { command, jobId, model, prompt, signal, infer, onEvent } = options;
+  const maxContinuations = options.automationTools?.length ? 8 : 7;
   const abort = new AbortController();
   const lifetime = AbortSignal.any([signal, abort.signal]);
   const inference = <T extends TProperties>(action: InferenceAction, fields: T) =>

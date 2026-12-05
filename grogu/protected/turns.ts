@@ -13,6 +13,9 @@ import type {
 } from "@openclaw/gateway-protocol/protected";
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { jsonResult } from "openclaw/plugin-sdk/tool-results";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -103,6 +106,7 @@ import {
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { readWidgetDraftMetadata, WIDGET_DRAFT_MAX_CHARS } from "../../src/shared/widget-draft.js";
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
+import { hostResultPostMessageSchema } from "../plugins/research-topics/member-publication.schema.js";
 import { protectedScriptGuidance, type ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import { ATTACHMENT_PLUGIN_ID, ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
@@ -114,6 +118,7 @@ import {
   attachmentGuidance,
   type PreparedAttachment,
 } from "./attachments.js";
+import { createAutomationCompleteTool } from "./automations-chat/automation-complete.js";
 import {
   AUTOMATION_COMPLETE_TOOL_NAME,
   AUTOMATIONS_CHAT_PLUGIN_ID,
@@ -126,6 +131,8 @@ import {
   type NextCheckBindings,
   type NotificationDecisionBindings,
 } from "./automations-chat/contract.js";
+import { createNextCheckTool } from "./automations-chat/next-check.js";
+import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import type { ProtectedBrowserBroker, ProtectedBrowserSession } from "./browser/broker.js";
 import type { StorageFiles } from "./capacity.js";
 import {
@@ -230,6 +237,7 @@ export type ProtectedTurn = {
   profileId: string;
   ownerCopilot?: {
     testGrantId?: string;
+    scheduled?: true;
     history: readonly ProtectedMessage[];
     revalidateAccount?: () => Promise<void>;
   };
@@ -1178,6 +1186,60 @@ function automationRunTools(turn: ProtectedTurn, assertCurrent: () => void) {
   };
 }
 
+const scheduledMainPost = Type.Object(
+  {
+    mode: Type.Literal("post"),
+    sessionKey: Type.Literal("main"),
+    message: hostResultPostMessageSchema,
+  },
+  { additionalProperties: false },
+);
+
+function ownerScheduledTools(turn: ProtectedTurn) {
+  const bindings = automationRunTools(turn, turn.assertCurrent);
+  const postResult = turn.sessionAccess.postResult;
+  if (!bindings || !postResult || !turn.decideNotification) {
+    return undefined;
+  }
+  const context = {
+    toolRuntimeBindings: { [AUTOMATIONS_CHAT_PLUGIN_ID]: bindings.bindings },
+    assertInvocationCurrent: turn.assertCurrent,
+  };
+  let postAttempted = false;
+  return [
+    createNotificationDecisionTool(context),
+    createNextCheckTool(context),
+    createAutomationCompleteTool(context),
+    {
+      name: "sessions_send",
+      description:
+        "Stage one marked report for Main with mode=post and sessionKey=main after a positive notification decision. Staged does not mean delivered: delivery follows successful run settlement.",
+      parameters: scheduledMainPost,
+      async execute(callId: string, args: unknown, assertCurrent: () => void) {
+        if (!Value.Check(scheduledMainPost, args)) {
+          throw new ProtectedError(
+            422,
+            "invalid_request",
+            "Use the Main result post tool as described.",
+          );
+        }
+        if (postAttempted) {
+          return jsonResult({ status: "rejected", reason: "post_already_attempted" });
+        }
+        postAttempted = true;
+        return jsonResult(
+          await postResult({
+            reference: "main",
+            message: args.message,
+            operationId: callId,
+            assertCurrent,
+          }),
+        );
+      },
+    },
+  ].filter((tool) => tool !== null);
+}
+
 async function runOwnerCopilotChat(
   turn: ProtectedTurn,
   options: {
@@ -1195,6 +1257,7 @@ async function runOwnerCopilotChat(
   const accountModel = turn.input.copilotModel;
   const credential = turn.input.credential;
   const revalidateAccount = turn.ownerCopilot?.revalidateAccount;
+  const scheduled = turn.ownerCopilot?.scheduled === true;
   const route =
     provider === "sparky" && baseUrl && !turn.input.account && !credential
       ? { provider, baseUrl, resolveCredential }
@@ -1254,7 +1317,9 @@ async function runOwnerCopilotChat(
     !text.trim() ||
     turn.privateReplay ||
     turn.automationDraft ||
-    turn.automationContextAccess !== undefined ||
+    (scheduled
+      ? turn.automationContextAccess !== "isolated" || route.provider !== "github-copilot"
+      : turn.automationContextAccess !== undefined) ||
     turn.researchPass ||
     turn.replyContextText ||
     turn.mentionedAgents.length ||
@@ -1285,14 +1350,33 @@ async function runOwnerCopilotChat(
       ),
     };
   }
-  const prompt = history.length
-    ? `Continue the following conversation and answer its last user message.\n${JSON.stringify([
-        ...history
-          .filter((message) => message.role === "user" || message.status === "complete")
-          .map((message) => ({ role: message.role, text: message.text })),
-        { role: "user", text },
-      ])}`
-    : text;
+  const automationTools = scheduled ? ownerScheduledTools(turn) : undefined;
+  if (
+    scheduled &&
+    (!automationTools || !(await scripts.supportsOwnerScheduled(turn.assertCurrent, turn.signal)))
+  ) {
+    return {
+      ineligible: new ProtectedError(
+        422,
+        "model_unavailable",
+        "This scheduled run requires the matching Copilot worker.",
+      ),
+    };
+  }
+  const prompt = scheduled
+    ? [
+        turnAgentPrompt(turn, turn.agent),
+        text,
+        "Only the tools offered in this run are available. Do not claim a check, script, or delivery happened unless a tool confirms it.",
+      ].join("\n\n")
+    : history.length
+      ? `Continue the following conversation and answer its last user message.\n${JSON.stringify([
+          ...history
+            .filter((message) => message.role === "user" || message.status === "complete")
+            .map((message) => ({ role: message.role, text: message.text })),
+          { role: "user", text },
+        ])}`
+      : text;
   const allowedTools = turnAgentTools(turn, turn.agent);
   const useScripts = route.provider === "github-copilot" && scripts.availability(true).available;
   const skillCatalog =
@@ -1323,6 +1407,13 @@ async function runOwnerCopilotChat(
         ...(search && { webSearch: true }),
         ...(skillCatalog.length && { skillsRead: true }),
         ...(useScripts && { scriptTools: ownerScriptTools }),
+        ...(automationTools && {
+          automationTools: automationTools.map(({ name, description, parameters }) => ({
+            name,
+            description,
+            parameters,
+          })),
+        }),
       }),
     ) >
     32 * 1024
@@ -1345,7 +1436,7 @@ async function runOwnerCopilotChat(
   const usage = makeZeroUsageSnapshot();
   let turnTokens: number | null = null;
   let hasGuestUsage = false;
-  const meteredByHost = Boolean(search || useScripts || skillCatalog.length);
+  const meteredByHost = Boolean(search || useScripts || skillCatalog.length || automationTools);
   const recordUsage = (round: NormalizedUsage) => {
     turn.assertCurrent();
     usage.input = round.input ?? 0;
@@ -1377,7 +1468,7 @@ async function runOwnerCopilotChat(
       assertCurrent: turn.assertCurrent,
       async revalidate() {
         await turn.revalidate();
-        if (useScripts || skillCatalog.length) {
+        if (useScripts || skillCatalog.length || automationTools) {
           await revalidateAccount?.();
         }
       },
@@ -1387,6 +1478,7 @@ async function runOwnerCopilotChat(
       model,
       prompt,
       ...route,
+      ...(automationTools && { automationTools }),
       ...(meteredByHost && { onProviderUsage: recordUsage }),
       ...(skillCatalog.length && {
         skills: {

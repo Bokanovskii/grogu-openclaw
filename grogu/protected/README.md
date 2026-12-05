@@ -872,6 +872,11 @@ It refuses unrecoverable child chats and preserves the installed runtime and arc
 The control helper repeats the check with the candidate runtime before `start`
 or `restart runtime` loads its LaunchDaemon. A refusal leaves the listener stopped,
 not in a launchd restart loop. Tunnel control does not run this check.
+The protected HTTP runtime uses `ProcessType=Interactive` so launchd does not
+throttle imports and requests as background work. The tunnel, release entry,
+and member workers keep their background policy. An ordinary backend archive
+does not replace an installed LaunchDaemon plist. The release owner must apply
+the reviewed runtime plist change through native maintenance.
 `update` then extracts `inbox/runtime.tar` into a fresh staging directory under the service home. It
 checks for the runtime entry point, `scripts/tsx.mjs`, `pnpm-lock.yaml`, and
 `protected-client/index.html`. It then swaps the staged tree into `service/`

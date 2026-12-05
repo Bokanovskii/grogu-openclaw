@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
+import type { ImageContent } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ResponseInputImage, ResponseInputText } from "openai/resources/responses/responses";
 import { Stream } from "openai/streaming";
 import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
@@ -102,6 +104,7 @@ type PendingTool = {
 };
 type CopilotInput =
   | { role: TextMessage["role"]; content: string }
+  | { role: "user"; content: (ResponseInputText | ResponseInputImage)[] }
   | CopilotReasoning
   | OwnerToolCall
   | { type: "function_call_output"; call_id: string; output: string };
@@ -378,10 +381,19 @@ export function createOwnerWorkerInference(options: {
     signal: AbortSignal,
   ) => Promise<string>;
   automationTools?: readonly OwnerAutomationTool[];
+  images?: readonly ImageContent[];
   fetch?: typeof globalThis.fetch;
 }) {
   const { authority, model, reasoningEffort, resolveCredential } = options;
   const copilot = options.provider === "github-copilot";
+  const images: ResponseInputImage[] = (options.images ?? []).map(({ mimeType, data }) => ({
+    type: "input_image",
+    image_url: `data:${mimeType};base64,${data}`,
+    detail: "auto",
+  }));
+  if (images.length && !copilot) {
+    throw new Error("Owner image inputs require Copilot Responses.");
+  }
   const webSearch = copilot ? options.webSearch : undefined;
   const skills = copilot ? options.skills : undefined;
   const skillDirectory = skills && formatProtectedSkillDirectory(skills.catalog);
@@ -544,10 +556,17 @@ export function createOwnerWorkerInference(options: {
         output: continuation.output,
       });
     } else if (copilot) {
-      previousInput = messages.map(({ role, content }) => ({
-        role,
-        content: typeof content === "string" ? content : content.map(({ text }) => text).join(""),
-      }));
+      const lastUser = images.length ? messages.findLastIndex(({ role }) => role === "user") : -1;
+      if (images.length && lastUser < 0) {
+        throw invalidRequest();
+      }
+      previousInput = messages.map(({ role, content }, index): CopilotInput => {
+        const text =
+          typeof content === "string" ? content : content.map((part) => part.text).join("");
+        return index === lastUser
+          ? { role: "user", content: [{ type: "input_text", text }, ...images] }
+          : { role, content: text };
+      });
     }
     const onReasoningSummary =
       reasoningEffort && reasoningEffort !== "none" ? options.onReasoningSummary : undefined;
@@ -602,7 +621,10 @@ export function createOwnerWorkerInference(options: {
       headers: {
         ...(copilot
           ? buildCopilotRuntimeHeaders({
-              headers: { "x-initiator": continuation ? "agent" : "user" },
+              headers: {
+                "x-initiator": continuation ? "agent" : "user",
+                ...(images.length && { "Copilot-Vision-Request": "true" }),
+              },
             })
           : {}),
         authorization: `Bearer ${credential}`,

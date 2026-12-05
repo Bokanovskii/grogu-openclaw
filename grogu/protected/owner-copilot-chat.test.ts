@@ -8,6 +8,7 @@ import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
+import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
@@ -73,7 +74,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
             name: "Luna",
             api: "openai-responses",
             reasoning: true,
-            input: ["text"],
+            input: ["text", "image"],
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             contextWindow: 1_000_000,
             maxTokens: 1024,
@@ -177,6 +178,8 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   let documentsReady = false;
   let documentDispatches = 0;
   let documentFailure: unknown;
+  let imageDispatches = 0;
+  let imageFailure: unknown;
   const scheduledProfiles: string[] = [];
   const memberMemory = createProtectedMemberMemory();
   cleanup.defer(() => memberMemory.close());
@@ -222,6 +225,20 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       },
       async runOwnerCopilotTurn(invocation, input) {
         await invocation.revalidate();
+        if (input.images) {
+          imageDispatches++;
+          try {
+            assert.deepEqual(input.images, [
+              { type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 },
+            ]);
+            assert.ok(!input.prompt.includes(INLINE_PNG_BASE64));
+            await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
+            return "The worker used the image.";
+          } catch (error) {
+            imageFailure = error;
+            throw error;
+          }
+        }
         if (input.documentTool) {
           documentDispatches++;
           try {
@@ -1141,4 +1158,32 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     "github-copilot",
   ]);
   assert.equal(documentDispatches, 2);
+  const imageTurn = (text: string, upload: boolean) =>
+    call(
+      "admin",
+      `/chats/${secondChat.id}/turns`,
+      {
+        method: "POST",
+        body: {
+          text,
+          provider: "github-copilot",
+          model: luna,
+          account: "server",
+          requestId: randomUUID(),
+          ...(upload && {
+            attachments: [{ name: "proof.png", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+          }),
+        },
+      },
+      `${f15Capabilities}, chat-attachments-v1`,
+    );
+  const imageReply = await (await imageTurn("", true)).text();
+  if (imageFailure) {
+    throw imageFailure;
+  }
+  assert.match(imageReply, /The worker used the image\./u);
+  assert.match(imageReply, /"type":"done"/u);
+  const imageHistory = await (await imageTurn("What was in the earlier image?", false)).text();
+  assert.match(imageHistory, /"code":"provider_unavailable"/u);
+  assert.equal(imageDispatches, 1);
 });

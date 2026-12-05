@@ -1356,6 +1356,19 @@ async function runOwnerCopilotChat(
   const scheduled = turn.ownerCopilot?.scheduled === true;
   const memberContext = scheduled && turn.automationContextAccess === "member";
   const attachments = turn.availableAttachments ?? [];
+  const ordinaryOwnerCopilot =
+    !scheduled &&
+    !turn.sessionEntry?.incognito &&
+    !turn.sessionEntry?.protectedSideParentId &&
+    !turn.sessionEntry?.protectedAutomationRunId &&
+    !turn.input.accountGrantId &&
+    provider === "github-copilot";
+  const currentAttachments = turn.input.attachments ?? [];
+  const currentImages =
+    ordinaryOwnerCopilot &&
+    accountModel?.definition.input?.includes("image") &&
+    currentAttachments.length > 0 &&
+    currentAttachments.every(({ metadata }) => metadata.kind === "image");
   // Keep the entire document set readable within eight pages.
   const attachmentBytes = attachments.reduce((sum, item) => sum + item.size, 0);
   const documents =
@@ -1363,12 +1376,7 @@ async function runOwnerCopilotChat(
     attachments.length <= 4 &&
     attachmentBytes <= 12 * 1024 &&
     attachments.every(({ kind }) => kind === "document") &&
-    !scheduled &&
-    !turn.sessionEntry?.incognito &&
-    !turn.sessionEntry?.protectedSideParentId &&
-    !turn.sessionEntry?.protectedAutomationRunId &&
-    !turn.input.accountGrantId &&
-    provider === "github-copilot"
+    ordinaryOwnerCopilot
       ? attachments
       : undefined;
   const route =
@@ -1427,7 +1435,7 @@ async function runOwnerCopilotChat(
     (route.provider === "sparky" &&
       turn.input.thinking !== undefined &&
       turn.input.thinking !== "off") ||
-    (!text.trim() && (!documents || !turn.input.attachments?.length)) ||
+    (!text.trim() && !currentImages && (!documents || !currentAttachments.length)) ||
     turn.privateReplay ||
     turn.automationDraft ||
     (scheduled
@@ -1443,7 +1451,7 @@ async function runOwnerCopilotChat(
     turn.mentionedAgents.length ||
     turn.specialistRetry ||
     turn.sessionEntry?.protectedSideForkedAt ||
-    (turn.input.attachments?.length && !documents) ||
+    (currentAttachments.length && !documents && !currentImages) ||
     history.some(
       (message) =>
         (message.attachments?.length && !documents) ||
@@ -1653,6 +1661,7 @@ async function runOwnerCopilotChat(
       model,
       prompt,
       ...route,
+      ...(currentImages && { images: protectedAttachmentImages(currentAttachments) }),
       ...(automationTools && { automationTools }),
       ...(documentTool && { documentTool }),
       ...(meteredByHost && { onProviderUsage: recordUsage }),

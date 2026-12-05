@@ -241,6 +241,12 @@ extension WorkerService {
                 self.acceptBoot(proof, token: token)
               }
             } catch {
+              let reason: String
+              if error is FramedSocket.EndOfStream {
+                reason = "The guest closed before returning a boot frame."
+              } else {
+                reason = (error as? WorkerError)?.errorDescription ?? "Boot exchange failed."
+              }
               DispatchQueue.main.async {
                 if !self.finishing,
                   self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
@@ -251,7 +257,7 @@ extension WorkerService {
                       Data("Disposable boot \(exchange.op) refused: \(error.localizedDescription)\n".utf8))
                   }
                   #endif
-                  self.finish(code: 70, message: "Guest boot clock or readiness is unconfirmed.")
+                  self.finish(code: 70, message: "Guest boot \(exchange.op) refused: \(reason)")
                 } else { connection.close() }
               }
             }

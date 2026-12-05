@@ -162,6 +162,14 @@ Malformed, missing, expired, or unconfirmed clock/readiness replies fail closed;
 clock handoff is never replayed after an uncertain acknowledgement.
 Expiry interrupts I/O and settles through the shared VM stop owner.
 
+The worker rotates its persistent system journal and sets a 64 MiB journal
+limit. Before admitting work, it retires obsolete Grogu runtime image
+references through containerd's garbage collector, only when no stored
+containers can reference them. The pinned image and unrelated images are kept.
+Readiness requires 256 MiB of free guest space after cleanup and image import.
+If the listener starts but this floor fails, the native worker reports
+`disk_full` and does not admit member work. Never delete member files to make room.
+
 Only native-generated traffic uses `member-worker-boot-v1` on the existing
 private virtio port `4051`. Port `4050`, the protected host socket, and
 `member-worker-private-v1` operations do not expose this namespace.

@@ -227,7 +227,14 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
            "  - [modprobe, vmw_vsock_virtio_transport]\n"
            f"  - [python3, -I, -S, /usr/local/lib/{command}]\n")
     if operation == "service":
-        control += """  - path: /etc/systemd/system/grogu-member-runtime-v2.service
+        control += """  - path: /etc/systemd/journald.conf.d/50-grogu-worker.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Journal]
+      SystemMaxUse=64M
+      SystemKeepFree=256M
+  - path: /etc/systemd/system/grogu-member-runtime-v2.service
     owner: root:root
     permissions: '0600'
     content: |

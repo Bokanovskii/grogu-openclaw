@@ -526,8 +526,20 @@ The receipt does not include rejected output or timestamps.
 ### Prepare exact artifacts
 
 Build each backend archive from one clean, reviewed source revision.
-Run the production build and package the complete generated workers with their
-matching source. Include `grogu-release.json` at the archive root:
+Run the production build and the two protected startup builds from that checkout,
+using the target runtime's Node version and platform:
+
+```sh
+pnpm build
+node grogu/protected/build-runtime-source.mjs "$BACKEND_SHA"
+node grogu/protected/build-startup-plugins.mjs "$BACKEND_SHA"
+```
+
+Before hashing the archive, include the complete `dist/` and required workspace
+build outputs with their matching source. Check that the archive contains
+`dist/protected-runtime-source/{manifest.json,source.bin}` and
+`dist/protected-startup-plugins/` with its manifest and five entries.
+Include `grogu-release.json` at the archive root:
 
 ```json
 {
@@ -834,20 +846,17 @@ build stops startup. If `dist/` is absent, source-only development continues to
 use TypeScript workers. Never combine workers and source from different builds.
 The installed launcher does not need to change.
 
-After the main build, run
-`node grogu/protected/build-startup-plugins.mjs <full-source-commit>` with the
-target runtime's Node version and platform. Include the resulting
-`dist/protected-startup-plugins/` directory in the same backend archive as
-`grogu-release.json`. The reviewed archive digest covers the five compiled
-entries and their manifest. Activation and rollback move them with the backend;
-there is no separate install, pointer, or cleanup step.
+The [prepared release](#prepare-exact-artifacts) can carry precompiled runtime and
+plugin code in the same backend archive. The launcher keeps the original module
+paths, package resolution, and SDK identity. It uses tsx for older releases and
+missing, unreadable, or mismatched runtime code. The private startup log reports
+how many runtime entries the launcher admitted.
 
-The prepared-release runtime checks the manifest against its own source,
-build inputs, Node version, platform, and compiled bytes. A missing or
-mismatched set falls back to the normal source loader. SDK imports still
-resolve through the host, and other configured plugins still use the normal
-loader. The `protected.compiled-plugins` startup trace reports five admitted
-entries on a match and zero on fallback.
+The prepared-release runtime checks the five compiled plugins against its own
+source, build inputs, Node version, platform, and compiled bytes. A missing or
+mismatched set falls back to the normal source loader. Other configured plugins
+still use the normal loader. The `protected.compiled-plugins` startup trace
+reports five admitted entries on a match and zero on fallback.
 
 The fixed macOS maintenance helper runs pinned pnpm 12.15.0 through its
 `bin/pnpm.mjs` Node fallback. Its install scripts are disabled, so do not assume

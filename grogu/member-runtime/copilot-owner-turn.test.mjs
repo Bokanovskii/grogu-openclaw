@@ -69,6 +69,7 @@ test("confined owner turn reads caller input and uses only the job inference soc
               ],
             ],
             [[{ index: 0, delta: {}, finish_reason: "tool_calls" }]],
+            [[], { prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 }],
           ]
         : [
             [[{ index: 0, delta: { role: "assistant", content: "From " }, finish_reason: null }]],
@@ -154,6 +155,15 @@ test("confined owner turn reads caller input and uses only the job inference soc
     const result = searchRounds[2].messages.findLast(({ role }) => role === "tool");
     assert.equal(result.tool_call_id, "call_weather");
     assert.ok(JSON.stringify(result.content).includes(searchResult));
+    assert.deepEqual(
+      receipts
+        .filter(({ type }) => type === "usage")
+        .map(({ inputTokens, outputTokens }) => [inputTokens, outputTokens]),
+      [
+        [11, 3],
+        [17, 4],
+      ],
+    );
     assert.deepEqual(receipts.at(-1), { type: "complete", text: "From the broker." });
   } finally {
     const closed = new Promise((resolve) => {

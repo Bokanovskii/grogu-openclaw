@@ -152,7 +152,7 @@ def validate_request(value):
         if not isinstance(action, dict):
             raise Refused("invalid-request")
         phase = action.get("phase")
-        if phase in ("poll", "finish") and set(action) == {"phase"}:
+        if phase in ("poll", "finish", "continue") and set(action) == {"phase"}:
             pass
         elif phase == "status" and set(action) == {"phase", "status"}:
             if type(action["status"]) is not int or action["status"] != 200:

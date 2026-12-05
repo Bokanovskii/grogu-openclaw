@@ -1,4 +1,4 @@
-"""Job-bound HTTP adapter for one completion stream; no provider credentials."""
+"""Job-bound HTTP adapter for host-admitted completion streams; no credentials."""
 
 import base64
 from http.server import BaseHTTPRequestHandler
@@ -14,6 +14,7 @@ from member_worker_relay_protocol import CHUNK_BYTES, Refused, decode_chunk, int
 
 REQUEST_BYTES = 96 * 1024
 RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_CONTINUATIONS = 7
 
 
 class OwnerInference:
@@ -27,6 +28,8 @@ class OwnerInference:
         self.chunk = None
         self.transferred = 0
         self.eof = False
+        self.continuations = 0
+        self.rearm = False
         self.closed = False
         self.connection = None
         owner = self
@@ -74,6 +77,13 @@ class OwnerInference:
                         if not owner.wait_for(lambda: owner.chunk is not None or owner.eof):
                             return
                         if owner.chunk is None:
+                            if owner.rearm:
+                                owner.request = None
+                                owner.offset = 0
+                                owner.status = None
+                                owner.eof = False
+                                owner.rearm = False
+                                owner.condition.notify_all()
                             return
                         chunk = owner.chunk
                     self.wfile.write(chunk)
@@ -133,6 +143,8 @@ class OwnerInference:
                 raise Refused("not-ready")
             phase = action["phase"]
             if phase == "poll":
+                if self.rearm and not self.wait_for(lambda: not self.rearm, 0.25):
+                    return {"pending": True}
                 if self.status is not None:
                     raise Refused("conflict")
                 if not self.wait_for(lambda: self.request is not None, 0.25):
@@ -154,13 +166,23 @@ class OwnerInference:
                 raise Refused("conflict")
             elif phase == "data":
                 data = decode_chunk(action["data"])
+                generation = self.continuations
                 if not self.wait_for(lambda: self.chunk is None, 1):
                     raise Refused("not-ready")
+                if self.eof or generation != self.continuations:
+                    raise Refused("conflict")
                 self.transferred += len(data)
                 integer(self.transferred, 1, RESPONSE_BYTES)
                 self.chunk = data
-            else:
+            elif phase in ("finish", "continue"):
+                if phase == "continue":
+                    if self.continuations >= MAX_CONTINUATIONS:
+                        raise Refused("conflict")
+                    self.continuations += 1
+                    self.rearm = True
                 self.eof = True
+            else:
+                raise Refused("invalid-request")
             self.condition.notify_all()
             return {"accepted": True}
 

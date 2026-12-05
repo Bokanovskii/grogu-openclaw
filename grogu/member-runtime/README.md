@@ -63,6 +63,12 @@ records. The socket owner must validate the authorized model and current turn
 before forwarding a request. The image alone provides no broker socket,
 worker job admission, or chat route.
 
+The relay accepts a second inference request only if the authenticated host
+explicitly continues the completed response. It accepts at most eight requests
+per job and keeps the existing aggregate response limit and job deadline. A
+normal finish does not allow another request. The current chat path still sends
+one request per job; tool setup will opt in to continuation separately.
+
 Regenerate locks with normal package managers, then review their complete diff:
 
 ```sh

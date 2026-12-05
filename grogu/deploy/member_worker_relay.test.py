@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from contextlib import nullcontext
 import socket
+import socketserver
 import struct
 import subprocess
 import sys
@@ -41,6 +42,108 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_pending_response_data_cannot_cross_the_continuation_boundary(self):
+        adapter = sys.modules["member_worker_owner_inference"]
+        writing = threading.Event()
+        release_write = threading.Event()
+        waiting = threading.Event()
+        results = []
+        write = socketserver._SocketWriter.write
+
+        def block_first_chunk(writer, data):
+            if data == b"first chunk":
+                writing.set()
+                if not release_write.wait(2):
+                    raise TimeoutError("test did not release first chunk")
+            return write(writer, data)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "inference" / "sock"
+            with patch.object(adapter.os, "chown"), \
+                    patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
+                    patch.object(socket.socket, "getsockopt",
+                                 return_value=struct.pack("3i", 1, 10001, 10001)), \
+                    patch.object(socketserver._SocketWriter, "write", block_first_chunk):
+                server = adapter.OwnerInference(path, time.monotonic() + 8)
+                pending = None
+                try:
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(3)
+                        client.connect(str(path))
+                        client.sendall(
+                            b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1\r\n\r\n1"
+                        )
+                        self.assertEqual(server.exchange({"phase": "poll"})["data"], "MQ==")
+                        server.exchange({"phase": "status", "status": 200})
+                        server.exchange({"phase": "data", "data": "Zmlyc3QgY2h1bms="})
+                        self.assertTrue(writing.wait(2))
+                        wait_for = server.wait_for
+
+                        def observe_wait(predicate, maximum=None):
+                            if threading.current_thread() is pending:
+                                waiting.set()
+                            return wait_for(predicate, maximum)
+
+                        def write_late_data():
+                            try:
+                                results.append(server.exchange({"phase": "data", "data": "bGF0ZQ=="}))
+                            except protocol.Refused as error:
+                                results.append(str(error))
+
+                        pending = threading.Thread(target=write_late_data)
+                        with patch.object(server, "wait_for", observe_wait):
+                            pending.start()
+                            self.assertTrue(waiting.wait(2))
+                            server.exchange({"phase": "continue"})
+                            release_write.set()
+                            pending.join(2)
+                        self.assertFalse(pending.is_alive())
+                        self.assertEqual(results, ["conflict"])
+                        with client.makefile("rb") as response:
+                            self.assertTrue(response.read().endswith(b"\r\n\r\nfirst chunk"))
+                finally:
+                    release_write.set()
+                    if pending is not None:
+                        pending.join(2)
+                    server.settle()
+
+    def test_owner_inference_rearms_only_when_the_host_explicitly_continues(self):
+        adapter = sys.modules["member_worker_owner_inference"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "inference" / "sock"
+            with patch.object(adapter.os, "chown"), \
+                    patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
+                    patch.object(socket.socket, "getsockopt",
+                                 return_value=struct.pack("3i", 1, 10001, 10001)):
+                server = adapter.OwnerInference(path, time.monotonic() + 5)
+                try:
+                    for index in range(8):
+                        body = f"request {index}".encode()
+                        with socket.socket(socket.AF_UNIX) as client:
+                            client.settimeout(2)
+                            client.connect(str(path))
+                            client.sendall(
+                                b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: "
+                                + str(len(body)).encode() + b"\r\n\r\n" + body)
+                            self.assertEqual(server.exchange({"phase": "poll"}), {
+                                "data": base64.b64encode(body).decode(), "offset": 0,
+                                "totalBytes": len(body),
+                            })
+                            server.exchange({"phase": "status", "status": 200})
+                            server.exchange({"phase": "data", "data": "b2s="})
+                            if index < 7:
+                                server.exchange({"phase": "continue"})
+                            else:
+                                with self.assertRaisesRegex(protocol.Refused, "conflict"):
+                                    server.exchange({"phase": "continue"})
+                                server.exchange({"phase": "finish"})
+                            with client.makefile("rb") as response:
+                                self.assertTrue(response.read().endswith(b"\r\n\r\nok"))
+                    with self.assertRaisesRegex(protocol.Refused, "conflict"):
+                        server.exchange({"phase": "poll"})
+                finally:
+                    server.settle()
+
     def test_actual_fragmented_socket_frame_and_unknown_fields(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
@@ -132,6 +235,8 @@ class FramingTest(unittest.TestCase):
         exchange = request("owner.inference", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
                            action={"phase": "poll"})
         self.assertEqual(protocol.validate_request(exchange), exchange)
+        continuation = {**exchange, "action": {"phase": "continue"}}
+        self.assertEqual(protocol.validate_request(continuation), continuation)
         for action in ({"phase": "poll", "offset": 1}, {"phase": "status", "status": 201},
                        {"phase": "data", "data": ""}):
             with self.subTest(action=action), self.assertRaises(protocol.Refused):

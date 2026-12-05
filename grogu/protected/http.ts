@@ -164,6 +164,7 @@ import {
 import { createProfileAvatarReader } from "../../src/state/user-profiles-avatar.js";
 import { formatUserProfileAvatarEtag } from "../../src/state/user-profiles.js";
 import { createSqliteStorageValueEncryptionFromEnvironment } from "../../src/storage/sqlite-encryption.js";
+import { runTasksWithConcurrency } from "../../src/utils/run-with-concurrency.js";
 import {
   parseTopicDeliveryContext,
   type HostResultPost,
@@ -5481,7 +5482,11 @@ export function createProtectedHttp(options: {
     }
     return saved;
   };
-  const refreshProtectedAutomation = async (member: AutomationMember, automationId: string) => {
+  const refreshProtectedAutomation = async (
+    member: AutomationMember,
+    automationId: string,
+    schedule: typeof automationScheduler.update = automationScheduler.update,
+  ) => {
     const revision = (automationRefreshes.get(automationId) ?? 0) + 1;
     automationRefreshes.set(automationId, revision);
     const authority = automationAuthority(member);
@@ -5511,7 +5516,7 @@ export function createProtectedHttp(options: {
       throw new ProtectedError(404, "not_found", "Automation not found.");
     }
     automationMembers.set(automationId, member);
-    automationScheduler.update(
+    schedule(
       {
         id: automation.id,
         version: String(automation.definitionRevision),
@@ -5621,17 +5626,25 @@ export function createProtectedHttp(options: {
     selected?: { automationId: string; runId: string },
   ) => {
     const entries = await listProtectedAutomationOwnerInbox(options.stateDir, authority);
+    if (entries.length === 0) {
+      return [];
+    }
     const anchors = await conversations.anchors(authority);
-    const stagedMainRuns = new Set<string>();
-    if (researchStorage) {
+    let stagedMainRuns: Set<string> | undefined;
+    const readStagedMainRuns = async () => {
+      const staged = new Set<string>();
+      if (!researchStorage) {
+        return staged;
+      }
       for (const lane of ["member", "isolated"] as const) {
         for await (const publication of researchStorage.publications(authority, lane)) {
           if (publication.kind === "main" && publication.automationId !== null) {
-            stagedMainRuns.add(JSON.stringify([publication.automationId, publication.runId]));
+            staged.add(JSON.stringify([publication.automationId, publication.runId]));
           }
         }
       }
-    }
+      return staged;
+    };
     const projected = [];
     for (const entry of entries) {
       const anchor = anchors.find(
@@ -5645,9 +5658,11 @@ export function createProtectedHttp(options: {
       if (
         !main &&
         !isManagedResearchAutomation(authority.profileId, entry.automationId) &&
-        !stagedMainRuns.has(JSON.stringify([entry.automationId, entry.runId])) &&
         (!selected ||
-          (entry.automationId === selected.automationId && entry.runId === selected.runId))
+          (entry.automationId === selected.automationId && entry.runId === selected.runId)) &&
+        !(stagedMainRuns ??= await readStagedMainRuns()).has(
+          JSON.stringify([entry.automationId, entry.runId]),
+        )
       ) {
         try {
           const delivered = await conversations.deliver(authority, {
@@ -13101,7 +13116,9 @@ export function createProtectedHttp(options: {
           }
         }
         recordStep?.("removedResearchMs");
-        for (const member of members.values()) {
+        const scheduled: Array<Parameters<typeof automationScheduler.update>> = [];
+        const startMember = async (member: AutomationMember) => {
+          assertHostCurrent();
           const authority = automationAuthority(member);
           await authority.revalidate();
           try {
@@ -13135,7 +13152,9 @@ export function createProtectedHttp(options: {
                 if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
                   throw new Error("Protected automation metadata could not be provisioned.");
                 }
-                await refreshProtectedAutomation(member, automation.id);
+                await refreshProtectedAutomation(member, automation.id, (...entry) => {
+                  scheduled.push(entry);
+                });
               }
             } catch (error) {
               if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
@@ -13146,6 +13165,19 @@ export function createProtectedHttp(options: {
               );
             }
           }
+        };
+        // Keep each profile's recovery ordered, but overlap independent profiles.
+        const startup = await runTasksWithConcurrency({
+          tasks: Array.from(members.values(), (member) => () => startMember(member)),
+          limit: 4,
+          errorMode: "stop",
+        });
+        if (startup.hasError) {
+          throw startup.firstError;
+        }
+        assertHostCurrent();
+        for (const entry of scheduled) {
+          automationScheduler.update(...entry);
         }
         automationSchedulerStarted = true;
         recordStep?.("memberStartupMs");

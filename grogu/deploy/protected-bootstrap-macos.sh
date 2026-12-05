@@ -655,6 +655,10 @@ provision_install
 write_launchers
 write_helpers
 for target in runtime tunnel; do
+  process_type=Background
+  if [ "$target" = runtime ]; then
+    process_type=Interactive
+  fi
   cat > "$stage/$target.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -665,7 +669,7 @@ for target in runtime tunnel; do
 <key>WorkingDirectory</key><string>$service_home/service</string>
 <key>ProgramArguments</key><array><string>/usr/bin/env</string><string>-i</string><string>HOME=$service_home</string><string>PATH=/usr/bin:/bin:/usr/sbin:/sbin</string><string>$helpers/$label-$target</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-<key>ProcessType</key><string>Background</string>
+<key>ProcessType</key><string>$process_type</string>
 <key>ThrottleInterval</key><integer>30</integer>
 <key>ExitTimeOut</key><integer>120</integer>
 </dict></plist>

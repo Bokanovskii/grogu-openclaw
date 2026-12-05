@@ -604,6 +604,31 @@ atomically replaces `payload/worker`, updates the installed installer helper and
 receipt, and runs the normal `start` admission. The disk, guest media, identities,
 daemon definition, and socket ownership stay unchanged.
 
+`replace-guest-media` is a separate, stopped replacement. It is disabled until
+the reviewed installer pins both the exact previous installation and its
+replacement. Stage only the changed `seed.iso`, `control.iso`, and optional
+`worker` in the same root-owned input directory. The kernel, initrd, and root
+image pins must stay unchanged. The production media owner must first prove
+that the new seed takes effect on an already booted disk; a fresh-disk boot is
+not enough.
+
+The installer validates the existing custody and stages the candidate before
+stopping launchd. It checks disk headroom again after staging and persistently
+disables the fixed launchd job so a host reboot cannot boot unverified media.
+It exchanges the payload directory, updates the installer and receipt, and
+verifies the result without booting the guest. The disk, identities, peer,
+daemon definition, and socket directory stay in place. The separate `start`
+action rechecks custody and removes the launchd inhibit. Installed acceptance
+is a separate action.
+
+If a host write fails before the new guest boots, the installer tries to
+restore the prior payload, receipt, and installer. It resumes the old service
+only if it was previously loaded and prior custody verifies. On success or
+confirmed restoration, it removes the temporary payload. If interrupted or
+restoration is unconfirmed, preserve the fixed `.payload-media-next` directory
+and reconcile through the native owner; do not retry, remove it manually, or
+start unknown custody. This does not roll back changes made by a later guest boot.
+
 There is no update, restart, arbitrary command, reset, uninstall, or caller-selected target.
 Use `stop` and a separately authorized `start` for a deliberate lifecycle transition.
 A changed producer or installed payload requires a new reviewed native operation.

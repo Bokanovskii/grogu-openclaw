@@ -45,8 +45,10 @@ the Copilot SDK, MCP/Playwright, Chromium, their runtime system dependencies and
 content checks.
 No package installation is permitted during member runs.
 
-The content smoke opens and closes an empty SDK session using only job scratch.
-It does not sign in, send a prompt, or enable Copilot for member jobs.
+The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.
+It checks streamed text and verifies that cancellation closes an in-flight provider response.
+Each turn gets a separate SDK session and scratch directory.
+The smoke does not sign in, use credentials, or enable Copilot for member jobs.
 
 Regenerate locks with normal package managers, then review their complete diff:
 

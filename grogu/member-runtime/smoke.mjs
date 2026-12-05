@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { readBrowserProcessEvidence } from "./browser-process.mjs";
+import { proveCopilotTurn } from "./copilot-turn-proof.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -34,35 +35,8 @@ try {
   const file = path.join(scratch, "synthetic.json");
   await writeFile(file, JSON.stringify({ value: 6 * 7 }));
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { value: 42 });
-  const { CopilotClient, RuntimeConnection } = await import("@microsoft/copilot-sdk");
-  const client = new CopilotClient({
-    mode: "empty",
-    runtime: RuntimeConnection.forInProcess({ baseDirectory: scratch }),
-    github: { useLoggedInUser: false },
-  });
-  try {
-    const sdkSession = await client.createSession({
-      workingDirectory: scratch,
-      model: "image-smoke",
-      github: { capi: { enabled: false }, telemetryEnabled: false },
-      inference: {
-        defaultProvider: "image-smoke",
-        providers: [
-          {
-            name: "image-smoke",
-            type: "openai",
-            baseUrl: "http://127.0.0.1:1/v1",
-            wireApi: "completions",
-          },
-        ],
-      },
-      tools: { availableTools: [] },
-    });
-    await sdkSession.disconnect();
-  } finally {
-    await client.stop();
-  }
-  console.log(JSON.stringify({ stage: "copilot-sdk-startup", ok: true }));
+  await proveCopilotTurn(scratch);
+  console.log(JSON.stringify({ stage: "copilot-sdk-turn-and-cancellation", ok: true }));
   process.stdout.write(
     execFileSync("python3", ["/opt/member-runtime/smoke.py"], {
       encoding: "utf8",

@@ -31,12 +31,17 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
             reasoning: true,
             input: ["text"],
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 32_000,
+            contextWindow: 1_000_000,
             maxTokens: 1024,
           },
         ];
       },
       isCopilotCatalogModelVisible: () => true,
+      getCopilotCatalogContextSizes: () => ({
+        options: [272_000, 872_000],
+        default: 272_000,
+        longContextSurcharge: true,
+      }),
     },
   });
   const stateDir = path.resolve(".artifacts", `owner-copilot-chat-${randomUUID()}`);
@@ -100,13 +105,34 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.equal(rejected.status, 422);
   assert.equal(await fixture.errorCode(rejected), "model_unavailable");
   assert.equal(accountChecks, 0);
+  const f15Capabilities =
+    "sharing-v1, model-accounts-server-v1, model-context-v1, specialist-stream-v1, automation-conversations-v1";
+  const nonDefault = await call(
+    "admin",
+    `/chats/${chat.id}/turns`,
+    {
+      method: "POST",
+      body: {
+        text: "Reject this explicit context override.",
+        provider: "github-copilot",
+        model: luna,
+        account: "server",
+        thinking: "off",
+        contextSize: 872_000,
+      },
+    },
+    f15Capabilities,
+  );
+  assert.equal(nonDefault.status, 200);
+  assert.match(await nonDefault.text(), /"code":"context_size_unavailable"/);
+  assert.equal(prompts.length, 0);
   for (const [text, reply, route] of [
     ["First question.", "First reply.", { provider: "sparky", model: "synthetic" }],
     ["What was my first question?", "Second reply.", { provider: "sparky", model: "synthetic" }],
     [
       "Try the same chat with Luna.",
       "Luna reply.",
-      { provider: "github-copilot", model: luna, account: "server" },
+      { provider: "github-copilot", model: luna, account: "server", contextSize: 272_000 },
     ],
   ] as const) {
     const response = await call(
@@ -114,9 +140,14 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       `/chats/${chat.id}/turns`,
       {
         method: "POST",
-        body: { text, ...route, thinking: "off", requestId: randomUUID() },
+        body: {
+          text,
+          ...route,
+          thinking: "off",
+          ...(route.provider === "sparky" ? { requestId: randomUUID() } : {}),
+        },
       },
-      "sharing-v1, model-accounts-server-v1",
+      f15Capabilities,
     );
     assert.equal(response.status, 200);
     const events = (await response.text())

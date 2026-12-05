@@ -983,6 +983,10 @@ for the owner pilot and rollout. Each batch contains a UTC date and counts by
 fixed route rule. Add counts with the same date and rule to get daily totals.
 `sdk` means the runtime selected the SDK, not that the provider succeeded.
 Other rules name the first reason the turn stayed on its existing route.
+`managed-member-research-embedded` identifies managed member Research sent
+directly to the embedded runner. Worker reasons distinguish a missing broker,
+missing scheduled tool bindings, and negative document or scheduled readiness
+checks. Older log batches can still contain the broader `worker-unavailable`.
 The host excludes the hidden test grant, other members, and requests that never
 reach route selection. When the scheduled switch is on, it includes only
 scheduled occurrences, not manual runs.

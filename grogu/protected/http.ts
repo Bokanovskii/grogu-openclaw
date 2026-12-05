@@ -4343,7 +4343,9 @@ export function createProtectedHttp(options: {
                                       ? "specialist"
                                       : data.provider !== "github-copilot"
                                         ? "unsupported-model"
-                                        : "unsupported-turn",
+                                        : context.researchLane === "member"
+                                          ? "managed-member-research-embedded"
+                                          : "unsupported-turn",
                         }
                       : {}),
                     ...(ownerCopilot && !ownerPrivate

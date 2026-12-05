@@ -1489,7 +1489,7 @@ async function runOwnerCopilotChat(
   ) {
     return {
       rule: !scripts
-        ? ("worker-unavailable" as const)
+        ? ("worker-broker-missing" as const)
         : !route || unsupportedModel
           ? ("unsupported-model" as const)
           : turn.input.fallback
@@ -1540,7 +1540,7 @@ async function runOwnerCopilotChat(
   }
   if (documents && !(await scripts.supportsOwnerDocuments(turn.assertCurrent, turn.signal))) {
     return {
-      rule: "worker-unavailable" as const,
+      rule: "worker-documents-not-ready" as const,
       ineligible: new ProtectedError(
         422,
         "model_unavailable",
@@ -1585,7 +1585,9 @@ async function runOwnerCopilotChat(
       )))
   ) {
     return {
-      rule: "worker-unavailable" as const,
+      rule: automationTools
+        ? ("worker-scheduled-not-ready" as const)
+        : ("scheduled-bindings-missing" as const),
       ineligible: new ProtectedError(
         422,
         "model_unavailable",

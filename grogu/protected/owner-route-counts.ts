@@ -14,6 +14,11 @@ const rules = [
   "saved-image-unavailable",
   "prompt-limit",
   "worker-unavailable",
+  "worker-broker-missing",
+  "worker-documents-not-ready",
+  "worker-scheduled-not-ready",
+  "scheduled-bindings-missing",
+  "managed-member-research-embedded",
   "unsupported-model",
   "unsupported-turn",
 ] as const;

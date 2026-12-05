@@ -9,6 +9,8 @@
 !smoke.py
 !smoke.mjs
 !browser-process.mjs
+!copilot-turn.mjs
+!copilot-turn-proof.mjs
 !artifacts/
 !artifacts/apt-repo/
 !artifacts/apt-repo/**

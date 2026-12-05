@@ -112,7 +112,8 @@ def validate_request(value):
     op = value.get("op")
     if not isinstance(op, str) or op not in FIELDS:
         raise Refused("unknown_operation")
-    if set(value) != {"version", "requestId", "op"} | FIELDS[op]:
+    optional = {"webSearch"} if op == "owner.start" and value.get("webSearch") is True else set()
+    if set(value) != {"version", "requestId", "op"} | FIELDS[op] | optional:
         raise Refused("invalid_fields")
     if value["version"] != VERSION:
         raise Refused("invalid_version")
@@ -172,7 +173,8 @@ def validate_request(value):
 
 def owner_input(request):
     try:
-        body = json.dumps({key: request[key] for key in ("model", "prompt")},
+        keys = ("model", "prompt", "webSearch") if "webSearch" in request else ("model", "prompt")
+        body = json.dumps({key: request[key] for key in keys},
                           ensure_ascii=False, separators=(",", ":")).encode()
     except UnicodeEncodeError:
         raise Refused("invalid-request") from None

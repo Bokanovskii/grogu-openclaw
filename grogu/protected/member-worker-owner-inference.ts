@@ -6,6 +6,7 @@ import { ProtectedError } from "./errors.js";
 
 const requestLimit = 96 * 1024;
 const responseLimit = 4 * 1024 * 1024;
+const searchLimit = 3;
 
 type OwnerInferenceAuthority = {
   signal: AbortSignal;
@@ -18,6 +19,72 @@ type TextMessage = {
   role: "system" | "developer" | "user" | "assistant";
   content: string | TextPart[];
 };
+type WebSearchCall = {
+  type: "function_call";
+  call_id: string;
+  name: "web_search";
+  arguments: string;
+};
+type PendingSearch = { call: WebSearchCall; query: string; output?: string };
+type CopilotInput =
+  | { role: TextMessage["role"]; content: string }
+  | WebSearchCall
+  | { type: "function_call_output"; call_id: string; output: string };
+
+function readWebSearchQuery(value: unknown): string | undefined {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 1 ||
+    typeof value.query !== "string" ||
+    !value.query.trim() ||
+    Buffer.byteLength(value.query) > 1024
+  ) {
+    return undefined;
+  }
+  return value.query;
+}
+
+function completedWebSearch(output: unknown): Omit<PendingSearch, "output"> | undefined {
+  if (!Array.isArray(output)) {
+    return undefined;
+  }
+  const calls = output.filter((item: unknown) => isRecord(item) && item.type === "function_call");
+  if (calls.length === 0) {
+    return undefined;
+  }
+  const call: unknown = calls[0];
+  if (
+    calls.length !== 1 ||
+    !isRecord(call) ||
+    call.status !== "completed" ||
+    call.name !== "web_search" ||
+    typeof call.call_id !== "string" ||
+    !/^[a-zA-Z0-9_-]{1,128}$/u.test(call.call_id) ||
+    typeof call.arguments !== "string" ||
+    Buffer.byteLength(call.arguments) > 2048
+  ) {
+    throw responseFailure();
+  }
+  let args: unknown;
+  try {
+    args = JSON.parse(call.arguments);
+  } catch {
+    throw responseFailure();
+  }
+  const query = readWebSearchQuery(args);
+  if (query === undefined) {
+    throw responseFailure();
+  }
+  return {
+    call: {
+      type: "function_call",
+      call_id: call.call_id,
+      name: "web_search",
+      arguments: call.arguments,
+    },
+    query,
+  };
+}
 
 function textMessages(value: unknown[]): TextMessage[] {
   return value.map((message: unknown) => {
@@ -60,11 +127,16 @@ function responseFailure() {
   return new ProtectedError(502, "provider_unavailable", "The model provider is unavailable.");
 }
 
+function invalidRequest() {
+  return new ProtectedError(400, "invalid_request", "Invalid worker inference request.");
+}
+
 async function* copilotCompletionFrames(
   body: ReadableStream<Uint8Array>,
   model: string,
   signal: AbortSignal,
   onReasoningSummary?: (text: string) => Promise<void>,
+  onToolCall?: (tool: Omit<PendingSearch, "output">) => void,
 ) {
   const controller = new AbortController();
   const id = "confined-copilot-response";
@@ -72,7 +144,7 @@ async function* copilotCompletionFrames(
     Buffer.from(
       `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 0, model, ...fields })}\n\n`,
     );
-  const choice = (delta: object, finish_reason: null | "stop") =>
+  const choice = (delta: object, finish_reason: null | "stop" | "tool_calls") =>
     chunk({ choices: [{ index: 0, delta, finish_reason }] });
   try {
     for await (const event of Stream.fromSSEResponse<unknown>(new Response(body), controller)) {
@@ -98,7 +170,26 @@ async function* copilotCompletionFrames(
         if (!isRecord(event.response) || event.response.status !== "completed") {
           throw responseFailure();
         }
-        yield choice({}, "stop");
+        const tool = onToolCall ? completedWebSearch(event.response.output) : undefined;
+        if (tool && onToolCall) {
+          onToolCall(tool);
+          const { call } = tool;
+          yield choice(
+            {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: call.call_id,
+                  type: "function",
+                  function: { name: call.name, arguments: call.arguments },
+                },
+              ],
+            },
+            null,
+          );
+        }
+        yield choice({}, tool ? "tool_calls" : "stop");
         const usage = event.response.usage;
         if (isRecord(usage)) {
           yield chunk({
@@ -134,7 +225,7 @@ async function* copilotCompletionFrames(
   throw responseFailure();
 }
 
-/** A turn owns at most one upstream dispatch, including ambiguous failures. */
+/** Only a completed provider tool call and its host result authorize another dispatch. */
 export function createOwnerWorkerInference(options: {
   authority: OwnerInferenceAuthority;
   provider?: "sparky" | "github-copilot";
@@ -143,10 +234,12 @@ export function createOwnerWorkerInference(options: {
   baseUrl: string;
   model: string;
   resolveCredential: (signal: AbortSignal) => Promise<string>;
+  webSearch?: (query: string, signal: AbortSignal) => Promise<string>;
   fetch?: typeof globalThis.fetch;
 }) {
   const { authority, model, reasoningEffort, resolveCredential } = options;
   const copilot = options.provider === "github-copilot";
+  const webSearch = copilot ? options.webSearch : undefined;
   const destination = new URL(options.baseUrl);
   if (
     destination.protocol !== "https:" ||
@@ -161,6 +254,10 @@ export function createOwnerWorkerInference(options: {
   destination.pathname = `${destination.pathname.replace(/\/$/, "")}/${copilot ? "responses" : "chat/completions"}`;
   const fetchProvider = options.fetch ?? globalThis.fetch;
   let dispatchAttempted = false;
+  let previousInput: CopilotInput[] = [];
+  let searchCalls = 0;
+  let pending: PendingSearch | undefined;
+  let responseBytes = 0;
 
   const check = () => {
     authority.signal.throwIfAborted();
@@ -170,11 +267,8 @@ export function createOwnerWorkerInference(options: {
     const signal = AbortSignal.any([authority.signal, lifetime]);
     check();
     signal.throwIfAborted();
-    if (dispatchAttempted) {
-      throw new ProtectedError(409, "conflict", "Worker inference already started.");
-    }
     if (bytes.byteLength === 0 || bytes.byteLength > requestLimit) {
-      throw new ProtectedError(400, "invalid_request", "Invalid worker inference request.");
+      throw invalidRequest();
     }
     let request: unknown;
     try {
@@ -183,38 +277,106 @@ export function createOwnerWorkerInference(options: {
       if (!(error instanceof SyntaxError || error instanceof TypeError)) {
         throw error;
       }
-      throw new ProtectedError(400, "invalid_request", "Invalid worker inference request.");
+      throw invalidRequest();
+    }
+    if (!isRecord(request)) {
+      throw invalidRequest();
+    }
+    if (request.type === "alcove.tool") {
+      if (!webSearch || !pending || pending.output !== undefined) {
+        throw invalidRequest();
+      }
+      const { call, query } = pending;
+      if (
+        Object.keys(request).length !== 4 ||
+        request.id !== call.call_id ||
+        request.name !== call.name ||
+        readWebSearchQuery(request.arguments) !== query
+      ) {
+        throw invalidRequest();
+      }
+      // Take the request before awaiting the tool; an uncertain invocation cannot be repeated.
+      pending = undefined;
+      await authority.revalidate();
+      check();
+      signal.throwIfAborted();
+      const output = await webSearch(query, signal);
+      await authority.revalidate();
+      check();
+      signal.throwIfAborted();
+      if (!output || Buffer.byteLength(output) > 24 * 1024) {
+        throw responseFailure();
+      }
+      yield Buffer.from(
+        `data: ${JSON.stringify({ textResultForLlm: output, resultType: "success" })}\n\n`,
+      );
+      pending = { call, query, output };
+      return "continue" as const;
+    }
+    const continuation = dispatchAttempted ? pending : undefined;
+    if (dispatchAttempted && continuation?.output === undefined) {
+      throw new ProtectedError(409, "conflict", "Worker inference already started.");
     }
     if (
-      !request ||
-      typeof request !== "object" ||
-      !("model" in request) ||
       request.model !== model ||
-      !("stream" in request) ||
       request.stream !== true ||
-      !("messages" in request) ||
       !Array.isArray(request.messages) ||
       request.messages.length === 0 ||
-      "tools" in request ||
+      (!webSearch && "tools" in request) ||
       "functions" in request
     ) {
-      throw new ProtectedError(400, "invalid_request", "Invalid worker inference request.");
+      throw invalidRequest();
     }
     // Rebuild the provider payload. Guest headers and request options are not authority.
-    const messages = textMessages(request.messages);
+    const messages = continuation ? [] : textMessages(request.messages);
+    if (continuation?.output !== undefined) {
+      const result: unknown = request.messages.at(-1);
+      if (
+        !isRecord(result) ||
+        result.role !== "tool" ||
+        result.tool_call_id !== continuation.call.call_id
+      ) {
+        throw invalidRequest();
+      }
+      pending = undefined;
+      previousInput.push(continuation.call, {
+        type: "function_call_output",
+        call_id: continuation.call.call_id,
+        output: continuation.output,
+      });
+    } else if (copilot) {
+      previousInput = messages.map(({ role, content }) => ({
+        role,
+        content: typeof content === "string" ? content : content.map(({ text }) => text).join(""),
+      }));
+    }
     const onReasoningSummary =
       reasoningEffort && reasoningEffort !== "none" ? options.onReasoningSummary : undefined;
     const body = JSON.stringify(
       copilot
         ? {
             model,
-            input: messages.map(({ role, content }) => ({
-              role,
-              content:
-                typeof content === "string" ? content : content.map(({ text }) => text).join(""),
-            })),
+            input: previousInput,
             stream: true,
             store: false,
+            ...(webSearch && searchCalls < searchLimit
+              ? {
+                  parallel_tool_calls: false,
+                  tools: [
+                    {
+                      type: "function",
+                      name: "web_search",
+                      description: "Search the public web for current information.",
+                      parameters: {
+                        type: "object",
+                        properties: { query: { type: "string" } },
+                        required: ["query"],
+                        additionalProperties: false,
+                      },
+                    },
+                  ],
+                }
+              : {}),
             ...(reasoningEffort === undefined
               ? {}
               : {
@@ -236,7 +398,7 @@ export function createOwnerWorkerInference(options: {
     await authority.revalidate();
     check();
     signal.throwIfAborted();
-    if (dispatchAttempted) {
+    if (dispatchAttempted && !continuation) {
       throw new ProtectedError(409, "conflict", "Worker inference already started.");
     }
     if (!credential) {
@@ -246,7 +408,11 @@ export function createOwnerWorkerInference(options: {
     const response = await fetchProvider(destination, {
       method: "POST",
       headers: {
-        ...(copilot ? buildCopilotRuntimeHeaders({ headers: { "x-initiator": "user" } }) : {}),
+        ...(copilot
+          ? buildCopilotRuntimeHeaders({
+              headers: { "x-initiator": continuation ? "agent" : "user" },
+            })
+          : {}),
         authorization: `Bearer ${credential}`,
         "content-type": "application/json",
         accept: "text/event-stream",
@@ -272,7 +438,6 @@ export function createOwnerWorkerInference(options: {
     const responseBody = response.body;
     async function* readBody() {
       const reader = responseBody.getReader();
-      let total = 0;
       try {
         for (;;) {
           check();
@@ -283,8 +448,8 @@ export function createOwnerWorkerInference(options: {
           if (next.done) {
             return;
           }
-          total += next.value.byteLength;
-          if (total > responseLimit) {
+          responseBytes += next.value.byteLength;
+          if (responseBytes > responseLimit) {
             throw new ProtectedError(
               502,
               "provider_unavailable",
@@ -302,6 +467,7 @@ export function createOwnerWorkerInference(options: {
       }
     }
     const raw = readBody();
+    let nextTool: Omit<PendingSearch, "output"> | undefined;
     const frames = copilot
       ? copilotCompletionFrames(
           new ReadableStream<Uint8Array>(
@@ -329,6 +495,18 @@ export function createOwnerWorkerInference(options: {
                 await onReasoningSummary(text);
               }
             : undefined,
+          webSearch
+            ? (tool) => {
+                const { call } = tool;
+                if (
+                  searchCalls >= searchLimit ||
+                  previousInput.some((item) => "call_id" in item && item.call_id === call.call_id)
+                ) {
+                  throw responseFailure();
+                }
+                nextTool = tool;
+              }
+            : undefined,
         )
       : raw;
     for await (const frame of frames) {
@@ -336,5 +514,11 @@ export function createOwnerWorkerInference(options: {
       signal.throwIfAborted();
       yield frame;
     }
+    if (nextTool) {
+      searchCalls++;
+      pending = nextTool;
+      return "continue" as const;
+    }
+    return undefined;
   };
 }

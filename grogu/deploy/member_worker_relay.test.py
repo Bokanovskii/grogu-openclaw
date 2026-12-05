@@ -226,10 +226,13 @@ class FramingTest(unittest.TestCase):
     def test_owner_frames_refuse_oversized_input_and_unbound_actions(self):
         start = request("owner.start", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
                         model="sparky/example", prompt="Hello")
-        for value in (start, {**start, "prompt": "\u00e9" * 100}):
+        for value in (start, {**start, "prompt": "\u00e9" * 100}, {**start, "webSearch": True}):
             self.assertEqual(protocol.validate_request(value), value)
+        self.assertEqual(json.loads(protocol.owner_input({**start, "webSearch": True})),
+                         {"model": "sparky/example", "prompt": "Hello", "webSearch": True})
         for changes in ({"prompt": "\ud800"}, {"prompt": "\\" * 16384},
-                        {"model": "https://example.test"}, {"credential": "not-admitted"}):
+                        {"model": "https://example.test"}, {"credential": "not-admitted"},
+                        {"webSearch": False}, {"webSearch": 1}):
             with self.subTest(fields=list(changes)), self.assertRaises(protocol.Refused):
                 protocol.validate_request({**start, **changes})
         exchange = request("owner.inference", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,

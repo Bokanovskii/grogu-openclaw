@@ -159,14 +159,18 @@ export async function authorizeProtectedChatRead(
       { profileId: member.profileId, ...chat },
       member.assertCurrent,
     );
-  if (!(await access())) {
+  const initial = await access();
+  if (initial?.view.kind !== "live") {
     return undefined;
   }
   try {
-    await options.chats.readEntry(
+    const entry = await options.chats.readEntry(
       { profileId: chat.ownerProfileId, assertCurrent: member.assertCurrent },
       chat.chatId,
     );
+    if (entry.protectedShareDisclosureEpoch !== undefined) {
+      return undefined;
+    }
   } catch (error) {
     if (error instanceof ProtectedError && error.status === 404) {
       return undefined;
@@ -174,7 +178,8 @@ export async function authorizeProtectedChatRead(
     throw error;
   }
   // Grants and chats live in separate databases; the grant may have changed during the chat read.
-  return access();
+  const current = await access();
+  return current?.view.kind === "live" ? current : undefined;
 }
 
 export async function canMemberReadChat(

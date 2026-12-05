@@ -80,6 +80,7 @@ export type SessionTranscriptHydrationWorkerInput = {
   resolvedScope: ResolvedTranscriptReadScope;
   expectedIdentity?: DatabaseFileIdentity;
   afterSeq?: number;
+  rawPrefix?: { eventCount: number; generation: string };
   includeEventJson?: boolean;
   limits?: { maxBytes: number; maxEvents: number };
   transcript?: SessionEntryCohortRequest["transcript"];
@@ -88,7 +89,7 @@ export type SessionTranscriptHydrationWorkerInput = {
 
 type SessionTranscriptRuntimeHydrationInput = Omit<
   SessionTranscriptHydrationWorkerInput,
-  "kind" | "limits" | "target" | "expectedIdentity"
+  "kind" | "limits" | "target" | "expectedIdentity" | "rawPrefix"
 > & { target: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv } };
 
 export type SessionTranscriptCurrentTurnEntryWorkerInput = SessionTranscriptRuntimeHydrationInput &

@@ -28,6 +28,7 @@ import {
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
+  PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
@@ -35,6 +36,7 @@ import {
 } from "./openclaw-state-protected-marker.js";
 import {
   installProtectedScheduledDisclosureInTransaction,
+  PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
   PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
   PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
@@ -113,7 +115,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION
     | typeof PROTECTED_INBOX_READ_SCHEMA_VERSION
     | typeof PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION
-    | typeof PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+    | typeof PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
+    | typeof PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -160,7 +163,18 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "Protected Main Messages consent",
     PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
   );
-  installProtectedScheduledDisclosureInTransaction(db);
+  if (previousVersion < PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION) {
+    installProtectedScheduledDisclosureInTransaction(db);
+  }
+  if (tableExists(db, "protected_chat_share_pins")) {
+    throw new Error("Protected chat share pins already exist before schema publication.");
+  }
+  db.exec(PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA);
+  assertSqliteSchemaContains(
+    db,
+    "Protected chat share pins",
+    PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
+  );
   ensureFirstUseStateColumns(db, [
     "protected_automation_owner_inbox",
     "protected_feedback_reports",

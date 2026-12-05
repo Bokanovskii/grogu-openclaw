@@ -26,6 +26,7 @@ import {
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+  PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
@@ -384,6 +385,7 @@ const predecessors = [
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+  PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -461,9 +463,20 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         )
         .all();
       migrated.exec(`
-        ALTER TABLE protected_automation_run_lifecycle DROP COLUMN private_target_json;
-        ALTER TABLE protected_automation_run_lifecycle DROP COLUMN disclosure_class;
-        ALTER TABLE protected_automation_runs DROP COLUMN disclosure_class;
+        DROP TABLE protected_chat_share_pins;
+        ${
+          previousVersion < PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION
+            ? `ALTER TABLE protected_automation_run_lifecycle DROP COLUMN private_target_json;
+               ALTER TABLE protected_automation_run_lifecycle DROP COLUMN disclosure_class;
+               ALTER TABLE protected_automation_runs DROP COLUMN disclosure_class;`
+            : `INSERT INTO user_profiles VALUES ('recipient');
+               INSERT INTO protected_chat_shares VALUES (
+                 'member', '00000000-0000-4000-8000-000000000005', '${"a".repeat(43)}', 100
+               );
+               INSERT INTO protected_chat_share_grants VALUES (
+                 'member', '00000000-0000-4000-8000-000000000005', 'recipient', 101
+               );`
+        }
         ${
           previousVersion < PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
             ? "DROP TABLE protected_main_messages_consent;"
@@ -501,10 +514,12 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
             : ""
         }
         INSERT INTO protected_automation_run_lifecycle
+          (sequence, id, automation_id, profile_id, definition_revision, trigger, scheduled_at_ms,
+           queued_at_ms, status, started_at_ms, finished_at_ms, error_code, result_id,
+           delivered_at_ms, charged_bytes)
           VALUES (2, 'old', 'automation', 'member', 1, 'scheduled', 10, 11,
-                  'failed', 12, 13, 'provider_busy', NULL, NULL, 0);
-        INSERT INTO protected_automation_run_lifecycle
-          VALUES (20, 'retired', 'automation', 'member', 1, 'scheduled', 20, 21,
+                  'failed', 12, 13, 'provider_busy', NULL, NULL, 0),
+          (20, 'retired', 'automation', 'member', 1, 'scheduled', 20, 21,
                   'failed', 22, 23, 'interrupted', NULL, NULL, 0);
         DELETE FROM protected_automation_run_lifecycle WHERE id = 'retired';
         INSERT INTO protected_usage_daily VALUES ('synthetic','2020-01-01',2,3,'[]',0,0,0);
@@ -593,7 +608,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
           : [],
       );
       expect(reader.prepare("SELECT * FROM protected_main_messages_consent").all()).toEqual(
-        previousVersion === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
+        previousVersion >= PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
           ? [
               {
                 owner_profile_id: "member",
@@ -607,6 +622,15 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
             ]
           : [],
       );
+      if (previousVersion === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION) {
+        expect(reader.prepare("SELECT share_id FROM protected_chat_shares").all()).toEqual([
+          { share_id: "a".repeat(43) },
+        ]);
+        expect(
+          reader.prepare("SELECT recipient_profile_id FROM protected_chat_share_grants").all(),
+        ).toEqual([{ recipient_profile_id: "recipient" }]);
+        expect(reader.prepare("SELECT pin_json FROM protected_chat_share_pins").all()).toEqual([]);
+      }
       if (previousVersion === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
         expect(
           reader

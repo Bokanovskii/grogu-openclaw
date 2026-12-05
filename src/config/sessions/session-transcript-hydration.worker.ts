@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { sql } from "kysely";
 import {
+  executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
@@ -11,7 +12,7 @@ import { assertOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-
 import { classifyOpenClawAgentDatabaseReadError } from "../../state/openclaw-agent-db-read-error.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
-import { toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import { getSessionKysely, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { sessionHistoryCleanupError } from "./session-history-worker-errors.js";
@@ -55,6 +56,23 @@ export async function streamSessionTranscriptHydration(
         database,
         request.resolvedScope.sessionId,
       );
+      const prefix = request.rawPrefix;
+      const prefixMatches =
+        !prefix ||
+        (version.generation === prefix.generation &&
+          executeSqliteQueryTakeFirstSync(
+            database.db,
+            getSessionKysely(database.db)
+              .selectFrom("session_windows")
+              .select("session_id")
+              .where("session_id", "=", request.resolvedScope.sessionId)
+              .where(
+                "session_key",
+                "=",
+                expectDefined(request.resolvedScope.sessionKey, "prefix session key"),
+              )
+              .limit(1),
+          ) !== undefined);
       const encoding = readTranscriptStorageEncoding(database.db);
       const source = prepareTranscriptEventReadQuery(database, request.resolvedScope.sessionId, {
         ...request.target,
@@ -94,9 +112,10 @@ export async function streamSessionTranscriptHydration(
         bytes = 0;
         control.throwIfCancelled();
       };
+      const rows = source.select("seq").orderBy("seq", "asc");
       for (const row of iterateSqliteQuerySync(
         database.db,
-        source.select("seq").orderBy("seq", "asc"),
+        prefix ? rows.limit(prefixMatches ? prefix.eventCount : 0) : rows,
       )) {
         for (let offset = 1; ; offset += SLICE_BYTES) {
           control.throwIfCancelled();

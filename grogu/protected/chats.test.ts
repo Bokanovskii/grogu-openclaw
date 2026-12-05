@@ -18,6 +18,7 @@ import {
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
 import { readSessionEntryReadOnlyInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
+import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
 import {
   historyLane,
   projectionLane,
@@ -34,6 +35,7 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
+import { protectedUserMessage } from "./attachments.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatTitleFromFirstInput, createProtectedChats, protectedConversationId } from "./chats.js";
@@ -43,6 +45,7 @@ import { captureProtectedReportChatReference } from "./report-chat.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { projectActivity } from "./tool-events.js";
+import { digestTranscriptRecords } from "./transcript-prefix.js";
 
 async function createChats(t: TestContext) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-chat-"));
@@ -1661,6 +1664,65 @@ void test("a retained chat projection excludes an overlapping append and refuses
     await chats.reopen().readRetainedReportChatSource(authority, parent.id, reference),
     undefined,
   );
+});
+
+void test("a pinned shared chat reads only the verified native history, without live metadata or assets", async (t) => {
+  const { chats, authority, parent, append, user, assistant, rawEvents } = await seedSideParent(t);
+  const scope = { ...chats.scope(authority, parent.id), sessionId: parent.id };
+  const attachment = {
+    id: `${parent.id}~attachment-1.txt`,
+    name: "note.txt",
+    mimeType: "text/plain",
+    size: 4,
+    kind: "document" as const,
+  };
+  await append(parent.id, [
+    protectedUserMessage({
+      text: "A shared question",
+      runId: randomUUID(),
+      attachments: [{ metadata: attachment, bytes: Buffer.from("note") }],
+    }),
+    assistant("A shared answer"),
+  ]);
+  const original = await chats.read(authority, parent.id);
+  const events = await rawEvents(parent.id);
+  const { generation } = await readSessionTranscriptWatermarkAsync(scope);
+  assert.ok(generation);
+  const reference = {
+    eventCount: events.length,
+    digest: digestTranscriptRecords(events),
+    generation,
+    title: original.title,
+    updatedAt: original.updatedAt,
+  };
+  assert.deepEqual(original.messages[0]?.attachments, [attachment]);
+  await chats.rename(authority, parent.id, original.version, "Later title");
+  await append(parent.id, [user("Later question"), assistant("Later private answer")]);
+
+  const read = (ref = reference) => chats.reopen().readPinnedSharedChat(authority, parent.id, ref);
+  assert.deepEqual(await read(), {
+    id: original.id,
+    title: original.title,
+    updatedAt: original.updatedAt,
+    version: original.version,
+    messages: [
+      { id: original.messages[0]?.id, role: "user", text: "A shared question" },
+      {
+        id: original.messages[1]?.id,
+        role: "assistant",
+        text: "A shared answer",
+        status: "complete",
+      },
+    ],
+  });
+  const live = await chats.read(authority, parent.id);
+  assert.equal(live.title, "Later title");
+  assert.equal(live.messages.at(-1)?.text, "Later private answer");
+  assert.equal(await read({ ...reference, digest: "0".repeat(64) }), undefined);
+  assert.equal(await read({ ...reference, eventCount: 0 }), undefined);
+
+  await replaceTranscriptEvents(scope, events);
+  assert.equal(await read(), undefined, "the same digest does not authorize a replaced history");
 });
 
 void test("a side chat forked over hidden retry prompts keeps its own messages", async (t) => {

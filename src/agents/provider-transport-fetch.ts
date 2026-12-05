@@ -257,6 +257,7 @@ function buildManagedResponse(
   release: () => Promise<void>,
   refreshTimeout?: () => void,
   localServiceLease?: ProviderLocalServiceLease,
+  assertCurrent?: () => void,
 ): Response {
   const finalizeLocalServiceLease = () => {
     localServiceLease?.release();
@@ -276,6 +277,7 @@ function buildManagedResponse(
       }
     },
     refreshTimeout,
+    assertCurrent,
   });
   return new Response(wrappedBody, response);
 }
@@ -586,13 +588,26 @@ export function buildGuardedModelFetch(
       result.release,
       result.refreshTimeout,
       localServiceLease,
+      destination?.assertCurrent,
     );
-    return prepareOpenAISdkSseResponse(response, {
+    const prepared = prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       recoverUnframedErrors: Boolean(groguProfile && model.provider === "sparky"),
       synthesizeJsonAsSse,
       onSseComment: options?.onSseComment,
     });
+    // A sanitizer can buffer a frame while the upstream body is still authorized.
+    if (destination && prepared.body && prepared.body !== response.body) {
+      return new Response(
+        wrapGuardedBodyStream({
+          body: prepared.body,
+          cleanup: () => {},
+          assertCurrent: destination.assertCurrent,
+        }),
+        prepared,
+      );
+    }
+    return prepared;
   };
   return groguProfile
     ? instrumentModelFetch(

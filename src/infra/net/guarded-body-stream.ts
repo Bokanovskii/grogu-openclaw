@@ -41,6 +41,7 @@ type BodyStreamOptions = {
   cleanup: () => Promise<void> | void;
   refreshTimeout?: () => void;
   signal?: AbortSignal;
+  assertCurrent?: () => void;
 };
 
 function wrapBodyStream(
@@ -93,7 +94,9 @@ function wrapBodyStream(
           return;
         }
         try {
+          params.assertCurrent?.();
           const chunk = await reader.read();
+          params.assertCurrent?.();
           if (chunk.done) {
             controller.close();
             await finalize();
@@ -116,7 +119,7 @@ function wrapBodyStream(
       },
       cancel,
     },
-    params.signal ? { highWaterMark: 0 } : undefined,
+    params.signal || params.assertCurrent ? { highWaterMark: 0 } : undefined,
   );
   guardedBodyCleanupRegistry.register(wrappedBody, { finalize }, cleanupRegistrationToken);
   return wrappedBody;

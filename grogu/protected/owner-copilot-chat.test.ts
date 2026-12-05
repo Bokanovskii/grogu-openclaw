@@ -7,6 +7,7 @@ import * as copilotApi from "../../extensions/github-copilot/api.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { captureEnv } from "../../src/test-utils/env.js";
+import { ProtectedError } from "./errors.js";
 import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
@@ -101,6 +102,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     { accessToken: token },
   );
   const prompts: string[] = [];
+  const embeddedProviders: string[] = [];
   const broker = createProtectedScriptBroker({
     onCleanupError(error) {
       throw new Error("Unexpected broker cleanup failure.", { cause: error });
@@ -114,6 +116,13 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     agentDir: path.join(stateDir, "agent"),
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
     resolveSparkyKey: async () => assert.fail("Credentials are resolved by the real broker only."),
+    sharedTurnRuntime: {
+      async warm() {},
+      async run(_agentId: string, provider: string) {
+        embeddedProviders.push(provider);
+        throw new ProtectedError(503, "provider_unavailable", "Synthetic embedded route.");
+      },
+    },
     scripts: {
       ...broker,
       async runOwnerCopilotTurn(invocation, input) {
@@ -196,7 +205,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     {
       method: "POST",
       body: {
-        text: "Reject this explicit context override.",
+        text: "Use the embedded route for this context override.",
         provider: "github-copilot",
         model: luna,
         account: "server",
@@ -207,7 +216,8 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     f15Capabilities,
   );
   assert.equal(nonDefault.status, 200);
-  assert.match(await nonDefault.text(), /"code":"context_size_unavailable"/);
+  assert.match(await nonDefault.text(), /"code":"provider_unavailable"/);
+  assert.deepEqual(embeddedProviders, ["github-copilot"]);
   assert.equal(prompts.length, 0);
   for (const [text, reply, route] of [
     ["First question.", "First reply.", { provider: "sparky", model: "synthetic" }],
@@ -495,4 +505,5 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.equal(revoked.status, 403);
   assert.equal(await fixture.errorCode(revoked), "model_account_grant_unavailable");
   assert.equal(prompts.length, 6);
+  assert.deepEqual(embeddedProviders, ["github-copilot"]);
 });

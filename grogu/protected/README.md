@@ -3190,6 +3190,11 @@ receipt or paint. Detached completion therefore may have no client-output time.
 `marks` lists fixed step names (for example `memberResolved`, `storageAdmitted`,
 `runnerStarting`, `contextAssembled`) with the milliseconds from request handling
 start at which the request first reached each step, in the order it reached them.
+`admissionSteps` reports elapsed time and the longest observed event-loop stall
+within each measured admission step. The stall is process-wide. The step name
+does not identify the code that blocked the loop. A
+`[protected-chat-list-unavailable]` line identifies a 503 from the protected
+runtime's chat list, not a 503 from the release entry or a tunnel upstream.
 The gap between two steps is what the later one cost; a step that did not happen
 is absent. The gap from `executionQueued` to `executionAdmitted` measures time
 waiting for shared execution. The gap from `executionAdmitted` to

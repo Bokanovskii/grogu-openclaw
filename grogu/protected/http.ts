@@ -2369,7 +2369,9 @@ export function createProtectedHttp(options: {
     const requestBody =
       context.first || context.specialistRetry
         ? undefined
-        : await body(request, false, attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes);
+        : await timing.admissionStep("body", () =>
+            body(request, false, attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes),
+          );
     timing.at("bodyParsed");
     let data: ProtectedTurnRequest;
     let originalTask: StoredSpecialistTask | undefined;
@@ -2549,10 +2551,12 @@ export function createProtectedHttp(options: {
     };
     const serverAccount =
       data.account === "server"
-        ? await modelAccounts.prepare(accountAuthority, {
-            accountGrantId: data.accountGrantId,
-            modelId: data.model,
-          })
+        ? await timing.admissionStep("storedAccount", () =>
+            modelAccounts.prepare(accountAuthority, {
+              accountGrantId: data.accountGrantId,
+              modelId: data.model,
+            }),
+          )
         : undefined;
     if (pilot) {
       if (
@@ -2590,22 +2594,24 @@ export function createProtectedHttp(options: {
           "Connect this provider first.",
         );
       }
-      const models = serverAccount
-        ? await fetchServerCopilotModels(request, serverAccount, {
-            includeContextSizes: data.contextSize !== undefined,
-            ...(pilot ? { freshPublicAccountEndpoint: pilot.baseUrl } : {}),
-            note: timing.note,
-          })
-        : await fetchProtectedCopilotModels(
-            credential,
-            {
-              profileId: profile.id,
-              signal: request.signal,
-              assertCurrent: authority.assertCurrent,
-              revalidate,
-            },
-            { includeContextSizes: data.contextSize !== undefined, note: timing.note },
-          );
+      const models = await timing.admissionStep("copilotCatalog", () =>
+        serverAccount
+          ? fetchServerCopilotModels(request, serverAccount, {
+              includeContextSizes: data.contextSize !== undefined,
+              ...(pilot ? { freshPublicAccountEndpoint: pilot.baseUrl } : {}),
+              note: timing.note,
+            })
+          : fetchProtectedCopilotModels(
+              credential,
+              {
+                profileId: profile.id,
+                signal: request.signal,
+                assertCurrent: authority.assertCurrent,
+                revalidate,
+              },
+              { includeContextSizes: data.contextSize !== undefined, note: timing.note },
+            ),
+      );
       const requested = data.model ?? fixedModel?.id;
       copilotModel = models.find(({ model }) => model.id === requested);
     }
@@ -2774,7 +2780,7 @@ export function createProtectedHttp(options: {
       }
       return { input: authoringInput, catalog: automationCatalog, admitStorage, automationId };
     };
-    await revalidate();
+    await timing.admissionStep("finalAccess", revalidate);
     timing.at("turnGrantChecked");
     if (runs.has(id) || mutations.has(id)) {
       throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
@@ -2793,21 +2799,21 @@ export function createProtectedHttp(options: {
       let storage: Awaited<ReturnType<NonNullable<typeof admitStorage>>> | undefined;
       let firstAbsent = true;
       try {
-        const profileAuthority = await prepareCurrentUserProfileAliases(profile.id, {
-          env: chats.env,
-        });
+        const profileAuthority = await timing.admissionStep("aliases", () =>
+          prepareCurrentUserProfileAliases(profile.id, { env: chats.env }),
+        );
         if (profileAuthority.profileId !== profile.id) {
           unauthorized();
         }
         profileAuthority.assertCurrent();
         timing.at("aliasesPrepared");
         // Storage charges continue after the client disconnects, so they check only the grant.
-        storage = await admitStorage?.(
-          profile.id,
-          assertGrant,
-          context.first ? "first-turn" : "turn",
-          await storageLimit(assertGrant),
-        );
+        if (admitStorage) {
+          const limit = await timing.admissionStep("storageLimit", () => storageLimit(assertGrant));
+          storage = await timing.admissionStep("storageReservation", () =>
+            admitStorage(profile.id, assertGrant, context.first ? "first-turn" : "turn", limit),
+          );
+        }
         if (storage) {
           timing.note("storageQueueMs", storage.queueMs);
           timing.note("storageScanMs", storage.scanMs);
@@ -2819,7 +2825,9 @@ export function createProtectedHttp(options: {
         if (request.signal.aborted) {
           request.signal.throwIfAborted();
         }
-        let currentEntry = context.first?.entry ?? (await chats.readEntry(authority, id));
+        let currentEntry =
+          context.first?.entry ??
+          (await timing.admissionStep("sessionEntry", () => chats.readEntry(authority, id)));
         assertRunChatWritable(currentEntry, context.automationId);
         if (originalTask && context.specialistRetry) {
           const tasks = await chats.readSpecialistTasks(authority, id);
@@ -2998,7 +3006,7 @@ export function createProtectedHttp(options: {
           try {
             // The chat was absent under the creation fence. Settle a previous interrupted upload
             // before a retry, even when the member has removed every attachment from the draft.
-            await settleFiles(false);
+            await timing.admissionStep("stagedFileSettlement", () => settleFiles(false));
             if (attachments) {
               firstAbsent = false;
               await files(async (owned) => {
@@ -3020,9 +3028,9 @@ export function createProtectedHttp(options: {
                 },
               );
             firstAbsent = false;
-            const saved = await (storage
-              ? withTranscriptWriteBudget(storage.charge, save)
-              : save());
+            const saved = await timing.admissionStep("firstMessageCommit", () =>
+              storage ? withTranscriptWriteBudget(storage.charge, save) : save(),
+            );
             firstRecorder = saved.recorder;
             currentEntry = saved.entry;
             storage?.recordCreatedChat(id, chats.scope(authority, id).sessionKey);
@@ -6507,7 +6515,9 @@ export function createProtectedHttp(options: {
             })
           : notFound();
       }
-      const identity = await options.verifyIdentity(request);
+      const identity = await timing.admissionStep("identity", () =>
+        options.verifyIdentity(request),
+      );
       timing.at("identityVerified");
       if (identity.issuer !== options.directory.issuer) {
         return unauthorized();
@@ -6538,10 +6548,9 @@ export function createProtectedHttp(options: {
         request.headers,
         "automations-public-v1",
       );
-      const profile = await resolveProtectedProfile(identity, {
-        env: chats.env,
-        assertCurrent: rawCurrent,
-      });
+      const profile = await timing.admissionStep("profile", () =>
+        resolveProtectedProfile(identity, { env: chats.env, assertCurrent: rawCurrent }),
+      );
       timing.at("memberResolved");
       const assertGrant = () => {
         shutdown.signal.throwIfAborted();
@@ -6570,7 +6579,7 @@ export function createProtectedHttp(options: {
             : { action, ...session },
           { env: chats.env, assertCurrent: assert },
         );
-      if (!(await touch("admit"))) {
+      if (!(await timing.admissionStep("sessionAdmission", () => touch("admit")))) {
         return unauthorized();
       }
       timing.at("accessAdmitted");
@@ -11170,13 +11179,15 @@ export function createProtectedHttp(options: {
         if (firstTurn) {
           requireProfile();
         }
-        const data = await body(
-          request,
-          false,
-          firstTurn && hasClientCapability(request.headers, attachmentsCapability)
-            ? attachmentRequestMaxBytes
-            : maxBodyBytes,
-        );
+        const readBody = () =>
+          body(
+            request,
+            false,
+            firstTurn && hasClientCapability(request.headers, attachmentsCapability)
+              ? attachmentRequestMaxBytes
+              : maxBodyBytes,
+          );
+        const data = firstTurn ? await timing.admissionStep("body", readBody) : await readBody();
         const firstInput = firstTurn && isProtectedFirstTurnRequest(data) ? data : undefined;
         const selection =
           firstInput ?? (!firstTurn && isProtectedCreateChat(data) ? data : undefined);
@@ -11211,9 +11222,11 @@ export function createProtectedHttp(options: {
               title === undefined || title === starter
                 ? chatTitleFromFirstInput(firstInput.text)
                 : title;
-            const entry = await chats.prepareNewEntry(authority, id, firstTitle, selectedAgentId, {
-              firstTurn: true,
-            });
+            const entry = await timing.admissionStep("newSessionEntry", () =>
+              chats.prepareNewEntry(authority, id, firstTitle, selectedAgentId, {
+                firstTurn: true,
+              }),
+            );
             return await postTurn(id, { input: firstInput, entry });
           }
           storage = await admitStorage?.(
@@ -12629,6 +12642,16 @@ export function createProtectedHttp(options: {
       // Do not start a host-wide scan for an invalid route. A partial write still invalidated idle.
       mutationProfile = undefined;
       const issue = publicError(error);
+      if (path === `${base}/chats` && request.method === "GET" && issue.status === 503) {
+        console.info(
+          "[protected-chat-list-unavailable]",
+          JSON.stringify({
+            elapsedMs: timing.elapsedMs(),
+            activeTurns: runs.size,
+            finishedAtSec: Math.round(Date.now() / 1000),
+          }),
+        );
+      }
       if (
         /^\/api\/protected\/v1\/(?:chats\/[^/]+\/(?:feedback|responses\/[^/]+\/(?:feedback|reports))|admin\/(?:reports(?:\/[^/]+)?|telemetry))$/u.test(
           path,

@@ -14,6 +14,12 @@ const request = (model: string) =>
     }),
   );
 
+const noScriptInstruction = {
+  role: "system",
+  content:
+    "Script execution is unavailable in this chat. If asked to run a script, say you cannot run it here. Do not claim that any script ran or invent results.",
+};
+
 test("owner Copilot OAuth translates Responses into the installed SDK stream", async (t) => {
   const model = "gpt-6-luna";
   const summaries: string[] = [];
@@ -32,7 +38,7 @@ test("owner Copilot OAuth translates Responses into the installed SDK stream", a
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-oauth-token");
       assert.deepEqual(JSON.parse(String(init?.body)), {
         model,
-        input: [{ role: "user", content: "Hi" }],
+        input: [noScriptInstruction, { role: "user", content: "Hi" }],
         stream: true,
         store: false,
         reasoning: { effort: "medium", summary: "auto" },
@@ -84,7 +90,7 @@ test("owner inference binds model and destination and refuses to replay provider
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-token");
       assert.deepEqual(JSON.parse(String(init?.body)), {
         model: "owner-model",
-        messages: [{ role: "user", content: "Hi" }],
+        messages: [noScriptInstruction, { role: "user", content: "Hi" }],
         stream: true,
         stream_options: { include_usage: true },
         enable_thinking: false,
@@ -155,6 +161,7 @@ test("owner search continues with the exact host result and opaque provider reas
       dispatches++;
       if (dispatches === 2) {
         assert.deepEqual(body.input, [
+          noScriptInstruction,
           { role: "user", content: "Hi" },
           { ...reasoning, summary: [] },
           { ...idlessReasoning, summary: [] },

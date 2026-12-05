@@ -11,6 +11,11 @@ import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.j
 const requestLimit = 96 * 1024;
 const responseLimit = 4 * 1024 * 1024;
 const searchLimit = 3;
+const noScriptInstruction = {
+  role: "system",
+  content:
+    "Script execution is unavailable in this chat. If asked to run a script, say you cannot run it here. Do not claim that any script ran or invent results.",
+} as const;
 
 type OwnerInferenceAuthority = {
   signal: AbortSignal;
@@ -406,7 +411,7 @@ export function createOwnerWorkerInference(options: {
       throw invalidRequest();
     }
     // Rebuild the provider payload. Guest headers and request options are not authority.
-    const messages = continuation ? [] : textMessages(request.messages);
+    const messages = continuation ? [] : [noScriptInstruction, ...textMessages(request.messages)];
     if (continuation?.output !== undefined) {
       const result: unknown = request.messages.at(-1);
       if (

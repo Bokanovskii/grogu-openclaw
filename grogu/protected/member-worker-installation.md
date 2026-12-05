@@ -28,6 +28,12 @@ The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.
 
+Owner Copilot is a separate media selection. `member-worker-media.py` accepts
+`--owner-copilot` only for `service` composition and only with the pinned OCI
+archive. The owner-capable seed and control media must agree before the guest
+answers owner readiness. Composition does not install these files or switch
+any chat to the worker.
+
 ## Required production cutover
 
 `member-worker-service-v1` has a [native entrypoint](../deploy/member-worker-service.swift), not a prototype flag.

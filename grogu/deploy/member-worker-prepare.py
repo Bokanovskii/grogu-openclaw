@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -29,6 +30,7 @@ RELAY_FILES = (
     "member_worker_relay_engine.py", "member_worker_relay_network.py",
     "member_worker_relay_ipc.py", "member_worker_relay_proof.py",
 )
+OWNER_RELAY_FILES = RELAY_FILES + ("member_worker_owner_inference.py",)
 
 
 def source_owner(name):
@@ -45,8 +47,9 @@ def service_limits():
     return installer.LIMITS
 
 
-def production_relay_pins(sources, *, copilot_control_proof=False):
-    if not isinstance(sources, dict) or set(sources) != set(RELAY_FILES):
+def production_relay_pins(sources, *, copilot_control_proof=False, owner_image=None):
+    files = OWNER_RELAY_FILES if owner_image is not None else RELAY_FILES
+    if not isinstance(sources, dict) or set(sources) != set(files):
         raise ValueError("Production composition needs its exact admitted relay closure.")
     try:
         tree = ast.parse(sources["member_worker_relay.py"])
@@ -75,6 +78,15 @@ def production_relay_pins(sources, *, copilot_control_proof=False):
             or len(pins["seccompSha256"]) != 64
             or any(c not in "0123456789abcdef" for c in pins["seccompSha256"])):
         raise ValueError("Production relay admission is absent or invalid. Composition remains disabled.")
+    if owner_image is not None:
+        if not isinstance(owner_image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", owner_image):
+            raise ValueError("Owner media needs its exact OCI manifest digest.")
+        return {
+            **pins,
+            "image": "docker.io/library/grogu-runtime@" + owner_image,
+            "copilotControlProof": True,
+            "ownerCopilot": True,
+        }
     if copilot_control_proof:
         return {
             **pins,
@@ -124,8 +136,8 @@ def extract_root(archive_path, destination, limit=DISK_BYTES):
             copy_bounded(source, output, limit)
 
 
-def relay_seed_files(sources, revision):
-    expected = set(RELAY_FILES)
+def relay_seed_files(sources, revision, *, owner_copilot=False):
+    expected = set(OWNER_RELAY_FILES if owner_copilot else RELAY_FILES)
     if (not isinstance(sources, dict) or set(sources) != expected
             or not isinstance(revision, str) or len(revision) != 40
             or any(c not in "0123456789abcdef" for c in revision)):
@@ -150,10 +162,12 @@ def relay_seed_files(sources, revision):
 
 
 def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None,
-                   *, copilot_control_proof=False):
+                   *, copilot_control_proof=False, owner_image=None):
     # NoCloud reads this trusted material from a read-only block device, not a host mount.
     if operation not in ("relay-proof", "service") and (relay_sources is not None or relay_revision is not None):
         raise ValueError("Only the fixed relay proof accepts published relay source.")
+    if owner_image is not None and operation != "service":
+        raise ValueError("Owner orchestration media is service-only.")
     contents = "\n".join("      " + line for line in probe.splitlines())
     control = ""
     if operation:
@@ -171,10 +185,11 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
         source = prefix + source
         if operation in ("relay-proof", "service"):
             if operation == "service":
-                pins = production_relay_pins(relay_sources, copilot_control_proof=copilot_control_proof)
-                if copilot_control_proof:
+                pins = production_relay_pins(relay_sources, copilot_control_proof=copilot_control_proof,
+                                             owner_image=owner_image)
+                if copilot_control_proof or owner_image is not None:
                     source = f"SERVICE_PROOF_PINS = {pins!r}\n" + source
-            control += relay_seed_files(relay_sources, relay_revision)
+            control += relay_seed_files(relay_sources, relay_revision, owner_copilot=owner_image is not None)
             pins = {name: hashlib.sha256(text.encode()).hexdigest()
                     for name, text in relay_sources.items()}
             pins["member_worker_resources.py"] = hashlib.sha256(resources).hexdigest()
@@ -250,12 +265,12 @@ write_files:
 
 
 def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None,
-               *, copilot_control_proof=False):
+               *, copilot_control_proof=False, owner_image=None):
     seed = stage / "seed"
     seed.mkdir(mode=0o700)
     probe = Path(__file__).with_name("member-worker-health.py").read_text()
     user_data = seed_user_data(probe, operation, manifest_sha, relay_sources, relay_revision,
-                              copilot_control_proof=copilot_control_proof)
+                              copilot_control_proof=copilot_control_proof, owner_image=owner_image)
     (seed / "user-data").write_text(user_data)
     instance = ("member-worker-service-" + hashlib.sha256(user_data.encode()).hexdigest()
                 if operation == "service" else "grogu-native-prototype-v1")

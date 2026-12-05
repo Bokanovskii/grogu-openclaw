@@ -63,6 +63,20 @@ COPILOT_SERVICE_RELAY_SOURCE = (
     },
 )
 COPILOT_SERVICE_ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"
+OWNER_SERVICE_RELAY_SOURCE = (
+    "88f4c45a7499c8f3ffe8ed3c82637cc7a3ef38dc",
+    {
+        **COPILOT_SERVICE_RELAY_SOURCE[1],
+        "member_worker_relay.py": "2c8c90e57e5cf81fc97b96b9b02c0cb852bbc646140720f136b70513ead8a261",
+        "member_worker_relay_engine.py": "f5d8261fb3354fed434a7872081228db2ff08c3e62084612ea5c72bcfb937378",
+        "member_worker_relay_protocol.py": "80c6e0ff5d19272e744b22c4336c209458cfccc062a35fc70f62ba5f82083bb1",
+        "member_worker_owner_inference.py": "b197320cd980429c5672a286942907b59ce3c2f792073739ee1fc94b328a0d0d",
+    },
+)
+OWNER_SERVICE_OCI = (
+    "sha256:befbd89942f71b17198145b2aed0e19c6efa993b4973f46c532dcdc296ce70b4",
+    "e1c526a0253920ebac03f9aaff360043fe6ed89eb052316af19a058b6cafa1a2",
+)
 
 
 def digest(path):
@@ -110,9 +124,10 @@ def safe_entries(archive, limit=LIMIT):
     return entries
 
 
-def fetch_relay_sources(owner, revision, pins):
+def fetch_relay_sources(owner, revision, pins, *, owner_copilot=False):
+    files = owner.OWNER_RELAY_FILES if owner_copilot else owner.RELAY_FILES
     if (not isinstance(pins, dict)
-            or set(pins) != set(owner.RELAY_FILES) | {"member_worker_resources.py"}
+            or set(pins) != set(files) | {"member_worker_resources.py"}
             or not isinstance(revision, str) or len(revision) != 40
             or any(c not in "0123456789abcdef" for c in revision)
             or any(not isinstance(value, str) or len(value) != 64
@@ -125,7 +140,7 @@ def fetch_relay_sources(owner, revision, pins):
         raise ValueError("The shared resource owner differs from the proof source pin.")
     sources = {}
     deadline = time.monotonic() + 300
-    for name in sorted(owner.RELAY_FILES):
+    for name in sorted(files):
         if time.monotonic() >= deadline:
             raise ValueError("Relay source download exceeded its total deadline.")
         url = f"https://raw.githubusercontent.com/Bokanovskii/grogu-openclaw/{revision}/grogu/deploy/{name}"
@@ -140,7 +155,7 @@ def fetch_relay_sources(owner, revision, pins):
 
 
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
-            browser_proof_artifact=None, *, copilot_control_proof=False):
+            browser_proof_artifact=None, *, copilot_control_proof=False, owner_copilot=False):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise ValueError("Use the native operator Mac without sudo.")
     if browser_proof_artifact is not None:
@@ -151,6 +166,13 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
                                   or browser_proof_artifact is not None):
         raise ValueError("The fixed Copilot control proof requires a separate admitted relay closure.")
     production = operation == "service"
+    owner_image = None
+    if owner_copilot:
+        if not production or copilot_control_proof:
+            raise ValueError("Select owner orchestration only for service media.")
+        if inputs_sha != OWNER_SERVICE_OCI[1]:
+            raise ValueError("Owner orchestration requires its exact qualified OCI archive.")
+        owner_image = OWNER_SERVICE_OCI[0]
     if production:
         if not stage.is_absolute() or stage.exists() or stage.is_symlink():
             raise ValueError("Production composition requires a new private stage, never a prototype.")
@@ -180,11 +202,13 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
-    if copilot_control_proof:
+    if owner_copilot:
+        revision, pins = OWNER_SERVICE_RELAY_SOURCE
+    elif copilot_control_proof:
         revision, pins = COPILOT_SERVICE_RELAY_SOURCE if production else COPILOT_RELAY_SOURCE
     else:
         revision, pins = RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS
-    relay_sources = (fetch_relay_sources(owner, revision, pins)
+    relay_sources = (fetch_relay_sources(owner, revision, pins, owner_copilot=owner_copilot)
                      if operation in ("relay-proof", "service") else None)
     if browser_proof_artifact is not None:
         try:
@@ -197,8 +221,9 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     limits = owner.service_limits() if production else None
     media_limit = limits["control.iso"] if production else LIMIT
     if production:
-        pins = owner.production_relay_pins(relay_sources, copilot_control_proof=copilot_control_proof)
-        if (pins.get("copilotControlProof") is True) != copilot_control_proof:
+        pins = owner.production_relay_pins(relay_sources, copilot_control_proof=copilot_control_proof,
+                                          owner_image=owner_image)
+        if (pins.get("copilotControlProof") is True) != (copilot_control_proof or owner_copilot):
             raise ValueError("Service relay pins differ from the selected Copilot proof mode.")
         admitted_digest = pins["image"].removeprefix("docker.io/library/grogu-runtime@")
         if image_digest and image_digest != admitted_digest:
@@ -262,8 +287,10 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
             "operation": operation, "files": files}
     if image_digest:
         data["imageDigest"] = image_digest
-    if copilot_control_proof:
+    if copilot_control_proof or owner_copilot:
         data["copilotControlProof"] = True
+    if owner_copilot:
+        data["ownerCopilot"] = True
     manifest.write_text(json.dumps(data, sort_keys=True))
     subprocess.run([
         "/usr/bin/hdiutil", "makehybrid", "-iso", "-joliet", "-default-volume-name",
@@ -277,7 +304,8 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     owner.write_seed(stage, operation=operation, manifest_sha=digest(manifest),
                      relay_sources=relay_sources,
                      relay_revision=revision if relay_sources is not None else None,
-                     copilot_control_proof=production and copilot_control_proof)
+                     copilot_control_proof=production and copilot_control_proof,
+                     owner_image=owner_image)
     for path in directory.iterdir():
         path.unlink()
     directory.rmdir()
@@ -356,13 +384,15 @@ if __name__ == "__main__":
                         help="Exact admitted per-job browser artifact; operator relay-proof only.")
     parser.add_argument("--copilot-control-proof", action="store_true",
                         help="Select the fixed SDK control proof for relay-proof or service media.")
+    parser.add_argument("--owner-copilot", action="store_true",
+                        help="Select the exact qualified OCI and relay closure for owner orchestration.")
     parser.add_argument("--refresh-seed", action="store_true")
     parser.add_argument("--export-plan", action="store_true")
     args = parser.parse_args()
     try:
         if (args.refresh_seed or args.export_plan) and (args.inputs or args.inputs_sha256 or args.recipe
                                                       or args.image_digest or args.browser_proof_artifact
-                                                      or args.copilot_control_proof):
+                                                      or args.copilot_control_proof or args.owner_copilot):
             raise ValueError("Seed refresh and plan export do not accept build inputs.")
         if args.export_plan:
             if args.operation != "apt-plan" or args.refresh_seed:
@@ -373,6 +403,6 @@ if __name__ == "__main__":
         else:
             prepare(args.stage, args.operation, args.inputs, args.inputs_sha256, args.recipe,
                     args.image_digest, args.browser_proof_artifact,
-                    copilot_control_proof=args.copilot_control_proof)
+                    copilot_control_proof=args.copilot_control_proof, owner_copilot=args.owner_copilot)
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"Control media preparation failed: {error}")

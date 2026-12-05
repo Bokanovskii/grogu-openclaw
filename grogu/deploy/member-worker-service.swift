@@ -546,6 +546,9 @@ final class WorkerService: VMOwner {
   let disk: Int32
   let peer: PeerIdentity
   let console: Pipe
+  #if MEMBER_WORKER_TEST
+  var proofConsole: (@Sendable (Data) -> Void)?
+  #endif
   var accepting: DispatchSourceRead?
   var clients = Set<Int32>()
   var guests: [Int32: VZVirtioSocketConnection] = [:]
@@ -567,9 +570,17 @@ final class WorkerService: VMOwner {
   }
 
   func run() {
-    // Drain without retaining or printing guest/member content.
+    #if MEMBER_WORKER_TEST
+    let proofConsole = self.proofConsole
+    #endif
     console.fileHandleForReading.readabilityHandler = { handle in
-      _ = handle.availableData
+      let bytes = handle.availableData
+      #if MEMBER_WORKER_TEST
+      proofConsole?(bytes)
+      #else
+      // Installed workers never retain or print guest/member content.
+      _ = bytes
+      #endif
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(120)) {
       if self.starting { self.finish(code: 124, message: "Worker boot deadline expired.") }

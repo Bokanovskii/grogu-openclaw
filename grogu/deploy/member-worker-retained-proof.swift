@@ -35,7 +35,8 @@ enum RetainedWorkerProof {
     do {
       umask(0o077)
       let args = CommandLine.arguments
-      try require(args.count == 5 && args[1].hasPrefix("/") && args[2].hasPrefix("/") && getuid() != 0
+      try require((args.count == 5 || args.count == 6) && args[1].hasPrefix("/")
+        && args[2].hasPrefix("/") && getuid() != 0
         && getuid() == geteuid() && VZVirtualMachine.isSupported,
         "Use an absolute private proof stage on a native unprivileged arm64 host.")
       let stage = URL(fileURLWithPath: args[1], isDirectory: true)
@@ -44,6 +45,9 @@ enum RetainedWorkerProof {
       let inputs = URL(fileURLWithPath: args[2], isDirectory: true)
       let phase = args[3]
       try require(phase == "old" || phase == "next", "Unknown proof boot.")
+      let previousOwnerMedia = args.count == 6
+      try require(!previousOwnerMedia || (phase == "old" && args[5] == "--previous-owner-media"),
+        "Unexpected retained proof mode.")
       guard let listener = Int32(args[4]), listener > STDERR_FILENO else {
         throw WorkerError.refused("The private diagnostic listener is missing.")
       }
@@ -71,7 +75,7 @@ enum RetainedWorkerProof {
       guard let boot = configuration.bootLoader as? VZLinuxBootLoader else {
         throw WorkerError.refused("The retained boot configuration changed.")
       }
-      if phase == "old" {
+      if phase == "old" && !previousOwnerMedia {
         // The admitted old guest still starts the legacy unit.
         let legacyMask = " systemd.mask=grogu-member-worker.service"
         try require(boot.commandLine.hasSuffix(legacyMask), "The retained boot configuration changed.")

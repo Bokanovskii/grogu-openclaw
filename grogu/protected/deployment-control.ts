@@ -498,7 +498,7 @@ function bindRuntimeDisclosureFence(
           ? new ProtectedError(
               503,
               "unavailable",
-              "Main privacy could not be confirmed. Try again.",
+              "The chat disclosure fence could not be confirmed. Try again.",
             )
           : new Error("The live public disclosure fence was lost or refused.");
       const refuse = () => disconnected.abort(fail);

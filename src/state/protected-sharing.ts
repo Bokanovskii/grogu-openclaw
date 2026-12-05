@@ -408,13 +408,12 @@ export function readProtectedChatShare(
     : undefined;
 }
 
-/** Returns the existing or new link; undefined when the owner is no longer an approved member. */
+/** A pinned creation must insert a new link and write its pin in the same transaction. */
 export function createProtectedChatShare(
   database: OpenClawStateDatabase,
   input: ChatRef & { now: number; storageOverheadBytes: number },
-):
-  | { created: boolean; share: ProtectedChatShareRecord; entries: ProtectedStoredDataEntry[] }
-  | undefined {
+  writePin?: (db: DatabaseSync) => void,
+) {
   ensureProtectedSharingSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -423,7 +422,7 @@ export function createProtectedChatShare(
       }
       const existing = readShare(db, input);
       if (existing) {
-        return { created: false, share: existing, entries: [] };
+        return writePin ? undefined : { created: false, share: existing, entries: [] };
       }
       executeSqliteQuerySync(
         db,
@@ -434,6 +433,7 @@ export function createProtectedChatShare(
           created_at: input.now,
         }),
       );
+      writePin?.(db);
       return {
         created: true,
         share: readShare(db, input)!,

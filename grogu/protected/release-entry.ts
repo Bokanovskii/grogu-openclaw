@@ -7,7 +7,7 @@ import {
   personalConnectionsSettingsPath,
   proxyDisclosureHeader,
   runtimeDisclosureHeader,
-  settingsFenceDisclosureKind,
+  entryFenceReadyKind,
   stripPrivateDisclosureHeaders,
   targetDisclosureHeader,
   type ProtectedChatDisclosureKind,
@@ -269,17 +269,19 @@ export function createProtectedReleaseEntry(options: {
         if (disclosures && !onSettled) {
           throw new Error("The public disclosure proxy requires response settlement.");
         }
-        // The Settings response contains only consent flags. Waiting for its own
-        // response as a potential chat disclosure would deadlock the privacy fence.
+        // These responses contain no chat content and must not wait on their own settlement.
         const settingsUpdate =
           request.method === "PUT" &&
           path === `/api/protected/v1${personalConnectionsSettingsPath}`;
         const settingsDiscovery = request.method === "GET" && path === "/api/protected/v1/me";
-        const publicRequest = onSettled && disclosures?.begin(onSettled, !settingsUpdate);
+        const shareRefresh =
+          request.method === "POST" && /^\/api\/protected\/v1\/chats\/[^/]+\/share$/u.test(path);
+        const publicRequest =
+          onSettled && disclosures?.begin(onSettled, !settingsUpdate && !shareRefresh);
         if (publicRequest && disclosures) {
           headers.set(proxyDisclosureHeader, publicRequest.id);
-          if (settingsUpdate || settingsDiscovery) {
-            headers.set(kindDisclosureHeader, settingsFenceDisclosureKind);
+          if (settingsUpdate || settingsDiscovery || shareRefresh) {
+            headers.set(kindDisclosureHeader, entryFenceReadyKind);
           }
           const generation = disclosures.generation();
           if (generation) {

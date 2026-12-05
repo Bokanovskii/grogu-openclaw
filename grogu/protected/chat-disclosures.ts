@@ -20,7 +20,8 @@ export const runtimeDisclosureHeader = "x-grogu-disclosure-runtime-request";
 export const targetDisclosureHeader = "x-grogu-disclosure-target";
 export const kindDisclosureHeader = "x-grogu-disclosure-kind";
 export const personalConnectionsSettingsPath = "/account/personal-connections";
-export const settingsFenceDisclosureKind = "settings-fence-v1";
+// Keep the existing wire value; the entry advertises readiness per route.
+export const entryFenceReadyKind = "settings-fence-v1";
 
 export function stripPrivateDisclosureHeaders(headers: Headers) {
   headers.delete(proxyDisclosureHeader);

@@ -67,6 +67,7 @@ import {
 } from "../../src/config/sessions/session-entry-read-runtime.js";
 import { readDurableTranscriptPrefix } from "../../src/config/sessions/session-transcript-events.js";
 import { readTranscriptStatsAsync } from "../../src/config/sessions/session-transcript-stats.js";
+import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
 import { readSessionTransientLifetime } from "../../src/config/sessions/session-transient-lifetime.js";
 import {
   inspectTransientSessionEntries,
@@ -96,6 +97,7 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
+import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import {
@@ -110,7 +112,7 @@ import type {
   ProtectedChatWriteAdmission,
 } from "./chat-disclosures.js";
 import { removeChatFilesDirectory } from "./chat-files.js";
-import { ProtectedError, publicError } from "./errors.js";
+import { ProtectedError, publicError, unavailable } from "./errors.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
@@ -137,7 +139,11 @@ import {
   withActivityFile,
   type Widget,
 } from "./tool-events.js";
-import { readVerifiedTranscriptPrefix, type TranscriptPrefix } from "./transcript-prefix.js";
+import {
+  digestTranscriptRecords,
+  readVerifiedTranscriptPrefix,
+  type TranscriptPrefix,
+} from "./transcript-prefix.js";
 
 export type ProtectedChatAuthority = { profileId: string; assertCurrent: () => void };
 
@@ -1850,10 +1856,14 @@ export function createProtectedChats(options: {
     async readPinnedSharedChat(
       authority: ProtectedChatAuthority,
       id: string,
-      reference: TranscriptPrefix & { generation: string; title: string; updatedAt: number },
+      reference: ProtectedChatSharePin,
     ): Promise<ProtectedChat | undefined> {
       const entry = await readEntry(authority, id);
-      if (!isOrdinaryProtectedChat(entry) || (await isOwnerPrivate(authority, id))) {
+      if (
+        entry.protectedShareDisclosureEpoch !== reference.epoch ||
+        !isOrdinaryProtectedChat(entry) ||
+        (await isOwnerPrivate(authority, id))
+      ) {
         return undefined;
       }
       const events = await readDurableTranscriptPrefix(
@@ -1877,6 +1887,102 @@ export function createProtectedChats(options: {
           status ? { id: messageId, role, text, status } : { id: messageId, role, text },
         ),
       };
+    },
+    withRefreshedSharePin<T>(
+      authority: ProtectedChatAuthority,
+      id: string,
+      lifecycleRevision: string,
+      signal: AbortSignal,
+      publish: (pin: ProtectedChatSharePin) => Promise<T>,
+    ): Promise<T> {
+      const target = { ...scope(authority, id), sessionId: id };
+      return runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [id, target.sessionKey],
+        signal,
+        run: async () => {
+          const entry = await readEntry(authority, id);
+          const owns = (current: InternalSessionEntry) =>
+            isExactProtectedOrdinaryChat(current, authority.profileId, id, lifecycleRevision);
+          if (!owns(entry) || (await isOwnerPrivate(authority, id))) {
+            return missing();
+          }
+          const { generation, maxSeq } = await readSessionTranscriptWatermarkAsync(target);
+          const { eventCount, maxSeq: statsSeq } = await readTranscriptStatsAsync(target);
+          const events =
+            generation && maxSeq === statsSeq
+              ? await readDurableTranscriptPrefix(target, { generation, eventCount })
+              : undefined;
+          if (!generation || !events) {
+            throw new ProtectedError(
+              409,
+              "share_cutoff_unavailable",
+              "No committed chat history is available to share.",
+            );
+          }
+          const { title, updatedAt } = summary(entry);
+          const pin = {
+            epoch: randomUUID(),
+            generation,
+            eventCount,
+            digest: digestTranscriptRecords(events),
+            title,
+            updatedAt,
+          };
+          let cutoffCommitted = false;
+          await patchSessionEntryCore(
+            target,
+            (current) =>
+              owns(current) &&
+              current.updatedAt === updatedAt &&
+              current.displayName === entry.displayName &&
+              current.protectedShareDisclosureEpoch === entry.protectedShareDisclosureEpoch
+                ? { protectedShareDisclosureEpoch: pin.epoch }
+                : null,
+            {
+              preserveActivity: true,
+              requireWriteSuccess: true,
+              skipMaintenance: true,
+              workerGuard: {
+                assertCurrent: authority.assertCurrent,
+                shouldCommitIf: {
+                  kind: "transcript",
+                  sessionId: id,
+                  generation,
+                  leafEntryId: null,
+                },
+              },
+              onCommitted: (committed, predicate) => {
+                cutoffCommitted =
+                  committed.protectedShareDisclosureEpoch === pin.epoch &&
+                  predicate?.watermark.maxSeq === maxSeq;
+              },
+            },
+          );
+          if (!cutoffCommitted) {
+            unavailable(
+              "The service could not confirm the committed share cutoff. Try sharing again.",
+            );
+          }
+          authority.assertCurrent();
+          // A failed shared write must leave the native epoch in place: the old view cannot match it.
+          const result = await publish(pin);
+          const current = await readEntry(authority, id);
+          const retained = await readDurableTranscriptPrefix(target, pin);
+          if (
+            !owns(current) ||
+            current.protectedShareDisclosureEpoch !== pin.epoch ||
+            !retained ||
+            !readVerifiedTranscriptPrefix(retained, pin)
+          ) {
+            unavailable(
+              "The service could not verify the refreshed chat share. Try sharing again.",
+            );
+          }
+          authority.assertCurrent();
+          return result;
+        },
+      });
     },
     capacityEntries,
     async saveContextBudget(

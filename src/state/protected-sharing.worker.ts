@@ -1,3 +1,9 @@
+import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
+import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
+import {
+  runOpenClawStateWriteTransaction,
+  type OpenClawStateDatabase,
+} from "./openclaw-state-db.js";
 import {
   followProtectedAutomation,
   listProtectedAutomationPublications,
@@ -9,6 +15,12 @@ import {
   unfollowProtectedAutomation,
   unpublishProtectedAutomation,
 } from "./protected-automation-sharing.js";
+import {
+  matchesProtectedChatShare,
+  writeProtectedChatSharePin,
+  type ProtectedChatShareExpectation,
+  type ProtectedChatSharePin,
+} from "./protected-chat-share-view.js";
 import { listProtectedPublicAutomations } from "./protected-public-automations.js";
 import {
   claimProtectedChatShare,
@@ -28,6 +40,36 @@ import {
   resolveProtectedChatShare,
 } from "./protected-sharing.js";
 import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operation-registry.js";
+
+function refreshProtectedChatSharePin(
+  database: OpenClawStateDatabase,
+  input: ProtectedChatShareExpectation & { shareId: string; pin: ProtectedChatSharePin },
+): boolean {
+  const admit = (stage: "transaction" | "commit") =>
+    requestSqliteWorkerOperationAdmission({ stage, facts: input });
+  admit("transaction");
+  return runOpenClawStateWriteTransaction(
+    (current) => {
+      const { db } = current;
+      const link = resolveProtectedChatShare(current, {
+        profileId: input.ownerProfileId,
+        shareId: input.shareId,
+      });
+      if (
+        !isSqliteStorageValueEncryptionStrict(db) ||
+        link?.access !== "owner" ||
+        !matchesProtectedChatShare(link, input)
+      ) {
+        return false;
+      }
+      writeProtectedChatSharePin(db, input, input.pin);
+      admit("commit");
+      return true;
+    },
+    { path: database.path },
+    { operationLabel: "protected.sharing.share.refreshPin" },
+  );
+}
 
 export const protectedSharingOperations = {
   "protectedSharing.reserveOwnerPrivateChat": (
@@ -56,8 +98,27 @@ export const protectedSharingOperations = {
   ) => isProtectedChatOwnerPrivate(open().db, input),
   "protectedSharing.read": (input: Parameters<typeof readProtectedChatShare>[1], { open }) =>
     readProtectedChatShare(open(), input),
-  "protectedSharing.create": (input: Parameters<typeof createProtectedChatShare>[1], { open }) =>
-    createProtectedChatShare(open(), input),
+  "protectedSharing.create": (
+    input: Parameters<typeof createProtectedChatShare>[1] & { pin?: ProtectedChatSharePin },
+    { open },
+  ) => {
+    const { pin } = input;
+    if (!pin) {
+      return createProtectedChatShare(open(), input);
+    }
+    requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: input });
+    return createProtectedChatShare(open(), input, (db) => {
+      if (!isSqliteStorageValueEncryptionStrict(db)) {
+        throw new Error("Pinned sharing requires strict protected storage.");
+      }
+      writeProtectedChatSharePin(db, input, pin);
+      requestSqliteWorkerOperationAdmission({ stage: "commit", facts: input });
+    });
+  },
+  "protectedSharing.refreshPin": (
+    input: Parameters<typeof refreshProtectedChatSharePin>[1],
+    { open },
+  ) => refreshProtectedChatSharePin(open(), input),
   "protectedSharing.delete": (input: Parameters<typeof deleteProtectedChatShare>[1], { open }) =>
     deleteProtectedChatShare(open(), input),
   "protectedSharing.removeRecipient": (

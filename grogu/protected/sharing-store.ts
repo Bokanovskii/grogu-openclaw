@@ -37,7 +37,9 @@ export async function runProtectedSharing<Key extends keyof Operations>(
       },
       ...(type === "protectedSharing.reserveOwnerPrivateChat" ||
       type === "protectedSharing.markExistingChatPrivate" ||
-      type === "protectedSharing.disableMainMessagesConsent"
+      type === "protectedSharing.disableMainMessagesConsent" ||
+      type === "protectedSharing.refreshPin" ||
+      type === "protectedSharing.create"
         ? {
             createAdmission: () => ({
               nativeLocations: [context.admission.databasePath],
@@ -46,12 +48,12 @@ export async function runProtectedSharing<Key extends keyof Operations>(
                   (request.stage !== "transaction" && request.stage !== "commit") ||
                   !isDeepStrictEqual(request.facts, input)
                 ) {
-                  throw new Error("Owner-private chat write admission is invalid.");
+                  throw new Error("Protected sharing write admission is invalid.");
                 }
                 context.admission.assertCurrent();
                 assertCurrent();
                 if (!grant()) {
-                  throw new Error("Owner-private chat write admission expired.");
+                  throw new Error("Protected sharing write admission expired.");
                 }
               }),
             }),

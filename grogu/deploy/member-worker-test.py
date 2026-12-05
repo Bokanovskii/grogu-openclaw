@@ -425,11 +425,11 @@ class BootstrapTests(unittest.TestCase):
                 boot.reply(ready)
             self.assertIs(boot.shutdown(), True)
 
-    def test_installed_engine_reuse_admits_exact_bytes_and_refuses_changed_or_extra_paths(self):
+    def test_installed_engine_reuse_repairs_owned_bytes_and_refuses_unknown_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory).resolve()
-            archive_path, installed = directory / "engine.tar", directory / "installed"
-            with tarfile.open(archive_path, "w") as archive:
+            archive_path, installed = directory / "engine.tgz", directory / "installed"
+            with tarfile.open(archive_path, "w:gz") as archive:
                 entry = tarfile.TarInfo("bin/engine")
                 entry.mode, entry.size = 0o755, 3
                 archive.addfile(entry, io.BytesIO(b"abc"))
@@ -448,15 +448,17 @@ class BootstrapTests(unittest.TestCase):
                     control.extract(archive_path, installed, reuse=True)
                 self.assertEqual((installed / "bin").stat().st_mode & 0o777, 0o777)
                 (installed / "bin").chmod(0o755)
-                (installed / "bin/engine").write_bytes(b"xyz")
-                with self.assertRaisesRegex(ValueError, "Installed engine bytes changed"):
+                for damaged in (b"\0\0\0", b"a", b"abcd"):
+                    (installed / "bin/engine").write_bytes(damaged)
                     control.extract(archive_path, installed, reuse=True)
-                self.assertEqual((installed / "bin/engine").read_bytes(), b"xyz")
-                (installed / "bin/engine").write_bytes(b"abc")
+                    self.assertEqual((installed / "bin/engine").read_bytes(), b"abc")
+                    self.assertEqual((installed / "bin/engine").stat().st_mode & 0o777, 0o755)
+                (installed / "bin/engine").write_bytes(b"xyz")
                 (installed / "unexpected").write_bytes(b"unknown")
                 with self.assertRaisesRegex(ValueError, "unknown paths"):
                     control.extract(archive_path, installed, reuse=True)
                 self.assertTrue((installed / "unexpected").exists())
+                self.assertEqual((installed / "bin/engine").read_bytes(), b"xyz")
 
     def test_production_payload_refuses_extra_links_and_actual_slot_overflow(self):
         limits = prepare.service_limits()

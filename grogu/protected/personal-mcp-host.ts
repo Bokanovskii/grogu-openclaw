@@ -30,10 +30,7 @@ type FixedReader = Omit<Connector, "operator"> &
 
 type ReviewedMessages = Pick<LocalForegroundMessagesConversation, "reviewedConversation">;
 type MessagesReader = FixedReader &
-  (
-    | (ReviewedMessages & { main?: MainRegistration })
-    | ({ main: MainRegistration } & Partial<ReviewedMessages>)
-  ) & { mainOnly?: true };
+  Partial<ReviewedMessages> & { main?: MainRegistration; mainOnly?: true };
 
 type CalendarReader = FixedReader &
   Pick<LocalForegroundCalendarList, "selectedCalendars"> & {

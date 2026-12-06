@@ -218,7 +218,6 @@ import {
   createProtectedAutomationConversations,
 } from "./automation-conversations.js";
 import {
-  bindFreshScheduledOccurrence,
   writeProtectedScheduledCustody,
   canReadProtectedIsolatedAutomationRunChat,
   listProtectedAutomationLifecycleRuns,
@@ -383,7 +382,11 @@ import {
   PRIVATE_CONNECTOR_COPILOT_MODEL,
   type LocalMainConnectorHost,
 } from "./main-connector-grant.js";
-import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
+import {
+  MAIN_CONNECTOR_TOOL_NAMES,
+  type MainConnectorBindings,
+  type MainConnectorToolName,
+} from "./main-connector-tools/contract.js";
 import {
   createProtectedMaintenance,
   isProtectedMaintenanceControl,
@@ -1323,6 +1326,58 @@ export function createProtectedHttp(options: {
     localForegroundRecentMessages ??
     syntheticForegroundRecentMessages;
   const foregroundMessages = messagesSource && createForegroundRecentMessages(messagesSource);
+  // Native owner chats get the owner's connectors as ordinary tools. Binding is synchronous so
+  // opening a chat waits on no connector I/O; each call reads lazily and may repeat.
+  const bindNativeOwnerConnectors = (authority: {
+    profileId: string;
+    sessionHash: string;
+    runId: string;
+    expiresAt: number;
+    signal: AbortSignal;
+    assertCurrent: () => void;
+    revalidate: () => Promise<void>;
+  }): MainConnectorBindings | undefined => {
+    const readers = new Map<MainConnectorToolName, (signal: AbortSignal) => Promise<string>>();
+    const messages = foregroundMessages?.prepareOwnerRead(authority);
+    if (messages) {
+      readers.set("recent_messages", (signal) => messages.read(signal));
+    }
+    if (ownerGmail?.canSearch(authority.profileId)) {
+      const gmail = ownerGmail;
+      readers.set("gmail_search_threads", async (signal) => {
+        const read = await gmail.prepareMainInboxRead({
+          ...authority,
+          signal: AbortSignal.any([authority.signal, signal]),
+        });
+        if (!read) {
+          throw new Error("Owner Gmail is unavailable.");
+        }
+        return await read.read(signal);
+      });
+    }
+    if (!readers.size) {
+      return undefined;
+    }
+    return {
+      names: MAIN_CONNECTOR_TOOL_NAMES.filter((name) => readers.has(name)),
+      async read(name, toolSignal) {
+        const signal = toolSignal ?? authority.signal;
+        authority.assertCurrent();
+        const reader = readers.get(name);
+        try {
+          if (!reader) {
+            return { status: "unavailable" };
+          }
+          return { status: "ok", text: await reader(signal) };
+        } catch {
+          signal.throwIfAborted();
+          authority.assertCurrent();
+          return { status: "unavailable" };
+        }
+      },
+      assertReleaseCurrent: () => authority.assertCurrent(),
+    };
+  };
   const reviewedConversation = localForegroundMessagesReader?.reviewedConversation;
   const conversationSource =
     localForegroundMessagesReader && reviewedConversation
@@ -2462,7 +2517,6 @@ export function createProtectedHttp(options: {
     automationOwner?: true;
     personalMcpEligible?: boolean;
     closeScheduledPersonalRead?: () => void;
-    revalidateNativeScheduledRead?: () => Promise<void>;
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
     assertCurrent: () => void;
@@ -4137,62 +4191,73 @@ export function createProtectedHttp(options: {
                         }
                       : {}),
                     ...(!sessionEntry.protectedSideForkedAt && {
-                        nativeHistory: context.automationRunId ? [] : before.messages,
-                        nativeOwner: context.interactiveOwner ?? context.automationOwner,
-                        assertNativePrimaryAccount: serverAccount?.assertCurrent,
-                        ...(context.interactiveOwner &&
-                          input.provider === "sparky" && {
-                            prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
-                              const luna = "gpt-6-luna";
-                              let account: Awaited<ReturnType<typeof modelAccounts.prepare>>;
-                              let candidate: ProtectedCopilotModel | undefined;
-                              try {
-                                account = await modelAccounts.prepare(accountAuthority, {
-                                  modelId: luna,
-                                });
-                                candidate = (
-                                  await fetchServerCopilotModels(
-                                    request,
-                                    account,
-                                    undefined,
-                                    fallbackSignal,
-                                  )
-                                ).find(({ model: candidateModel }) => candidateModel.id === luna);
-                              } catch (error) {
-                                if (
-                                  error instanceof ProtectedError &&
-                                  (error.code === "model_account_reconnect_required" ||
-                                    error.code === "provider_auth_failed" ||
-                                    error.code === "provider_credential_expired")
-                                ) {
-                                  return;
-                                }
-                                throw error;
-                              }
-                              if (!candidate) {
+                      nativeHistory: context.automationRunId ? [] : before.messages,
+                      nativeOwner: context.interactiveOwner ?? context.automationOwner,
+                      ...((context.interactiveOwner || context.automationOwner) &&
+                        context.automationContextAccess !== "isolated" && {
+                          nativeConnectors: bindNativeOwnerConnectors({
+                            profileId: profile.id,
+                            sessionHash: run.sessionHash ?? `run:${run.id}`,
+                            runId: run.id,
+                            expiresAt: Date.now() + protectedTurnTimeoutMs,
+                            signal,
+                            assertCurrent: assertRun,
+                            revalidate: checkRun,
+                          }),
+                        }),
+                      assertNativePrimaryAccount: serverAccount?.assertCurrent,
+                      ...(context.interactiveOwner &&
+                        input.provider === "sparky" && {
+                          prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
+                            const luna = "gpt-6-luna";
+                            let account: Awaited<ReturnType<typeof modelAccounts.prepare>>;
+                            let candidate: ProtectedCopilotModel | undefined;
+                            try {
+                              account = await modelAccounts.prepare(accountAuthority, {
+                                modelId: luna,
+                              });
+                              candidate = (
+                                await fetchServerCopilotModels(
+                                  request,
+                                  account,
+                                  undefined,
+                                  fallbackSignal,
+                                )
+                              ).find(({ model: candidateModel }) => candidateModel.id === luna);
+                            } catch (error) {
+                              if (
+                                error instanceof ProtectedError &&
+                                (error.code === "model_account_reconnect_required" ||
+                                  error.code === "provider_auth_failed" ||
+                                  error.code === "provider_credential_expired")
+                              ) {
                                 return;
                               }
-                              fallbackSignal.throwIfAborted();
-                              await checkRun();
-                              await account.revalidateOwnSelection();
-                              assertRun();
-                              account.assertCurrent();
-                              const fallback = withThinking(candidate.model);
-                              fallbackServerAccount = account;
-                              input.fallback = {
-                                provider: fallback.provider,
-                                model: fallback.id,
-                                credential: account.credential,
-                                assertCurrent: account.assertCurrent,
-                                copilotModel: candidate,
-                                thinking: fallback.thinking?.default,
-                                contextSize: fallback.contextSizes?.default,
-                              };
-                              return input.fallback;
-                            },
-                          }),
-                        revalidateNativeScheduledRead: context.revalidateNativeScheduledRead,
-                      }),
+                              throw error;
+                            }
+                            if (!candidate) {
+                              return;
+                            }
+                            fallbackSignal.throwIfAborted();
+                            await checkRun();
+                            await account.revalidateOwnSelection();
+                            assertRun();
+                            account.assertCurrent();
+                            const fallback = withThinking(candidate.model);
+                            fallbackServerAccount = account;
+                            input.fallback = {
+                              provider: fallback.provider,
+                              model: fallback.id,
+                              credential: account.credential,
+                              assertCurrent: account.assertCurrent,
+                              copilotModel: candidate,
+                              thinking: fallback.thinking?.default,
+                              contextSize: fallback.contextSizes?.default,
+                            };
+                            return input.fallback;
+                          },
+                        }),
+                    }),
                     ...(serverAccount?.grant || fallbackServerAccount?.grant
                       ? {
                           hasCappedDelegatedModel: () =>
@@ -5114,7 +5179,6 @@ export function createProtectedHttp(options: {
     releaseChatCreation: (() => void) | undefined,
     researchLane?: ProtectedTopicOutcomeLane,
     closeScheduledPersonalRead?: () => void,
-    revalidateNativeScheduledRead?: () => Promise<void>,
   ) => {
     const definition = automation.definition;
     const managed = isManagedResearchAutomation(member.profileId, automation.id);
@@ -5233,7 +5297,6 @@ export function createProtectedHttp(options: {
       automationRunId: runId,
       automationName: definition.name,
       closeScheduledPersonalRead,
-      revalidateNativeScheduledRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,
       ...(researchLane ? { researchLane } : {}),
@@ -6351,34 +6414,6 @@ export function createProtectedHttp(options: {
               throw new Error("Private scheduled handoff lost its active occurrence.");
             }
           };
-          const nativeOccurrence =
-            trigger === "scheduled" &&
-            admission.contextAccess === "member" &&
-            typeof runScheduledRead !== "function" &&
-            freshStart &&
-            researchStorage &&
-            admitStorage &&
-            isDeepStrictEqual(automationOperator, member)
-              ? freshStart
-              : undefined;
-          let boundOccurrence: ReturnType<typeof bindFreshScheduledOccurrence> | undefined;
-          const revalidateNativeScheduledRead = nativeOccurrence
-            ? async () => {
-                await runAuthority.checkGrant(assertPrivateOccurrence);
-                boundOccurrence ??= bindFreshScheduledOccurrence(
-                  options.stateDir,
-                  nativeOccurrence,
-                  {
-                    member,
-                    signal: shutdown.signal,
-                    assertCurrent: assertPrivateOccurrence,
-                  },
-                );
-                if (!(await boundOccurrence.isCurrent())) {
-                  throw new Error("Private scheduled handoff lost its active occurrence.");
-                }
-              }
-            : undefined;
           const turn = await executeProtectedAutomationTurn(
             member,
             automation,
@@ -6389,7 +6424,6 @@ export function createProtectedHttp(options: {
             chatCreation?.release,
             researchLane,
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
-            revalidateNativeScheduledRead,
           );
           if (turn.hostToolIntent) {
             attemptedPrivateHandoff = true;
@@ -6482,13 +6516,7 @@ export function createProtectedHttp(options: {
                         ({ chatId: privateChatId, sessionKey }) =>
                           admittedStorage.recordCreatedChat(privateChatId, sessionKey),
                         (target, assertNativeCurrent) =>
-                          writeCustody(
-                            intent.nativeWorkerRetired
-                              ? "confirm-private-running"
-                              : "claim-private",
-                            target,
-                            assertNativeCurrent,
-                          ),
+                          writeCustody("claim-private", target, assertNativeCurrent),
                       ),
                     );
                   } finally {

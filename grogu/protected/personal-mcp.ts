@@ -150,10 +150,14 @@ function createForegroundConnectionStatus(
   };
 }
 
+const syntheticConnectionStatus = (revoked: AbortSignal) => ({
+  observe: async () => !revoked.aborted,
+});
+
 function bindMainForegroundRead(
   authority: RunAuthority,
   revoked: AbortSignal,
-  status: NonNullable<ReturnType<typeof createForegroundConnectionStatus>>,
+  status: Readonly<{ observe: (signal: AbortSignal) => Promise<unknown> }>,
   prepare: (authority: RunAuthority) => {
     approval: { id: string };
     complete: PrivatePersonalRead["complete"];
@@ -238,6 +242,26 @@ export function createForegroundRecentMessages(
   return {
     available,
     status,
+    // Native owner chats read through the reader's pinned registration session, not a browser login.
+    prepareOwnerRead(authority: RunAuthority) {
+      const sessionId = admission?.sessionId ?? "";
+      if (!available(authority.profileId, sessionId)) {
+        return undefined;
+      }
+      return bindMainForegroundRead(
+        authority,
+        revoked,
+        status ?? syntheticConnectionStatus(revoked),
+        (current) => {
+          const beforeTs = Math.floor(Date.now() / 1000);
+          return prepare(current, sessionId, {
+            sinceTs: beforeTs - 86_400,
+            beforeTs,
+            limit: PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS,
+          });
+        },
+      );
+    },
     prepare(
       authority: RunAuthority,
       sessionId: string,

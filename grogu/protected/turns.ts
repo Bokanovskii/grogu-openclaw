@@ -156,6 +156,11 @@ import {
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { copilotRateLimited, ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
+import {
+  MAIN_CONNECTOR_PLUGIN_ID,
+  MAIN_CONNECTOR_RESULT_GUIDANCE,
+  type MainConnectorBindings,
+} from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
@@ -237,7 +242,6 @@ export type TurnInput = {
 };
 export type ProtectedHostToolIntent = {
   kind: "host_tool_intent";
-  nativeWorkerRetired?: true;
   toolName: string;
   callId: string;
   arguments: unknown;
@@ -255,7 +259,8 @@ export type ProtectedTurn = {
   nativeOwner?: true;
   assertNativePrimaryAccount?: () => void;
   prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
-  revalidateNativeScheduledRead?: () => Promise<void>;
+  /** Owner connector reads for native chats; never set for isolated automations. */
+  nativeConnectors?: MainConnectorBindings;
   ownerCopilot?: {
     testGrantId?: string;
     scheduled?: true;
@@ -2109,7 +2114,7 @@ export function createCanonicalProtectedTurns(options: {
   scripts?: ProtectedScriptBroker;
   copilotTestWebSearch?: boolean;
   bindTravel?: ReturnType<typeof createProtectedTravelTools>;
-  nativeDispatcher?: "public" | "public-and-private-handoff";
+  nativeDispatcher?: "public";
 }) {
   // The runner still owns session ordering and cancellation. An open remote
   // stream must not spend any other chat's local execution capacity.
@@ -2389,6 +2394,8 @@ export function createCanonicalProtectedTurns(options: {
           revalidateProviderRetry: turn.revalidate,
         });
         credential = requestCredential;
+        const mainConnectors =
+          native && turn.automationContextAccess !== "isolated" ? turn.nativeConnectors : undefined;
         const routing = native ? undefined : turn.routing;
         const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
         const automationTools =
@@ -2540,9 +2547,11 @@ export function createCanonicalProtectedTurns(options: {
           ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
           ...attachmentTools,
           ...(travel ? [travel.name] : []),
+          ...(mainConnectors?.names ?? []),
         ];
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
+          ...(mainConnectors ? [MAIN_CONNECTOR_RESULT_GUIDANCE] : []),
           ...(turn.replyContextText ? [turn.replyContextText] : []),
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
           ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),
@@ -2556,6 +2565,7 @@ export function createCanonicalProtectedTurns(options: {
           ),
         ].join("\n\n");
         const toolRuntimeBindings = {
+          ...(mainConnectors ? { [MAIN_CONNECTOR_PLUGIN_ID]: mainConnectors } : {}),
           ...(attachmentBindings ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings } : {}),
           ...(automationTools ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings } : {}),
           ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
@@ -2643,8 +2653,6 @@ export function createCanonicalProtectedTurns(options: {
                       history: native.history,
                       systemPrompt,
                       tools,
-                      allowPrivateHandoff:
-                        options.nativeDispatcher === "public-and-private-handoff",
                       sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,
                       resolveSparkyKey: options.resolveSparkyKey,
                     });

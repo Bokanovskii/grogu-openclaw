@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { detectMime } from "@openclaw/media-core/mime";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { chatSdkJournalDirectory } from "./chat-files.js";
@@ -157,4 +159,43 @@ export async function* readCommittedSdkJournalEvents(options: {
   if (hash.digest("hex") !== file.sha256) {
     throw new Error("The committed SDK journal events failed checksum verification.");
   }
+}
+
+export async function readCommittedSdkJournalImage(
+  options: Parameters<typeof readCommittedSdkJournalEvents>[0],
+  image: { assetId: string; metadata: { mimeType: string; size: number } },
+) {
+  const { assetId, metadata } = image;
+  let bytes: Buffer | undefined;
+  for await (const event of readCommittedSdkJournalEvents(options)) {
+    if (
+      bytes ||
+      !isRecord(event) ||
+      event.type !== "session.binary_asset" ||
+      !isRecord(event.data) ||
+      event.data.assetId !== assetId
+    ) {
+      continue;
+    }
+    const { data } = event;
+    if (
+      data.type !== "image" ||
+      data.mimeType !== metadata.mimeType ||
+      data.byteLength !== metadata.size ||
+      typeof data.data !== "string" ||
+      data.data.length !== 4 * Math.ceil(metadata.size / 3)
+    ) {
+      throw new Error("The saved SDK journal image does not match its metadata.");
+    }
+    const candidate = Buffer.from(data.data, "base64");
+    if (
+      candidate.byteLength !== metadata.size ||
+      `sha256:${createHash("sha256").update(candidate).digest("hex")}` !== assetId ||
+      (await detectMime({ buffer: candidate })) !== metadata.mimeType
+    ) {
+      throw new Error("The saved SDK journal image failed integrity verification.");
+    }
+    bytes = candidate;
+  }
+  return bytes;
 }

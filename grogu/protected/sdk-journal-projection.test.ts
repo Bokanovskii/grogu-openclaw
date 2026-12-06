@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSdkJournalProjectionCache, projectSdkJournal } from "./sdk-journal-projection.js";
 
+const chatId = "fixture-chat";
+
 test("projects visible SDK turns and stable fork anchors without replay checkpoints", async () => {
   const user = {
     type: "user.message",
@@ -13,7 +15,7 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
       transformedContent: "Do not publish the wire prompt.",
     },
   };
-  const result = await projectSdkJournal([
+  const result = await projectSdkJournal(chatId, [
     user,
     {
       ...user,
@@ -54,7 +56,7 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     },
   ]);
   assert.deepEqual([...result.userEventByMessageId], [["member-message", "root-event"]]);
-  const failed = await projectSdkJournal([
+  const failed = await projectSdkJournal(chatId, [
     user,
     {
       type: "assistant.message",
@@ -74,7 +76,7 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     text: "Partial text",
     status: "failed",
   });
-  const rejected = await projectSdkJournal([
+  const rejected = await projectSdkJournal(chatId, [
     user,
     {
       type: "session.error",

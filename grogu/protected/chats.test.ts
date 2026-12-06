@@ -116,14 +116,38 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     lifecycleRevision: entry.lifecycleRevision,
     expected: null,
   };
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
+    "base64",
+  );
+  const assetId = `sha256:${createHash("sha256").update(png).digest("hex")}`;
+  const eventId = randomUUID();
+  const hiddenEventId = randomUUID();
+  const systemEventId = randomUUID();
+  const filename = `sdk-image-${eventId}-0`;
+  const userData = {
+    content: "Synthetic member question",
+    clientTurnId: "request-1",
+    attachments: [{ type: "blob", assetId, mimeType: "image/png", byteLength: png.length }],
+  };
+  const events = [
+    {
+      type: "session.binary_asset",
+      id: randomUUID(),
+      data: {
+        type: "image",
+        assetId,
+        mimeType: "image/png",
+        byteLength: png.length,
+        data: png.toString("base64"),
+      },
+    },
+    { type: "user.message", agentId: "hidden", id: hiddenEventId, data: userData },
+    { type: "user.message", id: systemEventId, data: { ...userData, source: "system" } },
+    { type: "user.message", id: eventId, data: userData },
+  ];
   const snapshots = {
-    "events.jsonl": Buffer.from(
-      `${JSON.stringify({
-        type: "user.message",
-        id: "fixture-event",
-        data: { content: "Synthetic member question", clientTurnId: "request-1" },
-      })}\n`,
-    ),
+    "events.jsonl": Buffer.from(events.map((event) => JSON.stringify(event)).join("\n") + "\n"),
     "workspace.yaml": Buffer.from("fixture: true\n"),
   };
   const manifest = {
@@ -207,12 +231,42 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   const projected = await chats.readSdkJournalProjection(authority, chat.id, files);
   assert.deepEqual(projected?.messages, [
     {
-      id: "fixture-event",
+      id: eventId,
       requestId: "request-1",
       role: "user",
       text: "Synthetic member question",
+      attachments: [
+        {
+          id: `sdk-image~${chat.id}~${filename}`,
+          kind: "image",
+          name: "Image",
+          mimeType: "image/png",
+          size: png.length,
+        },
+      ],
     },
   ]);
+  const revalidate = async () => {};
+  assert.deepEqual(
+    await chats.readSdkJournalImage(authority, chat.id, filename, files, revalidate),
+    { bytes: png, mimeType: "image/png" },
+  );
+  for (const internal of [hiddenEventId, systemEventId]) {
+    await assert.rejects(
+      chats.readSdkJournalImage(authority, chat.id, `sdk-image-${internal}-0`, files, revalidate),
+      { code: "not_found" },
+    );
+  }
+  await assert.rejects(
+    chats.readSdkJournalImage(
+      { ...authority, profileId: randomUUID() },
+      chat.id,
+      filename,
+      files,
+      revalidate,
+    ),
+    { code: "not_found" },
+  );
   await assert.rejects(
     chats.readSdkJournalProjection({ ...authority, profileId: randomUUID() }, chat.id, files),
     { code: "not_found" },
@@ -266,19 +320,41 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   await assert.rejects(custody.read("workspace.yaml", 0, 64), /no longer current/u);
   currentWorker = restartedWorker;
   assert.deepEqual((await custody.read("workspace.yaml", 0, 64)).data, snapshots["workspace.yaml"]);
-  const replacement = await custody.publish(
-    { ...manifest, leaseId: custody.admission.leaseId },
-    async (name, offset, limit) => {
-      const bytes = snapshots[name];
-      const data = bytes.subarray(offset, offset + limit);
-      return { data, totalBytes: bytes.length, eof: offset + data.length === bytes.length };
-    },
+  const newEvents = Buffer.from(`${JSON.stringify(events[0])}\n`);
+  const replace = () =>
+    custody.publish(
+      {
+        ...manifest,
+        leaseId: custody.admission.leaseId,
+        files: manifest.files.map((file) =>
+          file.name === "events.jsonl"
+            ? {
+                ...file,
+                bytes: newEvents.length,
+                sha256: createHash("sha256").update(newEvents).digest("hex"),
+              }
+            : file,
+        ),
+      },
+      async (name, offset, limit) => {
+        const bytes = name === "events.jsonl" ? newEvents : snapshots[name];
+        const data = bytes.subarray(offset, offset + limit);
+        return { data, totalBytes: bytes.length, eof: offset + data.length === bytes.length };
+      },
+    );
+  await assert.rejects(
+    chats.readSdkJournalImage(authority, chat.id, filename, files, async () => {
+      await replace();
+    }),
+    { code: "not_found" },
   );
-  assert.equal(
-    (await chats.readEntry(authority, chat.id)).protectedSdkJournal?.generation,
-    replacement.generation,
-  );
+  const replacement = (await chats.readEntry(authority, chat.id)).protectedSdkJournal;
+  assert.ok(replacement);
+  assert.notEqual(replacement.generation, acknowledged.generation);
   assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [replacement.generation]);
+  await assert.rejects(chats.readSdkJournalImage(authority, chat.id, filename, files, revalidate), {
+    code: "not_found",
+  });
   custody.settle();
   await assert.rejects(
     custody.publish(manifest, async () => assert.fail("Settled custody must not read.")),

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -215,7 +215,7 @@ test(
       }
     };
     const copyJournal = async (from, to, journalSessionId) => {
-      const copied = [];
+      const copied = new Map();
       for (const entry of await readdir(from, { recursive: true, withFileTypes: true })) {
         if (
           !entry.isFile() ||
@@ -229,9 +229,10 @@ test(
         assert.ok(!(await readFile(source)).includes(token), "Synthetic token in snapshot source.");
         await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
         await copyFile(source, destination);
-        copied.push(entry.name);
+        copied.set(entry.name, destination);
       }
-      assert.deepEqual(copied.toSorted(), ["events.jsonl", "workspace.yaml"]);
+      assert.deepEqual([...copied.keys()].toSorted(), ["events.jsonl", "workspace.yaml"]);
+      return copied;
     };
     try {
       await withSdk(async (client) => {
@@ -447,7 +448,35 @@ test(
       }
       assert.equal(toolExecutions, 1, "Truncating and resending must not replay a settled tool.");
       assert.ok(!requests.slice(3).some((request) => JSON.stringify(request).includes(image)));
-      await copyJournal(other, restoredOther, otherSessionId);
+      const copiedImageJournal = await copyJournal(other, restoredOther, otherSessionId);
+      const imageJournal = (await readFile(copiedImageJournal.get("events.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const imageBytes = Buffer.from(image, "base64");
+      const assetId = `sha256:${createHash("sha256").update(imageBytes).digest("hex")}`;
+      const originalWithImage = imageJournal.find(
+        ({ type, data }) => type === "user.message" && data.content === otherMarker,
+      );
+      assert.ok(
+        originalWithImage?.data.attachments?.some(
+          ({ type, assetId: ref, mimeType, byteLength }) =>
+            type === "blob" &&
+            ref === assetId &&
+            mimeType === "image/png" &&
+            byteLength === imageBytes.length,
+        ),
+      );
+      assert.ok(
+        imageJournal.some(
+          ({ type, data }) =>
+            type === "session.binary_asset" &&
+            data.type === "image" &&
+            data.assetId === assetId &&
+            data.mimeType === "image/png" &&
+            data.data === image,
+        ),
+      );
       await rm(other, { recursive: true, force: true });
       await withSdk(async (client) => {
         const session = await client.resumeSession(otherSessionId, {

@@ -490,6 +490,38 @@ Native installation, account creation, socket activation, and service lifecycle 
 
 ## First qualification and installed acceptance
 
+### Disposable native resource baseline
+
+Run this proof outside the installed service. Use a stopped disposable disk and
+a reviewed proof launcher that checks its device, inode, and size on the open disk.
+Do not reuse an installed disk or run this proof during live qualification.
+
+1. Prepare the unmodified baseline inputs and their proof manifest.
+2. Run `member-worker-native-measurement-seed.py` with a new private output directory and the exact control manifest SHA-256.
+3. Prepare a second proof manifest with that seed in `next`. Never install this seed.
+4. Run the paired proof below with the reviewed manifest hashes and disk identity.
+
+```bash
+python3 -B member-worker-retained-proof.py /private/stage /reviewed/baseline BASELINE_SHA256 \
+  --native-measurement-pair /reviewed/measured MEASURED_SHA256 DEVICE INODE SIZE
+```
+
+The proof checks both manifests before boot. Only the next seed can differ.
+The baseline must not emit measurement samples. The measured run adds numeric
+cgroup counters without changing the worker protocol or resource limits.
+Require exit code `143` on both boot receipts before returning the retained disk.
+If shutdown is uncertain, keep the disk fenced. A confirmed stop needs no restore.
+
+The measured boot starts after the baseline on the same writable disk. It can
+inherit caches and other guest writes. Treat the receipt as two sequential
+observations, not a controlled estimate of measurement overhead.
+
+The receipt separates elapsed time observed by the host control client from
+first-text time reported by the guest SDK. It does not measure the graphical
+client, guest-only workspace admission, or a live provider. The fixed-capacity
+fixture offers five workspaces for one member and one for another. It requires
+two overlapping completions and four explicit capacity refusals.
+
 Installed proof is not a prerequisite for the first artifact pins. Use this order:
 
 1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.

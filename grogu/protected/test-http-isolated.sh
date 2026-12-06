@@ -153,11 +153,21 @@ fi
 
 mkdir -p .artifacts
 proof="$(mktemp -d "$PWD/.artifacts/protected-proof-XXXXXXXX")"
-trap 'rm -rf "$proof"' EXIT
+socket_dir=
+finish_proof() {
+  local result=$?
+  if [[ $result -eq 0 ]]; then
+    rm -rf -- "$proof"
+    if [[ -n "$socket_dir" ]]; then rmdir -- "$socket_dir"; fi
+  else
+    printf 'Proof failed. Retained isolated evidence at %s.\n' "$proof" >&2
+  fi
+  return "$result"
+}
+trap finish_proof EXIT
 mkdir -m 700 "$proof/home" "$proof/state"
 # The native disclosure control uses Unix sockets with a short path limit.
 socket_dir="$(mktemp -d /tmp/gmp-XXXXXXXX)"
-trap 'rm -rf "$proof"; rmdir "$socket_dir"' EXIT
 socket_dir="$(cd "$socket_dir" && pwd -P)"
 
 exec_command=(

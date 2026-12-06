@@ -363,6 +363,18 @@ export function notifyProtectedIssueReport(params: {
   });
 }
 
+export function notifyProtectedHostStorage(params: {
+  stateDir: string;
+  issuer: string;
+  ownerSubject: string;
+  thresholdGiB: 20 | 30;
+}) {
+  return notifyProtectedOwner({
+    ...params,
+    payload: { tag: `host-storage-low:${params.thresholdGiB}` },
+  });
+}
+
 export function notifyProtectedCopilotTokenExpiry(params: {
   stateDir: string;
   issuer: string;

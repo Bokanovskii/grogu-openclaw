@@ -136,6 +136,27 @@ async function main() {
       },
       run,
     );
+  if (action === "host-storage-alert" && (arg === "20" || arg === "30") && !rest.length) {
+    await withSettingsLock(async () => {
+      const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+      if (settings.stateDir !== stateDir || !settings.ownerSubject) {
+        throw new MaintenanceRefused("The protected owner is not configured for host alerts.");
+      }
+      const { notifyProtectedHostStorage } = await import("./push.js");
+      const encryption = requireProtectedStorageEncryption();
+      try {
+        await notifyProtectedHostStorage({
+          stateDir,
+          issuer: settings.accessIssuer,
+          ownerSubject: settings.ownerSubject,
+          thresholdGiB: arg === "20" ? 20 : 30,
+        });
+      } finally {
+        encryption.dispose();
+      }
+    });
+    return;
+  }
   if (action === "luna-test-grant" && (arg === "grant" || arg === "revoke") && rest.length === 0) {
     const { maintainLunaTestGrant } = await import("./maintain-luna-test-grant.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");

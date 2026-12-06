@@ -1,0 +1,338 @@
+"""Clean only producer-settled scratch. Run the scheduled driver as root."""
+
+import errno
+import fcntl
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+
+GIB = 1024**3
+DAY = 86400
+STATE = ".grogu-scratch-settled"
+LEASE = ".grogu-scratch-lease"
+PATTERN = re.compile(
+    r"grogu-(?:stage|build|soak|proof)-[A-Za-z0-9_]{8}"
+    r"|grogu-(?:(?:forward|resident|auth|warm|combined|entry-timing)-[0-9a-f]{8}"
+    r"|(?:admission-soak|elastic-soak|parity865|warm864(?:-proof)?)\.[A-Za-z0-9]{8}"
+    r"|(?:release-[0-9a-f]{8}|unmeasured-888)\.[A-Za-z0-9]{8})"
+)
+ROOT_STATE = Path("/private/var/db/ai.grogu.host-storage")
+PROTECTED = Path("/Users/groguProtected")
+PINS = (PROTECTED / "service", PROTECTED / "releases/previous", PROTECTED / "releases/candidate")
+RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
+
+
+@contextmanager
+def lease(path, flags, mode=0o600, *, shared=False, dir_fd=None):
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Invalid lease file.")
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def has_custody(name):
+    name = name.lower()
+    return (
+        name.endswith((".lock", ".sock", ".img", ".dmg", ".qcow2", ".vmdk", ".raw",
+                       ".sparseimage", ".sparsebundle"))
+        or name.startswith(("recovery", "failed", "retained", "custody"))
+    )
+
+
+def disposable_tree(path, device):
+    def fail(error):
+        raise error
+
+    for _, dirs, files, fd in os.fwalk(path, onerror=fail, follow_symlinks=False):
+        for name in dirs + files:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (
+                has_custody(name)
+                or info.st_dev != device
+                or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
+                        or stat.S_ISLNK(info.st_mode))
+            ):
+                return False
+    return True
+
+
+def remove_stage(path, original):
+    hold = Path(tempfile.mkdtemp(prefix=".grogu-scratch-quarantine-", dir=path.parent))
+    moved = hold / "stage"
+    try:
+        path.rename(moved)
+        if not os.path.samestat(original, moved.lstat()) or not disposable_tree(moved, original.st_dev):
+            raise ValueError("Scratch changed during handoff.")
+        shutil.rmtree(moved)
+    finally:
+        if os.path.lexists(moved):
+            print(f"Scratch requires manual recovery: {moved}", file=sys.stderr, flush=True)
+        else:
+            hold.rmdir()
+
+
+def sweep(home, uid, now, pins, apply):
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise RuntimeError("This Python does not support symlink-safe directory removal.")
+    removed = 0
+    for path in home.iterdir():
+        if not PATTERN.fullmatch(path.name):
+            continue
+        try:
+            original = path.lstat()
+            if (not stat.S_ISDIR(original.st_mode) or original.st_uid != uid
+                    or original.st_dev != home.stat().st_dev
+                    or now - original.st_mtime < DAY):
+                continue
+            if any(pin == path or path in pin.parents or pin in path.parents for pin in pins):
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if not os.path.samestat(original, os.fstat(fd)):
+                    continue
+                with lease(LEASE, os.O_RDONLY, dir_fd=fd) as lock:
+                    mark = os.stat(STATE, dir_fd=fd, follow_symlinks=False)
+                    if (
+                        os.fstat(lock).st_uid != uid
+                        or mark.st_uid != uid or mark.st_nlink != 1
+                        or not stat.S_ISREG(mark.st_mode) or mark.st_size != 0
+                        or now - mark.st_mtime < DAY
+                        or not disposable_tree(path, original.st_dev)
+                        or not os.path.samestat(original, path.lstat())
+                    ):
+                        continue
+                    if apply:
+                        remove_stage(path, original)
+                    removed += 1
+            finally:
+                os.close(fd)
+        except (FileNotFoundError, NotADirectoryError, BlockingIOError):
+            continue
+        except (OSError, ValueError) as error:
+            if isinstance(error, OSError) and error.errno not in (errno.ELOOP, errno.EACCES, errno.EPERM):
+                raise
+            print(f"Retained scratch with invalid lease or custody: {path.name}.",
+                  file=sys.stderr, flush=True)
+    return removed
+
+
+def tiers(free, sent):
+    if free >= 30 * GIB:
+        return set(), []
+    due = [threshold for threshold in (30, 20) if free < threshold * GIB and threshold not in sent]
+    return sent, due
+
+
+def save(receipt):
+    staging = ROOT_STATE / "state.next"
+    with staging.open("w") as output:
+        json.dump(receipt, output)
+        output.flush()
+        os.fsync(output.fileno())
+    staging.replace(ROOT_STATE / "state.json")
+    fd = os.open(ROOT_STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def as_user(user, args, *, timeout):
+    return subprocess.run(
+        args, user=user.pw_uid, group=user.pw_gid, extra_groups=[], cwd=user.pw_dir,
+        env={"HOME": user.pw_dir, "PATH": f"{user.pw_dir}/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=timeout,
+    ).stdout
+
+
+def cached_tools(home, tools):
+    for tool in tools:
+        path = home / "bin" / tool
+        if (not path.is_file() or not path.resolve().is_relative_to(home)
+                or path.stat().st_uid != home.stat().st_uid or not os.access(path, os.X_OK)):
+            raise ValueError(f"Install an operator-owned executable at ~/bin/{tool}.")
+        yield str(path)
+
+
+def scan(user, now, apply):
+    if apply:
+        try:
+            RELEASE_LOCK.mkdir(mode=0o700)
+        except FileExistsError:
+            print("Host scratch cleanup deferred: protected release lock exists.", flush=True)
+            return False
+    elif os.path.lexists(RELEASE_LOCK):
+        print("Host scratch preview deferred: protected release lock exists.", flush=True)
+        return False
+    try:
+        pins = [str(path.resolve()) for path in PINS]
+        count = as_user(user, [sys.executable, "-I", "-S", str(Path(__file__).resolve()),
+                               "sweep", str(now), "apply" if apply else "preview", *pins],
+                        timeout=900)
+        print(f"Host scratch {'removed' if apply else 'eligible'}: {int(count)}.", flush=True)
+        return True
+    finally:
+        if apply:
+            RELEASE_LOCK.rmdir()
+
+
+def driver(operator, apply):
+    user = pwd.getpwnam(operator)
+    home = Path(user.pw_dir)
+    if (user.pw_uid == 0 or home.parent != Path("/Users") or home == PROTECTED
+            or home.resolve(strict=True) != home or home.stat().st_uid != user.pw_uid):
+        raise ValueError("The operator must own a canonical home directory under /Users.")
+    if not apply:
+        scan(user, int(time.time()), False)
+        return
+    ROOT_STATE.mkdir(mode=0o700, exist_ok=True)
+    if ROOT_STATE.is_symlink() or not ROOT_STATE.is_dir():
+        raise ValueError("Invalid cleanup state directory.")
+    info = ROOT_STATE.stat()
+    if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("Cleanup state must be root-owned and private.")
+    script = str(Path(__file__).resolve())
+    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT):
+        record = ROOT_STATE / "state.json"
+        receipt = json.loads(record.read_text()) if record.exists() else {"swept": "", "sent": []}
+        free = shutil.disk_usage(home).free
+        now = int(time.time())
+        local = time.localtime(now)
+        day = time.strftime("%Y-%m-%d", local)
+        daily = (local.tm_hour, local.tm_min) >= (3, 15) and receipt["swept"] != day
+        sent, due = tiers(free, set(receipt["sent"]))
+        problems = False
+        early = free < 30 * GIB and receipt.get("early") != day
+        if daily or early or due:
+            try:
+                if scan(user, now, True):
+                    if daily:
+                        receipt["swept"] = day
+                    if free < 30 * GIB:
+                        receipt["early"] = day
+                    save(receipt)
+            except (subprocess.SubprocessError, OSError, ValueError):
+                print("Host scratch cleanup did not finish.", file=sys.stderr, flush=True)
+                problems = True
+        try:
+            problems |= not alert(receipt, sent, due)
+        except OSError:
+            print("Host storage alert state could not be saved; no unclaimed alert sent.",
+                  file=sys.stderr, flush=True)
+            problems = True
+        if (receipt["swept"] == day or receipt.get("early") == day) and receipt.get("pruned") != day:
+            try:
+                as_user(user, [sys.executable, "-I", "-S", script, "prune"], timeout=1800)
+                receipt["pruned"] = day
+                save(receipt)
+            except (subprocess.SubprocessError, OSError):
+                print("Host package cache cleanup did not finish.", file=sys.stderr, flush=True)
+                problems = True
+        if problems:
+            raise SystemExit(1)
+
+
+def alert(receipt, sent, due):
+    ok = True
+    if receipt["sent"] != sorted(sent):
+        save({**receipt, "sent": sorted(sent)})
+        receipt["sent"] = sorted(sent)
+    for threshold in due:
+        # Claim the threshold durably before dispatch. The transport result may be uncertain.
+        sent.add(threshold)
+        save({**receipt, "sent": sorted(sent)})
+        receipt["sent"] = sorted(sent)
+        try:
+            service = pwd.getpwnam("groguProtected")
+            as_user(service, ["/Library/PrivilegedHelperTools/ai.grogu.protected-maintain",
+                              "run", "host-storage-alert", str(threshold)], timeout=45)
+        except (subprocess.SubprocessError, OSError, KeyError):
+            print(f"Host storage push failed for {threshold} GiB; not retried.",
+                  file=sys.stderr, flush=True)
+            ok = False
+    return ok
+
+
+def cache_lease(home, *, shared=False):
+    return lease(home / ".grogu-package-cache-lease", os.O_RDWR | os.O_CREAT, shared=shared)
+
+
+def run_stage(home, kind, command, *, keep_completed=False):
+    stage = Path(tempfile.mkdtemp(prefix=f"grogu-{kind}-", dir=home))
+    print(f"Host scratch: {stage}", flush=True)
+    with lease(stage / LEASE, os.O_RDWR | os.O_CREAT | os.O_EXCL) as lock:
+        result = subprocess.call(
+            command, env={**os.environ, "GROGU_STAGE": str(stage)}, pass_fds=(lock,),
+        )
+    if result != 0:
+        print("Producer failed. Its stage remains unmarked and retained.", file=sys.stderr)
+        return result
+    try:
+        with lease(stage / LEASE, os.O_RDONLY):
+            if disposable_tree(stage, stage.lstat().st_dev):
+                if keep_completed:
+                    (stage / STATE).touch(exist_ok=False)
+                else:
+                    remove_stage(stage, stage.lstat())
+            else:
+                print("Stage contains possible recovery custody. It was retained.", file=sys.stderr)
+    except BlockingIOError:
+        print("A producer still holds the stage lease. The stage was retained.", file=sys.stderr)
+    return 0
+
+
+def main(args):
+    if len(args) == 2 and args[0] in ("apply", "preview") and os.geteuid() == 0:
+        signal.signal(signal.SIGTERM, terminate)
+        driver(args[1], args[0] == "apply")
+    elif len(args) == 6 and args[0] == "sweep" and args[2] in ("apply", "preview") and os.geteuid() != 0:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        print(sweep(home, os.getuid(), int(args[1]), [Path(pin) for pin in args[3:]],
+                    args[2] == "apply"))
+    elif args == ["prune"] and os.geteuid() != 0:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        with cache_lease(home):
+            pnpm, npm = cached_tools(home, ("pnpm", "npm"))
+            for command in ([pnpm, "store", "prune"], [pnpm, "cache", "prune"],
+                            [npm, "cache", "verify"]):
+                subprocess.run(command, check=True, timeout=550, stdout=subprocess.DEVNULL)
+    elif len(args) > 1 and args[0] == "cache-use" and os.geteuid() != 0:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        with cache_lease(home, shared=True) as lock:
+            result = subprocess.call(args[1:], pass_fds=(lock,))
+            raise SystemExit(result if result >= 0 else 128 - result)
+    elif (len(args) > 2 and args[0] == "stage"
+          and args[1] in ("stage", "build", "soak", "proof") and os.geteuid() != 0):
+        keep_completed = args[2] == "--keep-completed"
+        command = args[3:] if keep_completed else args[2:]
+        if not command:
+            raise SystemExit("The stage command is required.")
+        code = run_stage(Path(pwd.getpwuid(os.getuid()).pw_dir), args[1], command,
+                         keep_completed=keep_completed)
+        raise SystemExit(code if code >= 0 else 128 - code)
+    else:
+        raise SystemExit("Use apply|preview with the operator account as root.")
+
+
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

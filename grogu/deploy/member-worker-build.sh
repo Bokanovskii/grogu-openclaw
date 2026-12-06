@@ -29,7 +29,7 @@ if [ "${2-}" = --tests ]; then
   [ ! -e "$stage/member-worker-tests" ] && [ ! -L "$stage/member-worker-tests" ] &&
     [ ! -e "$stage/main.swift" ] && [ ! -L "$stage/main.swift" ] || exit 73
   cp "$source_dir/member-worker-tests.swift" "$stage/main.swift"
-  trap 'rm -f "$stage/main.swift"' EXIT
+  trap 'if [ "$?" -eq 0 ]; then rm -f "$stage/main.swift"; fi' EXIT
   xcrun swiftc -warnings-as-errors -D MEMBER_WORKER_TEST \
     "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
     "$source_dir/member-worker-network.swift" \

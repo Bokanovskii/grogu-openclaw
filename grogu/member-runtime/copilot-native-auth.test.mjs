@@ -294,6 +294,77 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
+test("only a prepared native open waits for its bound model catalog", async (t) => {
+  const opening = {
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "gpt-6-luna",
+    github: { kind: "member-oauth", token: "gho_syntheticfixture" },
+    sparky: null,
+  };
+  for (const mode of ["cold", "ready", "missing", "cancelled"]) {
+    await t.test(mode, async (subtest) => {
+      const started = Promise.withResolvers();
+      const catalog = Promise.withResolvers();
+      subtest.mock.method(CopilotClient.prototype, "start", async () => {});
+      subtest.mock.method(CopilotClient.prototype, "stop", async () => {
+        catalog.resolve({ list: [{ id: opening.model }] });
+      });
+      subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
+        rpc: {
+          model: {
+            list() {
+              assert.notEqual(mode, "cold");
+              started.resolve();
+              return catalog.promise;
+            },
+          },
+        },
+        sendAndWait: () => assert.fail("SDK preparation must not send a model request."),
+      }));
+      const { send, receive, worker, disconnect } = await nativeSocketFixture(subtest);
+      if (mode === "cold") {
+        send(opening);
+        assert.equal((await receive()).prepareSdk, undefined);
+        send({ type: "close" });
+        await worker;
+        return;
+      }
+      const observed = Promise.race([
+        receive().then(
+          (frame) => ({ frame }),
+          () =>
+            worker.then(
+              () => ({}),
+              (error) => ({ error }),
+            ),
+        ),
+        worker.then(
+          () => ({}),
+          (error) => ({ error }),
+        ),
+      ]);
+      send({ ...opening, prepareSdk: true });
+      assert.equal(
+        await Promise.race([started.promise.then(() => "catalog"), observed]),
+        "catalog",
+      );
+      if (mode === "cancelled") {
+        disconnect();
+        assert.equal((await observed).frame, undefined);
+      } else if (mode === "missing") {
+        catalog.resolve({ list: [{ id: "different-model" }] });
+        assert.match((await observed).error.message, /not in the session catalog/);
+      } else {
+        catalog.resolve({ list: [{ id: opening.model }] });
+        assert.equal((await observed).frame.prepareSdk, true);
+        send({ type: "close" });
+        await worker;
+      }
+    });
+  }
+});
+
 test("native provider exceptions reach the bound turn without exposing credentials or permitting replay", async (t) => {
   const model = "claude-haiku-5.5";
   const token = "github_pat_synthetic_fixture_token";

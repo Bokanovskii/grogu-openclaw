@@ -222,6 +222,26 @@ func nativeExchange(_ frame: [String: Any]) throws -> ControlRequest {
     "workspaceId": workspaceID, "jobId": jobID, "frame": frame,
   ]))
 }
+let preparedOpen: [String: Any] = [
+  "type": "open", "sessionId": jobID, "model": "gpt-6-luna", "github": NSNull(),
+  "sparky": NSNull(), "prepareSdk": true,
+]
+let prepared = try nativeExchange(preparedOpen)
+try prepared.validateResponse(json([
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
+  "frame": ["type": "ready", "prepareSdk": true],
+]))
+for value: Any in [false, 1, NSNull()] {
+  expectRefusal {
+    var invalid = preparedOpen
+    invalid["prepareSdk"] = value
+    _ = try nativeExchange(invalid)
+  }
+}
+expectRefusal {
+  _ = try nativeExchange(["type": "close", "prepareSdk": true])
+}
 _ = try nativeExchange(nativeTurn)
 var thinkingTurn = nativeTurn
 thinkingTurn["reasoningSummary"] = "concise"

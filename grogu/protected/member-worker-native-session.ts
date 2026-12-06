@@ -192,7 +192,7 @@ export async function openMemberWorkerNativeSession(options: {
       await pause(50, undefined, { signal: startSignal });
       event = (await exchange(null, authority, startSignal, null)).frame;
     }
-    if (event.type !== "ready") {
+    if (event.type !== "ready" || event.prepareSdk !== opening.prepareSdk) {
       throw unexpected();
     }
     reasoningSummaries = event.reasoningSummaries === true;

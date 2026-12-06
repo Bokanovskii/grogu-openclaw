@@ -297,7 +297,12 @@ export async function runNativeCopilotSocket(socket) {
         throw new Error("Invalid native session request.");
       }
       if (!session) {
-        if (frame.type !== "open" || !isId(frame.sessionId) || !isModel(frame.model)) {
+        if (
+          frame.type !== "open" ||
+          !isId(frame.sessionId) ||
+          !isModel(frame.model) ||
+          (frame.prepareSdk !== undefined && frame.prepareSdk !== true)
+        ) {
           throw new Error("Invalid native session admission.");
         }
         githubToken = frame.github?.token;
@@ -325,11 +330,13 @@ export async function runNativeCopilotSocket(socket) {
           },
           signal: lifetime.signal,
           runtime,
+          prepareSdk: frame.prepareSdk,
         });
         writeFrame(socket, {
           type: "ready",
           reasoningSummaries: true,
           streamReasoning: true,
+          ...(frame.prepareSdk && { prepareSdk: true }),
         });
         continue;
       }

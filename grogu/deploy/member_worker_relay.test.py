@@ -42,6 +42,17 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_native_sdk_prepare_requires_literal_true_on_open(self):
+        opening = {"type": "open", "sessionId": REQUEST_ID, "model": "gpt-6-luna",
+                   "github": None, "sparky": None, "prepareSdk": True}
+        preflight = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                            frame=opening)
+        self.assertEqual(protocol.validate_request(preflight), preflight)
+        for frame in ({**opening, "prepareSdk": False}, {**opening, "prepareSdk": 1},
+                      {**opening, "prepareSdk": None}, {"type": "close", "prepareSdk": True}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**preflight, "frame": frame})
+
     def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
         definition = {"name": "notification_decision", "description": "Record intent.",
                       "parameters": {"type": "object"}}

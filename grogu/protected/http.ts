@@ -9784,7 +9784,10 @@ export function createProtectedHttp(options: {
               process.stderr.write(`Protected ${step} setup waits for storage (${code}).\n`);
             }
           };
-          if (!personalConnectionsSettingsNegotiated) {
+          if (
+            !personalConnectionsSettingsNegotiated &&
+            !startingAutomationMembers.has(profile.id)
+          ) {
             await deferWhenFull("Main", () => conversations.main({ ...authority, revalidate }));
           }
           if (

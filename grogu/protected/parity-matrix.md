@@ -12,11 +12,11 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Current release and recovery
 
-Backend `ff7d3849`, frontend `b05ac097`, and the qualified 512 MiB worker went live at 15:36:20 UTC on December 6. Native chat resumed after the earlier guest disk outage.
+Backend `14b88356`, frontend `b05ac097`, and worker `d45dcc00` are live. Platform checks passed. One Luna Medium smoke test saved a complete reply. A versioned delete returned HTTP 200, and a follow-up read of the same chat returned HTTP 404. First paint took 11,098 ms in this single run. That is not a latency benchmark.
 
-All four browser checks passed after the cutover: Chromium and WebKit at 390 and 1280 pixels. On Luna, new-chat open took 39 ms at p50 and 55 ms at p95. Time to first text was 3,432 ms at p50 and 4,886 ms at p95. These figures describe this release, not a measured warm-up speedup.
+On the earlier `ff7d3849` cutover with the qualified 512 MiB worker, all four browser checks passed: Chromium and WebKit at 390 and 1280 pixels. On Luna, new-chat open took 39 ms at p50 and 55 ms at p95. Time to first text was 3,432 ms at p50 and 4,886 ms at p95. These figures do not measure a warm-up speedup or qualify the current release.
 
-A Sparky turn that requested GitHub tools fell back to another model. The cause is under investigation. That turn does not verify GitHub tools on Sparky.
+In that earlier release, a Sparky turn that requested GitHub tools fell back to another model. That turn does not verify GitHub tools on Sparky.
 
 Native scripts passed live verification. The tool row shows stdout and exit status ([#872](https://github.com/Bokanovskii/grogu-openclaw/pull/872)) and keeps them when the chat reopens ([#877](https://github.com/Bokanovskii/grogu-openclaw/pull/877)).
 

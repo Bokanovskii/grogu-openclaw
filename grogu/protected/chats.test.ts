@@ -43,6 +43,7 @@ import {
   chatTitleFromFirstInput,
   createProtectedChats,
   hasMemberFacingMainAlert,
+  memberFacingSavedAlertText,
   protectedConversationId,
 } from "./chats.js";
 import { ProtectedError } from "./errors.js";
@@ -279,6 +280,32 @@ void test("a Main alert that only reports run plumbing is not posted", () => {
     hasMemberFacingMainAlert(notice("💶 Your Lisbon budget still fits two museum days.")),
     true,
   );
+});
+
+void test("a Main alert saved before filtering reads without run plumbing", () => {
+  const saved = (...lines: string[]) => ["**From Course watch**", "", ...lines].join("\n");
+  // One reworded line per kind of plumbing seen in saved Main alerts.
+  const plumbing = [
+    "- No host-authorized session reference existed for the post.",
+    "- The source for this run was never budgeted.",
+    "- Main posts were staged but held back.",
+    "- I logged the uncertainty for later.",
+    "- Next check proposed for 25m from now.",
+    "- No new fetch was possible this time.",
+  ];
+  for (const line of plumbing) {
+    assert.equal(
+      memberFacingSavedAlertText(saved("🚋 Tram 28 runs again from 7 AM.", line)),
+      "**From Course watch**\n\n🚋 Tram 28 runs again from 7 AM.",
+      line,
+    );
+  }
+  assert.equal(
+    memberFacingSavedAlertText(saved(...plumbing)),
+    "**From Course watch**\n\n✅ Nothing new to report.",
+  );
+  const clean = saved("🚋 Tram 28 runs again from 7 AM.", "", "- The Belém line is still closed.");
+  assert.equal(memberFacingSavedAlertText(clean), clean);
 });
 
 void test("the exact Main fence waits for a specialist reply's native writer settlement", async (t) => {

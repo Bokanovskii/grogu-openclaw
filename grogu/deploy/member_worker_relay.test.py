@@ -302,6 +302,61 @@ class FramingTest(unittest.TestCase):
             self.assertIs(relay.workspaces[WORKSPACE_ID], workspace)
             cleanup.assert_not_called()
 
+    def test_pressure_reclaims_warm_before_least_recent_idle_resident(self):
+        for cleanup_fails in (False, True):
+            with self.subTest(cleanup_fails=cleanup_fails):
+                engine = SimpleNamespace(available=True)
+                policy = SimpleNamespace(reclaiming=True, refresh_high=MagicMock())
+                relay = relay_module.Relay(engine, memory_admission=policy, sdk_idle=MagicMock())
+                now = time.monotonic()
+
+                def workspace(identity, last_used, parked=None):
+                    job = None if parked is None else SimpleNamespace(
+                        identity=REQUEST_ID, sdk_park_resident=parked, sdk_parked=parked,
+                        cancel=threading.Event(), request_cancel=MagicMock(),
+                        wait_for_settlement=MagicMock(return_value=True),
+                        status=MagicMock(return_value={"settled": False}),
+                    )
+                    return SimpleNamespace(identity=identity, last_used=last_used, job=job,
+                                           closing=False, settled=False, file_busy=False,
+                                           close=MagicMock())
+
+                warm = workspace("warm", now)
+                newest = workspace("newest", now - 2, parked=True)
+                oldest = workspace(WORKSPACE_ID, now - 3, parked=True)
+                active = workspace("active", now - 4, parked=False)
+                relay.workspaces = {entry.identity: entry for entry in (newest, oldest, active, warm)}
+                relay.warm[warm.identity] = relay_module.WarmWorkspace(now + 10)
+
+                with patch.object(threading.Thread, "start") as cleanup:
+                    self.assertFalse(relay.dispatch(request(
+                        "workspace.status", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                    ))["settled"])
+                    relay.expire(now)
+                    self.assertTrue(warm.closing)
+                    self.assertFalse(oldest.closing)
+                    relay.expire(now + 1)
+                    cleanup.assert_called_once()
+                    self.assertIn(warm.identity, relay.workspaces)
+
+                    if cleanup_fails:
+                        warm.close.side_effect = OSError("synthetic teardown failure")
+                        with self.assertLogs(relay_module.LOG, level="ERROR"):
+                            relay.close_workspace(warm)
+                        self.assertFalse(engine.available)
+                    else:
+                        relay.close_workspace(warm)
+                        self.assertNotIn(warm.identity, relay.workspaces)
+                    policy.reclaiming = False
+                    relay.expire(now + 2)
+                    self.assertFalse(oldest.closing)
+                    policy.reclaiming = True
+                    relay.expire(now + 3)
+                    self.assertEqual(oldest.closing, not cleanup_fails)
+                    self.assertFalse(newest.closing)
+                    self.assertFalse(active.closing)
+                    self.assertEqual(cleanup.call_count, 1 if cleanup_fails else 2)
+
     def test_foreground_preempts_warm_without_spending_unsettled_capacity(self):
         observed = MagicMock(side_effect=[True, True, False])
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
@@ -339,6 +394,31 @@ class FramingTest(unittest.TestCase):
               patch.object(threading.Thread, "start")):
             self.assertEqual(relay.dispatch(warm)["error"], "not-ready")
             self.assertEqual(relay.dispatch(next_warm)["error"], "capacity")
+
+    def test_pressure_preempts_warm_construction_only_after_a_valid_sample(self):
+        engine = SimpleNamespace(available=True, native_network="fixture")
+        refresh = MagicMock(side_effect=[OSError("synthetic PSI read failure"), None])
+        policy = SimpleNamespace(admit=lambda *args, **kwargs: True, reclaiming=True,
+                                 refresh_high=refresh)
+        relay = relay_module.Relay(engine, memory_admission=policy)
+        warm = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False)
+        opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
+                          priority="warm")
+
+        def construct(*_):
+            now = time.monotonic()
+            with self.assertLogs(relay_module.LOG, level="WARNING"):
+                relay.expire(now)
+            self.assertFalse(relay.preempted_warm_opening)
+            relay.expire(now + 1)
+            return warm
+
+        with (patch.object(relay_module, "Workspace", side_effect=construct),
+              patch.object(threading.Thread, "start") as cleanup):
+            self.assertEqual(relay.dispatch(opening)["error"], "not-ready")
+            cleanup.assert_called_once()
+            self.assertTrue(warm.closing)
+            self.assertIs(relay.workspaces[WORKSPACE_ID], warm)
 
     def test_native_cache_miss_does_not_consume_the_workspace(self):
         engine = sys.modules["member_worker_relay_engine"]

@@ -54,12 +54,12 @@ COPILOT_RELAY_SOURCE = (
     },
 )
 SERVICE_RELAY_SOURCE = (
-    "b221670a9234b9467d5c7c69401c8e6370e880a6",
+    "17b1c9a850e7b78bf6e2a436c0826ca5358070b0",
     {
         **RELAY_SOURCE_PINS,
-        "member_worker_relay.py": "cc790a5eaa53c70590d287a4db26b148dcdc686a62a5bbf19d2f4c39006d863c",
-        "member_worker_relay_engine.py": "60da33b1a105519a443d240bf08ba52ecc33d0e7cab891bc0fd92ea922aae962",
-        "member_worker_relay_protocol.py": "a81b3d7a62aab953bdda639622b88e99ae8c8d22d69f6d9faf20a1b8233570f4",
+        "member_worker_relay.py": "a6a19ba89e8894208569f9628408d48dca61d565b0b61ac8dfc9b0c81bea6453",
+        "member_worker_relay_engine.py": "9e8077e3122dc5c8d309885bc8978ce1a8912d645db7feecfb90a15667d707b2",
+        "member_worker_relay_protocol.py": "78bbef32eb7871f1ed55bc56708bd12abec7ebdfc70e31e97bdd188409a2a9ae",
         "member_worker_relay_ipc.py": "00941e26e12df8e19f26be6e58c395f70e5efde9b42852baecf090489c11f5a6",
     },
 )

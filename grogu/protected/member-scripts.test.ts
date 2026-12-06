@@ -297,6 +297,7 @@ test("interactive spare claims never wait for preparation and refill after a gue
   let failStart = false;
   let claimResult: "claimed" | "unready" | "disconnected" = "claimed";
   let closeUnavailable = false;
+  const refusedWithoutWorkspace = new Set<string>();
   const { broker, calls, errors } = fixture(async (request) => {
     switch (request.op) {
       case "readiness.native":
@@ -307,6 +308,9 @@ test("interactive spare claims never wait for preparation and refill after a gue
         return { ready: true, warmAdmission: true };
       case "workspace.open":
         if (request.priority === "warm" && openFailure) {
+          if (openFailure === "not-ready") {
+            refusedWithoutWorkspace.add(request.workspaceId);
+          }
           throw new MemberWorkerFailure(openFailure, request.op);
         }
         if (request.priority === "warm" && holdWarmOpen) {
@@ -325,6 +329,9 @@ test("interactive spare claims never wait for preparation and refill after a gue
         }
         return { claimed: claimResult === "claimed" };
       case "workspace.close":
+        if (refusedWithoutWorkspace.has(request.workspaceId)) {
+          return { error: "not-found" };
+        }
         if (closeUnavailable) {
           throw new Error("Warm close reply unavailable.");
         }
@@ -416,6 +423,23 @@ test("interactive spare claims never wait for preparation and refill after a gue
   for (const reason of ["capacity", "not-ready"] as const) {
     openFailure = reason;
     broker.requestHot(scope, "binding", opening.model, github);
+    await setImmediate();
+    openFailure = undefined;
+    t.mock.timers.tick(250);
+    await setImmediate();
+    const spare = await broker.takeReadyHot(scope, "binding", opening.model, github);
+    assert.equal(
+      spare.outcome,
+      "ready",
+      `Retry the transient ${reason} refusal without a new hint.`,
+    );
+    await spare.session.close();
+  }
+  for (const reason of ["capacity", "not-ready"] as const) {
+    openFailure = reason;
+    broker.requestHot(scope, "binding", opening.model, github);
+    await setImmediate();
+    t.mock.timers.tick(250);
     await setImmediate();
     assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
       outcome: "no-lease",

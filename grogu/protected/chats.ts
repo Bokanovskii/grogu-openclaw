@@ -20,6 +20,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
+import { iterateSessionContextEntries } from "../../packages/agent-core/src/harness/session/session.js";
 import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
   ProtectedAutomationAlertSchema,
@@ -59,6 +60,7 @@ import {
   buildForkedChildTranscriptEvents,
   resolveParentForkSourceTranscript,
 } from "../../src/config/sessions/session-accessor.sqlite-parent-fork.js";
+import { isIndexedSessionEntry } from "../../src/config/sessions/session-entry-codec.js";
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
 import {
   readSessionEntrySummariesInWorker,
@@ -816,6 +818,7 @@ export function createProtectedChats(options: {
   const projectTranscriptSource = (
     entry: SessionEntry,
     events: Awaited<ReturnType<typeof loadTranscriptEvents>>,
+    includeModelHistory = false,
   ) => {
     const id = entry.sessionId;
     const messages: ProtectedMessage[] = [];
@@ -1411,7 +1414,7 @@ export function createProtectedChats(options: {
         message.parentRunId = task.parentRunId;
       }
     }
-    return { chat, usage };
+    return { chat, usage, ...(includeModelHistory ? { modelHistory: visible } : {}) };
   };
   const readWithUsage = async (authority: ProtectedChatAuthority, id: string) => {
     const { entry, events } = await readTranscriptSource(authority, id);
@@ -1512,6 +1515,38 @@ export function createProtectedChats(options: {
     },
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
+    async readForTurn(authority: ProtectedChatAuthority, id: string) {
+      const { entry, events } = await readTranscriptSource(authority, id);
+      const { chat, modelHistory } = projectTranscriptSource(
+        entry,
+        events,
+        entry.protectedSideForkedAt !== undefined,
+      );
+      if (
+        !modelHistory ||
+        !events.some(
+          (event) => isRecord(event) && (event.type === "compaction" || event.type === "reset"),
+        )
+      ) {
+        return { messages: chat.messages, modelHistory: modelHistory ?? chat.messages };
+      }
+      const branch = resolveParentForkSourceTranscript(events)?.branchEntries ?? [];
+      const selected = Array.from(
+        iterateSessionContextEntries(branch.filter(isIndexedSessionEntry)),
+      );
+      const retained = new Set(selected.map(({ entry: selectedEntry }) => selectedEntry.id));
+      const boundary = selected[0]?.entry;
+      const effectiveHistory = modelHistory.filter((message) => retained.has(message.id));
+      if (boundary?.type === "compaction" && boundary.summary) {
+        effectiveHistory.unshift({
+          id: boundary.id,
+          role: "assistant",
+          text: `Summary of earlier conversation:\n${boundary.summary}`,
+          status: "complete",
+        });
+      }
+      return { messages: chat.messages, modelHistory: effectiveHistory };
+    },
     readWithUsage,
     async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId?: string) {
       const { entry, events } = await readTranscriptSource(authority, id);

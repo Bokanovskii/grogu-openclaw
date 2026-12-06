@@ -4131,7 +4131,9 @@ export function createProtectedHttp(options: {
                 ? { requestId: run.requestId }
                 : {}),
             });
-            const before = firstRecorder ? { messages: [] } : await chats.read(runAuthority, id);
+            const before = firstRecorder
+              ? { messages: [], modelHistory: [] }
+              : await chats.readForTurn(runAuthority, id);
             const availableAttachments = originalTask?.attachments ?? [
               ...before.messages.flatMap((message) => message.attachments ?? []),
               ...(input.attachments ?? []).map(({ metadata }) => metadata),
@@ -4284,91 +4286,90 @@ export function createProtectedHttp(options: {
                           },
                         }
                       : {}),
-                    ...(!sessionEntry.protectedSideForkedAt && {
-                      nativeHistory: context.automationRunId ? [] : before.messages,
-                      nativeOwner: context.interactiveOwner ?? context.automationOwner,
-                      traceNativeSdk: context.traceNativeSdk,
-                      ...(context.allowNativeHot &&
-                        run.sessionHash &&
-                        (serverAccount || input.provider === "sparky") &&
-                        !authoring &&
-                        !sessionEntry.protectedAutomationRunId && {
-                          nativeHotBinding: chatWarmBinding(
-                            run.sessionHash,
-                            serverAccount?.authProfileId ?? null,
-                            context.first ? null : parentLifecycleRevision,
-                            serverAccount?.grant?.id,
-                          ),
-                        }),
-                      ...((context.interactiveOwner || context.automationOwner) &&
-                        context.automationContextAccess !== "isolated" && {
-                          nativeConnectors: bindNativeOwnerConnectors({
-                            profileId: profile.id,
-                            sessionHash: run.sessionHash ?? `run:${run.id}`,
-                            runId: run.id,
-                            expiresAt: Date.now() + protectedTurnTimeoutMs,
-                            signal,
-                            assertCurrent: assertRun,
-                            revalidate: checkRun,
-                          }),
-                        }),
-                      assertNativePrimaryAccount: serverAccount?.assertCurrent,
-                      ...(context.automationContextAccess !== "isolated" && {
-                        prepareNativeGithubTools: () =>
-                          prepareOwnNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
+                    nativeHistory: context.automationRunId ? [] : before.modelHistory,
+                    nativeOwner: context.interactiveOwner ?? context.automationOwner,
+                    traceNativeSdk: context.traceNativeSdk,
+                    ...(!sessionEntry.protectedSideForkedAt &&
+                      context.allowNativeHot &&
+                      run.sessionHash &&
+                      (serverAccount || input.provider === "sparky") &&
+                      !authoring &&
+                      !sessionEntry.protectedAutomationRunId && {
+                        nativeHotBinding: chatWarmBinding(
+                          run.sessionHash,
+                          serverAccount?.authProfileId ?? null,
+                          context.first ? null : parentLifecycleRevision,
+                          serverAccount?.grant?.id,
+                        ),
                       }),
-                      ...(context.interactiveOwner &&
-                        input.provider === "sparky" && {
-                          prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
-                            const luna = "gpt-6-luna";
-                            let account: Awaited<ReturnType<typeof modelAccounts.prepare>>;
-                            let candidate: ProtectedCopilotModel | undefined;
-                            try {
-                              account = await modelAccounts.prepare(accountAuthority, {
-                                modelId: luna,
-                              });
-                              candidate = (
-                                await fetchServerCopilotModels(
-                                  request,
-                                  account,
-                                  undefined,
-                                  fallbackSignal,
-                                )
-                              ).find(({ model: candidateModel }) => candidateModel.id === luna);
-                            } catch (error) {
-                              if (
-                                error instanceof ProtectedError &&
-                                (error.code === "model_account_reconnect_required" ||
-                                  error.code === "provider_auth_failed" ||
-                                  error.code === "provider_credential_expired")
-                              ) {
-                                return;
-                              }
-                              throw error;
-                            }
-                            if (!candidate) {
+                    ...((context.interactiveOwner || context.automationOwner) &&
+                      context.automationContextAccess !== "isolated" && {
+                        nativeConnectors: bindNativeOwnerConnectors({
+                          profileId: profile.id,
+                          sessionHash: run.sessionHash ?? `run:${run.id}`,
+                          runId: run.id,
+                          expiresAt: Date.now() + protectedTurnTimeoutMs,
+                          signal,
+                          assertCurrent: assertRun,
+                          revalidate: checkRun,
+                        }),
+                      }),
+                    assertNativePrimaryAccount: serverAccount?.assertCurrent,
+                    ...(context.automationContextAccess !== "isolated" && {
+                      prepareNativeGithubTools: () =>
+                        prepareOwnNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
+                    }),
+                    ...(context.interactiveOwner &&
+                      input.provider === "sparky" && {
+                        prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
+                          const luna = "gpt-6-luna";
+                          let account: Awaited<ReturnType<typeof modelAccounts.prepare>>;
+                          let candidate: ProtectedCopilotModel | undefined;
+                          try {
+                            account = await modelAccounts.prepare(accountAuthority, {
+                              modelId: luna,
+                            });
+                            candidate = (
+                              await fetchServerCopilotModels(
+                                request,
+                                account,
+                                undefined,
+                                fallbackSignal,
+                              )
+                            ).find(({ model: candidateModel }) => candidateModel.id === luna);
+                          } catch (error) {
+                            if (
+                              error instanceof ProtectedError &&
+                              (error.code === "model_account_reconnect_required" ||
+                                error.code === "provider_auth_failed" ||
+                                error.code === "provider_credential_expired")
+                            ) {
                               return;
                             }
-                            fallbackSignal.throwIfAborted();
-                            await checkRun();
-                            await account.revalidateOwnSelection();
-                            assertRun();
-                            account.assertCurrent();
-                            const fallback = withThinking(candidate.model);
-                            fallbackServerAccount = account;
-                            input.fallback = {
-                              provider: fallback.provider,
-                              model: fallback.id,
-                              credential: account.credential,
-                              assertCurrent: account.assertCurrent,
-                              copilotModel: candidate,
-                              thinking: fallback.thinking?.default,
-                              contextSize: fallback.contextSizes?.default,
-                            };
-                            return input.fallback;
-                          },
-                        }),
-                    }),
+                            throw error;
+                          }
+                          if (!candidate) {
+                            return;
+                          }
+                          fallbackSignal.throwIfAborted();
+                          await checkRun();
+                          await account.revalidateOwnSelection();
+                          assertRun();
+                          account.assertCurrent();
+                          const fallback = withThinking(candidate.model);
+                          fallbackServerAccount = account;
+                          input.fallback = {
+                            provider: fallback.provider,
+                            model: fallback.id,
+                            credential: account.credential,
+                            assertCurrent: account.assertCurrent,
+                            copilotModel: candidate,
+                            thinking: fallback.thinking?.default,
+                            contextSize: fallback.contextSizes?.default,
+                          };
+                          return input.fallback;
+                        },
+                      }),
                     ...(serverAccount?.grant || fallbackServerAccount?.grant
                       ? {
                           hasCappedDelegatedModel: () =>

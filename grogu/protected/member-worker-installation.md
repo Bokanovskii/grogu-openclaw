@@ -16,29 +16,28 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The owner Copilot image uses `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab`.
-The native worker connects to the relay before loading the Copilot SDK. The
-guest exposes Playwright on the first request and streams thinking for
-supported models.
-The owner service relay also uses `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab`.
-It allows isolated native inference jobs for the same member to overlap
-within the existing worker capacity. The prior installation uses the worker
-and media pinned at `62cda240d6cf04776d107e2446a00890ab2b7de3`.
+The owner Copilot image, service relay, and native worker use
+`21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579`. The worker can report SDK
+timing for a selected owner test turn without sending trace content to the
+host. The prior installation uses the worker and media pinned at
+`d69ac5069af0ebed9bab0e0538b54eee30c89931`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. Before
-activation, qualify the exact replacement on the same disposable disk.
-Activation needs separate authorization. Verify one native turn, then two
-overlapping turns for the same member. If that fails, restore the prior
-media before retrying. The transition
-replaces only the worker, seed, and control. The kernel, initrd, root image,
-and installed writable disk stay unchanged.
-Install backend `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab` or a compatible
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The exact
+replacement passed one traced and one untraced synthetic turn on the
+retained disposable disk. Only the selected turn returned timing spans.
+This does not qualify live provider traffic. Activation needs separate
+authorization. Verify one native turn, then two overlapping turns for the
+same member. If that fails, restore the prior media before retrying. The
+transition replaces only the worker, seed, and control. The kernel, initrd,
+root image, and installed writable disk stay unchanged.
+Install backend `21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579` or a compatible
 descendant before starting the replacement guest. The backend must accept
-the new reasoning and failure diagnostic fields. It can still use the older
-worker. Restore compatible worker media before rolling back the backend.
+the selected worker's timing acknowledgment and report. It can still use
+the older worker without tracing. Restore compatible worker media before
+rolling back the backend.
 The guest-media rollback does not certify an older backend that cannot remove
 retained failure diagnostics on deletion or expiry.
 The backend archive must separately include the admitted host browser module at
@@ -814,7 +813,7 @@ The administrator must reconcile partial writes under a new fixed, reviewed reco
 For the exact relay transition above, `rollback-guest-media` restores the prior
 media and installer on the same disk. Use the fixed `stop` owner to quiesce the
 worker. Stage only the prior pinned `worker`, `seed.iso`, `control.iso`, and
-`member-worker-install.py` from `62cda240d6cf04776d107e2446a00890ab2b7de3` in
+`member-worker-install.py` from `d69ac5069af0ebed9bab0e0538b54eee30c89931` in
 `/private/var/db/ai.grogu.member-worker-payload`. The files must be owned by
 root with mode `0600`. The installer checks the prior source hash before any
 service or payload change.

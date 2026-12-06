@@ -177,7 +177,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       supports("readiness.ownerWeb", assertCurrent, signal),
     supportsOwnerFetch: (assertCurrent, signal) =>
       supports("readiness.ownerFetch", assertCurrent, signal),
-    async exchange(request, assertCurrent, signal) {
+    async exchange(request, assertCurrent, signal, onDispatch) {
       const admitted = () => {
         signal?.throwIfAborted();
         assertCurrent();
@@ -263,6 +263,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
                 phaseMilliseconds,
               );
               admitted();
+              onDispatch?.();
               socket.write(frame, (error) => {
                 try {
                   if (error) {

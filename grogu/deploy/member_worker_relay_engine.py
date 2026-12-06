@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 import hashlib
 import fcntl
+from functools import cache
 import json
 import logging
 import math
@@ -27,7 +28,7 @@ from member_worker_relay_protocol import handle, owner_input
 from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, IDLE_SECONDS, unique_object
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
-    AGGREGATE_LIMITS, CGROUP, GUEST_ROOT, EXECUTION_SECONDS,
+    AGGREGATE_LIMITS, CGROUP, GUEST_ROOT, EXECUTION_SECONDS, LEAF_LIMITS,
     container_args, create_leaf, docker, verify_aggregate,
     TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
 )
@@ -825,6 +826,37 @@ class Job:
                     **({"sdkCacheReceipt": self.sdk_receipt} if self.sdk_receipt else {})}
 
 
+@cache
+def balloon_page_size():
+    devices = list(Path("/sys/bus/virtio/drivers/virtio_balloon").glob("virtio[0-9]*"))
+    if not devices:
+        return 0  # Fixed-memory guests have no balloon device.
+    if len(devices) != 1:
+        raise ValueError("Expected one guest memory balloon.")
+    features = (devices[0] / "features").read_text().strip()
+    if len(features) < 3 or set(features) - {"0", "1"}:
+        raise ValueError("Invalid guest balloon features.")
+    # Linux leaves balloon pages in MemTotal when it negotiates DEFLATE_ON_OOM (bit 2).
+    return os.sysconf("SC_PAGE_SIZE") if features[2] == "1" else 0
+
+
+def balloon_bytes(page_size):
+    counts = {}
+    for line in Path("/proc/vmstat").read_text().splitlines():
+        name, _, value = line.partition(" ")
+        if name not in {"balloon_inflate", "balloon_deflate"}:
+            continue
+        if name in counts or not value.isdecimal():
+            raise ValueError("Invalid guest balloon counter.")
+        counts[name] = int(value)
+    if counts.keys() != {"balloon_inflate", "balloon_deflate"}:
+        raise ValueError("Missing guest balloon counters.")
+    inflated = counts["balloon_inflate"] - counts["balloon_deflate"]
+    if inflated < 0:
+        raise ValueError("Invalid guest balloon occupancy.")
+    return inflated * page_size
+
+
 def guest_memory():
     counts = {}
     for line in Path("/proc/meminfo").read_text().splitlines():
@@ -836,7 +868,10 @@ def guest_memory():
             raise ValueError("Invalid guest memory counter.")
         counts[name] = int(value) * 1024
     total, available = counts.get("MemTotal", 0), counts.get("MemAvailable", -1)
-    if not 0 <= available <= total or not total:
+    page_size = balloon_page_size()
+    if page_size:
+        total -= balloon_bytes(page_size)
+    if not 0 <= available <= total or total <= 0:
         raise ValueError("Invalid guest memory headroom.")
     return total, available
 
@@ -873,6 +908,12 @@ class MemoryAdmission:
         self.measured_bytes = measured_bytes
         self.disk_reserve = disk_reserve
         self.reclaiming = False
+        self.growth_deadline = 0
+        self.high = "max"
+        self.high_write = None
+        self.high_write_failed = False
+        self.high_recovery_since = None
+        self.high_psi_cooldown_until = 0
         total, _ = guest_memory()
         memory_stalled()
         self.limit = (total - self.reserve_bytes) // 4096 * 4096
@@ -882,13 +923,69 @@ class MemoryAdmission:
         controller.write_text(str(self.limit))
         if controller.read_text().strip() != str(self.limit):
             raise ValueError("Guest aggregate memory safeguard did not take effect.")
+        if (CGROUP / "memory.high").read_text().strip() != self.high:
+            raise ValueError("Guest aggregate soft memory limit is not clear.")
 
-    def admit(self, workspaces, opening, *, reserve_foreground=False):
+    def sample(self):
         total, available = guest_memory()
         if memory_stalled() or available * 100 < 10 * total:
             self.reclaiming = True
         elif available * 100 > 15 * total:
             self.reclaiming = False
+        return total, available
+
+    def refresh_high(self, now):
+        total, available = self.sample()
+        if self.high_write is not None and self.high_write.is_alive():
+            return
+        if self.high != "max" and available * 100 > 15 * total:
+            if self.high_recovery_since is None:
+                self.high_recovery_since = now
+        else:
+            self.high_recovery_since = None
+        # Reclaim caused by memory.high contributes to system PSI. It cannot veto release forever.
+        recovered = self.high_recovery_since is not None and now - self.high_recovery_since >= 3
+        if recovered:
+            self.high_psi_cooldown_until = now + 15
+        low = available * 100 < 10 * total
+        if self.reclaiming and not recovered and (low or now >= self.high_psi_cooldown_until):
+            if self.high not in (None, "max"):
+                return
+            budget = cgroup_memory(CGROUP) + available - self.reserve_bytes
+            minimum = int(LEAF_LIMITS["memory.max"])
+            desired = str(min(self.limit - 4096, max(minimum, budget // 4096 * 4096)))
+        else:
+            desired = "max"
+        if desired == self.high:
+            return
+        # The pinned Linux 6.8 kernel can reclaim synchronously despite O_NONBLOCK.
+        writer = threading.Thread(target=self.set_high, args=(desired,), daemon=True)
+        writer.start()
+        self.high_write = writer
+
+    def set_high(self, desired):
+        controller = CGROUP / "memory.high"
+        try:
+            fd = os.open(controller, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_TRUNC)
+            try:
+                data = desired.encode()
+                if os.write(fd, data) != len(data):
+                    raise ValueError("Guest soft memory limit write was incomplete.")
+            finally:
+                os.close(fd)
+            if controller.read_text().strip() != desired:
+                raise ValueError("Guest soft memory limit did not take effect.")
+        except (OSError, ValueError):
+            self.high = None
+            if not self.high_write_failed:
+                logging.getLogger(__name__).warning("Guest soft memory limit could not be written")
+            self.high_write_failed = True
+        else:
+            self.high = desired
+            self.high_write_failed = False
+
+    def admit(self, workspaces, opening, *, reserve_foreground=False):
+        total, available = self.sample()
         if self.reclaiming or available * 100 <= 15 * total:
             return False
         new = 1 + int(reserve_foreground)
@@ -908,8 +1005,15 @@ class MemoryAdmission:
                 continue
             pending += max(0, self.measured_bytes - current)
         required = pending + new * self.measured_bytes
-        return (available >= self.reserve_bytes + required
-                and self.limit - used >= required)
+        if self.limit - used < required:
+            return False
+        if available < self.reserve_bytes + required:
+            self.growth_deadline = time.monotonic() + 30
+            return False
+        return True
+
+    def growth_requested(self):
+        return time.monotonic() < self.growth_deadline
 
 
 class Engine:

@@ -100,7 +100,8 @@ Native Sparky chats use the member's own permitted server GitHub account for
 GitHub tools. Sparky still handles inference. Without a supported connected
 account, GitHub tools are unavailable, but Sparky can still answer. If the SDK
 cannot initialize the GitHub identity, Send retries the open once without those
-tools. No prompt goes to the failed session.
+tools. No prompt goes to the failed session. Sparky automation runs do not
+inherit this chat credential.
 The server applies the same account and grant checks as Send. It does not create
 a chat, load its transcript, send a provider turn, or start Playwright.
 A Send takes an already-ready session only after the guest
@@ -108,9 +109,10 @@ confirms its claim for the current chat and account. Otherwise it opens normally
 without waiting for warm-up or its cleanup. An uncertain claim stops the turn
 rather than trying a second session.
 The worker prepares at most one speculative session at a time. Cleanup retries
-run outside Send. If the guest supports SDK retention, warm-up prepares the
-same retained state as a normal Send. Only an eligible Send can claim that
-session, and only a completed Send can retain it.
+run outside Send. New drafts warm an ordinary SDK session without retained
+state, which first-turn admission cannot use. Existing chats can warm a
+retention-capable session if the guest supports it. Only an eligible Send can
+claim that session, and only a completed Send can retain it.
 
 An explicit owner-test sample can collect SDK timing in private, memory-backed
 worker storage. Only a matching Send can return the report after promotion.
@@ -1664,9 +1666,11 @@ request bodies are not retained in these rows. Detailed runtime timings,
 worker diagnostics, and aggregate route decisions in process logs do not have
 an exact chat or run link, so the reader does not return them.
 Time-window queries omit member rows whose chat link was removed.
-Owner turn telemetry can include a short `errorDiagnostic` from native Copilot.
-It contains the exception name and message, plus the provider status and code
-when available. The worker masks credentials before sending the diagnostic.
+Owner turn telemetry can include a short `errorDiagnostic`. A private worker
+refusal records the fixed reason and, for a bound worker reply, the control
+operation. Native Copilot diagnostics contain the exception name and message,
+plus the provider status and code when available. The worker masks credentials
+before sending the Copilot diagnostic.
 The diagnostic is only included for the owner's own chats in this reader. It
 does not appear in member-facing error messages. It follows the existing
 telemetry retention and is cleared when chat evidence is removed.

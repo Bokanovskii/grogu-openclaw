@@ -181,15 +181,42 @@ let nativeProduction = try makeConfiguration(
   production: true, nativeNetwork: true)
 try validateIsolation(nativeProduction, control: true, nativeNetwork: true)
 expectRefusal { try validateIsolation(nativeProduction, control: true) }
-expectRefusal { try validateIsolation(nativeProduction, control: true, nativeNetwork: true, memory: .elasticProof) }
+expectRefusal { try validateIsolation(nativeProduction, control: true, nativeNetwork: true, memory: .elastic) }
 if ProcessInfo.processInfo.physicalMemory >= WorkerMemoryEnvelope.ceiling + WorkerMemoryEnvelope.hostReserve {
   let elastic = try makeConfiguration(
     stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
-    production: true, nativeNetwork: true, memory: .elasticProof)
+    production: true, nativeNetwork: true, memory: .elastic)
   expectRefusal { try validateIsolation(elastic, control: true, nativeNetwork: true) }
   let balloon = elastic.memoryBalloonDevices[0]
   elastic.memoryBalloonDevices = [balloon, VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
-  expectRefusal { try validateIsolation(elastic, control: true, nativeNetwork: true, memory: .elasticProof) }
+  expectRefusal { try validateIsolation(elastic, control: true, nativeNetwork: true, memory: .elastic) }
+}
+do {
+  let ceiling = WorkerMemoryEnvelope.ceiling
+  let step: UInt64 = 512 * 1024 * 1024
+  func sample(_ total: UInt64, available: UInt64, demand: Bool = false) throws -> GuestMemory {
+    try GuestMemory(["totalBytes": Int(total), "availableBytes": Int(available), "stalled": false,
+      "admissionPressure": demand])
+  }
+  let initial = try sample(ceiling, available: ceiling / 2)
+  let smaller = try sample(ceiling - step, available: ceiling / 2, demand: true)
+  var policy = WorkerBalloon()
+  let beforeShrink = [0, 5, 10].map {
+    policy.update(initial, hostPressured: false, now: UInt64($0) * 1_000_000_000)
+  }
+  precondition(beforeShrink == [false, false, true] && policy.target == ceiling - step)
+  precondition(!policy.update(initial, hostPressured: false, now: 15_000_000_000))
+  precondition(policy.awaiting)
+  precondition(!policy.update(smaller, hostPressured: true, now: 20_000_000_000))
+  precondition(!policy.awaiting)
+  precondition(policy.update(smaller, hostPressured: false, now: 25_000_000_000))
+  precondition(policy.target == ceiling && policy.awaiting)
+  precondition(!policy.update(initial, hostPressured: false, now: 30_000_000_000))
+  precondition(!policy.awaiting)
+  _ = policy.update(initial, hostPressured: false, now: 35_000_000_000)
+  precondition(policy.update(initial, hostPressured: false, now: 40_000_000_000))
+  precondition(policy.update(nil, hostPressured: false, now: 70_000_000_000))
+  precondition(policy.target == ceiling)
 }
 expectRefusal {
   _ = try makeConfiguration(

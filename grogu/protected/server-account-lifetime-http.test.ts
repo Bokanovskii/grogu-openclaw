@@ -3,15 +3,21 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import type { Deferred } from "../../src/shared/deferred.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
 import * as chatStorage from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
 import * as modelAccountStorage from "./model-accounts.js";
 import * as models from "./models.js";
+import { runNativeProtectedTurn } from "./native-protected-turn.js";
 import { protectedMaxFileBytes } from "./settings.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
@@ -80,12 +86,17 @@ async function serverAccountFixture(
           await authority.revalidate();
           return [
             {
-              model: { provider: "github-copilot", id: modelId, label: "Luna" },
+              model: {
+                provider: "github-copilot",
+                id: modelId,
+                label: "Luna",
+                thinking: { levels: ["medium"], default: "medium" },
+              },
               definition: {
                 id: modelId,
                 name: "Luna",
                 api: "openai-responses",
-                reasoning: false,
+                reasoning: true,
                 input: ["text"],
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                 contextWindow: 32_000,
@@ -104,6 +115,11 @@ async function serverAccountFixture(
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
   const scope = await useTestStorageKey(t, stateDir);
   scope.defer(() => rm(stateDir, { recursive: true, force: true }));
+  scope.defer(async () => {
+    await closeSessionTranscriptReconcileWorkerPool();
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+    await closeOpenClawStateDatabaseAsync();
+  });
   await prepareProtectedSharedState(stateDir, () => {});
   const origin = "https://server-account-lifetime.example";
   await migrateProtectedSubjects(stateDir, { issuer: origin, subjects: ["owner"] });
@@ -115,8 +131,9 @@ async function serverAccountFixture(
     directory: { issuer: origin, allowedSubjects: ["owner"] },
     stateDir,
     usersRoot: await root(usersDir),
-    maxChatsPerUser: 3,
+    maxChatsPerUser: 8,
     maxFileBytes: protectedMaxFileBytes,
+    storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
     verifyIdentity: async () => ({
       issuer: origin,
       subject: "owner",
@@ -127,7 +144,14 @@ async function serverAccountFixture(
       async revalidate() {},
     }),
     turns: {
-      models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+      models: [
+        {
+          provider: "sparky",
+          id: "synthetic",
+          label: "Synthetic",
+          thinking: { levels: ["medium"], default: "medium" },
+        },
+      ],
       ...turns,
       async steer() {
         assert.fail("No steering in this fixture.");
@@ -139,7 +163,10 @@ async function serverAccountFixture(
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
     headers.set("content-type", "application/json");
-    headers.set("x-alcove-capabilities", "first-turn-v1, model-accounts-server-v1, chat-warm-v1");
+    headers.set(
+      "x-alcove-capabilities",
+      "first-turn-v1, model-accounts-server-v1, chat-warm-v1, automation-runs-v1, automation-results-v1, automations-context-v1, automation-conversations-v1",
+    );
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
   };
   const me = await call("/me");
@@ -176,10 +203,17 @@ async function serverAccountFixture(
       messages: { role: string; text: string }[];
     };
   };
-  return { account, capabilities, memberRequest, firstTurn, readChat };
+  return {
+    account,
+    capabilities,
+    memberRequest,
+    firstTurn,
+    readChat,
+    startAutomations: () => app.startAutomations(() => {}),
+  };
 }
 
-void test("server-account turns outlive the request that admitted them", async (t) => {
+void test("server-account first turns preserve warm routing and account lifetime", async (t) => {
   type Gate = {
     started: Deferred<void>;
     release: Deferred<void>;
@@ -188,9 +222,133 @@ void test("server-account turns outlive the request that admitted them", async (
   const gates = new Map<string, Gate>();
   type Warm = Parameters<NonNullable<ProtectedTurns["requestNativeChatWarm"]>>;
   const warmups: Warm[] = [];
+  let nativeDraftProof = true;
+  const warmStarted = createDeferred<void>();
+  const ready = createDeferred<void>();
+  const claims: string[] = [];
+  const isolatedToolAccess = createDeferred<boolean>();
+  const starts = new Map<string, string | undefined>();
+  const sends: string[] = [];
+  let warmWorkspace: string | undefined;
+  let holdWarm = true;
+  const broker = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent, signal) {
+        assertCurrent();
+        const base = {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request && { workspaceId: request.workspaceId }),
+          ...("jobId" in request && { jobId: request.jobId }),
+        };
+        switch (request.op) {
+          case "readiness":
+            return { ...base, ready: true };
+          case "readiness.native":
+            return {
+              ...base,
+              ready: true,
+              sdkCache: true,
+              memoryAdmission: true,
+              warmAdmission: true,
+            };
+          case "workspace.open":
+            if (request.priority === "warm") {
+              warmWorkspace = request.workspaceId;
+            }
+            return { ...base, opened: true };
+          case "workspace.close":
+            return { ...base, closing: true, settled: true };
+          case "native.start":
+            assert.equal(request.traceSdk, undefined);
+            starts.set(request.workspaceId, request.sdkCache);
+            if (holdWarm && request.workspaceId === warmWorkspace) {
+              warmStarted.resolve();
+              assert.ok(signal);
+              if (!signal.aborted) {
+                await new Promise<void>((resolve) => {
+                  signal.addEventListener("abort", () => resolve(), { once: true });
+                });
+              }
+              signal.throwIfAborted();
+            }
+            return { ...base, accepted: true };
+          case "native.claim":
+            assert.equal(request.workspaceId, warmWorkspace);
+            claims.push(request.workspaceId);
+            return { ...base, claimed: true };
+          case "native.exchange": {
+            const frame = request.frame;
+            if (frame?.type === "open") {
+              if (frame.prepareSdk === true) {
+                ready.resolve();
+              }
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "ready",
+                  ...(frame.prepareSdk && { prepareSdk: true }),
+                  ...(starts.get(request.workspaceId) && { retainedState: true }),
+                },
+              };
+            }
+            if (frame?.type === "turn") {
+              sends.push(request.workspaceId);
+              return {
+                ...base,
+                admitted: true,
+                frame: { type: "complete", turnId: frame.turnId, text: "Exact local reply." },
+              };
+            }
+            assert.notEqual(frame?.type, "park", "A first turn cannot retain SDK state.");
+            return { ...base, admitted: true, frame: null };
+          }
+          default:
+            assert.fail(`Unexpected worker operation: ${request.op}`);
+        }
+      },
+    },
+  });
+  t.after(() => broker.shutdown());
   const fixture = await serverAccountFixture(t, {
-    requestNativeChatWarm: (...args) => warmups.push(args),
+    requestNativeChatWarm: (...args) => {
+      if (nativeDraftProof) {
+        const [invocation, binding, model, github, traceSdk, provider] = args;
+        assert.equal(provider, "github-copilot");
+        broker.requestHot(invocation, binding, model, github, traceSdk);
+      } else {
+        warmups.push(args);
+      }
+    },
     async run(turn) {
+      if (turn.automationContextAccess === "isolated") {
+        assert.equal(turn.input.provider, "sparky");
+        const hasGithubTools = Boolean(await turn.prepareNativeGithubTools?.());
+        await turn.saveUserMessage();
+        await turn.saveChildResult({
+          runId: randomUUID(),
+          agentId: "grogu",
+          text: "Isolated replay complete.",
+          timestamp: Date.now(),
+        });
+        isolatedToolAccess.resolve(hasGithubTools);
+        return;
+      }
+      if (nativeDraftProof) {
+        assert.ok(turn.nativeHistory);
+        return await runNativeProtectedTurn({
+          turn,
+          scriptBroker: broker,
+          history: turn.nativeHistory,
+          tools: [],
+          systemPrompt: "Return only the exact local reply.",
+          resolveSparkyKey: async () => assert.fail("Luna must not read a Sparky key."),
+        });
+      }
       if (turn.input.text === "while away") {
         assert.equal(turn.target.nativeSessionId, warmups[0]?.[0].sessionId);
         assert.equal(turn.nativeHotBinding, warmups[0]?.[1]);
@@ -225,6 +383,64 @@ void test("server-account turns outlive the request that admitted them", async (
       }
     },
   });
+  await t.test(
+    "an untraced Luna first turn claims the ready draft without retaining SDK state",
+    async () => {
+      assert.equal(fixture.capabilities.chatWarm, true);
+      for (const run of ["pending", "ready"]) {
+        const draftRequestId = randomUUID();
+        holdWarm = run === "pending";
+        const warm = await fixture.memberRequest("/chat-warm", {
+          method: "POST",
+          body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
+        });
+        assert.equal(warm.status, 204);
+        assert.equal((await fixture.memberRequest(`/first-turns/${draftRequestId}`)).status, 404);
+        await withinTest(holdWarm ? warmStarted.promise : ready.promise, t.signal);
+        await setImmediate();
+        const response = await fixture.memberRequest("/first-turns", {
+          method: "POST",
+          body: JSON.stringify({
+            requestId: draftRequestId,
+            provider: "github-copilot",
+            model: modelId,
+            account: "server",
+            thinking: "medium",
+            text: `Local warm first turn (${run}).`,
+          }),
+        });
+        const stream = await response.text();
+        assert.equal(response.status, 200, stream);
+        assert.match(stream, /"type":"done"/u);
+        assert.doesNotMatch(stream, /"type":"error"/u);
+        assert.match(stream, /Exact local reply\./u);
+        assert.equal(
+          sends.at(-1) === warmWorkspace,
+          run === "ready",
+          `Expected ${run} lease routing`,
+        );
+        assert.equal(
+          starts.get(sends.at(-1)!),
+          undefined,
+          "A first turn must use the ordinary SDK configuration.",
+        );
+        const chatId = /"chatId":"([^"]+)"/u.exec(stream)?.[1];
+        assert.ok(chatId);
+        const saved = await fixture.readChat(chatId);
+        assert.deepEqual(
+          saved.messages.map(({ role, text }) => [role, text]),
+          [
+            ["user", `Local warm first turn (${run}).`],
+            ["assistant", "Exact local reply."],
+          ],
+        );
+      }
+      assert.equal(starts.size, 3);
+      assert.equal(sends.length, 2);
+      assert.deepEqual(claims, [warmWorkspace]);
+    },
+  );
+  nativeDraftProof = false;
 
   // The client goes away after the provider request starts; the admitted run still settles.
   const disconnect = async (
@@ -292,6 +508,32 @@ void test("server-account turns outlive the request that admitted them", async (
       "saved",
     );
   });
+
+  await t.test(
+    "an isolated Sparky automation cannot select the owner's GitHub tool account",
+    async () => {
+      const created = await fixture.memberRequest("/automations", {
+        method: "POST",
+        body: JSON.stringify({
+          name: "Isolated tool access",
+          instructions: "Return an isolated result.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: "sparky", id: "synthetic" },
+          contextAccess: "isolated",
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        }),
+      });
+      assert.equal(created.status, 201, created.ok ? "" : await created.text());
+      const { automation } = await created.json();
+      await fixture.startAutomations();
+      const run = await fixture.memberRequest(`/automations/${automation.id}/run`, {
+        method: "POST",
+      });
+      assert.equal(run.status, 202, run.ok ? "" : await run.text());
+      assert.equal(await withinTest(isolatedToolAccess.promise, t.signal), false);
+    },
+  );
 
   await t.test("account revocation still stops a detached reply", async () => {
     const revoked = await disconnect("after revocation", () => {

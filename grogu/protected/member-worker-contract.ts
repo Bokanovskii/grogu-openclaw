@@ -420,7 +420,10 @@ export type MemberWorkerControl = {
 };
 
 export class MemberWorkerFailure extends ProtectedError {
-  constructor(readonly reason: string) {
+  constructor(
+    readonly reason: string,
+    readonly operation?: MemberWorkerRequest["op"],
+  ) {
     super(503, "script_worker_failed", `Script worker: ${reason}.`);
   }
 }
@@ -531,7 +534,7 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     ) {
       throw new Error("The script worker returned an invalid error.");
     }
-    throw new MemberWorkerFailure(result.error);
+    throw new MemberWorkerFailure(result.error, operation.op);
   }
   if (!Value.Check(Type.Object(fields, { additionalProperties: false }), result)) {
     throw new Error("The script worker returned an invalid operation result.");

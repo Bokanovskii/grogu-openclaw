@@ -13,7 +13,9 @@ Keep the personal Gateway on until the owner approves shutdown. A passing chat j
 - [x] Verify live on `beaabddc` that the script tool row keeps stdout and exit status after the chat reopens.
 - [x] Verify live on `beaabddc` that the Main alert filter hides internal run details. The required schedules and their alert delivery still need separate proof.
 - [ ] Make sure that `web_fetch` succeeds on Yahoo. The larger-header fix is live, but Yahoo is unverified.
-- [ ] After the host warm-up endpoint ships, measure chat warm-up before recording a latency benefit.
+- [x] Record elastic worker memory on live backend `fb926979`.
+- [x] Record all four passing browser checks. Composer focus starts warm-up, opening a chat alone does not, and the first send in a new chat can claim a ready session.
+- [ ] Measure first-turn latency before recording a benefit from chat warm-up.
 - [x] Record the verified Automations UI and the successful manual run. The run left the queue after 779 ms and saved a native Luna reply without fallback.
 - [ ] Make sure that Sparky replies finish and are saved when worker cleanup is pending. The fix shipped with the current backend.
 - [ ] Make sure that the current release uses the intended fallback policy.

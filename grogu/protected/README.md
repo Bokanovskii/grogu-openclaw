@@ -767,11 +767,13 @@ node_modules/.bin/esbuild grogu/protected/prepared-release-main.ts \
   --bundle --platform=node --format=esm \
   --banner:js='import { createRequire as createEntryRequire } from "node:module"; const require = createEntryRequire(import.meta.url);' \
   --outfile=/absolute/private/entry/release.mjs
-tar -cf /absolute/private/entry.tar -C /absolute/private/entry entry.mjs release.mjs
+COPYFILE_DISABLE=1 tar --format ustar -cf /absolute/private/entry.tar -C /absolute/private/entry entry.mjs release.mjs
+tar -tvf /absolute/private/entry.tar
 chmod 600 /absolute/private/entry.tar
 shasum -a 256 /absolute/private/entry.tar
 ```
 
+Make sure that `tar -tvf` lists exactly two regular files: `entry.mjs` and `release.mjs`.
 Use a private operator-owned staging directory on the protected Mac.
 Coordinate this one-time adoption with the current live deployment owner.
 The installer accepts only the reviewed predecessor helper digests:
@@ -831,10 +833,16 @@ node_modules/.bin/esbuild grogu/protected/release-entry-main.ts \
 node_modules/.bin/esbuild grogu/protected/prepared-release-main.ts \
   --bundle --platform=node --format=esm --banner:js="$banner" \
   --outfile=/absolute/private/entry/release.mjs
-tar -cf /absolute/private/entry.tar -C /absolute/private/entry entry.mjs release.mjs
+COPYFILE_DISABLE=1 tar --format ustar -cf /absolute/private/entry.tar -C /absolute/private/entry entry.mjs release.mjs
+tar -tvf /absolute/private/entry.tar
 chmod 600 /absolute/private/entry.tar
 shasum -a 256 /absolute/private/entry.tar /absolute/private/entry/entry.mjs /absolute/private/entry/release.mjs
 ```
+
+On macOS, plain `tar -cf` can add AppleDouble metadata entries (`._entry.mjs` and
+`._release.mjs`). The upgrader rejects these extra entries. Before proceeding,
+make sure that `tar -tvf` lists exactly two regular files (lines starting with
+`-`): `entry.mjs` and `release.mjs`.
 
 Record the full source commit, transport digest, both new module digests, and
 both installed module digests in the reviewed release handoff. Verify the native

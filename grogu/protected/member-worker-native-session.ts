@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { Type } from "typebox";
+import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import {
   MEMBER_WORKER_CHUNK_BYTES,
@@ -19,6 +20,23 @@ import {
   prepareNativeSparkyRelay,
   type NativeSparkyRoute,
 } from "./member-worker-native-sparky.js";
+
+export async function retryNativeWorkerCapacity<T>(
+  operation: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  for (;;) {
+    signal.throwIfAborted();
+    try {
+      return await operation();
+    } catch (error) {
+      if (!(error instanceof MemberWorkerFailure) || error.reason !== "capacity") {
+        throw error;
+      }
+      await sleepWithAbort(250, signal);
+    }
+  }
+}
 
 type Opening = Extract<NativeSessionFrame, { type: "open" }>;
 type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
@@ -140,14 +158,16 @@ export async function openMemberWorkerNativeSession(options: {
       throw unexpected();
     }
     sparky = options.sparky && prepareNativeSparkyRelay(options.sparky);
-    startSignal.throwIfAborted();
-    await authority.revalidate();
-    const request = { ...envelope(), op: "native.start" as const };
-    parseMemberWorkerResponse(
-      request,
-      { accepted: Type.Literal(true) },
-      await control.exchange(request, authority.assertCurrent, startSignal),
-    );
+    await retryNativeWorkerCapacity(async () => {
+      await authority.revalidate();
+      startSignal.throwIfAborted();
+      const request = { ...envelope(), op: "native.start" as const };
+      parseMemberWorkerResponse(
+        request,
+        { accepted: Type.Literal(true) },
+        await control.exchange(request, authority.assertCurrent, startSignal),
+      );
+    }, startSignal);
     for (;;) {
       const { admitted, frame } = await exchange(null, authority, startSignal, null);
       if (frame) {

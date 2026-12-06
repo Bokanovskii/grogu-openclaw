@@ -241,6 +241,8 @@ def validate_request(value):
                 optional = {"prepareSdk"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
                     raise Refused("invalid-request")
+            if frame["type"] == "park" and frame.get("resident") is True:
+                optional.add("resident")
             if frame["type"] == "sparkyResponse":
                 phase = frame.get("phase")
                 if phase == "status":

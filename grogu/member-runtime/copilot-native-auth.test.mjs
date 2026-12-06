@@ -410,7 +410,7 @@ test("the native socket acknowledges idle retention only for the last completed 
     sendAndWait: async () => ({ data: { content: "Complete." } }),
     disconnect,
   }));
-  for (const current of [false, true]) {
+  for (const retention of ["stale", "resident", "disk"]) {
     const { send, receive, worker } = await nativeSocketFixture(t, {
       retainedState: { directory: "/unused-cache", resume: false },
     });
@@ -429,14 +429,26 @@ test("the native socket acknowledges idle retention only for the last completed 
     assert.equal((await receive()).retainedState, true);
     send({ type: "turn", turnId: "saved-turn", model, prompt: "Answer.", tools: [] });
     assert.equal((await receive()).type, "complete");
-    send({ type: "park", turnId: current ? "saved-turn" : "stale-turn" });
-    if (!current) {
+    send({
+      type: "park",
+      turnId: retention === "stale" ? "stale-turn" : "saved-turn",
+      ...(retention === "resident" && { resident: true }),
+    });
+    if (retention === "stale") {
       assert.match((await outcome).message, /cannot retain idle state/);
       assert.equal(disconnect.mock.callCount(), 0);
       continue;
     }
     assert.deepEqual(await receive(), { type: "parked", turnId: "saved-turn" });
-    assert.equal(disconnect.mock.callCount(), 1);
+    assert.equal(disconnect.mock.callCount(), retention === "disk" ? 1 : 0);
+    if (retention === "resident") {
+      send({ type: "turn", turnId: "follow-up", model, prompt: "Continue.", tools: [] });
+      assert.deepEqual(await receive(), {
+        type: "complete",
+        turnId: "follow-up",
+        text: "Complete.",
+      });
+    }
     send({ type: "close" });
     assert.equal(await outcome, null);
   }

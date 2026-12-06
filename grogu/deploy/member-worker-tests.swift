@@ -269,9 +269,17 @@ nativeProbeReply["ready"] = true
 try nativeProbe.validateResponse(json(nativeProbeReply))
 nativeProbeReply["memoryAdmission"] = true
 nativeProbeReply["warmAdmission"] = true
+nativeProbeReply["residentAdmission"] = true
 try nativeProbe.validateResponse(json(nativeProbeReply))
-nativeProbeReply["warmAdmission"] = false
-expectRefusal { try nativeProbe.validateResponse(json(nativeProbeReply)) }
+for capability in ["warmAdmission", "residentAdmission"] {
+  for invalid in [false, 1] as [Any] {
+    expectRefusal {
+      var rejected = nativeProbeReply
+      rejected[capability] = invalid
+      try nativeProbe.validateResponse(json(rejected))
+    }
+  }
+}
 
 let nativeTurn: [String: Any] = [
   "type": "turn", "turnId": requestID, "model": "sparky/fixture", "prompt": "Hello",
@@ -282,6 +290,12 @@ func nativeExchange(_ frame: [String: Any]) throws -> ControlRequest {
     "version": workerVersion, "op": "native.exchange", "requestId": requestID,
     "workspaceId": workspaceID, "jobId": jobID, "frame": frame,
   ]))
+}
+_ = try nativeExchange(["type": "park", "turnId": jobID, "resident": true])
+for invalid in [false, 1] as [Any] {
+  expectRefusal {
+    _ = try nativeExchange(["type": "park", "turnId": jobID, "resident": invalid])
+  }
 }
 let preparedOpen: [String: Any] = [
   "type": "open", "sessionId": jobID, "model": "gpt-6-luna", "github": NSNull(),

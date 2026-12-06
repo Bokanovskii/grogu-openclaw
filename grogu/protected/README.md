@@ -116,6 +116,14 @@ state, which first-turn admission cannot use. Existing chats can warm a
 retention-capable session if the guest supports it. Only an eligible Send can
 claim that session, and only a completed Send can retain it.
 
+With resident-capable worker media, an eligible saved reply can leave its SDK
+session connected for a follow-up. The next Send must match the saved transcript
+and the current account, model settings, prompt, and tool catalog. Idle sessions
+cannot run tools, still count against worker memory, and yield to memory
+pressure. The private timing report marks confirmed reuse as
+`nativeResidentClaimed`. Workers without resident support keep the existing
+disk-retention behavior.
+
 An explicit owner-test sample can collect SDK timing in private, memory-backed
 worker storage. Only a matching Send can return the report after promotion.
 The report labels spans that started before Send as `warm` and later spans as

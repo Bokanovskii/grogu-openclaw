@@ -345,6 +345,10 @@ struct ControlRequest {
           keys.insert("prepareSdk")
           try require(try boolean(prepare), "Invalid native SDK preparation flag.")
         }
+        if type == "park", let resident = frame["resident"] {
+          keys.insert("resident")
+          try require(try boolean(resident), "Invalid native SDK resident retention flag.")
+        }
         if type == "turn" {
           keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
           if let traceWarm = frame["traceWarmSdk"] {
@@ -520,7 +524,8 @@ struct ControlRequest {
           try require(try boolean(sdkCache), "Invalid native SDK cache capability.")
         }
         if op == "readiness.native" {
-          for capability in ["memoryAdmission", "warmAdmission"] where result[capability] != nil {
+          for capability in ["memoryAdmission", "warmAdmission", "residentAdmission"]
+            where result[capability] != nil {
             keys.insert(capability)
             try require(try boolean(result[capability]), "Invalid native admission capability.")
           }

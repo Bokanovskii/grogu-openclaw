@@ -121,6 +121,9 @@ function bindTools(definitions, turn, socket) {
       parameters,
       handler(args, invocation) {
         invocation.signal.throwIfAborted();
+        if (!turn.acceptingTools) {
+          throw new Error("The native session turn has settled.");
+        }
         const callId = invocation.toolCallId;
         if (!isId(callId) || turn.calls.has(callId) || turn.calls.size >= maxPendingToolCalls) {
           throw new Error("Invalid native session tool call.");
@@ -399,6 +402,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           traceSdk ||
           turn ||
           pendingImages ||
+          (frame.resident !== undefined && frame.resident !== true) ||
           !completedTurnId ||
           completedTurnId !== frame.turnId
         ) {
@@ -408,9 +412,13 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           writeFrame(socket, { type: "parkSkipped", turnId: frame.turnId });
           continue;
         }
-        await session.disconnect();
-        lifetime.signal.throwIfAborted();
-        parked = true;
+        if (frame.resident) {
+          completedTurnId = undefined;
+        } else {
+          await session.disconnect();
+          lifetime.signal.throwIfAborted();
+          parked = true;
+        }
         writeFrame(socket, { type: "parked", turnId: frame.turnId });
         continue;
       }
@@ -488,7 +496,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
       ) {
         throw new Error("Invalid native session turn.");
       }
-      const accepted = { id: frame.turnId, calls: new Map() };
+      const accepted = { id: frame.turnId, calls: new Map(), acceptingTools: true };
       completedTurnId = undefined;
       const attachments = pendingImages?.blobs;
       pendingImages = undefined;
@@ -544,6 +552,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
         })
         .then(
           async (text) => {
+            accepted.acceptingTools = false;
             // The SDK can finish at [DONE] before the host ends its bound response.
             await sparky?.waitForEnd(accepted.id);
             if (traceSdk) {
@@ -555,6 +564,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
             writeFrame(socket, { type: "complete", turnId: accepted.id, text });
           },
           async (error) => {
+            accepted.acceptingTools = false;
             if (traceSdk && !lifetime.signal.aborted) {
               await finishTiming();
             }

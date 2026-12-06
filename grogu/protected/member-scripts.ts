@@ -101,6 +101,7 @@ type Scope = {
   native?: true;
   memoryAdmission?: true;
   warm?: true;
+  nativeResidentIdle?: true;
   inputs: Map<string, Buffer>;
   inputReservation: ScriptBufferReservation;
   opened: boolean;
@@ -359,11 +360,20 @@ export function createProtectedScriptBroker(options: {
         .map((item) => close(item).catch(options.onCleanupError));
       if (
         !scope.memoryAdmission &&
-        pendingCleanup.length &&
         [...scopes].filter((item) => item.opened || item.opening).length >= 2
       ) {
-        await Promise.all(pendingCleanup);
-        await check(scope);
+        if (pendingCleanup.length) {
+          await Promise.all(pendingCleanup);
+          await check(scope);
+        }
+        while ([...scopes].filter((item) => item.opened || item.opening).length >= 2) {
+          const resident = [...scopes].find((item) => item.nativeResidentIdle && item.opened);
+          if (!resident) {
+            break;
+          }
+          await close(resident);
+          await check(scope);
+        }
       }
     }
     if (!ready || failure) {
@@ -1383,6 +1393,7 @@ export function createProtectedScriptBroker(options: {
           sdkCache: Type.Optional(Type.Literal(true)),
           memoryAdmission: Type.Optional(Type.Literal(true)),
           warmAdmission: Type.Optional(Type.Literal(true)),
+          residentAdmission: Type.Optional(Type.Literal(true)),
         },
         assertCurrent,
         AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -1420,6 +1431,7 @@ export function createProtectedScriptBroker(options: {
       const session = await openMemberWorkerNativeSession({
         opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
         warm,
+        residentAdmission: native.residentAdmission,
         sparky,
         markSetup,
         workspaceId: scope.workspaceId,
@@ -1446,12 +1458,52 @@ export function createProtectedScriptBroker(options: {
           },
         },
       });
-      if (!warm) {
+      if (!warm && !session.holdResident) {
         return session;
       }
+      const holdResident = session.holdResident;
       return {
         ...session,
+        ...(holdResident && {
+          async holdResident() {
+            const held = await holdResident();
+            if (held) {
+              owned(scope);
+              scope.removeAbort();
+              scope.nativeResidentIdle = true;
+              scope.invocation = {
+                memberId: scope.invocation.memberId,
+                sessionId: scope.invocation.sessionId,
+                runId: scope.invocation.runId,
+                inputs: [],
+                // An idle workspace holds custody but no current turn authority.
+                assertCurrent: unavailable,
+                revalidate: async () => unavailable(),
+                signal: scope.lifetime.signal,
+              };
+            }
+            return held;
+          },
+        }),
         async claim(current, resolveSparkyCredential) {
+          if (scope.nativeResidentIdle) {
+            if (scope.closed) {
+              await close(scope);
+              return false;
+            }
+            current.signal.throwIfAborted();
+            current.assertCurrent();
+            scope.invocation = {
+              ...scope.invocation,
+              signal: current.signal,
+              assertCurrent: current.assertCurrent,
+              revalidate: current.revalidate,
+            };
+            const abort = () => void close(scope).catch(options.onCleanupError);
+            current.signal.addEventListener("abort", abort, { once: true });
+            scope.removeAbort = () => current.signal.removeEventListener("abort", abort);
+            scope.nativeResidentIdle = undefined;
+          }
           const claimed = await session.claim(current, resolveSparkyCredential);
           if (claimed) {
             scope.warm = undefined;
@@ -1769,7 +1821,10 @@ export function createProtectedScriptBroker(options: {
     if (revokedTurns.has(turnKey(invocation))) {
       unavailable();
     }
-    if (!warm && [...scopes].filter((scope) => !scope.warm).length >= 16) {
+    if (
+      !warm &&
+      [...scopes].filter((scope) => !scope.warm && !scope.nativeResidentIdle).length >= 16
+    ) {
       conflict("The script queue is full. Try again after a turn finishes.");
     }
     let totalBytes = 0;

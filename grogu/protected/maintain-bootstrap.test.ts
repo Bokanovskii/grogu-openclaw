@@ -7,6 +7,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -48,11 +49,13 @@ async function serviceHome(t: TestContext) {
     return result.stdout;
   };
   return {
+    home,
     stateDir,
     workspace,
     bootstrap,
     retire: () => node(["grogu/protected/maintain.ts", "retire-bootstrap"]),
     archiveResidue: () => node(["grogu/protected/maintain.ts", "archive-residue"]),
+    maintain: (...args: string[]) => node(["grogu/protected/maintain.ts", ...args]),
     // Older protected releases seeded the shared workspace through this path.
     seedLegacyWorkspace: () =>
       workspaceScript("await w.ensureAgentWorkspace({ dir, ensureBootstrapFiles: true });"),
@@ -62,6 +65,51 @@ async function serviceHome(t: TestContext) {
         process.stdout.write(await w.resolveWorkspaceBootstrapStatus(dir));`),
   };
 }
+
+void test("owner test issuance persists only a digest under the stopped-listener lock", async (t) => {
+  const service = await serviceHome(t);
+  const configDir = path.join(service.home, "config");
+  const configPath = path.join(configDir, "protected.json");
+  await fs.mkdir(configDir, { mode: 0o700 });
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({
+      origin: "https://chat.bokanovski.com",
+      port: 19789,
+      accessIssuer: "https://example.cloudflareaccess.com",
+      accessAudience: "a".repeat(64),
+      stateDir: service.stateDir,
+      allowedSubjects: [],
+      sparkySecret: sparkyRef,
+      storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
+      ownerSubject: "11111111-1111-1111-1111-111111111111",
+      testClientId: `${"b".repeat(32)}.access`,
+    }),
+    { mode: 0o600 },
+  );
+  const listener = await acquireProtectedStateOwner(service.stateDir);
+  assert.ok(listener);
+  try {
+    const refused = service.maintain("owner-test", "issue");
+    assert.notEqual(refused.status, 0);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, /Stop the listener/u);
+  } finally {
+    listener.release();
+  }
+  const issued = service.maintain("owner-test", "issue");
+  assert.equal(issued.status, 0, issued.stderr);
+  const token = issued.stdout.trim();
+  assert.ok(/^alcove_owner_test_[A-Za-z0-9_-]{43}$/u.test(token));
+  const stored = await fs.readFile(configPath, "utf8");
+  assert.ok(!stored.includes(token));
+  assert.ok(!issued.stderr.includes(token));
+  assert.match(JSON.parse(stored).ownerTestDigest, /^[a-f0-9]{64}$/u);
+  const revoked = service.maintain("owner-test", "revoke");
+  assert.equal(revoked.status, 0, revoked.stderr);
+  assert.equal(revoked.stdout, "");
+  assert.equal(JSON.parse(await fs.readFile(configPath, "utf8")).ownerTestDigest, undefined);
+});
 
 void test("retire-bootstrap removes only the generated default and child runs continue", async (t) => {
   const service = await serviceHome(t);

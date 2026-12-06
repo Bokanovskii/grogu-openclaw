@@ -5913,6 +5913,41 @@ For owner-driven revocation, stop the listener before invoking
 `revoke-profile PROFILE_ID` and restart after it succeeds; the canonical denial
 survives the restart. `GET /healthz` reports listener readiness without user data.
 
+### Run owner journeys without a browser sign-in
+
+The owner test grant is off until issued. It is a production owner credential:
+the approved Access test client and the separate grant must both be present, and
+the owner and test-client admissions must both remain active. Requests take the
+normal owner paths, with the owner's chats, models, tools, connectors and admin
+rights. This is a separate sign-in: existing connector permissions or approvals
+that are tied to a particular browser session do not transfer. The grant does not
+replace those checks. Use a dedicated journey chat; changes affect production.
+
+During approved maintenance, stop the protected listener. From the MacBook
+checkout, issue (or rotate) the one grant directly into the MacBook Keychain:
+
+```bash
+(set -o pipefail; ssh -T -o BatchMode=yes grogubot 'sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run owner-test issue' | node scripts/alcove-owner-test.mjs --origin https://chat.bokanovski.com store)
+```
+
+The listener stores only a digest. The helper writes generic-password service
+`ai.grogu.alcove-owner-test`, account `https://chat.bokanovski.com`. Do not run
+issuance with a terminal recorder, shell tracing, or a pipeline that copies
+stdout. Restart the listener to apply the grant. To revoke it, stop the listener,
+run the same maintenance command with `owner-test revoke`, then restart. Reissue
+to replace a lost Keychain item; changing the configured owner or test client
+also clears this grant.
+
+Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the existing
+credential helper. Use `node scripts/alcove-owner-test.mjs --origin
+https://chat.bokanovski.com list`, `read CHAT_ID`, or `turn CHAT_ID --provider
+PROVIDER --model MODEL` (prompt on stdin, response stream on stdout). Add
+`--server-account` to use the owner's saved model account, or `--capabilities`
+to set the journey's normal Alcove capability headers. Keep
+chat output private. The listener logs a `protected-request` event tagged
+`testLane: "owner"` for each request authenticated this way; the marker contains
+no credentials, request path, or content.
+
 ## Single-use access invites
 
 Only the configured owner can create, list or revoke an invite. The owner

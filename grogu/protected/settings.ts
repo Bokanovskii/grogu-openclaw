@@ -7,6 +7,7 @@ import type { StorageLimits } from "./capacity.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { parseDeploySettings } from "./deployment-settings.js";
 import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
+import { protectedOwnerTestDigestPattern } from "./owner-test-grant.js";
 import { reportReaderDigestPattern } from "./report-reader.js";
 import type { ProtectedModel } from "./turns.js";
 
@@ -53,6 +54,7 @@ export function parseRuntimeSettings(value: unknown) {
     privateConnectorCopilotOrigin,
     ownerGmail,
     reportReaderDigest,
+    ownerTestDigest,
   } = value;
   const testClientId =
     value.testClientId === undefined ||
@@ -93,6 +95,9 @@ export function parseRuntimeSettings(value: unknown) {
     (reportReaderDigest !== undefined &&
       (typeof reportReaderDigest !== "string" ||
         !reportReaderDigestPattern.test(reportReaderDigest))) ||
+    (ownerTestDigest !== undefined &&
+      (typeof ownerTestDigest !== "string" ||
+        !protectedOwnerTestDigestPattern.test(ownerTestDigest))) ||
     !isRecord(sparkySecret) ||
     sparkySecret.source !== sparkyRef.source ||
     sparkySecret.provider !== sparkyRef.provider ||
@@ -121,6 +126,7 @@ export function parseRuntimeSettings(value: unknown) {
     ...(privateConnectorCopilotOrigin === undefined ? {} : { privateConnectorCopilotOrigin }),
     ...(ownerGmail === true ? { ownerGmail } : {}),
     ...(reportReaderDigest === undefined ? {} : { reportReaderDigest }),
+    ...(ownerTestDigest === undefined ? {} : { ownerTestDigest }),
     sparkySecret: sparkyRef,
     storageLimits: {
       userBytes: limits.userBytes,

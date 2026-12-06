@@ -1,7 +1,13 @@
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import {
+  isSeatsAeroOperationName,
+  seatsAeroOperationNamePattern,
+  seatsAeroToolName,
+} from "./index.ts";
 
 export const seatsAeroEndpoint = "https://seats.aero/mcp";
 export const seatsAeroSource = Object.freeze({ title: "Seats.aero", url: "https://seats.aero/" });
@@ -9,29 +15,20 @@ export const seatsAeroSource = Object.freeze({ title: "Seats.aero", url: "https:
 const timeoutMs = 25_000;
 const responseBytes = 256 * 1024;
 const resultBytes = 20 * 1024;
-const operations = new Set([
-  "get_flights",
-  "get_flight_details",
-  "list_routes",
-  "list_transfer_partners",
-  "list_transfer_program_mileage_programs",
-  "search_airports",
-  "live_search",
-  "get_deals",
-  "get_united_upgrades",
-]);
+const catalogTtlMs = 60_000;
+const catalogPageLimit = 8;
 
 const parameters = Type.Object(
   {
     action: Type.Union([Type.Literal("discover"), Type.Literal("call")]),
-    operation: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+    operation: Type.Optional(Type.String({ pattern: seatsAeroOperationNamePattern })),
     arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   },
   { additionalProperties: false },
 );
 
 export const seatsAeroToolDefinition = {
-  name: "travel_awards",
+  name: seatsAeroToolName,
   description:
     "Discover or use Seats.aero award flight and points lookup tools after reading Travel.",
   parameters,
@@ -39,36 +36,44 @@ export const seatsAeroToolDefinition = {
 
 type Quota = "allowed" | "member-limit" | "shared-limit";
 type Invocation = { signal: AbortSignal; assertCurrent(): void };
-type ErrorResult = { error: string };
+type Catalog = {
+  expiresAt: number;
+  tools: Pick<Tool, "name" | "description" | "inputSchema">[];
+};
+
+function isCatalogError(text: string): boolean {
+  return /\b(?:unknown tool|tool(?: [\w.-]+)? not found|no such tool|invalid (?:arguments|params|parameters)|schema (?:mismatch|validation))\b/iu.test(
+    text,
+  );
+}
 
 export function createSeatsAeroTool(options: {
   credential: "anonymous" | ((signal: AbortSignal) => Promise<string>);
-  reserve(operation: string, invocation: Invocation): Promise<Quota>;
+  reserve(operation: string | undefined, invocation: Invocation): Promise<Quota>;
   onSource(): Promise<void>;
   fetch?: FetchLike;
 }) {
-  const discovered = new Set<string>();
-  let catalog: string | undefined;
+  let catalog: Catalog | undefined;
   const fetchProvider = options.fetch ?? globalThis.fetch;
   return {
     ...seatsAeroToolDefinition,
     async execute(raw: unknown, invocation: Invocation): Promise<string> {
       const reply = (value: unknown) => JSON.stringify(value);
-      const fail = (error: string): ErrorResult => ({ error });
+      const fail = (error: string) => ({ error });
       if (!Value.Check(parameters, raw) || Buffer.byteLength(reply(raw)) > 8 * 1024) {
         return reply(fail("Invalid Travel request."));
       }
       const { action, operation, arguments: args } = raw;
-      if (action === "discover") {
-        if (operation !== undefined || args !== undefined) {
-          return reply(fail("Discover does not accept an operation or arguments."));
-        }
-        if (catalog !== undefined) {
-          invocation.signal.throwIfAborted();
-          invocation.assertCurrent();
-          return catalog;
-        }
-      } else if (!operation || !args || !operations.has(operation) || !discovered.has(operation)) {
+      invocation.signal.throwIfAborted();
+      invocation.assertCurrent();
+      const current = catalog && catalog.expiresAt > Date.now() ? catalog : undefined;
+      if (action === "discover" && (operation !== undefined || args !== undefined)) {
+        return reply(fail("Discover does not accept an operation or arguments."));
+      }
+      if (action === "discover" && current) {
+        return reply({ tools: current.tools });
+      }
+      if (action === "call" && (!operation || !args || !catalog)) {
         return reply(fail("Discover available Seats.aero tools in this turn before calling one."));
       }
 
@@ -77,24 +82,42 @@ export function createSeatsAeroTool(options: {
         signal.throwIfAborted();
         invocation.assertCurrent();
       };
-      check();
-      const allowance = await options.reserve(operation ?? "discover", {
-        signal,
-        assertCurrent: check,
-      });
-      check();
-      if (allowance !== "allowed") {
-        return reply(
-          fail(
-            allowance === "member-limit"
-              ? "You reached your daily Seats.aero limit. Try again tomorrow (UTC)."
-              : "Alcove reached its shared daily Seats.aero limit. Try again tomorrow (UTC).",
-          ),
-        );
+      const reserve = async (name?: string) => {
+        check();
+        const allowance = await options.reserve(name, { signal, assertCurrent: check });
+        check();
+        return allowance === "allowed"
+          ? undefined
+          : reply(
+              fail(
+                allowance === "member-limit"
+                  ? "You reached your daily Seats.aero limit. Try again tomorrow (UTC)."
+                  : "Alcove reached its shared daily Seats.aero limit. Try again tomorrow (UTC).",
+              ),
+            );
+      };
+      const matches = async (available: Catalog | undefined) => {
+        const tool = available?.tools.find((entry) => entry.name === operation);
+        if (!tool) {
+          return false;
+        }
+        const { createMcpJsonSchemaValidator } =
+          await import("../../../src/agents/mcp-json-schema-validator.js");
+        try {
+          return createMcpJsonSchemaValidator().getValidator(tool.inputSchema)(args).valid;
+        } catch {
+          return false;
+        }
+      };
+      const needsCatalog = action === "discover" || !(await matches(current));
+      const denied = await reserve(needsCatalog ? undefined : operation);
+      if (denied) {
+        return denied;
       }
-      const [sdk, http] = await Promise.all([
+      const [sdk, http, { CallToolResultSchema, ErrorCode, McpError }] = await Promise.all([
         import("@modelcontextprotocol/sdk/client/index.js"),
         import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+        import("@modelcontextprotocol/sdk/types.js"),
       ]);
       let token: string | undefined;
       if (options.credential !== "anonymous") {
@@ -145,41 +168,105 @@ export function createSeatsAeroTool(options: {
         },
       });
       const client = new sdk.Client({ name: "Alcove Travel", version: "1" });
+      const refresh = async (): Promise<Catalog> => {
+        const tools: Catalog["tools"] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < catalogPageLimit; page++) {
+          const listed = await client.listTools(cursor ? { cursor } : undefined, {
+            signal,
+            timeout: timeoutMs,
+          });
+          check();
+          for (const { name, description, inputSchema, annotations } of listed.tools) {
+            if (
+              isSeatsAeroOperationName(name) &&
+              annotations?.readOnlyHint === true &&
+              annotations.destructiveHint !== true
+            ) {
+              tools.push({ name, description, inputSchema });
+            }
+          }
+          const output = reply({ tools });
+          if (Buffer.byteLength(output) > resultBytes || (token && output.includes(token))) {
+            throw new Error("Seats.aero returned a catalog Alcove cannot show.");
+          }
+          cursor = listed.nextCursor;
+          if (!cursor) {
+            return (catalog = { expiresAt: Date.now() + catalogTtlMs, tools });
+          }
+        }
+        throw new Error("Seats.aero returned too many catalog pages.");
+      };
+      const refreshAfterError = async () => {
+        catalog = undefined;
+        const limit = await reserve();
+        if (limit) {
+          return limit;
+        }
+        return reply({
+          error:
+            "Seats.aero rejected that tool or its arguments. Use the current catalog to try again.",
+          tools: (await refresh()).tools,
+        });
+      };
       try {
         await client.connect(transport, { signal, timeout: timeoutMs });
         check();
         if (action === "discover") {
-          const { tools } = await client.listTools(undefined, { signal, timeout: timeoutMs });
-          check();
-          const offered = tools
-            .filter(
-              ({ name, annotations }) => operations.has(name) && annotations?.readOnlyHint === true,
-            )
-            .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
-          const output = reply({ tools: offered });
-          if (Buffer.byteLength(output) > resultBytes || (token && output.includes(token))) {
-            return reply(fail("Seats.aero returned a catalog Alcove cannot show."));
-          }
-          for (const { name } of offered) {
-            discovered.add(name);
-          }
-          catalog = output;
-          return output;
+          return reply({ tools: (await refresh()).tools });
         }
         if (!operation || !args) {
           throw new Error("Missing Seats.aero operation.");
         }
-        const result = await client.callTool({ name: operation, arguments: args }, undefined, {
-          signal,
-          timeout: timeoutMs,
-        });
+        if (needsCatalog) {
+          const updated = await refresh();
+          if (!(await matches(updated))) {
+            return reply({
+              error: updated.tools.some(({ name }) => name === operation)
+                ? "The arguments do not match the current Seats.aero schema."
+                : "That tool is not in the current Seats.aero catalog.",
+              tools: updated.tools,
+            });
+          }
+          const limit = await reserve(operation);
+          if (limit) {
+            return limit;
+          }
+        }
+        const result = await client
+          .callTool({ name: operation, arguments: args }, CallToolResultSchema, {
+            signal,
+            timeout: timeoutMs,
+          })
+          .then((response) => CallToolResultSchema.parse(response))
+          .catch((error: unknown) => {
+            if (
+              error instanceof McpError &&
+              (error.code === ErrorCode.MethodNotFound ||
+                error.code === ErrorCode.InvalidParams ||
+                isCatalogError(error.message))
+            ) {
+              return undefined;
+            }
+            throw error;
+          });
         check();
-        if (result.isError || !result.structuredContent) {
+        if (
+          !result ||
+          (result.isError &&
+            result.content.some((item) => item.type === "text" && isCatalogError(item.text)))
+        ) {
+          return await refreshAfterError();
+        }
+        const payload =
+          result.structuredContent ??
+          result.content.flatMap((item) => (item.type === "text" ? [item.text] : []));
+        if (result.isError) {
           return reply(
             fail("Seats.aero could not complete that request. Check the travel inputs."),
           );
         }
-        const output = reply({ source: seatsAeroSource, result: result.structuredContent });
+        const output = reply({ source: seatsAeroSource, result: payload });
         if (Buffer.byteLength(output) > resultBytes || (token && output.includes(token))) {
           return reply(
             fail("Seats.aero returned a result Alcove cannot show. Narrow the request."),

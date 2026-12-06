@@ -9,7 +9,9 @@ needs award flight or points information.
 On 2026-12-05, Seats.aero gave the Alcove owner written permission to use the
 Seats.aero MCP server through the owner's Pro account. The permission covers
 low-volume use by Alcove's private group of family and friends. It covers
-results kept in private chat history. The owner keeps the email as the record.
+results kept in private chat history. The owner confirmed on 2026-12-05 that
+the authorized use also included low-volume scheduled runs for the same
+private group. The owner keeps the email as the record.
 
 Keep access limited to this group. Do not offer public access, resell access,
 or redistribute the data. Put a link to [Seats.aero](https://seats.aero/) next
@@ -18,10 +20,14 @@ before Alcove goes public or paid, or before usage grows materially. All other
 Seats.aero terms still apply.
 
 The host owns the credential. The guest receives neither the OAuth access token
-nor the refresh token. The broker allows only discovered read-only award and
-reference tools. It rejects alert, account, and settings tools. Automated runs
-and automation drafts cannot call the connector. Alcove chat links require
-access to the private group, and each member can export only their own chats.
+nor the refresh token. The broker uses the live MCP catalog and only exposes
+tools the provider marks read-only and does not mark destructive. It caches
+the catalog briefly within the turn. If a tool or schema changes, the broker
+returns the updated catalog without retrying a provider call. Admitted
+automation runs use the same connector and quotas. Editing an automation
+draft does not run the connector. Alcove chat links and shared automation
+results require an admitted member; they are not public web links. Each member
+can export only their own chats.
 The authorization does not permit sharing those exports outside the group.
 
 ## Connect the owner's account
@@ -32,6 +38,10 @@ account (`groguProtected` on Grogubot). Use the same `HOME`,
 listener. Set `OPENCLAW_CONFIG_PATH` to a separate, operator-only JSON file
 with mode `0600`. Do not add this MCP entry to the listener's or chat runner's
 configuration. The host broker, not the model or guest, sends the requests.
+Check the [provider's OAuth metadata](https://seats.aero/.well-known/oauth-protected-resource/mcp)
+before enrolling. Request only the currently advertised read and award search
+scopes, not alert management or account writes. The broker uses the stored
+grant instead of prescribing scopes at runtime.
 
 ```sh
 openclaw mcp set alcove-travel-seats-aero \
@@ -40,7 +50,8 @@ openclaw mcp login alcove-travel-seats-aero
 ```
 
 Open the URL printed by `login`. Sign in with the owner's Seats.aero Pro
-account. Review the three scopes, then approve access. If the browser is on
+account. Approve only if the consent page lists the requested scopes and no
+account or alert permissions. If the browser is on
 another machine, forward its loopback port `8989` to the service host before
 approving, or follow the printed `openclaw mcp login alcove-travel-seats-aero
 --code <code>` instructions in the operator terminal. Do not paste the
@@ -55,7 +66,9 @@ connection, sign in again. No Partner API key is needed.
 
 Alcove reserves each discovery or search before it contacts Seats.aero. For each
 UTC day, Alcove allows 10 attempts per member and 50 across the private group.
-The live search limits are two per member and five across the group. A failed or
+MCP does not identify which tools spend the live-search allowance. To stay
+within it even when tools are renamed, all tool calls (not discovery) share
+the stricter limits of two per member and five across the group. A failed or
 cancelled attempt that already reserved a slot can count against the limit.
 The host retains daily counts by member and tool for 30 days. It does not
 record search inputs, result data, or credentials in these counts.

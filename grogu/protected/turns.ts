@@ -111,7 +111,7 @@ import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { hostResultPostMessageSchema } from "../plugins/research-topics/member-publication.schema.js";
 import { nonblank } from "../plugins/research-topics/schema-fields.js";
-import { travelPluginId } from "../plugins/travel/index.js";
+import { seatsAeroToolName, travelPluginId } from "../plugins/travel/index.js";
 import { protectedScriptGuidance, type ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import {
@@ -433,9 +433,11 @@ function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
 }
 
 function turnAgentPrompt(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
-  return turn.automationContextAccess === "isolated"
-    ? agent.isolatedSystemPrompt
-    : agent.systemPrompt;
+  const prompt =
+    turn.automationContextAccess === "isolated" ? agent.isolatedSystemPrompt : agent.systemPrompt;
+  return turn.automationDraft
+    ? `${prompt}\n\nSeats.aero is not available while editing a draft. Use a live chat to look up awards now.`
+    : prompt;
 }
 
 function widgetDraftEvent(data: Record<string, unknown>, draftBytes: Map<string, number>) {
@@ -772,13 +774,15 @@ async function runMentionedAgent(
                 const durationMs = observeTool(data);
                 if (
                   (data.phase === "start" || data.phase === "result") &&
-                  SCRIPT_TOOL_NAMES.some((name) => name === data.name)
+                  (data.name === seatsAeroToolName ||
+                    SCRIPT_TOOL_NAMES.some((name) => name === data.name))
                 ) {
                   const callId = projectToolCallId(data.toolCallId);
                   const activity = projectActivity(
                     data.name,
                     callId ? `${child.runId}:${callId}` : undefined,
                     data.phase === "start" ? "running" : data.isError === true ? "failed" : "done",
+                    data.args,
                   );
                   const toolResult = isRecord(data.result) ? data.result : undefined;
                   const script =
@@ -796,8 +800,12 @@ async function runMentionedAgent(
                       if (!owned) {
                         throw new Error("Protected child activity authority is unavailable.");
                       }
+                      const prior = owned.activity.get(activity.id);
                       const item = {
                         ...activity,
+                        ...(data.phase === "result" && prior?.tool
+                          ? { label: prior.label, tool: prior.tool }
+                          : {}),
                         ...(script ? { script } : {}),
                         ...(durationMs === undefined ? {} : { durationMs }),
                       };
@@ -2245,6 +2253,7 @@ export function createCanonicalProtectedTurns(options: {
       const observeTool = createToolTimer(turn.toolTiming);
       // Start arguments reach only the start event; the result row keeps the same reviewed input.
       const toolInputs = new Map<string, ProtectedActivityDetail>();
+      const toolLabels = new Map<string, Pick<ProtectedActivity, "label" | "tool">>();
       const publishProgress = turn.progress;
       const progress = publishProgress
         ? createTurnProgress((event) => {
@@ -2274,12 +2283,19 @@ export function createCanonicalProtectedTurns(options: {
             data.name,
             data.toolCallId,
             data.phase === "start" ? "running" : failed ? "failed" : "done",
+            data.args,
           );
           if (activity && durationMs !== undefined) {
             activity.durationMs = durationMs;
             turn.activityTimed(activity.id, durationMs);
           }
           if (activity) {
+            if (data.phase === "start" && activity.tool && toolLabels.size < 256) {
+              toolLabels.set(activity.id, { label: activity.label, tool: activity.tool });
+            } else if (data.phase === "result") {
+              Object.assign(activity, toolLabels.get(activity.id));
+              toolLabels.delete(activity.id);
+            }
             const tool = activityToolName(data.name);
             if (tool) {
               activity.tool = tool;

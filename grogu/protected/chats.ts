@@ -1174,7 +1174,7 @@ export function createProtectedChats(options: {
             reasoning.push(block.thinking.trim());
           }
           if (block.type === "toolCall") {
-            const item = projectActivity(block.name, block.id, "running");
+            const item = projectActivity(block.name, block.id, "running", block.arguments);
             if (item) {
               const tool = activityToolName(block.name);
               const detail = projectToolInput(block.name, block.arguments);

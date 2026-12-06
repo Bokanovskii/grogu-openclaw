@@ -61,7 +61,7 @@ void test("Seats.aero usage admits concurrent attempts up to durable UTC caps an
   const reserve = (profileId: string, tool = "search", live = false, now = midnight) =>
     reserveSeatsAeroUsage(stateDir, { profileId, tool, live, now }, authority);
 
-  assert.equal(await reserve("alice", "live_search"), "allowed");
+  assert.equal(await reserve("alice", "first_lookup", true), "allowed");
   assert.equal(await reserve("alice", "provider_alias", true), "allowed");
   assert.equal(await reserve("alice", "other_alias", true), "member-limit");
   const live = await Promise.all(

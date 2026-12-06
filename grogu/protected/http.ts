@@ -4376,7 +4376,9 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
-                    ...(context.personalMcpEligible ? { travelEligible: true as const } : {}),
+                    ...(context.personalMcpEligible || context.automationId
+                      ? { travelEligible: true as const }
+                      : {}),
                     ...(countOwnerRoute
                       ? {
                           countOwnerRoute: ownerRouteCounts.record,

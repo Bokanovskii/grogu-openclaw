@@ -11,11 +11,13 @@ import { appendTranscriptMessages } from "../../src/config/sessions/session-acce
 import type { SessionTranscriptAssistantMessage } from "../../src/config/sessions/transcript.js";
 import { appendExactAssistantMessageToSessionTranscript } from "../../src/config/sessions/transcript.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
+import { redactSensitiveText } from "../../src/logging/redact.js";
 import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
   parseGithubCopilotBoundToken,
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
+import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
 import { ProtectedError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
@@ -207,12 +209,24 @@ export async function runNativeProtectedTurn(options: {
   const recordFailure = ({
     reason: failureReason,
     status,
-  }: NativeWorkerRequestFailure["failure"]) =>
+    diagnostic,
+  }: NativeWorkerRequestFailure["failure"]) => {
+    if (diagnostic) {
+      const details = [
+        diagnostic.name,
+        status === null ? "" : `HTTP ${status}`,
+        diagnostic.code,
+        diagnostic.message,
+      ].filter(Boolean);
+      const safe = redactSensitiveText(details.join(": "), { mode: "tools" });
+      turn.nativeErrorDiagnostic?.(truncateUtf8Prefix(safe, 1024));
+    }
     record(
       selection.provider === "sparky" && (status === 429 || status === 503 || status === 530)
         ? "provider_unavailable"
         : failureReason,
     );
+  };
   const dispatch: Send["onTool"] = async (event, signal) => {
     const tool = tools.get(event.name);
     if (!tool || !Value.Check(tool.parameters, event.arguments)) {
@@ -529,6 +543,20 @@ export async function runNativeProtectedTurn(options: {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
         recordFailure(error.failure);
+        if (error.failure.reason === "model_unavailable") {
+          throw new ProtectedError(
+            422,
+            "model_unavailable",
+            "This model could not run this request. Choose another model.",
+          );
+        }
+        if (error.failure.reason === "unclassified") {
+          throw new ProtectedError(
+            502,
+            "provider_failed",
+            "The model could not answer. Try again or choose another model.",
+          );
+        }
         if (
           selection.provider === "sparky" &&
           (error.failure.status === 429 ||

@@ -70,6 +70,40 @@ function writeFrame(socket, frame) {
   socket.write(Buffer.concat([header, value]));
 }
 
+function providerDiagnostic(error, credentials) {
+  const bounded = (value, limit) => {
+    if (typeof value !== "string") {
+      return "";
+    }
+    let text = value;
+    for (const secret of credentials) {
+      if (secret) {
+        text = text.replaceAll(secret, "[redacted]");
+      }
+    }
+    const safe = text
+      .replace(/\b(?:Bearer|Basic)\s+\S+/giu, "[redacted]")
+      .replace(/\b(?:gh[pousr]_|github_pat_|sk-|alcove_reports_)[A-Za-z0-9_-]+/gu, "[redacted]")
+      .replace(
+        /(["']?(?:authorization|token|access[_-]?token|api[_-]?key|client[_-]?secret|password)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;}\]]+)/giu,
+        "$1[redacted]",
+      )
+      .replace(/\p{Cc}/gu, " ");
+    return Buffer.from(safe)
+      .subarray(0, limit)
+      .toString("utf8")
+      .replace(/\uFFFD$/u, "");
+  };
+  return {
+    name: bounded(error?.name, 64) || "Error",
+    message: bounded(error?.message ?? error?.data?.message ?? error, 800),
+    code: bounded(
+      error?.data?.providerErrorCode ?? error?.data?.errorCode ?? error?.data?.code ?? error?.code,
+      96,
+    ),
+  };
+}
+
 function bindTools(definitions, turn, socket) {
   if (!Array.isArray(definitions) || definitions.length > maxToolDefinitions) {
     throw new Error("Invalid native session tool catalog.");
@@ -245,6 +279,7 @@ export async function runNativeCopilotSocket(socket) {
   let turn;
   let active;
   let pendingImages;
+  let githubToken;
   try {
     await once(socket, "connect");
     const directory = process.cwd();
@@ -257,6 +292,7 @@ export async function runNativeCopilotSocket(socket) {
         if (frame.type !== "open" || !isId(frame.sessionId) || !isModel(frame.model)) {
           throw new Error("Invalid native session admission.");
         }
+        githubToken = frame.github?.token;
         if (frame.sparky) {
           sparky = await openNativeSparkyEndpoint({
             getTurn: () => turn,
@@ -390,16 +426,21 @@ export async function runNativeCopilotSocket(socket) {
             writeFrame(socket, { type: "complete", turnId: accepted.id, text });
           },
           (error) => {
-            if (!(error instanceof NativeCopilotRequestFailure) || lifetime.signal.aborted) {
+            if (lifetime.signal.aborted) {
               throw error;
             }
+            const failure = error instanceof NativeCopilotRequestFailure ? error : undefined;
             turn = undefined;
             writeFrame(socket, {
               type: "requestFailed",
               turnId: accepted.id,
-              reason: error.reason,
-              status: error.status,
-              replaySafe: error.replaySafe,
+              reason: failure?.reason ?? "unclassified",
+              status: failure?.status ?? null,
+              replaySafe: failure?.replaySafe ?? false,
+              diagnostic: providerDiagnostic(failure ? failure.cause : error, [
+                githubToken,
+                sparky?.key,
+              ]),
             });
           },
         )

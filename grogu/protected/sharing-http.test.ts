@@ -6794,6 +6794,7 @@ void test("the revocable reports grant reads all members' reports and the owner'
   const now = Date.now();
   const runId = randomUUID();
   const requestId = randomUUID();
+  const diagnostic = "TypeError: HTTP 400: unsupported_parameter: Synthetic provider refusal";
   const recordRun = (memberProfileId: string, turnId: string, request: string) =>
     recordProtectedUsage(stateDir, {
       profileId: memberProfileId,
@@ -6815,6 +6816,7 @@ void test("the revocable reports grant reads all members' reports and the owner'
         chatId,
         responseId,
         errorCode: "provider_failed",
+        errorDiagnostic: diagnostic,
         reasoningSummaryChars: null,
         admissionMs: 3,
         providerStartMs: 7,
@@ -6899,7 +6901,12 @@ void test("the revocable reports grant reads all members' reports and the owner'
   assert.equal(member.transcript, undefined);
   assert.equal(member.telemetry.runs.length, 1);
   assert.notEqual(member.telemetry.runs[0].id, runId);
+  assert.equal(member.telemetry.runs[0].errorDiagnostic, undefined);
   const detail = await ok(await call("development", `${route}/${seeded.report.id}`, { headers }));
+  assert.equal(
+    detail.telemetry.runs.find((run: { id: string }) => run.id === runId).errorDiagnostic,
+    diagnostic,
+  );
   assert.equal(detail.report.description, description);
   assert.equal(detail.chat.id, chatId);
   assert.equal(detail.report.responseId, responseId);

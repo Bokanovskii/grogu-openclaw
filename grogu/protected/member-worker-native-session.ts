@@ -49,7 +49,7 @@ type Authority = {
 };
 type RequestFailure = Pick<
   Extract<NativeSessionEvent, { type: "requestFailed" }>,
-  "reason" | "status"
+  "reason" | "status" | "diagnostic"
 >;
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount">;
@@ -315,8 +315,15 @@ export async function openMemberWorkerNativeSession(options: {
               return { type: "complete", text: event.text } as const;
             case "requestFailed":
               throw new NativeWorkerRequestFailure(
-                { reason: event.reason, status: event.status },
-                replaySafe && event.replaySafe,
+                {
+                  reason: event.reason,
+                  status: event.status,
+                  ...(event.diagnostic && { diagnostic: event.diagnostic }),
+                },
+                replaySafe &&
+                  event.replaySafe &&
+                  event.reason !== "model_unavailable" &&
+                  event.reason !== "unclassified",
               );
             case "reasoning":
             case "delta":

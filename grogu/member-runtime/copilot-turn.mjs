@@ -63,8 +63,8 @@ const nativeSystemMessage = {
 };
 
 export class NativeCopilotRequestFailure extends Error {
-  constructor(reason, status, replaySafe) {
-    super("Native Copilot provider request failed.");
+  constructor(reason, status, replaySafe, cause) {
+    super("Native Copilot provider request failed.", { cause });
     this.reason = reason;
     this.status = status;
     this.replaySafe = replaySafe;
@@ -72,27 +72,43 @@ export class NativeCopilotRequestFailure extends Error {
 }
 
 function nativeRequestFailure(error, timeoutMs, replaySafe) {
-  const { dlpBlock, errorType, statusCode, turnId } = error?.data ?? {};
+  const { dlpBlock, errorType, turnId, providerErrorCode, errorCode } = error?.data ?? {};
+  const statusCode = error?.data?.statusCode ?? error?.statusCode ?? error?.status;
   const status =
     Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599 ? statusCode : null;
+  const failure = (reason, safe = replaySafe) =>
+    new NativeCopilotRequestFailure(reason, status, safe, error);
   if (errorType === "rate_limit" && (status === null || status === 429)) {
-    return new NativeCopilotRequestFailure("rate_limit", status, replaySafe);
+    return failure("rate_limit");
   }
-  if (errorType === "query" && turnId && !dlpBlock && (status === null || status >= 500)) {
-    return new NativeCopilotRequestFailure(
-      status === 503 ? "overloaded" : "server_error",
-      status,
-      replaySafe,
-    );
+  if (
+    !dlpBlock &&
+    ([providerErrorCode, errorCode, error?.code].some(
+      (code) =>
+        typeof code === "string" &&
+        /^(model_not_(?:found|available|supported)|unsupported_model|unsupported_parameter)$/iu.test(
+          code,
+        ),
+    ) ||
+      ((status === 400 || status === 404) &&
+        errorType === "query" &&
+        /\b(?:unsupported parameter|model (?:is )?not (?:available|found|supported))\b/iu.test(
+          error?.data?.message ?? error?.message ?? "",
+        )))
+  ) {
+    return failure("model_unavailable", false);
+  }
+  if (errorType === "query" && turnId && !dlpBlock && status !== null && status >= 500) {
+    return failure(status === 503 ? "overloaded" : "server_error");
   }
   if (
     (errorType === "query" && turnId && status === 408) ||
     (!error?.data &&
       error?.message === `Timeout after ${timeoutMs}ms waiting for response completion`)
   ) {
-    return new NativeCopilotRequestFailure("timeout", status, replaySafe);
+    return failure("timeout");
   }
-  return error;
+  return failure("unclassified", false);
 }
 
 async function withDisposableCopilotSession({ directory, model, baseUrl, tools }, useSession) {
@@ -468,10 +484,14 @@ export async function createNativeCopilotSession({
           native: true,
         });
       } catch (error) {
+        const failure =
+          error instanceof NativeCopilotRequestFailure || signal.aborted
+            ? error
+            : nativeRequestFailure(error, turn.timeoutMs, false);
         currentTurn.abort();
         // A send deadline does not stop SDK work. Retire before installing new tools.
         await close();
-        throw error;
+        throw failure;
       } finally {
         currentTurn.abort();
         active = false;

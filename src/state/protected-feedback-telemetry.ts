@@ -67,7 +67,7 @@ export function readProtectedFeedbackStoredData(
         .select([
           "id",
           "profile_id",
-          sql<number>`length(CAST(files_json AS BLOB)) + length(CAST(member_label AS BLOB)) + coalesce(length(CAST(error_diagnostic AS BLOB)), 0) + 36`.as(
+          sql<number>`length(CAST(files_json AS BLOB)) + length(CAST(member_label AS BLOB)) + coalesce(length(CAST(error_diagnostic AS BLOB)), 0) + coalesce(length(CAST(diagnostics_json AS BLOB)), 0) + 36`.as(
             "bytes",
           ),
         ]),

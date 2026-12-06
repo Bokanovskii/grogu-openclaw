@@ -49,6 +49,12 @@ import {
   listProtectedAdminTelemetryPage,
   readProtectedFeedbackStoredData,
 } from "./protected-feedback-telemetry.js";
+import {
+  readProtectedChatTurnDiagnostics,
+  recordProtectedTurnTelemetry,
+  readProtectedStoredTurnDiagnostics,
+  replaceProtectedStoredTurnDiagnostics,
+} from "./protected-feedback.js";
 import { readProtectedOwnerReportTelemetry } from "./protected-owner-report-telemetry.worker.js";
 import {
   beginProtectedPolicy,
@@ -450,6 +456,22 @@ export const userProfileOperations = {
     listProtectedUsageHistory(open(), input),
   "protectedFeedback.expireEvidence": (input: { now: number }, { open }) =>
     expireProtectedReportEvidence(open(), input.now),
+  "protectedFeedback.recordTurn": (
+    input: Parameters<typeof recordProtectedTurnTelemetry>[1],
+    { open },
+  ) => recordProtectedTurnTelemetry(open(), input),
+  "protectedFeedback.storedTurnDiagnostics": (
+    input: Parameters<typeof readProtectedStoredTurnDiagnostics>[1],
+    { open },
+  ) => readProtectedStoredTurnDiagnostics(open(), input),
+  "protectedFeedback.replaceStoredTurnDiagnostics": (
+    input: Parameters<typeof replaceProtectedStoredTurnDiagnostics>[1],
+    { open },
+  ) => replaceProtectedStoredTurnDiagnostics(open(), input),
+  "protectedFeedback.chatTurnDiagnostics": (
+    input: Parameters<typeof readProtectedChatTurnDiagnostics>[1],
+    { open },
+  ) => readProtectedChatTurnDiagnostics(open(), input),
   "protectedFeedback.listRatings": (input: { profileId: string; chatId: string }, { open }) =>
     protectedFeedbackRows(open(), input),
   "protectedFeedback.setRating": (

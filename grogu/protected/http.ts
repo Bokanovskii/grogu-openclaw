@@ -79,6 +79,8 @@ import {
   type ProtectedPersonalConnectionsSettings,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
+  type ProtectedTurnDiagnostics,
+  type ProtectedTurnIssue,
   type ProtectedSpecialistRetryRequest,
 } from "@openclaw/gateway-protocol/protected";
 import {
@@ -357,6 +359,10 @@ import {
   readProtectedFeedbackReport,
   readProtectedOwnerReportTelemetry,
   readProtectedFeedbackStorageUsage,
+  readProtectedChatTurnDiagnostics,
+  recordProtectedTurnTelemetry,
+  readProtectedStoredTurnDiagnostics,
+  replaceProtectedStoredTurnDiagnostics,
   removeProtectedChatFeedback,
   setProtectedFeedback,
   setProtectedFeedbackReportStatus,
@@ -509,6 +515,13 @@ import {
 } from "./tool-events.js";
 import { getProtectedTopicOutcome, listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
 import type { createProtectedTravelOAuth } from "./travel-oauth.js";
+import {
+  providerTurnIssue,
+  ProtectedTurnAdmissionError,
+  toolTurnIssue,
+  turnDiagnostics,
+  turnErrorIssue,
+} from "./turn-diagnostics.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedHostToolIntent, ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
@@ -583,6 +596,20 @@ type ProtectedTurnCompletion = {
   responseId: string | null;
   hostToolIntent?: ProtectedHostToolIntent;
   nativeWriteUncertain?: true;
+};
+const turnTelemetryOrigin = (context: {
+  profile: { id: string };
+  automationId?: string;
+  automationRunId?: string;
+  researchLane?: ProtectedTopicOutcomeLane;
+}) => {
+  if (
+    context.researchLane ||
+    (context.automationId && isManagedResearchAutomation(context.profile.id, context.automationId))
+  ) {
+    return "research";
+  }
+  return context.automationRunId ? "automation" : "chat";
 };
 const settingsUnavailable = () =>
   unavailable("Personal Connections are unavailable for this Main chat.");
@@ -2020,6 +2047,7 @@ export function createProtectedHttp(options: {
       retainUncertainCommit: automationStorageRecovery.retainUncertainRemovalCommit,
       chatWrite,
     };
+    let pending = false;
     for (const lane of ["member", "isolated"] as const) {
       const reconciled = new Set<string>();
       for await (const publication of researchStorage.publications(authority, lane, {
@@ -2063,12 +2091,13 @@ export function createProtectedHttp(options: {
               const { responseId } = await readChatPublicationSource(admitted, publication);
               reconciled.add(publication.runId);
               // Keep the source hold through the Research writer and recipient settlement.
-              await researchStorage.reconcileResult(
+              const result = await researchStorage.reconcileResult(
                 authority,
                 lane,
                 { automationId: null, runId: publication.runId, resultId: responseId },
                 researchPublicationBoundary(admitted),
               );
+              pending ||= result.pending;
             },
             authority.chatWrite,
           );
@@ -2087,9 +2116,11 @@ export function createProtectedHttp(options: {
             throw error;
           }
           process.stderr.write(`Protected result source remains pending (${error.code}).\n`);
+          pending = true;
         }
       }
     }
+    return { pending };
   };
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
@@ -2638,7 +2669,7 @@ export function createProtectedHttp(options: {
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
-    replySource: { admission?: ProtectedChatWriteAdmission };
+    replySource: { admission?: ProtectedChatWriteAdmission; validTurn?: true };
   }): Promise<{
     response: Response;
     completion: Promise<ProtectedTurnCompletion>;
@@ -2747,6 +2778,7 @@ export function createProtectedHttp(options: {
     ) {
       return invalid();
     }
+    context.replySource.validTurn = true;
     if (data.replyContext) {
       if (
         !hasClientCapability(request.headers, protectedConversationsCapability) ||
@@ -4101,6 +4133,11 @@ export function createProtectedHttp(options: {
           let errorCode: string | null = null;
           let errorDiagnostic: string | undefined;
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
+          let nativeIssue: ProtectedTurnIssue | undefined;
+          let degradedIssue: ProtectedTurnIssue | undefined;
+          let diagnostics: ProtectedTurnDiagnostics | undefined;
+          let phase: ProtectedTurnIssue["phase"] = "admission";
+          const attemptIssues = new Map<string, ProtectedTurnIssue>();
           const unavailableModels = new Set<string>();
           let responseId: string | null = null;
           let producedFiles: ProtectedProducedFile[] = [];
@@ -4237,6 +4274,7 @@ export function createProtectedHttp(options: {
                     await createTask(agent.id, taskText);
                   }
                 }
+                phase = "sdk_session";
                 const execute = () =>
                   options.turns.run({
                     id,
@@ -4602,8 +4640,11 @@ export function createProtectedHttp(options: {
                     contextBudget: (value) => {
                       contextBudget = value;
                     },
-                    modelRequest: (record, grantId) => {
+                    modelRequest: (record, grantId, issue) => {
                       modelRequests.push(record);
+                      if (issue) {
+                        attemptIssues.set(record.requestId, issue);
+                      }
                       if (!grantId || record.provider !== "github-copilot" || !record.model) {
                         return;
                       }
@@ -4630,8 +4671,15 @@ export function createProtectedHttp(options: {
                     nativeErrorDiagnostic: (diagnostic) => {
                       errorDiagnostic = diagnostic;
                     },
-                    nativeProviderFailure: (diagnostic) => {
+                    nativeProviderFailure: (diagnostic, issue) => {
                       providerFailure = diagnostic;
+                      nativeIssue = issue;
+                    },
+                    toolFailure: (tool, status) => {
+                      const issue = toolTurnIssue(tool, status);
+                      if (!degradedIssue || (issue.httpStatus && !degradedIssue.httpStatus)) {
+                        degradedIssue = issue;
+                      }
                     },
                     answeringModel: (selection, reason) => {
                       answeringModel = selection;
@@ -4677,6 +4725,9 @@ export function createProtectedHttp(options: {
                     activity: async (item) => {
                       const { script, durationMs, tool, finishedAt, detail, ...legacy } =
                         activityForOwner(item);
+                      if (item.status === "failed" || (detail?.httpStatus ?? 0) >= 400) {
+                        degradedIssue ??= toolTurnIssue(tool ?? item.label, detail?.httpStatus);
+                      }
                       // The turn stream reaches only the member who owns this chat's run.
                       const details = hasClientCapability(
                         request.headers,
@@ -4748,6 +4799,7 @@ export function createProtectedHttp(options: {
               outcome = "interrupted";
               return { runId: run.id, outcome, errorCode, responseId, hostToolIntent: execution };
             }
+            phase = "persistence";
             storage?.assertResult();
             let { chat, usage } = await chats.readWithUsage(runAuthority, id);
             timing.at("resultRead");
@@ -4846,9 +4898,20 @@ export function createProtectedHttp(options: {
                   : {}),
               });
             }
+            diagnostics = turnDiagnostics(
+              run.id,
+              timing.elapsedMs(),
+              modelRequests,
+              attemptIssues,
+              undefined,
+              fallbackReason
+                ? providerTurnIssue({ reason: fallbackReason, status: null })
+                : degradedIssue,
+            );
             send({
               type: "done",
               chatVersion: chat.version,
+              ...(diagnostics && { diagnostics }),
               ...((hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) ||
                 hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)) &&
               answeringModel
@@ -4950,16 +5013,42 @@ export function createProtectedHttp(options: {
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
               : publicError(failure);
             errorCode = issue.code;
+            const terminal =
+              !signal.aborted && failure === error && phase !== "persistence" && nativeIssue
+                ? nativeIssue
+                : turnErrorIssue(issue, phase, failure);
+            diagnostics = turnDiagnostics(
+              run.id,
+              timing.elapsedMs(),
+              modelRequests,
+              attemptIssues,
+              terminal,
+            );
             if (issue instanceof MemberWorkerFailure) {
               const operation = issue.operation ? ` (${issue.operation})` : "";
               errorDiagnostic = `Native worker refusal: ${memberWorkerAdmissionCode(issue)}${operation}.`;
             }
-            send({
+            let terminalEvent: ProtectedAuthoringTurnEvent = {
               type: "error",
-              code: issue.code,
-              message: issue.message,
-              ...delegatedErrorDetails(request, issue),
-            });
+              code: "interrupted",
+              message: "The turn was interrupted.",
+            };
+            if (!signal.aborted) {
+              try {
+                await checkRun();
+                assertRun();
+                terminalEvent = {
+                  type: "error",
+                  code: issue.code,
+                  message: issue.message,
+                  ...(diagnostics && { diagnostics }),
+                  ...delegatedErrorDetails(request, issue),
+                };
+              } catch {
+                // Do not disclose the failure details after losing access.
+              }
+            }
+            send(terminalEvent);
           } finally {
             closePrivatePersonalRead();
             for (const task of taskAttempts.filter((attempt) => attempt.state === "running")) {
@@ -5032,7 +5121,7 @@ export function createProtectedHttp(options: {
               profileId: profile.id,
               memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
               createdAt: Date.now(),
-              origin: context.automationRunId ? "automation" : "chat",
+              origin: turnTelemetryOrigin(context),
               agentId: selectedAgent.id,
               status:
                 outcome === "complete"
@@ -5044,6 +5133,7 @@ export function createProtectedHttp(options: {
               responseId,
               errorCode,
               errorDiagnostic,
+              diagnostics,
               reasoningSummaryChars,
               admissionMs: timingMetrics.admissionMs,
               providerStartMs: timingMetrics.providerRequestStartMs,
@@ -5059,6 +5149,7 @@ export function createProtectedHttp(options: {
               Buffer.byteLength(JSON.stringify(telemetry.files), "utf8") +
               Buffer.byteLength(telemetry.memberLabel, "utf8") +
               Buffer.byteLength(telemetry.errorDiagnostic ?? "", "utf8") +
+              Buffer.byteLength(diagnostics ? JSON.stringify(diagnostics) : "", "utf8") +
               telemetry.id.length +
               telemetry.requests.reduce(
                 (total, record) =>
@@ -5069,6 +5160,7 @@ export function createProtectedHttp(options: {
                 0,
               );
             let recordTelemetry = true;
+            let telemetryMayBeMissing = false;
             let telemetryReservation:
               | ReturnType<NonNullable<typeof storage>["reserveStoredData"]>
               | undefined;
@@ -5077,6 +5169,7 @@ export function createProtectedHttp(options: {
                 telemetryReservation = storage.reserveStoredData(telemetryBytes);
               } catch {
                 recordTelemetry = false;
+                telemetryMayBeMissing = true;
                 process.stderr.write(
                   "Protected telemetry was not recorded because storage capacity was unavailable.\n",
                 );
@@ -5109,6 +5202,7 @@ export function createProtectedHttp(options: {
                 modelHealth = undefined;
               }
             } catch {
+              telemetryMayBeMissing = true;
               if (telemetryReservation) {
                 try {
                   const expected = new Set([
@@ -5122,10 +5216,12 @@ export function createProtectedHttp(options: {
                       assertGrant,
                     )
                   ).filter((entry) => entry.profileId === profile.id && expected.has(entry.id));
+                  const created = storedEntries.some((entry) => entry.id === `run:${run.id}`);
                   telemetryReservation.settle({
-                    created: storedEntries.some((entry) => entry.id === `run:${run.id}`),
+                    created,
                     entries: storedEntries,
                   });
+                  telemetryMayBeMissing = !created;
                 } catch {
                   process.stderr.write(
                     "Protected telemetry write outcome is unknown; its storage reservation remains held.\n",
@@ -5133,6 +5229,13 @@ export function createProtectedHttp(options: {
                 }
               }
               process.stderr.write("Protected usage could not be recorded for a completed run.\n");
+            }
+            if (diagnostics && telemetryMayBeMissing) {
+              await logUnstoredTurnDiagnostics(
+                { profileId: profile.id, assertCurrent: assertGrant },
+                id,
+                diagnostics,
+              );
             }
             clearInterval(keepalive);
             storage?.release();
@@ -5161,12 +5264,27 @@ export function createProtectedHttp(options: {
             .then(
               async (result) => {
                 if (chatPublicationRequested && !result.hostToolIntent) {
+                  let pending = false;
                   try {
-                    await reconcileChatResults(profile.id, run.id, chatWrite);
+                    ({ pending } = await reconcileChatResults(profile.id, run.id, chatWrite));
                   } catch (error) {
+                    pending = true;
                     recordWriteFailure(error);
                     process.stderr.write(
                       `Protected result publication remains pending (${publicError(error).code}).\n`,
+                    );
+                  }
+                  if (pending && result.outcome === "complete") {
+                    await recordLateTurnDiagnostics(
+                      context,
+                      {
+                        runId: run.id,
+                        durationMs: timing.elapsedMs(),
+                        outcome: "degraded",
+                        issue: resultDeliveryIssue,
+                        attempts: [],
+                      },
+                      "delivery_pending",
                     );
                   }
                 }
@@ -5217,14 +5335,245 @@ export function createProtectedHttp(options: {
   const startProtectedTurn = async (
     context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource">,
   ) => {
-    const replySource: { admission?: ProtectedChatWriteAdmission } = {};
+    const replySource: Parameters<typeof prepareProtectedTurn>[0]["replySource"] = {};
     try {
       return await prepareProtectedTurn({ ...context, replySource });
     } catch (error) {
       replySource.admission?.recordFailure(error);
       replySource.admission?.release();
+      const issue = publicError(error);
+      if (
+        replySource.validTurn &&
+        issue.status !== 401 &&
+        (issue.status !== 403 || issue.code === "model_account_grant_revoked") &&
+        issue.status !== 404
+      ) {
+        const diagnostics: ProtectedTurnDiagnostics = {
+          runId: context.automationRunId ?? randomUUID(),
+          outcome: "failed",
+          durationMs: context.timing.elapsedMs(),
+          issue: turnErrorIssue(issue, "admission", error),
+          attempts: [],
+        };
+        await context.revalidate();
+        if (!context.first) {
+          await chats.readEntry(context.authority, context.id);
+        }
+        try {
+          await recordProtectedAdmissionDiagnostics(context, diagnostics, issue.code);
+        } catch (diagnosticError) {
+          process.stderr.write(
+            `Protected admission telemetry could not be recorded (${publicError(diagnosticError).code}).\n`,
+          );
+          await logUnstoredTurnDiagnostics(context.authority, context.id, diagnostics);
+        }
+        await context.revalidate();
+        context.assertCurrent();
+        throw new ProtectedTurnAdmissionError(issue, diagnostics);
+      }
       throw error;
     }
+  };
+  let nextDiagnosticStoragePushAt = 0;
+  const logUnstoredTurnDiagnostics = async (
+    authority: ProtectedChatAuthority,
+    chatId: string | null,
+    diagnostics: ProtectedTurnDiagnostics,
+  ) => {
+    const release = chatId
+      ? chatDisclosures.tryAcquireDisclosure({ ownerProfileId: authority.profileId, chatId })
+      : undefined;
+    if (chatId && !release) {
+      process.stderr.write("Protected fallback diagnostics could not hold chat privacy.\n");
+      return;
+    }
+    try {
+      if (chatId && (await chats.isOwnerPrivate(authority, chatId))) {
+        return;
+      }
+      authority.assertCurrent();
+      const { runId, durationMs, outcome, issue } = diagnostics;
+      const { phase, reason, httpStatus, timeoutMs } = issue;
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "protected-turn-diagnostic-unstored",
+          runId,
+          durationMs,
+          outcome,
+          phase,
+          reason,
+          httpStatus,
+          timeoutMs,
+        })}\n`,
+      );
+    } catch {
+      process.stderr.write("Protected fallback diagnostics could not confirm chat privacy.\n");
+      return;
+    } finally {
+      release?.();
+    }
+    const { ownerSubject } = options;
+    if (!ownerSubject || performance.now() < nextDiagnosticStoragePushAt) {
+      return;
+    }
+    nextDiagnosticStoragePushAt = performance.now() + 5 * 60_000;
+    void track(
+      loadProtectedPush()
+        .then(({ notifyProtectedDiagnosticStorage }) =>
+          notifyProtectedDiagnosticStorage({
+            stateDir: options.stateDir,
+            issuer: options.accessIssuer,
+            ownerSubject,
+            assertCurrent() {
+              shutdown.signal.throwIfAborted();
+              assertStorageHostCurrent?.();
+            },
+          }),
+        )
+        .catch(() => {
+          process.stderr.write(
+            "Protected diagnostic storage notification could not be delivered.\n",
+          );
+        }),
+    );
+  };
+  const recordProtectedAdmissionDiagnostics = async (
+    context: Pick<
+      Parameters<typeof prepareProtectedTurn>[0],
+      | "profile"
+      | "assertCurrent"
+      | "storageLimit"
+      | "automationId"
+      | "automationRunId"
+      | "researchLane"
+    > & { id: string | null },
+    diagnostics: ProtectedTurnDiagnostics,
+    errorCode: string,
+  ) => {
+    const { profile, id: chatId, assertCurrent } = context;
+    const memberLabel = redactFeedbackText(profile.displayName?.trim() || "User");
+    const reserve = await admitStorage?.reserveStoredData(
+      profile.id,
+      assertCurrent,
+      storageEntryOverheadBytes +
+        38 +
+        Buffer.byteLength(memberLabel) +
+        Buffer.byteLength(JSON.stringify(diagnostics)),
+      await context.storageLimit(assertCurrent),
+    );
+    try {
+      const entries = await recordProtectedTurnTelemetry(
+        options.stateDir,
+        {
+          id: diagnostics.runId,
+          profileId: profile.id,
+          memberLabel,
+          createdAt: Date.now(),
+          origin: turnTelemetryOrigin(context),
+          agentId: null,
+          status: diagnostics.outcome === "failed" ? "failed" : "complete",
+          chatId,
+          responseId: null,
+          errorCode,
+          diagnostics,
+          reasoningSummaryChars: null,
+          admissionMs: diagnostics.durationMs,
+          providerStartMs: null,
+          firstOutputMs: null,
+          firstVisibleMs: null,
+          completionMs: diagnostics.durationMs,
+          files: [],
+          requests: [],
+          storageOverheadBytes: storageEntryOverheadBytes,
+        },
+        assertCurrent,
+      );
+      reserve?.settle({ created: entries.length > 0, entries });
+    } catch (error) {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        process.stderr.write(
+          "Protected admission telemetry has an unknown write outcome; its storage reservation remains held.\n",
+        );
+      } else {
+        reserve?.release();
+      }
+      throw error;
+    }
+  };
+  const recordLateTurnDiagnostics = async (
+    context: Parameters<typeof recordProtectedAdmissionDiagnostics>[0] & {
+      authority: ProtectedChatAuthority;
+      revalidate(): Promise<void>;
+    },
+    diagnostics: ProtectedTurnDiagnostics,
+    errorCode: string,
+  ) => {
+    const { profile, id: chatId, assertCurrent } = context;
+    try {
+      await context.revalidate();
+      const identity = { profileId: profile.id, runId: diagnostics.runId };
+      const existing = await readProtectedStoredTurnDiagnostics(options.stateDir, {
+        ...identity,
+        overheadBytes: storageEntryOverheadBytes,
+      });
+      if (!existing) {
+        await recordProtectedAdmissionDiagnostics(context, diagnostics, errorCode);
+        return;
+      }
+      if (!chatId || existing.chatId !== chatId) {
+        return;
+      }
+      const previous = existing.diagnostics;
+      if (
+        previous?.issue.reason === diagnostics.issue.reason ||
+        (diagnostics.issue.reason === "interrupted" && previous?.outcome === "failed")
+      ) {
+        return;
+      }
+      const updated = { ...diagnostics, attempts: previous?.attempts ?? existing.attempts };
+      const current = {
+        ...existing.entry,
+        bytes:
+          existing.entry.bytes -
+          Buffer.byteLength(previous ? JSON.stringify(previous) : "") +
+          Buffer.byteLength(JSON.stringify(updated)),
+      };
+      const reservation = await admitStorage?.reserveStoredDataReplacement(
+        profile.id,
+        assertCurrent,
+        { previous: existing.entry, current },
+        await context.storageLimit(assertCurrent),
+      );
+      let replaced: boolean;
+      try {
+        replaced = await replaceProtectedStoredTurnDiagnostics(
+          options.stateDir,
+          { ...identity, chatId, previous, diagnostics: updated, errorCode },
+          assertCurrent,
+        );
+      } catch (error) {
+        if (!hasSqliteWorkerOutcomeUnknown(error)) {
+          reservation?.release(existing.entry);
+        }
+        throw error;
+      }
+      if (replaced) {
+        reservation?.settle(current);
+      } else {
+        reservation?.release(existing.entry);
+        process.stderr.write("Protected turn diagnostics changed before replacement.\n");
+      }
+    } catch (error) {
+      process.stderr.write(
+        `Protected turn diagnostics could not be recorded (${publicError(error).code}).\n`,
+      );
+      await logUnstoredTurnDiagnostics(context.authority, chatId, diagnostics);
+    }
+  };
+  const resultDeliveryIssue: ProtectedTurnIssue = {
+    phase: "persistence",
+    reason: "delivery_failed",
+    summary: "The result was saved, but delivery did not finish.",
   };
   /**
    * Pauses the running automation after its done-when condition is met. This is the
@@ -5594,6 +5943,12 @@ export function createProtectedHttp(options: {
         throw new Error("Protected automation recovery lost owner authority.");
       }
       if (interrupted?.runId === candidate.runId) {
+        // Once the run is terminal, a restart cannot find it to retry diagnostics.
+        await recordInterruptedAutomationDiagnostics(
+          automationId,
+          interrupted,
+          candidate.profileId,
+        );
         const result = await settleProtectedAutomationInterruptedRunForOwner(
           options.stateDir,
           automationId,
@@ -5644,6 +5999,39 @@ export function createProtectedHttp(options: {
           revision: member.revision,
         }
       : undefined;
+  };
+  const recordInterruptedAutomationDiagnostics = async (
+    automationId: string,
+    run: NonNullable<Awaited<ReturnType<typeof readProtectedAutomationInterruptedRunForOwner>>>,
+    profileId: string,
+  ) => {
+    if (run.kind !== undefined) {
+      return;
+    }
+    const member = await findAutomationMember(profileId);
+    if (!member) {
+      return;
+    }
+    await recordLateTurnDiagnostics(
+      {
+        ...automationAuthority(member),
+        id: run.chatId,
+        automationId,
+        automationRunId: run.runId,
+      },
+      {
+        runId: run.runId,
+        durationMs: Math.max(0, Date.now() - run.queuedAtMs),
+        outcome: "failed",
+        issue: {
+          phase: run.startedAtMs === null ? "admission" : "worker",
+          reason: "interrupted",
+          summary: "The automation was interrupted before it could finish.",
+        },
+        attempts: [],
+      },
+      "interrupted",
+    );
   };
   const automationSourcePrecheck =
     options.readAutomationSourceCursor &&
@@ -6082,6 +6470,22 @@ export function createProtectedHttp(options: {
           queueAutomationAlertPush(member, automationId, run.id);
         }
       } catch (error) {
+        await recordLateTurnDiagnostics(
+          {
+            ...memberAuthority,
+            id: run.runChatId,
+            automationId,
+            automationRunId: run.id,
+          },
+          {
+            runId: run.id,
+            durationMs: Math.max(0, Date.now() - run.queuedAtMs),
+            outcome: "degraded",
+            issue: resultDeliveryIssue,
+            attempts: [],
+          },
+          "result_failed",
+        );
         if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
           throw error;
         }
@@ -6409,6 +6813,8 @@ export function createProtectedHttp(options: {
     const completion = track(
       (async () => {
         let started = false;
+        let invokedTurn = false;
+        let runChatId: string | null = null;
         let completedTurn = false;
         let providerFailure: ProtectedTurnCompletion["providerFailure"];
         let attemptedPrivateHandoff = false;
@@ -6451,6 +6857,7 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(404, "not_found", "Automation not found.");
           }
           const chatId = binding.runChatId ?? randomUUID();
+          runChatId = chatId;
           const start = await writeProtectedAutomationLifecycle(
             options.stateDir,
             {
@@ -6589,6 +6996,7 @@ export function createProtectedHttp(options: {
               throw new Error("Private scheduled handoff lost its active occurrence.");
             }
           };
+          invokedTurn = true;
           const turn = await executeProtectedAutomationTurn(
             member,
             automation,
@@ -6779,7 +7187,7 @@ export function createProtectedHttp(options: {
           succeeded = true;
           committedCheck = completed.check;
           if (researchStorage) {
-            await reconcileResearchResult(
+            const delivery = await reconcileResearchResult(
               memberAuthority,
               researchLane ?? (admission.contextAccess === "isolated" ? "isolated" : "member"),
               {
@@ -6788,6 +7196,25 @@ export function createProtectedHttp(options: {
                 resultId: finished.id,
               },
             );
+            if (delivery.pending) {
+              await recordLateTurnDiagnostics(
+                {
+                  ...memberAuthority,
+                  id: runChatId,
+                  automationId: automation.id,
+                  automationRunId: runId,
+                  researchLane,
+                },
+                {
+                  runId,
+                  durationMs: Math.max(0, Date.now() - queuedAtMs),
+                  outcome: "degraded",
+                  issue: resultDeliveryIssue,
+                  attempts: [],
+                },
+                "delivery_pending",
+              );
+            }
           }
           const delivered = await writeProtectedAutomationLifecycle(
             options.stateDir,
@@ -6824,6 +7251,27 @@ export function createProtectedHttp(options: {
           }
           if (!scheduledReadFailure) {
             closeScheduledPersonalRead?.();
+          }
+          if (completedTurn) {
+            await recordLateTurnDiagnostics(
+              {
+                ...memberAuthority,
+                id: runChatId,
+                automationId: automation.id,
+                automationRunId: runId,
+                researchLane,
+              },
+              {
+                runId,
+                durationMs: Math.max(0, Date.now() - queuedAtMs),
+                outcome: succeeded ? "degraded" : "failed",
+                issue: succeeded
+                  ? resultDeliveryIssue
+                  : turnErrorIssue(publicError(error), "persistence", error),
+                attempts: [],
+              },
+              "result_failed",
+            );
           }
           if (succeeded) {
             process.stderr.write(
@@ -6919,6 +7367,46 @@ export function createProtectedHttp(options: {
             throw new Error("Protected automation failure could not be recorded.", {
               cause: error,
             });
+          }
+          if (
+            finished.status === "committed" &&
+            !invokedTurn &&
+            !skipped &&
+            !scheduledReadFailure
+          ) {
+            const diagnostics: ProtectedTurnDiagnostics = {
+              runId,
+              durationMs: Math.max(0, Date.now() - queuedAtMs),
+              outcome: "failed",
+              issue: startDeadline.signal.aborted
+                ? {
+                    phase: "admission",
+                    reason: "timeout",
+                    summary: "The automation took too long to start.",
+                    timeoutMs: automationStartTimeoutMs,
+                  }
+                : turnErrorIssue(issue, "admission", error),
+              attempts: [],
+            };
+            try {
+              await memberAuthority.revalidate();
+              await recordProtectedAdmissionDiagnostics(
+                {
+                  ...memberAuthority,
+                  id: runChatId,
+                  automationId: automation.id,
+                  automationRunId: runId,
+                  researchLane,
+                },
+                diagnostics,
+                errorCode,
+              );
+            } catch (diagnosticError) {
+              process.stderr.write(
+                `Protected automation admission telemetry could not be recorded (${publicError(diagnosticError).code}).\n`,
+              );
+              await logUnstoredTurnDiagnostics(memberAuthority.authority, runChatId, diagnostics);
+            }
           }
           return finished.status === "committed" ? finished.check : undefined;
         } finally {
@@ -7400,11 +7888,12 @@ export function createProtectedHttp(options: {
         const readCursor = query.get("cursor");
         const cursor = readCursor === null ? undefined : parseProtectedUsageCursor(readCursor);
         const queryChatId = query.get("chatId");
+        const queryRunId = query.get("runId");
         const from = query.has("from") ? Number(query.get("from")) : undefined;
         const to = query.has("to") ? Number(query.get("to")) : undefined;
         const status = query.get("status");
         const allowed = reportTelemetryRoute
-          ? ["chatId", "from", "to", "cursor"]
+          ? ["chatId", "runId", "from", "to", "cursor"]
           : listing
             ? ["status", "cursor"]
             : [];
@@ -7417,7 +7906,11 @@ export function createProtectedHttp(options: {
           (readCursor !== null && !cursor) ||
           (status !== null && status !== "open" && status !== "all") ||
           (queryChatId !== null && !uuidPattern.test(queryChatId)) ||
-          (reportTelemetryRoute && queryChatId === null && !windowRequested) ||
+          (queryRunId !== null && !uuidPattern.test(queryRunId)) ||
+          (reportTelemetryRoute &&
+            queryChatId === null &&
+            queryRunId === null &&
+            !windowRequested) ||
           (windowRequested &&
             (from === undefined ||
               to === undefined ||
@@ -7655,6 +8148,7 @@ export function createProtectedHttp(options: {
             const input = {
               ownerProfileId,
               ...(queryChatId === null ? {} : { chatId: queryChatId }),
+              ...(queryRunId === null ? {} : { runId: queryRunId }),
               ...(from === undefined || to === undefined ? {} : { from, to }),
               ...(cursor ? { cursor } : {}),
             };
@@ -13200,6 +13694,16 @@ export function createProtectedHttp(options: {
             : {}),
         });
       }
+      if (rest === "turn-diagnostics" && method === "GET") {
+        requireProfile();
+        await holdChatDisclosure(profile.id, id);
+        const diagnostics = await readProtectedChatTurnDiagnostics(options.stateDir, {
+          profileId: profile.id,
+          chatId: id,
+        });
+        await revalidate();
+        return profileJson({ diagnostics });
+      }
       if (rest === "feedback" && method === "GET") {
         if (!feedbackCapability) {
           return notFound();
@@ -14189,7 +14693,11 @@ export function createProtectedHttp(options: {
           error: {
             code: issue.code,
             message: issue.message,
-            ...delegatedErrorDetails(request, issue),
+            ...delegatedErrorDetails(
+              request,
+              issue instanceof ProtectedTurnAdmissionError ? issue.original : issue,
+            ),
+            ...(issue instanceof ProtectedTurnAdmissionError && { diagnostics: issue.diagnostics }),
           },
         },
         issue.status,
@@ -14577,6 +15085,7 @@ export function createProtectedHttp(options: {
                 process.stderr.write("Protected scheduled custody awaits native reconciliation.\n");
                 continue;
               }
+              await recordInterruptedAutomationDiagnostics(automation.id, interrupted, profileId);
               const result = await settleProtectedAutomationInterruptedRunForOwner(
                 options.stateDir,
                 automation.id,

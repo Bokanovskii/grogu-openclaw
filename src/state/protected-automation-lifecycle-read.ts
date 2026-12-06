@@ -1,5 +1,5 @@
 import { isProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
-import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
@@ -31,6 +31,7 @@ import {
   selectOwnedAutomationCounts,
   selectOwnedAutomationRows,
 } from "./protected-automations.js";
+import { parseProtectedTurnDiagnostics, type FeedbackDatabase } from "./protected-feedback.js";
 
 const usagePageSize = 25;
 
@@ -237,10 +238,41 @@ export function readProtectedAutomationLifecycle(
   }
   // A historical run must not be associated with a reused automation chat.
   const chat = input.runId ? undefined : chatRow(database, input.automationId);
-  return runRows(database, input.automationId, input.runId)
+  const rows = runRows(database, input.automationId, input.runId)
     .slice(0, 50)
-    .filter((row) => row.profile_id === input.profileId)
-    .map((row) => dto(row, chat?.chat_id ?? null));
+    .filter((row) => row.profile_id === input.profileId);
+  const completed = rows.filter(
+    (row) =>
+      ["failed", "succeeded"].includes(row.status) &&
+      (row.disclosure_class ?? "normal") === "normal",
+  );
+  const { db } = database;
+  const diagnostics = new Map(
+    completed.length && getAdmittedSqliteSchemaFacts(db)?.tables.has("protected_feedback_runs")
+      ? executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<FeedbackDatabase>(db)
+            .selectFrom("protected_feedback_runs")
+            .select(["id", "diagnostics_json"])
+            .where("profile_id", "=", input.profileId)
+            .where("origin", "in", ["automation", "research"])
+            .where(
+              "id",
+              "in",
+              completed.map((row) => row.id),
+            )
+            .where("diagnostics_json", "is not", null),
+        ).rows.map((row) => [row.id, parseProtectedTurnDiagnostics(row.diagnostics_json)] as const)
+      : [],
+  );
+  return rows.map((row) => {
+    const result = dto(row, chat?.chat_id ?? null);
+    const detail = diagnostics.get(row.id);
+    if (detail) {
+      result.diagnostics = detail;
+    }
+    return result;
+  });
 }
 
 export function readProtectedIsolatedAutomationRunChat(
@@ -432,7 +464,15 @@ export function readProtectedAutomationInterruptedRun(
     };
   }
   return row
-    ? { runId: row.id, queuedAtMs: row.queued_at_ms, startedAtMs: row.started_at_ms }
+    ? {
+        runId: row.id,
+        queuedAtMs: row.queued_at_ms,
+        startedAtMs: row.started_at_ms,
+        chatId:
+          row.started_at_ms === null
+            ? null
+            : (chatRow(database, input.automationId)?.chat_id ?? null),
+      }
     : null;
 }
 

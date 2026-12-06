@@ -2811,7 +2811,8 @@ CREATE TABLE IF NOT EXISTS protected_feedback_runs (
   completion_ms INTEGER NOT NULL CHECK (completion_ms >= 0),
   files_json TEXT NOT NULL CHECK (json_valid(files_json)),
   origin TEXT,
-  error_diagnostic TEXT
+  error_diagnostic TEXT,
+  diagnostics_json TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS protected_feedback_requests (

@@ -52,6 +52,7 @@ export function createSeatsAeroTool(options: {
   onCredentialRejected?(token: string, invocation: Invocation): Promise<void>;
   reserve(operation: string | undefined, invocation: Invocation): Promise<Quota>;
   onSource(): Promise<void>;
+  onFailure?(httpStatus?: number): void;
   fetch?: FetchLike;
 }) {
   let catalog: Catalog | undefined;
@@ -271,6 +272,7 @@ export function createSeatsAeroTool(options: {
           result.structuredContent ??
           result.content.flatMap((item) => (item.type === "text" ? [item.text] : []));
         if (result.isError) {
+          options.onFailure?.();
           return reply(
             fail("Seats.aero could not complete that request. Check the travel inputs."),
           );
@@ -287,6 +289,8 @@ export function createSeatsAeroTool(options: {
       } catch (error) {
         invocation.signal.throwIfAborted();
         invocation.assertCurrent();
+        const status = error instanceof http.StreamableHTTPError ? error.code : undefined;
+        options.onFailure?.(status);
         if (signal.aborted) {
           return reply(fail("Seats.aero did not respond in time."));
         }
@@ -298,7 +302,6 @@ export function createSeatsAeroTool(options: {
             fail("Seats.aero refused the connection. Ask the owner to reconnect in Settings."),
           );
         }
-        const status = error instanceof http.StreamableHTTPError ? error.code : undefined;
         return reply(
           fail(
             status === 429

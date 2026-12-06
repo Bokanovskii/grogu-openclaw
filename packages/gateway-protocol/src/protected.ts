@@ -33,6 +33,7 @@ import {
   ProtectedModelAccountGrantPartySchema,
 } from "./protected-model-accounts.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
+import { ProtectedTurnDiagnosticsSchema } from "./protected-turn-diagnostics.js";
 import {
   ProtectedTurnErrorEventSchema,
   ProtectedTurnProgressEventSchema,
@@ -67,6 +68,7 @@ export {
   isProtectedRenew,
 } from "./protected-fields.js";
 export * from "./protected-specialists.js";
+export * from "./protected-turn-diagnostics.js";
 export * from "./protected-model-accounts.js";
 export * from "./protected-model-defaults.js";
 export * from "./protected-push.js";
@@ -226,6 +228,7 @@ export const ProtectedTurnEventSchema = Type.Union([
     chatVersion: Type.String(),
     answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
     fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),
+    diagnostics: Type.Optional(ProtectedTurnDiagnosticsSchema),
   }),
   ...ProtectedTurnErrorEventSchema.anyOf,
 ]);

@@ -5,7 +5,13 @@ import type { ProtectedTurn } from "./turns.js";
 export type ProtectedTravelTool = ReturnType<typeof createSeatsAeroTool>;
 export type ProtectedTravelTurn = Pick<
   ProtectedTurn,
-  "profileId" | "sources" | "revalidate" | "assertCurrent" | "travelEligible" | "automationDraft"
+  | "profileId"
+  | "sources"
+  | "revalidate"
+  | "assertCurrent"
+  | "travelEligible"
+  | "automationDraft"
+  | "toolFailure"
 >;
 
 export function createProtectedTravelTools(stateDir: string) {
@@ -63,6 +69,7 @@ export function createProtectedTravelTools(stateDir: string) {
         turn.assertCurrent();
         await turn.sources([seatsAeroSource]);
       },
+      onFailure: (status) => turn.toolFailure?.(seatsAeroSource.title, status),
     });
   };
 }

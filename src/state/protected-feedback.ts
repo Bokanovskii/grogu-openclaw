@@ -1,10 +1,20 @@
 import type { DatabaseSync } from "node:sqlite";
+import { sql } from "kysely";
+import {
+  isProtectedTurnDiagnostics,
+  type ProtectedTurnDiagnostics,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import {
+  isActiveMember,
+  isNotProtectedOwnerPrivateChat,
+  isProtectedChatOwnerPrivate,
+} from "./protected-sharing.js";
 
 export type ProtectedFeedbackRating = "up" | "down";
 export type ProtectedFeedbackCategory =
@@ -25,7 +35,7 @@ export type FeedbackDatabase = {
     member_label: string;
     created_at: number;
     feature: string;
-    origin: "chat" | "automation" | null;
+    origin: "chat" | "automation" | "research" | null;
     agent_id: string | null;
     provider: string | null;
     model: string | null;
@@ -34,6 +44,7 @@ export type FeedbackDatabase = {
     response_id: string | null;
     error_code: string | null;
     error_diagnostic: string | null;
+    diagnostics_json: string | null;
     input_tokens: number | null;
     output_tokens: number | null;
     cache_read_tokens: number | null;
@@ -158,13 +169,14 @@ export type ProtectedTurnTelemetryInput = {
   profileId: string;
   memberLabel: string;
   createdAt: number;
-  origin?: "chat" | "automation";
+  origin?: "chat" | "automation" | "research";
   agentId: string | null;
   status: "complete" | "failed" | "stopped";
   chatId: string | null;
   responseId: string | null;
   errorCode: string | null;
   errorDiagnostic?: string;
+  diagnostics?: ProtectedTurnDiagnostics;
   reasoningSummaryChars: number | null;
   admissionMs: number | null;
   providerStartMs: number | null;
@@ -241,6 +253,13 @@ export type ProtectedTelemetryRun = {
 };
 
 type StoredRun = FeedbackDatabase["protected_feedback_runs"];
+export const clearedProtectedRunEvidence = {
+  chat_id: null,
+  response_id: null,
+  files_json: "[]",
+  error_diagnostic: null,
+  diagnostics_json: null,
+};
 
 export const protectedFeedbackDayMs = 24 * 60 * 60_000;
 export const protectedFeedbackRetentionDays = 90;
@@ -266,6 +285,8 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
     !Number.isSafeInteger(input.storageOverheadBytes) ||
     input.storageOverheadBytes < 0 ||
     Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") > 1024 ||
+    (input.diagnostics !== undefined &&
+      (!isProtectedTurnDiagnostics(input.diagnostics) || input.diagnostics.runId !== input.id)) ||
     input.requests.some(
       (request) =>
         !uuidPattern.test(request.requestId) ||
@@ -333,6 +354,7 @@ export function insertProtectedTurnTelemetry(
       : null;
   const attribution = uniqueAttribution(input.requests);
   const filesJson = JSON.stringify(input.files);
+  const diagnosticsJson = input.diagnostics ? JSON.stringify(input.diagnostics) : null;
   executeSqliteQuerySync(
     db,
     queries.insertInto("protected_feedback_runs").values({
@@ -350,6 +372,7 @@ export function insertProtectedTurnTelemetry(
       response_id: input.responseId,
       error_code: input.errorCode,
       error_diagnostic: input.errorDiagnostic ?? null,
+      diagnostics_json: diagnosticsJson,
       input_tokens: inputTokens,
       output_tokens: outputTokens,
       cache_read_tokens: cacheReadTokens,
@@ -416,10 +439,166 @@ export function insertProtectedTurnTelemetry(
         Buffer.byteLength(filesJson, "utf8") +
         Buffer.byteLength(input.memberLabel, "utf8") +
         Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") +
+        Buffer.byteLength(diagnosticsJson ?? "", "utf8") +
         input.id.length,
     },
     ...requestEntries,
   ];
+}
+
+export function parseProtectedTurnDiagnostics(
+  value: string | null,
+): ProtectedTurnDiagnostics | undefined {
+  if (value === null) {
+    return;
+  }
+  const diagnostics: unknown = JSON.parse(value);
+  if (!isProtectedTurnDiagnostics(diagnostics)) {
+    throw new Error("Stored protected turn diagnostics are invalid.");
+  }
+  return diagnostics;
+}
+
+type TurnDiagnosticsIdentity = { profileId: string; runId: string };
+
+function turnDiagnosticsRow(db: DatabaseSync, input: TurnDiagnosticsIdentity) {
+  return getNodeSqliteKysely<FeedbackDatabase>(db)
+    .selectFrom("protected_feedback_runs")
+    .select(["chat_id", "diagnostics_json"])
+    .where("id", "=", input.runId)
+    .where("profile_id", "=", input.profileId)
+    .where(
+      isNotProtectedOwnerPrivateChat(
+        db,
+        "protected_feedback_runs.profile_id",
+        "protected_feedback_runs.chat_id",
+      ),
+    );
+}
+
+export function readProtectedStoredTurnDiagnostics(
+  database: OpenClawStateDatabase,
+  input: TurnDiagnosticsIdentity & { overheadBytes: number },
+) {
+  ensureProtectedFeedbackSchema(database);
+  const row = executeSqliteQuerySync(
+    database.db,
+    turnDiagnosticsRow(database.db, input).select([
+      "files_json",
+      "member_label",
+      "error_diagnostic",
+    ]),
+  ).rows[0];
+  const diagnostics = row ? parseProtectedTurnDiagnostics(row.diagnostics_json) : undefined;
+  const attempts =
+    row && !diagnostics
+      ? executeSqliteQuerySync(
+          database.db,
+          getNodeSqliteKysely<FeedbackDatabase>(database.db)
+            .selectFrom("protected_feedback_requests")
+            .select(["provider", "model", "wall_duration_ms"])
+            .where("run_id", "=", input.runId)
+            .where("provider", "is not", null)
+            .where("model", "is not", null)
+            .orderBy(sql.ref("rowid")),
+        ).rows.flatMap(({ provider, model, wall_duration_ms }) =>
+          provider && model ? [{ provider, model, durationMs: wall_duration_ms }] : [],
+        )
+      : [];
+  return row
+    ? {
+        chatId: row.chat_id,
+        diagnostics,
+        attempts,
+        entry: {
+          id: `run:${input.runId}`,
+          profileId: input.profileId,
+          bytes:
+            input.overheadBytes +
+            Buffer.byteLength(row.files_json) +
+            Buffer.byteLength(row.member_label) +
+            Buffer.byteLength(row.error_diagnostic ?? "") +
+            Buffer.byteLength(row.diagnostics_json ?? "") +
+            input.runId.length,
+        },
+      }
+    : undefined;
+}
+
+export function replaceProtectedStoredTurnDiagnostics(
+  database: OpenClawStateDatabase,
+  input: TurnDiagnosticsIdentity & {
+    chatId: string;
+    previous: ProtectedTurnDiagnostics | undefined;
+    diagnostics: ProtectedTurnDiagnostics;
+    errorCode: string;
+  },
+) {
+  const { profileId, runId, chatId, diagnostics, previous } = input;
+  if (!isProtectedTurnDiagnostics(diagnostics) || diagnostics.runId !== runId) {
+    throw new Error("Protected turn diagnostics are invalid.");
+  }
+  ensureProtectedFeedbackSchema(database);
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      if (!isActiveMember(db, profileId)) {
+        return false;
+      }
+      const row = executeSqliteQuerySync(db, turnDiagnosticsRow(db, input)).rows[0];
+      if (
+        row?.chat_id !== chatId ||
+        row.diagnostics_json !== (previous ? JSON.stringify(previous) : null)
+      ) {
+        return false;
+      }
+      executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<FeedbackDatabase>(db)
+          .updateTable("protected_feedback_runs")
+          .set({
+            diagnostics_json: JSON.stringify(diagnostics),
+            ...(diagnostics.outcome === "failed" && {
+              status: "failed",
+              error_code: input.errorCode,
+            }),
+          })
+          .where("id", "=", runId),
+      );
+      return true;
+    },
+    { path: database.path },
+    { operationLabel: "protected.feedback.turnDiagnostics.replace" },
+  );
+}
+
+export function readProtectedChatTurnDiagnostics(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; chatId: string },
+): ProtectedTurnDiagnostics[] {
+  ensureProtectedFeedbackSchema(database);
+  const { db } = database;
+  const rows = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<FeedbackDatabase>(db)
+      .selectFrom("protected_feedback_runs")
+      .select("diagnostics_json")
+      .where("profile_id", "=", input.profileId)
+      .where("chat_id", "=", input.chatId)
+      .where(
+        isNotProtectedOwnerPrivateChat(
+          db,
+          "protected_feedback_runs.profile_id",
+          "protected_feedback_runs.chat_id",
+        ),
+      )
+      .where("diagnostics_json", "is not", null)
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .limit(50),
+  ).rows;
+  return rows.flatMap(
+    ({ diagnostics_json }) => parseProtectedTurnDiagnostics(diagnostics_json) ?? [],
+  );
 }
 
 export function recordProtectedTurnTelemetry(
@@ -428,7 +607,19 @@ export function recordProtectedTurnTelemetry(
 ): ProtectedStoredDataEntry[] {
   ensureProtectedFeedbackSchema(database);
   return runOpenClawStateWriteTransaction(
-    ({ db }) => insertProtectedTurnTelemetry(db, input),
+    ({ db }) => {
+      if (
+        !isActiveMember(db, input.profileId) ||
+        (input.chatId &&
+          isProtectedChatOwnerPrivate(db, {
+            ownerProfileId: input.profileId,
+            chatId: input.chatId,
+          }))
+      ) {
+        return [];
+      }
+      return insertProtectedTurnTelemetry(db, input);
+    },
     { path: database.path },
     { operationLabel: "protected.feedback.telemetry.record" },
   );

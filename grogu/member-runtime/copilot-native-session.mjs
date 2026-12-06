@@ -593,9 +593,12 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
             writeFrame(socket, {
               type: "requestFailed",
               turnId: accepted.id,
-              reason: failure?.reason ?? "unclassified",
+              reason: failure?.reason ?? "sdk_error",
               status: failure?.status ?? null,
               replaySafe: failure?.replaySafe ?? false,
+              ...(Number.isSafeInteger(failure?.timeoutMs) && failure.timeoutMs > 0
+                ? { timeoutMs: failure.timeoutMs }
+                : {}),
               diagnostic: providerDiagnostic(failure ? failure.cause : error, [
                 githubToken,
                 sparky?.key,

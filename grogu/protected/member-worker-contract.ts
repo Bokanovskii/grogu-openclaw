@@ -254,6 +254,7 @@ const nativeEvent = Type.Union([
       turnId: nativeId,
       reason: ProtectedProviderFailureReasonSchema,
       status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
+      timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
       replaySafe: Type.Boolean(),
       diagnostic: Type.Optional(
         Type.Object(

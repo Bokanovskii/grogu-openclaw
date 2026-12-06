@@ -7,7 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { deserialize } from "node:v8";
+import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import type {
   ProtectedActivity,
@@ -40,6 +40,7 @@ import {
 import {
   ProtectedAutomationCatalogSchema,
   ProtectedAutomationResponseSchema,
+  ProtectedChatTurnDiagnosticsResponseSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
@@ -562,18 +563,132 @@ void test("a settled scheduled personal read failure is visible only in its owne
   );
 });
 
+void test("unwritable turn diagnostics emit safe host facts and notify only the owner", async (t) => {
+  const secret = "Synthetic private failure details";
+  const { call, ok } = await createSharingFixture(t, async () => {
+    throw new ProtectedError(504, "provider_timeout", secret);
+  });
+  const sent = createDeferredCore<{ endpoint: string; payload: string }>();
+  t.signal.addEventListener("abort", () => sent.reject(t.signal.reason), { once: true });
+  t.mock.module("web-push", {
+    exports: {
+      default: {
+        generateVAPIDKeys: () => ({
+          publicKey: "synthetic-public",
+          privateKey: "synthetic-private",
+        }),
+        setVapidDetails() {},
+        async sendNotification({ endpoint }: { endpoint: string }, payload: string) {
+          sent.resolve({ endpoint, payload });
+          return { statusCode: 201 };
+        },
+      },
+    },
+  });
+  for (const member of ["admin", "owner"] as const) {
+    await ok(
+      await call(
+        member,
+        "/push/subscribe",
+        {
+          method: "POST",
+          body: {
+            endpoint: `https://push.example.invalid/${member}`,
+            keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
+          },
+        },
+        "member-push-v1",
+      ),
+    );
+  }
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const runId = randomUUID();
+  const logs: string[] = [];
+  const stderr = process.stderr.write;
+  t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
+    const line = String(args[0]);
+    if (line.startsWith('{"event":"protected-turn-diagnostic-unstored"')) {
+      logs.push(line);
+    }
+    return Reflect.apply(stderr, process.stderr, args);
+  });
+  const postMessage = Worker.prototype.postMessage;
+  t.mock.method(
+    Worker.prototype,
+    "postMessage",
+    function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
+      const [message, transferList] = args;
+      if (isRecord(message) && message.type === "execute" && message.input instanceof Uint8Array) {
+        const operation: unknown = deserialize(message.input);
+        if (
+          isRecord(operation) &&
+          operation.type === "protectedUsage.record" &&
+          isRecord(operation.input) &&
+          operation.input.runId === runId &&
+          isRecord(operation.input.telemetry) &&
+          isRecord(operation.input.telemetry.diagnostics)
+        ) {
+          return postMessage.call(
+            this,
+            {
+              ...message,
+              input: serialize({
+                ...operation,
+                input: {
+                  ...operation.input,
+                  telemetry: {
+                    ...operation.input.telemetry,
+                    diagnostics: { ...operation.input.telemetry.diagnostics, runId: randomUUID() },
+                  },
+                },
+              }),
+            },
+            transferList,
+          );
+        }
+      }
+      return postMessage.apply(this, args);
+    },
+  );
+  const response = await call("owner", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Synthetic prompt.", requestId: runId },
+  });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /"reason":"timeout"/u);
+  const [log] = logs;
+  assert.ok(log);
+  assert.equal(logs.length, 1);
+  assert.match(log, new RegExp(`"runId":"${runId}".*"reason":"timeout"`, "u"));
+  assert.ok(!log.includes(secret) && !log.includes(chat.id));
+  assert.deepEqual(await ok(await call("owner", `/chats/${chat.id}/turn-diagnostics`)), {
+    diagnostics: [],
+  });
+  const push = await sent.promise;
+  assert.equal(push.endpoint, "https://push.example.invalid/admin");
+  assert.deepEqual(JSON.parse(push.payload), {
+    title: "Grogu",
+    body: "Grogu could not save a failure report. Check the host logs.",
+    tag: "turn-diagnostic-storage",
+  });
+});
+
 void test("scheduled host tool intent admits an empty private target without normal result delivery", async (t) => {
   const ordinaryWrite = createDeferredCore<void>();
   let useOrdinaryTurn = false;
+  let failOrdinaryTurn = true;
   let observedOrdinaryWrite = false;
   t.signal.addEventListener("abort", () => ordinaryWrite.resolve(), { once: true });
-  const { app, call, ok, id, chats, databasePath } = await createSharingFixture(t, async (turn) => {
+  const fixture = await createSharingFixture(t, async (turn) => {
     if (turn.automationContextAccess) {
       if (useOrdinaryTurn) {
-        assert.ok(turn.sessionAccess.transcriptWriteSettlement);
-        turn.sessionAccess.transcriptWriteSettlement.observe(ordinaryWrite.promise);
-        observedOrdinaryWrite = true;
-        throw new Error("Synthetic ordinary turn failed with a native write still pending.");
+        if (failOrdinaryTurn) {
+          assert.ok(turn.sessionAccess.transcriptWriteSettlement);
+          turn.sessionAccess.transcriptWriteSettlement.observe(ordinaryWrite.promise);
+          observedOrdinaryWrite = true;
+          throw new ProtectedError(504, "provider_timeout", "Synthetic provider timeout.");
+        }
+        return undefined;
       }
       return {
         kind: "host_tool_intent",
@@ -584,6 +699,7 @@ void test("scheduled host tool intent admits an empty private target without nor
     }
     return undefined;
   });
+  const { app, call, ok, id, chats, databasePath } = fixture;
   const capabilities =
     "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
   const { automation } = await ok(
@@ -684,12 +800,105 @@ void test("scheduled host tool intent admits an empty private target without nor
             "SELECT status, error_code, disclosure_class FROM protected_automation_run_lifecycle WHERE automation_id = ? AND id != ?",
           )
           .all(automation.id, row.id)
-          .map((record) => ({ ...record })),
-        [{ status: "failed", error_code: "turn_failed", disclosure_class: "normal" }],
+          .map(({ status, error_code, disclosure_class }) => [
+            status,
+            error_code,
+            disclosure_class,
+          ]),
+        [["failed", "provider_timeout", "normal"]],
       );
+      const history: unknown = await ok(
+        await call("admin", `${item}/run-history`, {}, capabilities),
+      );
+      assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+      const failed = history.runs.find((run) => run.id !== row.id);
+      assert.ok(failed?.diagnostics);
+      assert.equal(failed.diagnostics.runId, failed.id);
+      assert.equal(failed.diagnostics.outcome, "failed");
+      assert.equal(failed.diagnostics.issue.reason, "timeout");
+      assert.equal(history.runs.find((run) => run.id === row.id)?.diagnostics, undefined);
     } finally {
       ordinaryWrite.resolve();
     }
+    failOrdinaryTurn = false;
+    const postMessage = Worker.prototype.postMessage;
+    let blockedDelivery = false;
+    let orphanId: string | undefined;
+    let orphanDiagnosticWrittenBeforeSettlement = false;
+    t.mock.method(
+      Worker.prototype,
+      "postMessage",
+      function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
+        const [message] = args;
+        if (
+          isRecord(message) &&
+          message.type === "execute" &&
+          message.input instanceof Uint8Array
+        ) {
+          const operation: unknown = deserialize(message.input);
+          if (
+            isRecord(operation) &&
+            operation.type === "protectedAutomationLifecycle.prepare" &&
+            isRecord(operation.input) &&
+            isRecord(operation.input.command) &&
+            operation.input.command.automationId === automation.id
+          ) {
+            const command = operation.input.command;
+            if (!blockedDelivery && command.kind === "deliver") {
+              blockedDelivery = true;
+              throw new Error("Synthetic inbox write rejected.");
+            }
+            if (orphanId && command.kind === "finish" && command.runId === orphanId) {
+              orphanDiagnosticWrittenBeforeSettlement = Boolean(
+                db
+                  .prepare("SELECT diagnostics_json FROM protected_feedback_runs WHERE id = ?")
+                  .get(orphanId)?.diagnostics_json,
+              );
+            }
+          }
+        }
+        return postMessage.apply(this, args);
+      },
+    );
+    assert.ok(scheduled && "atMs" in scheduled);
+    const due = scheduled;
+    await assert.rejects(async () => due.run(), /Protected automation inbox delivery failed/u);
+    assert.equal(blockedDelivery, true);
+    const deliveredHistory: unknown = await ok(
+      await call("admin", `${item}/run-history`, {}, capabilities),
+    );
+    assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, deliveredHistory));
+    const saved = deliveredHistory.runs.find((run) => run.status === "succeeded");
+    assert.ok(saved);
+    assert.equal(saved.diagnostics?.outcome, "degraded");
+    assert.equal(saved.diagnostics?.issue.reason, "delivery_failed");
+
+    orphanId = randomUUID();
+    const now = Date.now();
+    assert.equal(
+      db
+        .prepare(
+          `INSERT INTO protected_automation_run_lifecycle
+          (id, automation_id, profile_id, definition_revision, trigger, scheduled_at_ms,
+           queued_at_ms, status, started_at_ms, charged_bytes)
+          SELECT ?, automation_id, profile_id, definition_revision, 'manual', ?, ?,
+                 'running', ?, 0
+          FROM protected_automation_run_lifecycle WHERE id = ?`,
+        )
+        .run(orphanId, now, now, now, saved.id).changes,
+      1,
+    );
+    await fixture.restart();
+    assert.equal(orphanDiagnosticWrittenBeforeSettlement, true);
+    const recovered: unknown = await ok(
+      await call("admin", `${item}/run-history`, {}, capabilities),
+    );
+    assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, recovered));
+    const orphan = recovered.runs.find((run) => run.id === orphanId);
+    assert.equal(orphan?.status, "failed");
+    assert.equal(orphan?.diagnostics?.runId, orphanId);
+    assert.equal(orphan?.diagnostics?.issue.phase, "worker");
+    assert.equal(orphan?.diagnostics?.issue.reason, "interrupted");
   } finally {
     db.close();
   }
@@ -2118,6 +2327,12 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
   } finally {
     closed.reopen();
   }
+
+  const diagnostics: unknown = await ok(await invoke(`/chats/${ordinary}/turn-diagnostics`));
+  assert.ok(Value.Check(ProtectedChatTurnDiagnosticsResponseSchema, diagnostics));
+  assert.equal(diagnostics.diagnostics.length, 1);
+  assert.equal(diagnostics.diagnostics[0]?.outcome, "degraded");
+  assert.equal(diagnostics.diagnostics[0]?.issue.reason, "delivery_failed");
 
   const { chat: unrelatedChat } = await ok(await invoke("/chats", { method: "POST", body: {} }));
   const confirmation = pauseNextNativeCommand(
@@ -7284,6 +7499,19 @@ void test("the reports grant returns only the member chat prefix they attached",
   const runId = randomUUID();
   const profileId = id("owner");
   const now = Date.now();
+  const diagnostics = {
+    runId,
+    outcome: "degraded",
+    durationMs: 20,
+    issue: {
+      phase: "tool",
+      reason: "tool_error",
+      summary: "Seats.aero returned HTTP 429.",
+      toolName: "Seats.aero",
+      httpStatus: 429,
+    },
+    attempts: [],
+  } as const;
   await recordProtectedUsage(stateDir, {
     profileId,
     runId,
@@ -7304,6 +7532,7 @@ void test("the reports grant returns only the member chat prefix they attached",
       chatId,
       responseId,
       errorCode: null,
+      diagnostics: { ...diagnostics, attempts: [] },
       reasoningSummaryChars: null,
       admissionMs: 4,
       providerStartMs: 8,
@@ -7352,6 +7581,19 @@ void test("the reports grant returns only the member chat prefix they attached",
   assert.equal(telemetry.runs[0].admissionMs, 4);
   assert.match(JSON.stringify(telemetry.activity), /"name":"Web search"/u);
   assert.doesNotMatch(JSON.stringify(telemetry), /Synthetic member (?:question|answer|search)/u);
+  const exact = await ok(
+    await call("development", `/report-reader/telemetry?runId=${runId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  assert.deepEqual(
+    exact.runs.map((run: { diagnostics?: unknown }) => run.diagnostics),
+    [diagnostics],
+  );
+  assert.deepEqual(await ok(await call("owner", `/chats/${chatId}/turn-diagnostics`)), {
+    diagnostics: [diagnostics],
+  });
+  assert.equal((await call("recipient", `/chats/${chatId}/turn-diagnostics`)).status, 404);
 });
 void test("exact private markers hide retained reports and telemetry without rewriting Usage", async (t) => {
   const { token, digest } = issueProtectedReportReader(subjects.admin, "d".repeat(32) + ".access");

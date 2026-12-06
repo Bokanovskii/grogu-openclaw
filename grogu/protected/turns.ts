@@ -18,6 +18,7 @@ import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ProtectedProviderFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import type { ProtectedTurnIssue } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -379,9 +380,14 @@ export type ProtectedTurn = {
   ) => void;
   modelSelected?: (provider: string, model: string) => void;
   contextBudget: (tokens: number) => void;
-  modelRequest: (record: TerminalModelRequestMetadata, accountGrantId?: string) => void;
+  modelRequest: (
+    record: TerminalModelRequestMetadata,
+    accountGrantId?: string,
+    issue?: ProtectedTurnIssue,
+  ) => void;
   nativeErrorDiagnostic?: (message: string) => void;
-  nativeProviderFailure?: (failure: ProtectedProviderFailure) => void;
+  nativeProviderFailure?: (failure: ProtectedProviderFailure, issue: ProtectedTurnIssue) => void;
+  toolFailure?: (toolName: string, httpStatus?: number) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
   reasoningLength: (length: number) => void;

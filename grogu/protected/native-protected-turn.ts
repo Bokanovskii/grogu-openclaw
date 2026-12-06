@@ -631,9 +631,23 @@ export async function runNativeProtectedTurn(options: {
             Boolean(binding),
           )
         : undefined;
-    if (hot && (await hot.claim(attemptAuthority, sparkyRoute?.resolveCredential))) {
-      turn.markStep("nativeHotClaimed");
-      return { session: hot, input, binding, sessionId: hot.sessionId };
+    if (hot?.outcome === "ready") {
+      const { session } = hot;
+      if (await session.claim(attemptAuthority, sparkyRoute?.resolveCredential)) {
+        turn.markStep("nativeHotClaimed");
+        return { session, input, binding, sessionId: session.sessionId };
+      }
+      turn.markStep("nativeHotMissGuestRefused");
+    } else if (hot) {
+      turn.markStep(
+        (
+          {
+            "no-lease": "nativeHotMissNoLease",
+            pending: "nativeHotMissPending",
+            "binding-mismatch": "nativeHotMissBindingMismatch",
+          } as const
+        )[hot.outcome],
+      );
     }
     const sessionId = randomUUID();
     const session = await openSession(sessionId, binding ? "seed" : undefined);

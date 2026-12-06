@@ -1334,23 +1334,28 @@ export function createProtectedScriptBroker(options: {
       github: NativeOpening["github"],
       traceSdk?: true,
       allowCacheSeed = false,
-    ): NativeSession | undefined {
+    ):
+      | { outcome: "no-lease" | "pending" | "binding-mismatch" }
+      | { outcome: "ready"; session: NativeSession } {
       const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
       const lease = hotLeases.get(target);
       if (!lease) {
-        return undefined;
+        return { outcome: "no-lease" };
       }
       if (
-        !lease.session ||
-        (lease.session.park && !allowCacheSeed) ||
-        lease.key !== hotLeaseKey(binding, model, github, traceSdk)
+        lease.key !== hotLeaseKey(binding, model, github, traceSdk) ||
+        (lease.session?.park && !allowCacheSeed)
       ) {
         lease.retire();
-        return undefined;
+        return { outcome: "binding-mismatch" };
+      }
+      if (!lease.session) {
+        lease.retire();
+        return { outcome: "pending" };
       }
       hotLeases.delete(target);
       lease.disarm();
-      return lease.session;
+      return { outcome: "ready", session: lease.session };
     },
     async openNativeCopilot(
       invocation: NativeInvocation,

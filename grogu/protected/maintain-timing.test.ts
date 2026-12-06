@@ -190,6 +190,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
               bodyParsed: "private text",
               modelResolved: -1,
               runnerStarting: 40,
+              nativeHotMissPending: 41,
             },
           }
         : {}),
@@ -265,7 +266,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     admissionSteps: { storedAccount: { wallMs: 42, loopStallMs: 9 } },
     finishedAtSec: 1_800_000_000,
     activeTurns: 2,
-    marks: { identityVerified: 3, runnerStarting: 40 },
+    marks: { identityVerified: 3, runnerStarting: 40, nativeHotMissPending: 41 },
     scripts: {
       offered: ["script_execute", "temporary_file_write"],
       called: ["script_execute"],

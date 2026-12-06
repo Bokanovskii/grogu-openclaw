@@ -60,6 +60,10 @@ Native sessions replace the CLI's general tool instructions with short, fixed
 guidance for SDK tool search. The SDK safety sections, tool schemas, and
 permission checks still apply.
 
+The admitted worker starts its SDK runtime when the native socket connects.
+It creates the model session only after the host sends the bound open frame.
+A dropped socket retires the runtime, even before the first session is open.
+
 The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.
 It uses the same SDK turn adapter that accepts a caller's prompt and streams text
 deltas and a projection of the SDK's token counts. The smoke checks the counts

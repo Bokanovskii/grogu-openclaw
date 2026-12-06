@@ -242,10 +242,33 @@ async function nativeSocketFixture(t) {
     received = received.subarray(end);
     return frame;
   };
-  return { send, receive, worker };
+  return { send, receive, worker, disconnect: () => host.end() };
 }
 
+test("the native socket stops SDK startup if the host disconnects before admission", async (t) => {
+  const started = Promise.withResolvers();
+  const startup = Promise.withResolvers();
+  const start = t.mock.method(CopilotClient.prototype, "start", async () => {
+    started.resolve();
+    return startup.promise;
+  });
+  const stop = t.mock.method(CopilotClient.prototype, "stop", async () => {
+    startup.reject(new Error("SDK startup was cancelled."));
+  });
+  const admit = t.mock.method(CopilotClient.prototype, "createSession", async () => {
+    assert.fail("A closed socket must not create a session.");
+  });
+  const { worker, disconnect } = await nativeSocketFixture(t);
+  await Promise.race([started.promise, worker]);
+  assert.equal(start.mock.callCount(), 1);
+  disconnect();
+  await worker;
+  assert.equal(admit.mock.callCount(), 0);
+  assert.equal(stop.mock.callCount(), 1);
+});
+
 test("native turns register the whole host catalog and can call its last tool", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
   const tools = Array.from({ length: 48 }, (_, index) => ({
     name: `catalog_tool_${index}`,
     description: "Synthetic host tool.",
@@ -308,6 +331,7 @@ test("native turns register the whole host catalog and can call its last tool", 
 });
 
 test("native web and Playwright activity crosses the socket without host wrappers", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
   let emit;
   const setTools = t.mock.fn(async () => {});
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
@@ -401,6 +425,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
 });
 
 test("native image chunks reach the SDK as one attachment on only their bound turn", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
   const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools: async () => {},

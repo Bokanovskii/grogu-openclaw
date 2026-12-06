@@ -7,6 +7,7 @@ export const PROTECTED_AUTOMATION_MODELS_CAPABILITY = "automations-models-v1";
 export const PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY = "chat-fallback-model-v1";
 export const PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY = "model-account-delegation-v1";
 export const PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY = "delegated-model-limits-v1";
+export const PROTECTED_MODEL_ACCOUNT_TOKEN_CAPABILITY = "model-account-token-v1";
 export const PROTECTED_MODEL_ACCOUNT_TEST_MODEL = "gpt-6-luna";
 export const ProtectedModelAccountGrantPartySchema = node({
   personId: id,
@@ -123,6 +124,11 @@ export const ProtectedServerModelAccountSchema = node({
     Type.Literal("ready"),
     Type.Literal("reconnect-required"),
   ]),
+  credential: Type.Optional(
+    Type.Union([Type.Literal("github-sign-in"), Type.Literal("personal-access-token")]),
+  ),
+  expiresAt: Type.Optional(Type.Integer({ minimum: 0 })),
+  tokenLastFour: Type.Optional(Type.String({ minLength: 4, maxLength: 4 })),
 });
 export const ProtectedServerModelAccountsSchema = node({
   accounts: Type.Array(ProtectedServerModelAccountSchema),
@@ -136,6 +142,12 @@ export const ProtectedServerModelAccountPollSchema = Type.Union([
   node({ status: Type.Literal("pending") }),
   node({ status: Type.Literal("authorized"), account: ProtectedServerModelAccountSchema }),
 ]);
+export const ProtectedServerModelAccountTokenRequestSchema = node({
+  token: Type.String({ minLength: 1, maxLength: 512 }),
+});
+export const ProtectedServerModelAccountTokenResponseSchema = node({
+  account: ProtectedServerModelAccountSchema,
+});
 export const ProtectedServerModelCatalogRequestSchema = node({
   account: Type.Literal("server"),
   accountGrantId: Type.Optional(id),
@@ -143,6 +155,7 @@ export const ProtectedServerModelCatalogRequestSchema = node({
 export const ProtectedServerModelAccountCapabilitiesSchema = node({
   server: Type.Boolean(),
   delegation: Type.Optional(Type.Boolean()),
+  tokens: Type.Optional(Type.Boolean()),
   providers: Type.Array(Type.Literal("github-copilot")),
   administratorAccess: Type.Literal(true),
 });
@@ -156,6 +169,13 @@ export const isProtectedServerModelAccountConnectRequest = (
   value: unknown,
 ): value is ProtectedServerModelAccountConnectRequest =>
   Value.Check(ProtectedServerModelAccountConnectRequestSchema, value);
+export type ProtectedServerModelAccountTokenRequest = Static<
+  typeof ProtectedServerModelAccountTokenRequestSchema
+>;
+export const isProtectedServerModelAccountTokenRequest = (
+  value: unknown,
+): value is ProtectedServerModelAccountTokenRequest =>
+  Value.Check(ProtectedServerModelAccountTokenRequestSchema, value);
 export const isProtectedServerModelCatalogRequest = (
   value: unknown,
 ): value is Static<typeof ProtectedServerModelCatalogRequestSchema> =>

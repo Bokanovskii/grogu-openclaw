@@ -110,6 +110,8 @@ async function notifyProtectedOwner(params: {
   stateDir: string;
   issuer: string;
   ownerSubject?: string;
+  /** Targets one approved member instead of the owner. */
+  profileId?: string;
   payload: { title?: string; body?: string; tag: string; url?: string };
   automation?: {
     profileId: string;
@@ -132,7 +134,7 @@ async function notifyProtectedOwner(params: {
       }
     | undefined;
   try {
-    if (!params.ownerSubject && !params.automation) {
+    if (!params.ownerSubject && !params.automation && !params.profileId) {
       outcome = "owner-not-configured";
       return;
     }
@@ -145,7 +147,9 @@ async function notifyProtectedOwner(params: {
         person.issuer === params.issuer &&
         (params.automation
           ? person.profileId === params.automation.profileId
-          : person.subject === params.ownerSubject) &&
+          : params.profileId
+            ? person.profileId === params.profileId
+            : person.subject === params.ownerSubject) &&
         person.status === "approved",
     );
     if (!owner?.profileId) {
@@ -272,6 +276,30 @@ export function notifyProtectedIssueReport(params: {
     payload: { tag: "issue-report" },
   });
 }
+
+export function notifyProtectedCopilotTokenExpiry(params: {
+  stateDir: string;
+  issuer: string;
+  profileId: string;
+  daysLeft: number;
+}) {
+  return notifyProtectedOwner({
+    stateDir: params.stateDir,
+    issuer: params.issuer,
+    profileId: params.profileId,
+    payload: {
+      title: "Grogu · Copilot token",
+      body:
+        params.daysLeft <= 0
+          ? "Your GitHub Copilot token expired. Replace it in Model accounts."
+          : `Your GitHub Copilot token expires in ${params.daysLeft} ${params.daysLeft === 1 ? "day" : "days"}. Replace it in Model accounts.`,
+      tag: `copilot-token-expiry:${params.profileId}:${params.daysLeft}`,
+      url: COPILOT_TOKEN_SETTINGS_URL,
+    },
+  });
+}
+
+export const COPILOT_TOKEN_SETTINGS_URL = "/settings/models/github-copilot";
 
 const automationAlertPreviewLimit = 120;
 

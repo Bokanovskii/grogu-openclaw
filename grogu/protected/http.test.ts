@@ -75,6 +75,7 @@ import { getCommandLaneSnapshot } from "../../src/process/command-queue.js";
 import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "../../src/state/openclaw-agent-db-lease.js";
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
 import { createProtectedAutomationWithAdmission } from "../../src/state/protected-automation-operations.js";
+import { readSelectedUserModelAccountAsync } from "../../src/state/user-model-account-operations.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
@@ -109,6 +110,7 @@ import { readProtectedAutomationResultStorageUsage } from "./automation-results-
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
 import type { ProtectedBrowserBroker } from "./browser/broker.js";
 import { createProtectedChats } from "./chats.js";
+import { sweepCopilotTokenExpiry } from "./copilot-token.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import type { ProtectedIdentityVerifier } from "./identity.js";
@@ -7528,6 +7530,9 @@ async function exerciseCanonicalTurns(
   let githubExchange = Promise.withResolvers<void>();
   const suffix = randomUUID();
   const rawGithubToken = `gho_family_${suffix}`;
+  const syntheticPat = `github_pat_synthetic_${"a".repeat(20)}WXYZ`;
+  const syntheticPatWithoutRequests = `github_pat_synthetic_${"b".repeat(24)}`;
+  const syntheticPatExpiration = "2099-01-04 23:27:40 UTC";
   // Clients hold the relay producer's github.com-bound credential.
   const githubToken = bindGithubCopilotToken(rawGithubToken, "github.com");
   const hostTenant = "host-tenant.ghe.com";
@@ -7623,8 +7628,20 @@ async function exerciseCanonicalTurns(
             if (headers.get("authorization") === "Bearer denied-synthetic") {
               return new Response(null, { status: 401 });
             }
-            return Response.json({ endpoints: { api: "https://api.business.githubcopilot.com" } });
+            return Response.json(
+              { endpoints: { api: "https://api.business.githubcopilot.com" } },
+              headers.get("authorization")?.startsWith("Bearer github_pat_")
+                ? {
+                    headers: {
+                      "github-authentication-token-expiration": syntheticPatExpiration,
+                    },
+                  }
+                : undefined,
+            );
           case "https://api.business.githubcopilot.com/models":
+            if (headers.get("authorization") === `Bearer ${syntheticPatWithoutRequests}`) {
+              return new Response(null, { status: 403 });
+            }
             return Response.json({
               data: [
                 {
@@ -9589,6 +9606,70 @@ async function exerciseCanonicalTurns(
       (await (await memberCall("/model-accounts")).json()).accounts[0].status,
       "not-permitted",
     );
+    const putToken = (token: string) =>
+      memberCall("/model-accounts/github-copilot/token", {
+        method: "PUT",
+        body: JSON.stringify({ token }),
+      });
+    const missingRequests = await putToken(syntheticPatWithoutRequests);
+    assert.equal(missingRequests.status, 400);
+    assert.equal((await missingRequests.json()).error.code, "model_account_token_permission");
+    assert.equal((await putToken(rawGithubToken)).status, 400, "only a fine-grained PAT is pasted");
+    const saved = await putToken(` ${syntheticPat} `);
+    const savedText = await saved.text();
+    assert.equal(saved.status, 200, savedText);
+    assert.equal(savedText.includes(syntheticPat), false, "the token is never returned");
+    const patExpiresAt = Date.parse("2099-01-04T23:27:40Z");
+    assert.deepEqual((await (await memberCall("/model-accounts")).json()).accounts[0], {
+      provider: "github-copilot",
+      storage: "server",
+      connected: true,
+      permitted: true,
+      credential: "personal-access-token",
+      expiresAt: patExpiresAt,
+      tokenLastFour: "WXYZ",
+      status: "ready",
+    });
+    const selectedAccountId = async () =>
+      (
+        await readSelectedUserModelAccountAsync(
+          user.id,
+          "github-copilot",
+          { context: captureProtectedStateWorkerContext(stateDir) },
+          true,
+        )
+      )?.id;
+    const patAccountId = await selectedAccountId();
+    assert.ok(patAccountId);
+    const rotated = await putToken(`github_pat_synthetic_${"c".repeat(20)}NEW4`);
+    assert.equal(rotated.status, 200, await rotated.clone().text());
+    assert.equal(
+      (await (await memberCall("/model-accounts")).json()).accounts[0].tokenLastFour,
+      "NEW4",
+    );
+    assert.equal(
+      await selectedAccountId(),
+      patAccountId,
+      "replacing a token keeps the account id its grants use",
+    );
+    const alerts: Array<{ profileId: string; daysLeft: number }> = [];
+    await sweepCopilotTokenExpiry({
+      stateDir,
+      issuer: "https://synthetic.example",
+      now: patExpiresAt - 3 * 24 * 60 * 60_000 + 1,
+      notify: async ({ profileId, daysLeft }) => {
+        alerts.push({ profileId, daysLeft });
+      },
+    });
+    assert.deepEqual(alerts, [{ profileId: user.id, daysLeft: 3 }]);
+    await sweepCopilotTokenExpiry({
+      stateDir,
+      issuer: "https://synthetic.example",
+      now: patExpiresAt - 24 * 60 * 60_000 + 1,
+      notify: async () => {
+        throw new Error("synthetic push failure");
+      },
+    });
     fixtureCompleted = true;
     await shutdown();
     return;

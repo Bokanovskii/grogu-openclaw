@@ -226,6 +226,7 @@ async function startProtectedRuntimeWithEntries({
   imports.record("admissionStoreMs");
   const { startProtectedUsageRetention } = await import("./usage-retention.js");
   imports.record("usageRetentionMs");
+  const { startProtectedCopilotTokenAlerts } = await import("./copilot-token.js");
   const { createProtectedInviteAwarePolicySync, supportsProtectedInvitePolicy } =
     await import("./policy-sync.js");
   imports.record("policySyncMs");
@@ -542,6 +543,7 @@ async function startProtectedRuntimeWithEntries({
       );
     });
   const retention = await startProtectedUsageRetention(stateDir);
+  const tokenAlerts = startProtectedCopilotTokenAlerts(stateDir, accessIssuer);
   scheduler.record("usageRetentionMs");
   const schedulerCpuUsed = process.cpuUsage(schedulerCpu);
   startupTrace.mark("protected.scheduler-and-retention");
@@ -593,6 +595,7 @@ async function startProtectedRuntimeWithEntries({
       process.exit(1);
     }, 8_000);
     retention.beginClose();
+    tokenAlerts.beginClose();
     void closeProtectedServer(
       server,
       {
@@ -604,6 +607,7 @@ async function startProtectedRuntimeWithEntries({
               });
             }),
             retention.stop(),
+            tokenAlerts.stop(),
             policySync.stop(),
             deploymentControl.close(),
           ]);

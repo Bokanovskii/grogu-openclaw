@@ -122,11 +122,13 @@ import {
   PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
   isProtectedServerModelAccountConnectRequest,
+  isProtectedServerModelAccountTokenRequest,
   isProtectedServerModelCatalogRequest,
   isProtectedModelAccountGrantRequest,
   isProtectedDelegatedModelLimits,
   type ProtectedModelAccountGrantWithUsage,
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+  PROTECTED_MODEL_ACCOUNT_TOKEN_CAPABILITY,
   PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
@@ -145,6 +147,10 @@ import {
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
+import {
+  bindGithubCopilotToken,
+  DEFAULT_GITHUB_COPILOT_DOMAIN,
+} from "../../src/plugin-sdk/github-copilot-domain.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
@@ -325,6 +331,7 @@ import {
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
+import { verifyCopilotPersonalAccessToken } from "./copilot-token.js";
 import {
   createDelegatedModelLimits,
   DelegatedModelLimitError,
@@ -9701,6 +9708,12 @@ export function createProtectedHttp(options: {
                     )
                       ? { delegation: modelAccounts.available() && identity.kind !== "development" }
                       : {}),
+                    ...(hasClientCapability(
+                      request.headers,
+                      PROTECTED_MODEL_ACCOUNT_TOKEN_CAPABILITY,
+                    )
+                      ? { tokens: modelAccounts.available() }
+                      : {}),
                     providers: ["github-copilot"],
                     administratorAccess: true,
                   },
@@ -11920,6 +11933,7 @@ export function createProtectedHttp(options: {
       if (
         pathname === "/model-accounts" ||
         pathname === "/model-accounts/github-copilot" ||
+        pathname === "/model-accounts/github-copilot/token" ||
         accountConnection
       ) {
         requireProfile();
@@ -11933,6 +11947,28 @@ export function createProtectedHttp(options: {
         if (pathname === "/model-accounts/github-copilot" && method === "DELETE") {
           await modelAccounts.revoke(accountAuthority);
           return noContent();
+        }
+        if (pathname === "/model-accounts/github-copilot/token" && method === "PUT") {
+          const data = await body(request);
+          if (!isProtectedServerModelAccountTokenRequest(data)) {
+            return invalid();
+          }
+          if (!modelAccounts.available()) {
+            throw new ProtectedError(
+              503,
+              "model_account_storage_unavailable",
+              "Server model accounts require protected encrypted storage.",
+            );
+          }
+          const token = data.token.trim();
+          const { expiresAt } = await verifyCopilotPersonalAccessToken(token, {
+            signal: request.signal,
+          });
+          const account = await modelAccounts.connect(accountAuthority, {
+            accessToken: bindGithubCopilotToken(token, DEFAULT_GITHUB_COPILOT_DOMAIN),
+            ...(expiresAt === undefined ? {} : { expiresAt }),
+          });
+          return profileJson({ account });
         }
         if (!relay || !modelAccounts.available()) {
           throw new ProtectedError(

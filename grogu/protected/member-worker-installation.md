@@ -17,9 +17,9 @@ These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
 The owner Copilot image uses the runtime source from
-`7ac592f85410045d616a4364548ba2e84177dd64`, including deferred tool discovery,
-turn timings, a smaller static prompt, and SDK prewarm. The prior installation
-uses the worker and media pinned at `f04ec623`.
+`d8819ea56055abbc79a0915ad0d03b6b8c4017d8`. The worker requests a clean
+guest shutdown, and the guest reports the names of native browser actions.
+The prior installation uses the worker and media pinned at `1d9163dc34ed`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
@@ -28,8 +28,12 @@ no distribution certificate identity is claimed.
 transition, use the disposable same-disk proof. It boots the prior media and
 the replacement on one synthetic disk and exercises the native SDK route.
 It does not qualify the installed worker or a live provider. The transition
-replaces only the worker, initrd, seed, and control. The kernel, root image,
+replaces only the worker, seed, and control. The kernel, initrd, root image,
 and installed writable disk stay unchanged.
+Before starting the replacement worker, make sure that the running backend
+accepts the `target` field in native browser activity. Backend `b99a0307bcf`
+introduced this support. An older backend can reject browser activity from
+this worker. If the backend is not compatible, keep activation on hold.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.

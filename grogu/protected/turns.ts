@@ -2594,19 +2594,26 @@ export function createCanonicalProtectedTurns(options: {
             import("../../src/plugins/tool-metadata.js"),
             import("./native-protected-turn.js"),
           ]);
-          await using runtime = await acquireAgentRunPreparedModelRuntime(
-            protectedTurnRuntimeInput(
-              {
-                config,
-                agentId: turn.target.agentId,
-                agentDir: options.agentDir,
-                workspaceDir: options.workspaceDir,
-              },
+          await using runtime =
+            (await options.sharedTurnRuntime?.acquire(
+              turn.target.agentId,
               provider,
-              model,
-            ),
-            { catalogMode: "static", abortSignal: turn.signal },
-          );
+              turn.signal,
+            )) ??
+            (await acquireAgentRunPreparedModelRuntime(
+              protectedTurnRuntimeInput(
+                {
+                  config,
+                  agentId: turn.target.agentId,
+                  agentDir: options.agentDir,
+                  workspaceDir: options.workspaceDir,
+                },
+                provider,
+                model,
+              ),
+              { catalogMode: "static", abortSignal: turn.signal },
+            ));
+          turn.signal.throwIfAborted();
           return await withProtectedGatewayAuthority(config, turn, () =>
             withPreparedModelRuntimePluginGenerationScope(
               runtime.pluginGeneration,

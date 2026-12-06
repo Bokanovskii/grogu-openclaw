@@ -39,6 +39,7 @@ import { acquireProtectedStateOwner } from "./state-owner.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 import { createProtectedTravelTools } from "./travel-tools.js";
+import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
 
@@ -482,6 +483,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     false,
   );
   assert.throws(() => parseRuntimeSettings({ ...runtimeSettings, nativeDispatcher: "false" }));
+  const sharedRuntime = createProtectedSharedTurnRuntime({ config, workspaceDir, agentDir }, [
+    model,
+    { provider: "github-copilot" },
+  ]);
+  await sharedRuntime.warm("protected");
+  let sharedNativeTurns = 0;
   const turnOptions = {
     config,
     workspaceDir,
@@ -490,6 +497,16 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     resolveSparkyKey: async () => "synthetic-only",
     scripts,
     bindTravel: createProtectedTravelTools(stateDir),
+    sharedTurnRuntime: {
+      ...sharedRuntime,
+      async acquire(...args: Parameters<typeof sharedRuntime.acquire>) {
+        const lease = await sharedRuntime.acquire(...args);
+        if (lease) {
+          sharedNativeTurns++;
+        }
+        return lease;
+      },
+    },
   } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
   const turns = createCanonicalProtectedTurns({
     ...turnOptions,
@@ -567,6 +584,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.match(await continued.text(), /Synthetic native reply/u);
   assert.ifError(failure);
   assert.equal(prompts.length, 3);
+  assert.equal(sharedNativeTurns, 3);
   assert.match(prompts[2]!, /Current question:/u);
   assert.doesNotMatch(prompts[2]!, /x{100}/u);
   const fallbackCapabilities = `${PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY},${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;
@@ -1144,6 +1162,9 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     },
     memberMemory,
     sharedTurnRuntime: {
+      async acquire() {
+        assert.fail("The legacy fallback does not run a native turn.");
+      },
       async warm() {},
       async run(_agentId: string, provider: string) {
         embeddedProviders.push(provider);

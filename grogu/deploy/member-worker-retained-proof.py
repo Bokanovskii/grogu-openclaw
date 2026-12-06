@@ -521,7 +521,7 @@ def run_boot(stage, launcher, phase, owner_copilot=False):
                 child.stdout.close()
                 if child.poll() is None:
                     child.terminate()
-                require(child.wait(timeout=15) == 143,
+                require(child.wait(timeout=35) == 143,
                         "Native shutdown was not confirmed; retain the proof disk.")
         finally:
             Path(ENDPOINT).unlink()

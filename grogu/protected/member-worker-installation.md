@@ -77,10 +77,15 @@ The service must use only these resources:
 | Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB, backed by host space |
 | Host control directory | Private `state/control`, without host mounts or a guest-selected host operation              |
 | VM hardware            | Two CPUs, 2 GiB memory, zero NICs, zero shared directories                                   |
-| Shutdown               | Existing single VM stop owner handles SIGTERM and SIGINT, with bounded settlement            |
+| Shutdown               | SIGTERM and SIGINT request a guest power-off before any forced VM stop                       |
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.
+The host stops admitting work first. It gives the guest up to 25 seconds to power
+off, then allows up to five more seconds to confirm the forced VM stop. If the
+guest cannot accept the request, the host falls back to a forced stop immediately.
+The worker boots without Ubuntu's Snap daemon, which it does not use and which
+can otherwise hold up guest power-off.
 Failed or unconfirmed shutdown retains disk custody.
 No ongoing root operation reads or recursively deletes the worker-owned control directory.
 The broker, grants, guest isolation, and image qualification remain separate prerequisites.

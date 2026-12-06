@@ -66,6 +66,22 @@ export const readFields = {
   eof: Type.Boolean(),
   totalBytes: Type.Integer({ minimum: 0, maximum: 256 * 1024 * 1024 }),
 };
+export const memberWorkerJournalNameSchema = Type.Union([
+  Type.Literal("events.jsonl"),
+  Type.Literal("workspace.yaml"),
+]);
+type MemberWorkerJournalRead = {
+  op: "native.journal.read";
+  jobId: string;
+  leaseId: string;
+  name: Static<typeof memberWorkerJournalNameSchema>;
+  offset: number;
+  limit: number;
+};
+type MemberWorkerJournalRestore = Omit<MemberWorkerJournalRead, "op" | "limit"> & {
+  op: "native.journal.restore";
+  chunk: Static<TObject<typeof readFields>>;
+};
 
 export type NativeSessionCredential =
   | { kind: "member-oauth"; token: string }
@@ -323,6 +339,8 @@ export type WorkspaceRequest =
   | { op: "native.start"; jobId: string; traceSdk?: true; sdkCache?: string }
   | { op: "native.claim"; jobId: string }
   | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }
+  | MemberWorkerJournalRead
+  | MemberWorkerJournalRestore
   | {
       op: "owner.start";
       jobId: string;
@@ -542,4 +560,31 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     throw new Error("The script worker returned an invalid operation result.");
   }
   return result;
+}
+
+export function parseMemberWorkerJournalRead(
+  request: Extract<MemberWorkerRequest, { op: "native.journal.read" }>,
+  response: unknown,
+) {
+  const { offset, limit } = request;
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset % MEMBER_WORKER_CHUNK_BYTES !== 0 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > MEMBER_WORKER_CHUNK_BYTES
+  ) {
+    throw new Error("The SDK journal read was outside its admitted chunk range.");
+  }
+  const { data, totalBytes, eof } = parseMemberWorkerResponse(request, readFields, response);
+  const expected = Math.min(MEMBER_WORKER_CHUNK_BYTES, totalBytes - offset);
+  if (expected < 1 || expected > limit || eof !== (offset + expected === totalBytes)) {
+    throw new Error("The SDK journal read returned an invalid extent.");
+  }
+  const bytes = decodeMemberWorkerChunk(data, expected);
+  if (bytes.length !== expected) {
+    throw new Error("The SDK journal read returned an incomplete chunk.");
+  }
+  return { data: bytes, totalBytes, eof };
 }

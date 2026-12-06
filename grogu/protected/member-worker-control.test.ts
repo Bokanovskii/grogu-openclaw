@@ -7,11 +7,66 @@ import * as nodeProcess from "node:process";
 import { test } from "node:test";
 import * as timers from "node:timers/promises";
 import {
+  MEMBER_WORKER_CHUNK_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerAdmissionFailure,
   MemberWorkerFailure,
+  parseMemberWorkerJournalRead,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
+
+test("journal reads authenticate the response envelope and require exact canonical chunks", () => {
+  const chunk = MEMBER_WORKER_CHUNK_BYTES;
+  const request = {
+    version: MEMBER_WORKER_VERSION,
+    op: "native.journal.read",
+    requestId: "00000000-0000-4000-8000-000000000003",
+    workspaceId: "00000000-0000-4000-8000-000000000004",
+    jobId: "00000000-0000-4000-8000-000000000005",
+    leaseId: "00000000-0000-4000-8000-000000000006",
+    name: "events.jsonl",
+    offset: chunk,
+    limit: 3,
+  } as const;
+  const response = {
+    version: request.version,
+    op: request.op,
+    requestId: request.requestId,
+    workspaceId: request.workspaceId,
+    jobId: request.jobId,
+    data: "YWJj",
+    totalBytes: chunk + 3,
+    eof: true,
+  };
+  assert.deepEqual(parseMemberWorkerJournalRead(request, response), {
+    data: Buffer.from("abc"),
+    totalBytes: chunk + 3,
+    eof: true,
+  });
+  const nonterminal = {
+    ...response,
+    data: Buffer.alloc(chunk).toString("base64"),
+    totalBytes: chunk * 2 + 3,
+    eof: false,
+  };
+  assert.equal(
+    parseMemberWorkerJournalRead({ ...request, limit: chunk }, nonterminal).data.length,
+    chunk,
+  );
+  assert.throws(() => parseMemberWorkerJournalRead(request, nonterminal), /invalid extent/u);
+  assert.throws(
+    () => parseMemberWorkerJournalRead(request, { ...response, jobId: "previous-job" }),
+    /did not match the request/u,
+  );
+  for (const invalid of [
+    { ...response, data: "YWJj\n" },
+    { ...response, eof: false },
+    { ...response, totalBytes: chunk + 4 },
+    { ...response, totalBytes: chunk },
+  ]) {
+    assert.throws(() => parseMemberWorkerJournalRead(request, invalid));
+  }
+});
 
 test("fixed native adapter bounds AF_UNIX frames and denies changed custody or revoked writes", async (t) => {
   const root = await fs.mkdtemp(join(tmpdir(), "member-control-"));

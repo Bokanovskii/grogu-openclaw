@@ -1471,10 +1471,10 @@ export function createProtectedChats(options: {
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
     readWithUsage,
-    async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId: string) {
+    async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId?: string) {
       const { entry, events } = await readTranscriptSource(authority, id);
       const runIds = new Set<string>();
-      if (entry.protectedAutomationRunId) {
+      if (entry.protectedAutomationRunId && responseId !== undefined) {
         for (const event of events.slice(entry.protectedSideForkedAt?.eventCount ?? 0)) {
           if (!isRecord(event) || !isRecord(event.message)) {
             continue;

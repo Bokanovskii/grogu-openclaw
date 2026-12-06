@@ -3,6 +3,10 @@ import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 
 const service = "ai.grogu.alcove-report-reader";
+const usage =
+  "Usage: node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN " +
+  "[--all | REPORT_ID | --chat-id CHAT_ID | --from START_MS --to END_MS] [--cursor CURSOR]";
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -10,29 +14,43 @@ async function main() {
     options: {
       origin: { type: "string" },
       all: { type: "boolean" },
+      "chat-id": { type: "string" },
+      from: { type: "string" },
+      to: { type: "string" },
+      cursor: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN [--all | REPORT_ID]\n" +
-        "Lists the owner's reports. REPORT_ID prints the full retained chat and run evidence as JSON.\n" +
-        "Report details can contain private Messages or Gmail data. Keep the output private.\n",
+      `${usage}\n` +
+        "Lists open reports across members. Use --all to include reviewed reports.\n" +
+        "Use REPORT_ID for saved evidence. Use --chat-id or --from and --to for telemetry.\n" +
+        "Times are Unix milliseconds, including --from and excluding --to. Keep the output private.\n",
     );
     return;
   }
   const [id] = positionals;
   const origin = new URL(values.origin ?? "");
+  const chatId = values["chat-id"];
+  const windowRequested = values.from !== undefined || values.to !== undefined;
+  const telemetry = chatId !== undefined || windowRequested;
   if (
     origin.protocol !== "https:" ||
     origin.href !== `${origin.origin}/` ||
     positionals.length > 1 ||
-    (id !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(id)) ||
-    (id !== undefined && values.all)
+    (id !== undefined &&
+      (!uuid.test(id) || values.all || telemetry || values.cursor !== undefined)) ||
+    (chatId !== undefined && !uuid.test(chatId)) ||
+    (telemetry && values.all) ||
+    (windowRequested &&
+      (!/^\d+$/u.test(values.from ?? "") ||
+        !/^\d+$/u.test(values.to ?? "") ||
+        !Number.isSafeInteger(Number(values.from)) ||
+        !Number.isSafeInteger(Number(values.to)) ||
+        Number(values.from) >= Number(values.to)))
   ) {
-    throw new Error(
-      "Usage: node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN [--all | REPORT_ID]",
-    );
+    throw new Error(usage);
   }
   const clientId = process.env.CF_ACCESS_CLIENT_ID;
   const clientSecret = process.env.CF_ACCESS_CLIENT_SECRET;
@@ -47,9 +65,20 @@ async function main() {
   if (!/^alcove_reports_[A-Za-z0-9_-]{43}$/u.test(token)) {
     throw new Error("The matching Keychain item does not contain a reports token.");
   }
-  const url = new URL(`/api/protected/v1/report-reader/reports${id ? `/${id}` : ""}`, origin);
+  const route = telemetry ? "telemetry" : `reports${id ? `/${id}` : ""}`;
+  const url = new URL(`/api/protected/v1/report-reader/${route}`, origin);
   if (values.all) {
     url.searchParams.set("status", "all");
+  }
+  for (const [key, value] of Object.entries({
+    chatId,
+    from: values.from,
+    to: values.to,
+    cursor: values.cursor,
+  })) {
+    if (value !== undefined) {
+      url.searchParams.set(key, value);
+    }
   }
   const response = await fetch(url, {
     headers: {
@@ -60,7 +89,7 @@ async function main() {
       Authorization: `Bearer ${token}`,
     },
     redirect: "error",
-    signal: AbortSignal.timeout(id ? 60_000 : 15_000),
+    signal: AbortSignal.timeout(id || telemetry ? 60_000 : 15_000),
   });
   if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) {
     await response.body?.cancel();

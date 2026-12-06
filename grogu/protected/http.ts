@@ -430,7 +430,14 @@ import {
   type SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
-import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
+import {
+  captureProtectedReportChatReference,
+  projectProtectedReportChat,
+  projectReportReaderActivity,
+  readReportReaderToolEvents,
+  redactReportReaderResponse,
+} from "./report-chat.js";
+import { maskProtectedReportReaderTokens } from "./report-reader.js";
 import {
   createProtectedResearchStorage,
   readProtectedResearchTopic,
@@ -7170,18 +7177,45 @@ export function createProtectedHttp(options: {
         }
         return current;
       };
-      if (pathname === "/report-reader/reports" || pathname.startsWith("/report-reader/reports/")) {
+      const reportTelemetryRoute = pathname === "/report-reader/telemetry";
+      if (
+        reportTelemetryRoute ||
+        pathname === "/report-reader/reports" ||
+        pathname.startsWith("/report-reader/reports/")
+      ) {
         const reports = options.reportReader;
         const reportId = /^\/report-reader\/reports\/([^/]+)$/u.exec(pathname)?.[1];
         const listing = pathname === "/report-reader/reports";
         const query = new URL(request.url).searchParams;
+        const readCursor = query.get("cursor");
+        const cursor = readCursor === null ? undefined : parseProtectedUsageCursor(readCursor);
+        const queryChatId = query.get("chatId");
+        const from = query.has("from") ? Number(query.get("from")) : undefined;
+        const to = query.has("to") ? Number(query.get("to")) : undefined;
+        const status = query.get("status");
+        const allowed = reportTelemetryRoute
+          ? ["chatId", "from", "to", "cursor"]
+          : listing
+            ? ["status", "cursor"]
+            : [];
+        const windowRequested = from !== undefined || to !== undefined;
         if (
           !reports ||
           method !== "GET" ||
-          (!listing && (!reportId || !uuidPattern.test(reportId))) ||
-          [...query.keys()].some((key) => key !== "status") ||
-          query.getAll("status").length > (listing ? 1 : 0) ||
-          (query.has("status") && query.get("status") !== "open" && query.get("status") !== "all")
+          (!listing && !reportTelemetryRoute && (!reportId || !uuidPattern.test(reportId))) ||
+          [...query.keys()].some((key) => !allowed.includes(key) || query.getAll(key).length > 1) ||
+          (readCursor !== null && !cursor) ||
+          (status !== null && status !== "open" && status !== "all") ||
+          (queryChatId !== null && !uuidPattern.test(queryChatId)) ||
+          (reportTelemetryRoute && queryChatId === null && !windowRequested) ||
+          (windowRequested &&
+            (from === undefined ||
+              to === undefined ||
+              !/^\d+$/u.test(query.get("from") ?? "") ||
+              !/^\d+$/u.test(query.get("to") ?? "") ||
+              !Number.isSafeInteger(from) ||
+              !Number.isSafeInteger(to) ||
+              from >= to))
         ) {
           return notFound();
         }
@@ -7237,40 +7271,50 @@ export function createProtectedHttp(options: {
             }
             assertReportOwner();
           };
+          const reply = (data: Record<string, unknown>) =>
+            new Response(redactReportReaderResponse(data), {
+              headers: { ...commonHeaders, "content-type": "application/json" },
+            });
+          const reportSummary = (report: ProtectedReportRecord) =>
+            feedbackReportSummary({
+              ...report,
+              description: maskProtectedReportReaderTokens(report.description),
+            });
           if (listing) {
             const result = await listReportsForDisclosure(
               {
-                status: query.get("status") === "all" ? "all" : "open",
+                status: status === "all" ? "all" : "open",
                 now: Date.now(),
-                allTime: {},
+                allTime: cursor ? { cursor } : {},
                 ownerProfileId,
               },
               revalidateReport,
             );
             reports.audit("listed");
-            return json({
-              reports: result.reports.map(feedbackReportSummary),
+            return reply({
+              reports: result.reports.map(reportSummary),
               openCount: result.openCount,
+              nextCursor: result.nextCursor,
             });
           }
-          const report = await readReportForDisclosure(reportId!, revalidateReport, ownerProfileId);
-          if (!report) {
-            return notFound();
-          }
-          const summary = (current: ProtectedReportRecord) => ({
-            report: {
-              ...feedbackReportSummary(current),
-              description: redactFeedbackText(current.description).slice(0, 2000),
+          const authorityFor = (profileId: string) => ({
+            profileId,
+            assertCurrent: () => {
+              assertReportOwner();
+              if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
+                notFound();
+              }
+            },
+            revalidate: async () => {
+              await revalidateReport();
+              if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
+                notFound();
+              }
             },
           });
-          const owner = {
-            profileId: ownerProfileId,
-            assertCurrent: assertReportOwner,
-            revalidate: revalidateReport,
-          };
-          const readEvidence = async (chatId: string) => {
+          const readAvailable = async <T>(read: () => Promise<T>) => {
             try {
-              return await chats.readOwnerReportChat(owner, chatId, report.responseId);
+              return await read();
             } catch (error) {
               if (!(error instanceof ProtectedError && error.status === 404)) {
                 throw error;
@@ -7278,34 +7322,164 @@ export function createProtectedHttp(options: {
               return null;
             }
           };
-          const source =
-            report.evidence === "available" && report.chatId
-              ? await readEvidence(report.chatId)
-              : null;
-          if (!source) {
+          const readTelemetryActivity = async (
+            telemetry: Awaited<ReturnType<typeof readProtectedOwnerReportTelemetry>>,
+            exactOwnerChat?: string,
+            reportChat?: { profileId: string; chatId: string; responseId: string },
+          ) => {
+            const targets = new Map<
+              string,
+              { profileId: string; chatId: string; responseIds: Set<string> }
+            >();
+            const add = (profileId: string, chatId: string, responseId?: string) => {
+              const key = JSON.stringify([profileId, chatId]);
+              const target = targets.get(key) ?? {
+                profileId,
+                chatId,
+                responseIds: new Set<string>(),
+              };
+              if (responseId !== undefined) {
+                target.responseIds.add(responseId);
+              }
+              targets.set(key, target);
+            };
+            if (exactOwnerChat) {
+              add(ownerProfileId, exactOwnerChat);
+            }
+            if (reportChat) {
+              add(reportChat.profileId, reportChat.chatId, reportChat.responseId);
+            }
+            for (const row of telemetry.runs) {
+              if (row.chatId) {
+                add(row.personId, row.chatId, row.responseId ?? undefined);
+              }
+            }
+            const activity = [];
+            for (const target of targets.values()) {
+              const { profileId, chatId, responseIds } = target;
+              const authority = authorityFor(profileId);
+              authority.assertCurrent();
+              await holdChatDisclosure(profileId, chatId);
+              await authority.revalidate();
+              const own = profileId === ownerProfileId;
+              const ownerSource = own
+                ? await readAvailable(() => chats.readOwnerReportChat(authority, chatId))
+                : null;
+              const source = own
+                ? ownerSource
+                : await readAvailable(() => chats.readReportChatSource(authority, chatId));
+              await authority.revalidate();
+              if (source) {
+                activity.push({
+                  personId: profileId,
+                  chatId,
+                  responses: projectReportReaderActivity(
+                    source.chat,
+                    own && chatId === exactOwnerChat && !windowRequested
+                      ? new Set(
+                          source.chat.messages
+                            .filter(({ role }) => role === "assistant")
+                            .map(({ id }) => id),
+                        )
+                      : responseIds,
+                  ),
+                  ...(ownerSource
+                    ? { toolEvents: readReportReaderToolEvents(ownerSource.transcript, from, to) }
+                    : {}),
+                });
+              }
+            }
+            return activity;
+          };
+          const readTelemetry = async (
+            input: Parameters<typeof readProtectedOwnerReportTelemetry>[1],
+            exactOwnerChat?: string,
+            reportChat?: { profileId: string; chatId: string; responseId: string },
+          ) => {
+            const initial = await readProtectedOwnerReportTelemetry(options.stateDir, input);
             await revalidateReport();
-            reports.audit("read");
-            return json(
-              summary(
-                report.evidence === "available" ? { ...report, evidence: "deleted" } : report,
-              ),
+            const activity = await readTelemetryActivity(initial, exactOwnerChat, reportChat);
+            // Recheck after acquiring the disclosure holds, before constructing the reply.
+            const telemetry = await readProtectedOwnerReportTelemetry(options.stateDir, input);
+            await revalidateReport();
+            if (
+              telemetry.runs.length !== initial.runs.length ||
+              telemetry.runs.some(
+                (run, index) =>
+                  run.id !== initial.runs[index]?.id ||
+                  run.chatId !== initial.runs[index]?.chatId ||
+                  deniedProfiles.has(run.personId) ||
+                  retiringProfiles.has(run.personId),
+              )
+            ) {
+              unavailable("Telemetry changed while it was being read. Try again.");
+            }
+            return { ...telemetry, activity };
+          };
+          if (reportTelemetryRoute) {
+            const input = {
+              ownerProfileId,
+              ...(queryChatId === null ? {} : { chatId: queryChatId }),
+              ...(from === undefined || to === undefined ? {} : { from, to }),
+              ...(cursor ? { cursor } : {}),
+            };
+            const telemetry = await readTelemetry(
+              input,
+              cursor ? undefined : (queryChatId ?? undefined),
             );
+            reports.audit("read");
+            return reply(telemetry);
           }
-          const { runId: savedRunId, ...chatEvidence } = source;
-          const alert = source.chat.main
+          const report = await readReportForDisclosure(reportId!, revalidateReport, ownerProfileId);
+          if (!report) {
+            return notFound();
+          }
+          const summary = (current: ProtectedReportRecord) => ({
+            report: {
+              ...reportSummary(current),
+              description: redactFeedbackText(
+                maskProtectedReportReaderTokens(current.description),
+              ).slice(0, 2000),
+            },
+          });
+          const profileId = report.member.personId;
+          const authority = authorityFor(profileId);
+          const own = profileId === ownerProfileId;
+          if (report.evidence !== "available" || !report.chatId) {
+            reports.audit("read");
+            return reply(summary(report));
+          }
+          const source = await readAvailable(() =>
+            chats.readOwnerReportChat(authority, report.chatId, report.responseId),
+          );
+          await authority.revalidate();
+          const reference = report.chatReference;
+          const retained =
+            !own && report.chatIncluded && reference
+              ? await readAvailable(() =>
+                  chats.readRetainedReportChatSource(authority, report.chatId, reference),
+                )
+              : undefined;
+          const alert = source?.chat.main
             ? assistantResponse(source.chat.messages, report.responseId)?.automationAlert
             : undefined;
           const reportedAutomation =
             report.automation ??
             (alert ? { automationId: alert.automationId, runId: alert.runId } : undefined);
-          const telemetry = await readProtectedOwnerReportTelemetry(options.stateDir, {
-            profileId: ownerProfileId,
-            chatId: report.chatId,
-            ...(reportedAutomation ? { automationRunId: reportedAutomation.runId } : {}),
-          });
-          const automationId = source.chat.automationRun?.automationId;
+          const exactRunId = reportedAutomation?.runId ?? source?.runId;
+          const telemetry = await readTelemetry(
+            {
+              ownerProfileId,
+              reportProfileId: profileId,
+              chatId: report.chatId,
+              ...(exactRunId ? { automationRunId: exactRunId } : {}),
+            },
+            undefined,
+            { profileId, chatId: report.chatId, responseId: report.responseId },
+          );
+          const automationId = source?.chat.automationRun?.automationId;
           const linkedRunId =
-            savedRunId ??
+            source?.runId ??
             telemetry.runs.find(
               (run) =>
                 run.feature === "automation" &&
@@ -7315,22 +7489,29 @@ export function createProtectedHttp(options: {
           const linkedAutomation =
             reportedAutomation ??
             (automationId && linkedRunId ? { automationId, runId: linkedRunId } : undefined);
-          const [run] = linkedAutomation
+          let [run] = linkedAutomation
             ? ((await listProtectedAutomationLifecycleRuns(
                 options.stateDir,
                 linkedAutomation.automationId,
-                owner,
+                authority,
                 linkedAutomation.runId,
               )) ?? [])
             : [];
+          if (run?.runChatId) {
+            await holdChatDisclosure(profileId, run.runChatId);
+            if (!own && (await chats.isOwnerPrivate(authority, run.runChatId))) {
+              run = undefined;
+            }
+            await authority.revalidate();
+          }
           const automation = reportedAutomation ?? (run ? linkedAutomation : undefined);
           let result = null;
-          if (run?.resultId) {
+          if (own && run?.resultId) {
             try {
               ({ run: result } = await readProtectedAutomationRunRecord(
                 options.stateDir,
                 { automationId: run.automationId, id: run.resultId },
-                owner,
+                authority,
               ));
             } catch (error) {
               if (!(error instanceof ProtectedError && error.status === 404)) {
@@ -7343,20 +7524,32 @@ export function createProtectedHttp(options: {
             report.id,
             ownerProfileId,
           );
-          await revalidateReport();
+          await authority.revalidate();
           if (!current) {
             return notFound();
           }
           reports.audit("read");
-          const data = summary(current);
+          const data = summary(
+            !source && current.evidence === "available"
+              ? { ...current, evidence: "deleted" }
+              : current,
+          );
           if (
             current.evidence !== "available" ||
             current.chatId !== report.chatId ||
-            current.responseId !== report.responseId
+            current.responseId !== report.responseId ||
+            current.member.personId !== profileId ||
+            current.chatReference?.digest !== report.chatReference?.digest
           ) {
-            return json(data);
+            return reply(data);
           }
-          return json({
+          const chatEvidence =
+            own && source
+              ? { chat: source.chat, usage: source.usage, transcript: source.transcript }
+              : retained
+                ? { chat: retained.chat, usage: retained.usage, transcript: retained.events }
+                : {};
+          return reply({
             report: {
               ...data.report,
               chatId: current.chatId,
@@ -7365,7 +7558,9 @@ export function createProtectedHttp(options: {
             },
             ...chatEvidence,
             telemetry,
-            ...(automation ? { automationRun: { run: run ?? null, result } } : {}),
+            ...(automation
+              ? { automationRun: { run: run ?? null, ...(own ? { result } : {}) } }
+              : {}),
           });
         } catch (error) {
           const failure = error instanceof ProtectedError ? error : null;

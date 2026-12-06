@@ -12,6 +12,7 @@ import type {
   ProtectedStoredDataEntry,
   ProtectedTurnTelemetryInput,
 } from "../../src/state/protected-feedback.js";
+import type { ProtectedReportTelemetryQuery } from "../../src/state/protected-owner-report-telemetry.worker.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 export type {
@@ -122,7 +123,7 @@ export function readProtectedFeedbackReport(stateDir: string, id: string, ownerP
 
 export function readProtectedOwnerReportTelemetry(
   stateDir: string,
-  input: { profileId: string; chatId: string; automationRunId?: string },
+  input: ProtectedReportTelemetryQuery,
 ) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.ownerReportTelemetry",

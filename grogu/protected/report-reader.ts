@@ -1,14 +1,21 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { protectedTestClientSubject, type VerifiedProtectedIdentity } from "./identity.js";
 
-const tokenPattern = /^alcove_reports_[A-Za-z0-9_-]{43}$/u;
+const tokenPattern = /alcove_reports_[A-Za-z0-9_-]{43}/gu;
+const exactTokenPattern = new RegExp(`^${tokenPattern.source}$`, "u");
 export const reportReaderDigestPattern = /^[a-f0-9]{64}$/u;
 const limit = 30;
 const windowMs = 60_000;
 
+export function maskProtectedReportReaderTokens(json: string) {
+  return json.replace(tokenPattern, "***");
+}
+
 function digest(token: string, ownerSubject: string, testClientId: string): Buffer {
   return createHash("sha256")
-    .update(JSON.stringify(["protected-report-reader-v2", ownerSubject, testClientId, token]))
+    .update(
+      JSON.stringify(["protected-report-reader-v2-all-members", ownerSubject, testClientId, token]),
+    )
     .digest();
 }
 
@@ -36,7 +43,7 @@ export function createProtectedReportReader(options: {
         return "denied";
       }
       const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/iu)?.[1];
-      if (!token || !tokenPattern.test(token)) {
+      if (!token || !exactTokenPattern.test(token)) {
         return "denied";
       }
       if (!timingSafeEqual(expected, digest(token, options.ownerSubject, options.testClientId))) {

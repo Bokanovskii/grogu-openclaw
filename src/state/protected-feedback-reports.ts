@@ -492,12 +492,13 @@ function reportRecord(
   };
 }
 
-const visibleReports = (db: DatabaseSync, queries: Db, ownerProfileId?: string) => {
-  const reports = queries.selectFrom("protected_feedback_reports as r");
-  return ownerProfileId !== undefined
-    ? reports.where("r.profile_id", "=", ownerProfileId)
-    : reports.where(isNotProtectedOwnerPrivateChat(db, "r.profile_id", "r.chat_id"));
-};
+const visibleReports = (db: DatabaseSync, queries: Db, ownerProfileId?: string) =>
+  queries.selectFrom("protected_feedback_reports as r").where((eb) => {
+    const visible = isNotProtectedOwnerPrivateChat(db, "r.profile_id", "r.chat_id");
+    return ownerProfileId === undefined
+      ? visible
+      : eb.or([eb("r.profile_id", "=", ownerProfileId), visible]);
+  });
 
 const reportSelect = (db: DatabaseSync, queries: Db, ownerProfileId?: string) =>
   visibleReports(db, queries, ownerProfileId)

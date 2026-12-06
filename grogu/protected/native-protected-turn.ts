@@ -224,6 +224,15 @@ export async function runNativeProtectedTurn(options: {
       selection.accountGrantId,
     );
   };
+  const recordFailure = ({
+    reason: failureReason,
+    status,
+  }: NativeWorkerRequestFailure["failure"]) =>
+    record(
+      selection.provider === "sparky" && (status === 429 || status === 503 || status === 530)
+        ? "provider_unavailable"
+        : failureReason,
+    );
   const dispatch: Send["onTool"] = async (event, signal, custody) => {
     if (MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === event.name)) {
       if (
@@ -471,19 +480,33 @@ export async function runNativeProtectedTurn(options: {
     }
     started = performance.now();
     turn.markTiming("providerRequestStartMs");
-    const fallback = turn.input.fallback;
+    let fallback = turn.input.fallback;
     result = await primary.session.send(
       primary.input,
-      fallback
+      fallback || turn.prepareNativeFallback
         ? {
-            async prepare() {
+            async prepare(failure) {
+              recordFailure(failure);
+              if (
+                !fallback &&
+                (failure.reason === "rate_limit" ||
+                  failure.status === 503 ||
+                  failure.status === 530)
+              ) {
+                fallback = await turn.prepareNativeFallback?.(turn.signal);
+              }
+              if (!fallback) {
+                return;
+              }
               fallback.assertCurrent?.();
               await turn.revalidate();
               const next = await open(fallback, fallback.assertCurrent);
               return next;
             },
             onAttempt(event) {
-              record(event.reason);
+              if (!fallback) {
+                throw new Error("Native fallback started without an admitted model.");
+              }
               selection = fallback;
               reason = event.reason;
               recorded = false;
@@ -498,7 +521,23 @@ export async function runNativeProtectedTurn(options: {
     record(result.type);
   } catch (error) {
     if (started > 0) {
-      record(error instanceof NativeWorkerRequestFailure ? error.failure.reason : "error");
+      if (error instanceof NativeWorkerRequestFailure) {
+        recordFailure(error.failure);
+        if (
+          selection.provider === "sparky" &&
+          (error.failure.status === 429 ||
+            error.failure.status === 503 ||
+            error.failure.status === 530)
+        ) {
+          throw new ProtectedError(
+            503,
+            "provider_unavailable",
+            "Sparky is unavailable. Try again or choose another model.",
+          );
+        }
+      } else {
+        record("error");
+      }
     }
     throw error;
   } finally {

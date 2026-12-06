@@ -263,6 +263,7 @@ export type ProtectedTurn = {
   nativeHistory?: readonly ProtectedMessage[];
   nativeOwner?: true;
   assertNativePrimaryAccount?: () => void;
+  prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
   revalidateNativeScheduledRead?: () => Promise<void>;
   ownerCopilot?: {
     testGrantId?: string;

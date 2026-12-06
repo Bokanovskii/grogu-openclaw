@@ -40,6 +40,81 @@ import { createProtectedTravelTools } from "./travel-tools.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
 
+test("an ordinary Sparky turn can admit Luna from only the owner's connected account", async (t) => {
+  const luna = "gpt-6-luna";
+  t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
+    namedExports: {
+      ...copilotApi,
+      async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
+        assert.equal(githubToken, "gho_syntheticOwner");
+        return {
+          apiKey: githubToken,
+          source: "fixture",
+          baseUrl: "https://api.individual.githubcopilot.com",
+        };
+      },
+      async fetchCopilotModelCatalog() {
+        return [
+          {
+            id: luna,
+            name: "Luna",
+            api: "openai-responses",
+            reasoning: true,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 1024,
+          },
+        ];
+      },
+      isCopilotCatalogModelVisible: () => true,
+    },
+  });
+  const stateDir = path.resolve(".artifacts", `protected-luna-fallback-${randomUUID()}`);
+  await mkdir(path.dirname(stateDir), { recursive: true });
+  const cleanup = await useTestStorageKey(t, stateDir);
+  const admitted: string[] = [];
+  const fixture = await createSharingFixture(
+    { after: (callback) => cleanup.defer(callback) },
+    async (turn) => {
+      assert.equal(turn.input.fallback, undefined, "Fallback admission must be lazy");
+      if (turn.nativeOwner) {
+        assert.ok(turn.prepareNativeFallback);
+        const fallback = await turn.prepareNativeFallback(turn.signal);
+        assert.equal(fallback?.provider, "github-copilot");
+        assert.equal(fallback.model, luna);
+        turn.modelSelected?.(fallback.provider, fallback.model);
+        turn.assertCurrent();
+        admitted.push(fallback.model);
+      } else {
+        assert.equal(turn.prepareNativeFallback, undefined);
+      }
+    },
+    undefined,
+    { stateDir },
+  );
+  await createProtectedModelAccounts(stateDir, () => {}).connect(
+    { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} },
+    { accessToken: "gho_syntheticOwner" },
+  );
+  for (const member of ["admin", "recipient"] as const) {
+    const { chat } = await fixture.ok(
+      await fixture.call(member, "/chats", { method: "POST", body: {} }),
+    );
+    const turn = await fixture.call(member, `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        text: "Synthetic question.",
+        requestId: randomUUID(),
+      },
+    });
+    assert.match(await turn.text(), /"type":"done"/u);
+  }
+  assert.deepEqual(admitted, [luna]);
+});
+
 test("native turns preserve chat history and retire before a scheduled private handoff", async (t) => {
   const copilotModel = "gpt-6-luna";
   t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {

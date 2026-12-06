@@ -14,7 +14,7 @@ import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { recordProtectedUsage } from "./usage-store.js";
 
-void test("model health returns only selectable models with a recent majority of unavailable turns", async (t) => {
+void test("model health flags a current Sparky refusal or a recent majority of unavailable turns", async (t) => {
   const home = path.resolve(".artifacts", `model-health-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   const key = path.join(home, "key");
@@ -70,7 +70,7 @@ void test("model health returns only selectable models with a recent majority of
       };
     },
     turns: {
-      models: ["down", "two-only", "half", "private-only"].map((id) => ({
+      models: ["down", "half", "private-only", "refused", "two-only"].map((id) => ({
         provider: "sparky",
         id,
         label: id,
@@ -148,6 +148,9 @@ void test("model health returns only selectable models with a recent majority of
     requests: [requestFor("down", "provider_unavailable"), requestFor("fallback", "completed")],
   });
   await record("down", "carol");
+  await record("refused", "alice", {
+    requests: [requestFor("refused", "provider_unavailable"), requestFor("fallback", "completed")],
+  });
   await record("down", "alice", { createdAt: now - 15 * 60_000 - 1 });
   await record("two-only", "alice", {
     requests: [requestFor("two-only", "overloaded"), requestFor("two-only", "overloaded")],
@@ -185,9 +188,16 @@ void test("model health returns only selectable models with a recent majority of
   const first = await get();
   assert.equal(first.status, 200, await first.clone().text());
   assert.equal(first.headers.get("cache-control"), "no-store");
-  const down = { models: [{ provider: "sparky", id: "down" }] };
+  const down = {
+    models: [
+      { provider: "sparky", id: "down" },
+      { provider: "sparky", id: "refused" },
+    ],
+  };
   assert.deepEqual(await first.json(), down);
-  await record("down", "bob");
+  t.mock.timers.tick(1);
+  await record("down", "bob", { createdAt: Date.now() });
+  await record("refused", "alice", { createdAt: Date.now() });
   assert.deepEqual(await (await get()).json(), down);
   t.mock.timers.tick(30_001);
   assert.deepEqual(await (await get()).json(), { models: [] });

@@ -2367,6 +2367,8 @@ permission failures from timeouts. It never includes arguments, result content,
 or error text. Existing clients still receive only `"interrupted"` as a failure
 detail, and shared recipients receive no failure detail.
 
+The native runtime starts Playwright only when the model first needs a browser
+action in that session. The first action takes one extra model request.
 Native Playwright steps show the exact tool name in live and saved chats.
 The owner also sees a short, redacted target, such as `browser_click · Log in`.
 Navigation shows only the host. Form steps show only element references, not

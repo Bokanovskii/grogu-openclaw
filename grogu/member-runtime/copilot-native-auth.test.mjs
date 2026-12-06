@@ -533,7 +533,7 @@ test("native turns register the whole host catalog and can call its last tool", 
       arguments: {},
     });
     assert.deepEqual(
-      registered.map(({ name }) => name),
+      registered.filter(({ name }) => name !== "open_alcove_browser").map(({ name }) => name),
       tools.map(({ name }) => name),
     );
     send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
@@ -724,7 +724,10 @@ test("native web and Playwright activity crosses the socket without host wrapper
     model,
     { reasoningEffort: "medium", reasoningSummary: "concise" },
   ]);
-  assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
+  assert.deepEqual(
+    setTools.mock.calls[0].arguments[0].map(({ name }) => name),
+    ["open_alcove_browser"],
+  );
   send({ type: "close" });
   await worker;
 });
@@ -780,16 +783,21 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   const createSession = CopilotClient.prototype.createSession;
   const chromium = process.env.ALCOVE_TEST_CHROMIUM;
   const browserDir = await mkdtemp("/tmp/grogu-pw-");
-  t.after(() => rm(browserDir, { recursive: true, force: true }));
+  t.after(() => rm(browserDir, { recursive: true, force: true, maxRetries: 3 }));
+  let browserStarts = 0;
   t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
-    for (const browser of Object.values(options.mcpServers)) {
+    const session = await createSession.call(this, options);
+    const startServer = session.rpc.mcp.startServer.bind(session.rpc.mcp);
+    t.mock.method(session.rpc.mcp, "startServer", async (request) => {
+      const { config: browser } = request;
+      browserStarts++;
       if (chromium) {
         browser.args[browser.args.indexOf("--executable-path") + 1] = chromium;
       }
       browser.args.push("--output-dir", browserDir);
       browser.env.PWTEST_SOCKETS_DIR = browserDir;
-    }
-    const session = await createSession.call(this, options);
+      return startServer(request);
+    });
     const sendAndWait = session.sendAndWait.bind(session);
     session.sendAndWait = async (...input) => {
       const result = await sendAndWait(...input);
@@ -887,10 +895,10 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
   assert.ok(search, "The first request must expose SDK tool discovery.");
-  const click = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_click"));
-  assert.ok(click, "The first native request must expose the actual Playwright click tool.");
-  const navigate = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_navigate"));
-  assert.ok(navigate);
+  const openBrowser = body.tools.find(({ function: tool }) => tool.name === "open_alcove_browser");
+  assert.ok(openBrowser, "The first native request must expose the browser entry point.");
+  assert.ok(!body.tools.some(({ function: tool }) => tool.name.endsWith("browser_click")));
+  assert.equal(browserStarts, 0);
   assert.ok(
     body.messages.some(
       ({ role, content }) => role === "user" && content.includes("Click the Fixture link."),
@@ -905,8 +913,20 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     hostTool.body.tools.some(({ function: tool }) => tool.name === "host_fixture_tool"),
     "SDK tool search must also load the turn-bound Grogu tool.",
   );
+  assert.equal(browserStarts, 0, "Non-browser tool use must not start Playwright.");
+  callTool(hostTool.requestId, "start-browser", openBrowser.function.name, {})();
+  const browser = await readRequest();
+  assert.equal(browserStarts, 1);
+  const click = browser.body.tools.find(({ function: tool }) =>
+    tool.name.endsWith("browser_click"),
+  );
+  assert.ok(click, "Starting the browser must expose the actual Playwright click tool.");
+  const navigate = browser.body.tools.find(({ function: tool }) =>
+    tool.name.endsWith("browser_navigate"),
+  );
+  assert.ok(navigate);
   const page = `<a href="#clicked" onclick="document.querySelector('h1').textContent='Reached target';return false">Fixture link</a><h1>Before click</h1>`;
-  callTool(hostTool.requestId, "nav-call", navigate.function.name, {
+  callTool(browser.requestId, "nav-call", navigate.function.name, {
     url: `data:text/html,${encodeURIComponent(page)}`,
   })();
   const navigated = await readRequest();

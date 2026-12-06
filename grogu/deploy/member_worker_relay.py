@@ -32,6 +32,10 @@ PRODUCTION_PINS = {
 LOG = logging.getLogger("member-relay")
 
 
+def independent_inference(request):
+    return request["op"] in ("native.start", "owner.start") and not request.get("scriptTools")
+
+
 def external_error(error):
     if error.code in ERROR_CODES:
         return error.code
@@ -190,6 +194,8 @@ class Relay:
                 for other in self.workspaces.values():
                     if (other.member_key == workspace.member_key and other.job is not None
                             and not other.job.status()["settled"]
+                            and not (independent_inference(request)
+                                     and independent_inference(other.job.request))
                             and not (op == "workspace.executeLocal" and other.identity == parent)):
                         raise Refused("capacity")
                 workspace.used_jobs.add(request["jobId"])

@@ -4,6 +4,9 @@ The [installer source](../deploy/member-worker-install.py) owns only macOS worke
 It does not install or control the protected listener, tunnel, or personal Gateway.
 It does not grant membership, execute member scripts, or provide a broker.
 
+The [runtime update design](member-worker-runtime-updates.md) describes how
+future backend releases can update orchestration without changing these artifacts.
+
 Installer `PRODUCTION_PINS` binds the independently admitted replacement service artifacts.
 The historical six pins do not qualify the new native worker's private host endpoint.
 The native `productionDistribution` marker is frozen as

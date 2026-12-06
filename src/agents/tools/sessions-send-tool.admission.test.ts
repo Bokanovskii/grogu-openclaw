@@ -137,50 +137,53 @@ describe("sessions_send dispatch admission", () => {
     expect(callGateway).not.toHaveBeenCalled();
   });
 
-  it("stages a host result without dispatching or claiming a saved receipt", async () => {
-    const callGateway = vi.fn(async () => {
-      throw new Error("Result posting must not dispatch a model turn");
-    });
-    const postResult = vi.fn(async () => ({
-      status: "staged" as const,
-      state: "pending-source-commit" as const,
-      operationId: "host-publication",
-    }));
-    const result = await withHostSessionAccess(
-      {
-        creatorProfileId: "alice",
-        assertCurrent: () => {},
-        revalidate: async () => {},
-        resolve: async () => undefined,
-        postResult,
-      },
-      () =>
-        createSessionsSendTool({
-          agentSessionKey: requesterSessionKey,
-          config,
-          callGateway,
-        }).execute("host-result", {
-          sessionKey: "main",
-          mode: "post",
-          message: "A synthetic finding.",
-          operationId: "same-source-operation",
-          contextId: "host-completion-context",
-        }),
-    );
-    expect(result.details).toEqual({
-      status: "staged",
-      state: "pending-source-commit",
-      operationId: "host-publication",
-    });
-    expect(postResult).toHaveBeenCalledWith({
-      reference: "main",
-      message: "A synthetic finding.",
-      operationId: "same-source-operation",
-      contextId: "host-completion-context",
-      assertCurrent: expect.any(Function),
-    });
-    expect(callGateway).not.toHaveBeenCalled();
-  });
+  it.each([undefined, "same-source-operation"])(
+    "stages a host result with operationId %s without dispatching or claiming a saved receipt",
+    async (operationId) => {
+      const callGateway = vi.fn(async () => {
+        throw new Error("Result posting must not dispatch a model turn");
+      });
+      const postResult = vi.fn(async () => ({
+        status: "staged" as const,
+        state: "pending-source-commit" as const,
+        operationId: "host-publication",
+      }));
+      const result = await withHostSessionAccess(
+        {
+          creatorProfileId: "alice",
+          assertCurrent: () => {},
+          revalidate: async () => {},
+          resolve: async () => undefined,
+          postResult,
+        },
+        () =>
+          createSessionsSendTool({
+            agentSessionKey: requesterSessionKey,
+            config,
+            callGateway,
+          }).execute("host-result", {
+            sessionKey: "main",
+            mode: "post",
+            message: "A synthetic finding.",
+            ...(operationId === undefined ? {} : { operationId }),
+            contextId: "host-completion-context",
+          }),
+      );
+      expect(result.details).toEqual({
+        status: "staged",
+        state: "pending-source-commit",
+        operationId: "host-publication",
+      });
+      expect(postResult).toHaveBeenCalledWith({
+        reference: "main",
+        message: "A synthetic finding.",
+        operationId: operationId ?? "host-result",
+        contextId: "host-completion-context",
+        assertCurrent: expect.any(Function),
+      });
+      expect(callGateway).not.toHaveBeenCalled();
+    },
+  );
 
   it("refuses result staging when awaited host admission retires", async () => {
     let current = true;

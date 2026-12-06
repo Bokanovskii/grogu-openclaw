@@ -93,7 +93,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
     ...createSessionsSendToolContract(Boolean(opts?.workerPlacement), canPostResult),
     outputSchema: SessionsSendOutputSchema,
-    execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) => {
+    execute: wrapGatewayPersonalToolExecution(async (toolCallId, args) => {
       const params = isRecord(args) ? args : {};
       const promptedAt = Date.now();
       const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
@@ -102,7 +102,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
       const mode = readSessionsSendMode(params);
       const hostScope = getHostSessionAccess();
       if (mode === "post") {
-        return await postSessionsSendResult(params, message, opts?.signal);
+        return await postSessionsSendResult(params, message, toolCallId, opts?.signal);
       }
       if (hostScope && (mode !== "steer" || !hostScope.signal)) {
         return sendFailure("forbidden", "Only request-bound steering is available.");

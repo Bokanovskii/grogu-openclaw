@@ -58,7 +58,7 @@ export function createSessionsSendToolContract(placed: boolean, canPostResult: b
     description:
       (placed ? PLACED_SESSIONS_SEND_DESCRIPTION : describeSessionsSendTool()) +
       (canPostResult
-        ? " mode=post stages a result for a host-authorized Main or linked-chat reference without starting a model turn or steering a reply. Supply operationId; pending-source-commit is not a saved-message receipt. The host delivers after your actual response commits."
+        ? " mode=post stages a result for a host-authorized Main or linked-chat reference without starting a model turn or steering a reply. Omit operationId to use the tool call ID. pending-source-commit is not a saved-message receipt. The host delivers after your actual response commits."
         : ""),
     parameters: canPostResult
       ? Type.Object({ ...baseSchema.properties, ...SessionsSendResultPostProperties })

@@ -2718,6 +2718,10 @@ to 15 seconds. An explicit capacity refusal at job start can be retried
 within the existing native startup deadline. A refused or canceled
 wait never stops another chat, and an unconfirmed start is not replayed.
 
+If a host tool throws and the turn still has permission to continue, the model
+gets a tool error. The runtime does not repeat the tool call. A Main post can
+omit `operationId`. The runtime uses the admitted tool call ID instead.
+
 The exact native Main uses the chat disclosure registry for foreground turns,
 specialist replies, and alert and Research appends. It also tracks side fork
 commits, returns to Main, and creation and reply records appended to Main.

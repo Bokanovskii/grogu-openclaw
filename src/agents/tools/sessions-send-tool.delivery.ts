@@ -70,6 +70,7 @@ export function readSessionsSendSession(cfg: OpenClawConfig, key: string, agentI
 export async function postSessionsSendResult(
   params: Record<string, unknown>,
   message: string,
+  toolCallId: string,
   signal?: AbortSignal,
 ): Promise<ReturnType<typeof jsonResult>> {
   const hostScope = getHostSessionAccess();
@@ -88,12 +89,15 @@ export async function postSessionsSendResult(
     );
   }
   const reference = readToolStringParam(params, "sessionKey", { required: true });
-  const operationId = readToolStringParam(params, "operationId", { required: true });
+  const operationId =
+    params.operationId === undefined
+      ? toolCallId
+      : readToolStringParam(params, "operationId", { required: true });
   const contextId = readToolStringParam(params, "contextId");
   if (reference.length > 512) {
     throw new ToolInputError("Post references must contain at most 512 characters.");
   }
-  if (operationId.length > 128 || (contextId?.length ?? 0) > 512) {
+  if (!operationId.trim() || operationId.length > 128 || (contextId?.length ?? 0) > 512) {
     throw new ToolInputError("Post operationId is limited to 128 characters and contextId to 512.");
   }
   const selection = resolveGatewayToolOperatorSelection();

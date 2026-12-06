@@ -8,6 +8,7 @@ import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
+import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import {
   authorizedUserFilesDirectory,
@@ -26,13 +27,222 @@ import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import { createProtectedResearchStorage } from "./research-storage.js";
-import { parseRuntimeSettings, sparkyRef } from "./settings.js";
+import { parseRuntimeSettings, protectedOpenClawConfig, sparkyRef } from "./settings.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
+import { createProtectedTravelTools } from "./travel-tools.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
+
+test("a native chat sends fresh history and retains named guest search activity", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-native-chat-test-${randomUUID()}`);
+  await mkdir(path.dirname(stateDir), { recursive: true });
+  const cleanup = await useTestStorageKey(t, stateDir);
+  const env = captureEnv(["OPENCLAW_CONFIG_PATH"]);
+  cleanup.defer(() => env.restore());
+  const fixture = await createSharingFixture(
+    { after: (callback) => cleanup.defer(callback) },
+    undefined,
+    undefined,
+    { stateDir },
+  );
+  const { call, ok } = fixture;
+  process.env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
+  const workspaceDir = path.join(stateDir, "workspace");
+  const agentDir = path.join(stateDir, "agents", "protected", "agent");
+  await mkdir(workspaceDir, { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+  const config = protectedOpenClawConfig(stateDir, process.cwd());
+  const provider = config.models?.providers?.sparky;
+  const modelDefinition = provider?.models[0];
+  assert.ok(provider && modelDefinition);
+  provider.baseUrl = "https://synthetic.example/v1";
+  const model = { provider: "sparky", id: "synthetic", label: "Synthetic" } as const;
+  provider.models = [{ ...modelDefinition, id: model.id }];
+  await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(config), { mode: 0o600 });
+  await refreshPreparedModelRuntimeSnapshots(config, {
+    gatewayLifecycle: true,
+    startup: true,
+    catalogMode: "static",
+    allowGatewaySubagentBinding: false,
+    defaultWorkspaceDir: workspaceDir,
+  });
+
+  const prompts: string[] = [];
+  const pending = new Map<string, { turnId: string; finished: boolean }>();
+  const scripts = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        const base = {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+          ...("jobId" in request ? { jobId: request.jobId } : {}),
+        };
+        switch (request.op) {
+          case "readiness":
+          case "readiness.networkless":
+          case "readiness.native":
+            return { ...base, ready: true };
+          case "native.start":
+            return { ...base, accepted: true };
+          case "workspace.open":
+            return { ...base, opened: true };
+          case "workspace.close":
+            return { ...base, closing: true, settled: true };
+          case "native.exchange": {
+            const frame = request.frame;
+            if (frame?.type === "open") {
+              return { ...base, admitted: true, frame: { type: "ready" } };
+            }
+            if (frame?.type === "turn") {
+              prompts.push(frame.prompt);
+              assert.ok(!frame.tools.some(({ name }) => name === "web_search" || name === "exec"));
+              assert.equal(frame.tools.filter(({ name }) => name === "travel_awards").length, 1);
+              pending.set(request.jobId, { turnId: frame.turnId, finished: false });
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "activity",
+                  turnId: frame.turnId,
+                  callId: "synthetic-search",
+                  name: "web_search",
+                  status: "running",
+                },
+              };
+            }
+            const turn = pending.get(request.jobId);
+            if (turn && frame === null) {
+              if (!turn.finished) {
+                turn.finished = true;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "activity",
+                    turnId: turn.turnId,
+                    callId: "synthetic-search",
+                    name: "web_search",
+                    status: "done",
+                  },
+                };
+              }
+              pending.delete(request.jobId);
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "complete",
+                  turnId: turn.turnId,
+                  text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
+                },
+              };
+            }
+            return { ...base, admitted: true, frame: null };
+          }
+          default:
+            assert.fail(`Unexpected synthetic worker request: ${request.op}`);
+        }
+      },
+    },
+  });
+  cleanup.defer(() => scripts.shutdown());
+  await scripts.start();
+  const turns = createCanonicalProtectedTurns({
+    config,
+    workspaceDir,
+    agentDir,
+    models: [{ ...model, thinking: { levels: ["low"], default: "low" } }],
+    resolveSparkyKey: async () => "synthetic-only",
+    scripts,
+    bindTravel: createProtectedTravelTools(stateDir),
+    nativeDispatcher: true,
+  });
+  let failure: unknown;
+  fixture.useCanonicalTurns({
+    ...turns,
+    async run(turn) {
+      try {
+        return await turns.run(turn);
+      } catch (error) {
+        failure = error;
+        throw error;
+      }
+    },
+  });
+
+  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  for (const text of ["First synthetic question.", "What was the first question?"]) {
+    const response = await call(
+      "admin",
+      `/chats/${chat.id}/turns`,
+      {
+        method: "POST",
+        body: { provider: model.provider, model: model.id, text, requestId: randomUUID() },
+      },
+      "activity-details-v1",
+    );
+    assert.equal(response.status, 200);
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.ifError(failure);
+    assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
+    assert.ok(
+      events.some(
+        (event) => event.type === "delta" && event.text.startsWith("Synthetic native reply."),
+      ),
+    );
+    assert.deepEqual(
+      events
+        .filter((event) => event.type === "activity")
+        .map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
+      [
+        ["Web search", "running"],
+        ["Web search", "done"],
+      ],
+    );
+  }
+  assert.equal(prompts.length, 2);
+  const secondPrompt = prompts[1];
+  assert.ok(secondPrompt);
+  assert.match(secondPrompt, /First synthetic question\./u);
+  assert.match(secondPrompt, /Synthetic native reply\./u);
+  const rejectedRequestId = randomUUID();
+  const rejected = await call("admin", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: {
+      provider: model.provider,
+      model: model.id,
+      text: "y".repeat(16_000),
+      requestId: rejectedRequestId,
+    },
+  });
+  assert.match(await rejected.text(), /native_turn_size/u);
+  assert.equal(prompts.length, 2);
+  const result = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
+  assert.ok(
+    !result.chat.messages.some(
+      ({ requestId }: { requestId?: string }) => requestId === rejectedRequestId,
+    ),
+  );
+  const replies = result.chat.messages.filter(({ role }: { role: string }) => role === "assistant");
+  assert.equal(replies.length, 2);
+  for (const reply of replies) {
+    assert.deepEqual(
+      reply.activity.map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
+      [["Web search", "done"]],
+    );
+  }
+});
 
 test("the configured owner chat uses the worker for Sparky and its own Copilot account", async (t) => {
   const luna = "gpt-6-luna";

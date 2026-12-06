@@ -4419,6 +4419,11 @@ export function createProtectedHttp(options: {
                     ...(privateReplay ? { privateReplay: true as const } : {}),
                     ...(privateReplayDestination ? { privateReplayDestination } : {}),
                     ...(mainConnectorGrant ? { mainConnectorGrant } : {}),
+                    ...(!ownerPrivate &&
+                      !sessionEntry.protectedSideForkedAt && {
+                        nativeHistory: context.automationRunId ? [] : before.messages,
+                        assertNativePrimaryAccount: serverAccount?.assertCurrent,
+                      }),
                     automationContextAccess: context.automationContextAccess,
                     researchPass: context.researchLane,
                     ...(decideNotification

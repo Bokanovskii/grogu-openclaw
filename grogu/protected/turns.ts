@@ -31,6 +31,7 @@ import {
   withoutModelRequestTelemetry,
   type TerminalModelRequestMetadata,
 } from "../../src/agents/model-request-telemetry.js";
+import type { OpenClawToolsOptions } from "../../src/agents/openclaw-tools.types.js";
 import {
   scopePreparedModelRuntimeLease,
   withPreparedModelRuntimePluginGenerationScope,
@@ -258,6 +259,8 @@ export type ProtectedTurn = {
   travelEligible?: true;
   countOwnerRoute?: (rule: OwnerRouteRule) => void;
   ownerEmbeddedRule?: OwnerRouteRule;
+  nativeHistory?: readonly ProtectedMessage[];
+  assertNativePrimaryAccount?: () => void;
   ownerCopilot?: {
     testGrantId?: string;
     scheduled?: true;
@@ -2122,6 +2125,7 @@ export function createCanonicalProtectedTurns(options: {
   scripts?: ProtectedScriptBroker;
   copilotTestWebSearch?: boolean;
   bindTravel?: ReturnType<typeof createProtectedTravelTools>;
+  nativeDispatcher?: boolean;
 }) {
   // The runner still owns session ordering and cancellation. An open remote
   // stream must not spend any other chat's local execution capacity.
@@ -2149,7 +2153,11 @@ export function createCanonicalProtectedTurns(options: {
       if (Boolean(replayDestination) !== Boolean(turn.privateReplay)) {
         throw new Error("The private model route requires a marked chat and an exact destination.");
       }
-      if (turn.ownerCopilot && !turn.privateReplay) {
+      const native =
+        options.nativeDispatcher && options.scripts && turn.nativeHistory && !turn.privateReplay
+          ? { scripts: options.scripts, history: turn.nativeHistory }
+          : undefined;
+      if (!native && turn.ownerCopilot && !turn.privateReplay) {
         let declined: Awaited<ReturnType<typeof runOwnerCopilotChat>>;
         try {
           declined = await runOwnerCopilotChat(turn, {
@@ -2596,6 +2604,105 @@ export function createCanonicalProtectedTurns(options: {
             scriptSession?.bindings,
           ),
         ].join("\n\n");
+        const toolRuntimeBindings = {
+          ...(mainConnectors ? { [MAIN_CONNECTOR_PLUGIN_ID]: mainConnectors } : {}),
+          ...(attachmentBindings ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings } : {}),
+          ...(automationTools ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings } : {}),
+          ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
+          ...(researchTopics ? { "research-topics": researchTopics } : {}),
+          ...(browserSession ? { [ALCOVE_BROWSER_PLUGIN_ID]: browserSession.bindings } : {}),
+          ...(fileActions ? { [ALCOVE_FILES_PLUGIN_ID]: fileActions } : {}),
+          ...(travel ? { [travelPluginId]: travel } : {}),
+          ...(scriptSession ? { [SCRIPT_PLUGIN_ID]: scriptSession.bindings } : {}),
+        };
+        const pluginGrant = automationTools && {
+          pluginId: AUTOMATIONS_CHAT_PLUGIN_ID,
+          toolNames: automationTools.names,
+        };
+        if (native) {
+          if (turn.mentionedAgents.length || turn.specialistRetry || routing) {
+            throw new Error("Native specialist execution has not been admitted.");
+          }
+          const [
+            { acquireAgentRunPreparedModelRuntime },
+            { createOpenClawCodingToolsInternalAsync },
+            { applyEmbeddedAttemptToolsAllow },
+            { getPluginToolMeta },
+            { runNativeProtectedTurn },
+          ] = await Promise.all([
+            import("../../src/agents/prepared-model-runtime.js"),
+            import("../../src/agents/agent-tools.js"),
+            import("../../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js"),
+            import("../../src/plugins/tool-metadata.js"),
+            import("./native-protected-turn.js"),
+          ]);
+          await using runtime = await acquireAgentRunPreparedModelRuntime(
+            protectedTurnRuntimeInput(
+              {
+                config,
+                agentId: turn.target.agentId,
+                agentDir: options.agentDir,
+                workspaceDir: options.workspaceDir,
+              },
+              provider,
+              model,
+            ),
+            { catalogMode: "static", abortSignal: turn.signal },
+          );
+          return await withProtectedGatewayAuthority(config, turn, () =>
+            withPreparedModelRuntimePluginGenerationScope(
+              runtime.pluginGeneration,
+              () =>
+                withPluginRuntimeGenerationScope(runtime.snapshot, () =>
+                  withHostSessionAccess(turn.sessionAccess, async () => {
+                    const names = executionTools.filter(
+                      (name) => !["exec", "bash", "web_search", "web_fetch"].includes(name),
+                    );
+                    const codingToolOptions = {
+                      config,
+                      agentId: turn.target.agentId,
+                      sessionKey: turn.target.sessionKey,
+                      sessionId: turn.target.nativeSessionId,
+                      workspaceDir: options.workspaceDir,
+                      runId: turn.runId,
+                      operationalRunInstance: admission.operationalRunInstance,
+                      runtimeToolAllowlist: names,
+                      toolRuntimeBindings,
+                      runtimePluginToolGrant: pluginGrant,
+                      abortSignal: turn.signal,
+                      disableMessageTool: true,
+                      includeToolSearchControls: false,
+                      memoryAudience: memberMemory?.binding.audience,
+                      userFileScope,
+                      assertInvocationCurrent: turn.assertCurrent,
+                      clientCaps: ["inline-widgets"],
+                    } satisfies NonNullable<
+                      Parameters<typeof createOpenClawCodingToolsInternalAsync>[0]
+                    > &
+                      Pick<OpenClawToolsOptions, "assertInvocationCurrent" | "userFileScope">;
+                    const tools = applyEmbeddedAttemptToolsAllow(
+                      await createOpenClawCodingToolsInternalAsync(
+                        codingToolOptions,
+                        turn.agent.skillsSnapshot?.resolvedSkills,
+                      ),
+                      names,
+                      { toolMeta: getPluginToolMeta },
+                    );
+                    return runNativeProtectedTurn({
+                      turn,
+                      scriptBroker: native.scripts,
+                      history: native.history,
+                      systemPrompt,
+                      tools,
+                      sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,
+                      resolveSparkyKey: options.resolveSparkyKey,
+                    });
+                  }),
+                ),
+              () => runtime.snapshot,
+            ),
+          );
+        }
         let beforeCompaction: (() => Promise<void>) | undefined;
         if (memberMemory && turn.sessionEntry) {
           const memory = memberMemory;
@@ -2929,47 +3036,8 @@ export function createCanonicalProtectedTurns(options: {
                       : executionTools,
                     toolExecutionAllow: executionTools,
                     clientTools: routing ? [routing.tool] : [],
-                    ...(automationTools
-                      ? {
-                          runtimePluginToolGrant: {
-                            pluginId: AUTOMATIONS_CHAT_PLUGIN_ID,
-                            toolNames: automationTools.names,
-                          },
-                        }
-                      : {}),
-                    ...(attachmentBindings ||
-                    automationTools ||
-                    memberMemory ||
-                    browserSession ||
-                    researchTopics ||
-                    fileActions ||
-                    scriptSession ||
-                    travel ||
-                    mainConnectors
-                      ? {
-                          toolRuntimeBindings: {
-                            ...(mainConnectors
-                              ? { [MAIN_CONNECTOR_PLUGIN_ID]: mainConnectors }
-                              : {}),
-                            ...(attachmentBindings
-                              ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings }
-                              : {}),
-                            ...(automationTools
-                              ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings }
-                              : {}),
-                            ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
-                            ...(researchTopics ? { "research-topics": researchTopics } : {}),
-                            ...(browserSession
-                              ? { [ALCOVE_BROWSER_PLUGIN_ID]: browserSession.bindings }
-                              : {}),
-                            ...(fileActions ? { [ALCOVE_FILES_PLUGIN_ID]: fileActions } : {}),
-                            ...(travel ? { [travelPluginId]: travel } : {}),
-                            ...(scriptSession
-                              ? { [SCRIPT_PLUGIN_ID]: scriptSession.bindings }
-                              : {}),
-                          },
-                        }
-                      : {}),
+                    ...(pluginGrant ? { runtimePluginToolGrant: pluginGrant } : {}),
+                    ...(Object.keys(toolRuntimeBindings).length ? { toolRuntimeBindings } : {}),
                     clientCaps: ["inline-widgets"],
                     userFileScope,
                     onAgentToolResult,

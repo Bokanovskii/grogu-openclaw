@@ -137,6 +137,7 @@ import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-
 import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/conversation-title.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
+import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import {
   authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
@@ -509,6 +510,7 @@ const automationsAuthoringCapability = "automations-authoring-v1";
 const automationAuthoringModelsCapability = "automation-authoring-models-v1";
 const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
+const automationStartTimeoutMs = 60_000;
 const automationContextCapability = "automations-context-v1";
 const automationPacingCapability = "automations-pacing-v1";
 const automationQuietHoursCapability = "automations-quiet-hours-v1";
@@ -6274,6 +6276,12 @@ export function createProtectedHttp(options: {
         const closeScheduledPersonalRead = scheduledReadLifetime
           ? () => scheduledReadLifetime.abort()
           : undefined;
+        const startDeadline = new AbortController();
+        const startTimer = setTimeout(
+          () => startDeadline.abort(),
+          Math.max(0, queuedAtMs + automationStartTimeoutMs - Date.now()),
+        );
+        const startSignal = AbortSignal.any([shutdown.signal, startDeadline.signal]);
         try {
           const runAuthority = automationAuthority(member, {
             automationId: automation.id,
@@ -6282,10 +6290,16 @@ export function createProtectedHttp(options: {
             trigger,
             isolated: admission.contextAccess === "isolated",
           });
-          const binding = await readProtectedAutomationRunChat(options.stateDir, automation.id, {
-            ...memberAuthority.authority,
-            revalidate: memberAuthority.revalidate,
-          });
+          const binding = await racePromiseWithAbortSignal(
+            () =>
+              readProtectedAutomationRunChat(
+                options.stateDir,
+                automation.id,
+                { ...memberAuthority.authority, revalidate: memberAuthority.revalidate },
+                startSignal,
+              ),
+            startSignal,
+          );
           if (!binding) {
             throw new ProtectedError(404, "not_found", "Automation not found.");
           }
@@ -6303,6 +6317,7 @@ export function createProtectedHttp(options: {
             lifecycle,
             scheduledPersonalRead && scheduledReadLifetime
               ? {
+                  startSignal,
                   scheduledRead: {
                     owner: scheduledPersonalRead,
                     member,
@@ -6328,8 +6343,9 @@ export function createProtectedHttp(options: {
                     },
                   },
                 }
-              : undefined,
+              : { startSignal },
           );
+          clearTimeout(startTimer);
           if (start.status !== "committed") {
             if (start.status === "disabled" || start.status === "definition-changed") {
               throw new ProtectedError(
@@ -6649,6 +6665,12 @@ export function createProtectedHttp(options: {
           precheck?.succeeded();
           return completed.check;
         } catch (error) {
+          clearTimeout(startTimer);
+          if (startDeadline.signal.aborted) {
+            process.stderr.write(
+              `${JSON.stringify({ event: "automation-start-timeout", runId, trigger })}\n`,
+            );
+          }
           if (attemptedPrivateHandoff) {
             throw error;
           }

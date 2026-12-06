@@ -39,20 +39,20 @@ PRODUCTION_PINS = {
     "worker": "8b733fe0ad85b4036a9dcf3477f3fb2595ab93e6ed09b72fd88c3a7f4bd39d41",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "dd552815e946e245cfbdac497680db45cca4dc82e4362b46b322fbdd81af9954",
+    "seed.iso": "33e0b56ba08df65dedc9e07c8d77fe9d5aa135a84627139a3dab47ea5ffc5e2f",
     "control.iso": "71dc4c22d7ad7b5efc7d4d1de35d870cffa598680b046e30454fddf8af3fff9e",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "4977a789a60c324e3681fa8db3c7c48c7993676f9c4e49d5cfccb165c670b470",
+    "worker": "8b733fe0ad85b4036a9dcf3477f3fb2595ab93e6ed09b72fd88c3a7f4bd39d41",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "b9f3900a403685d6eefe3eaafcb1e7ba83a566fed6542b2731a4d649c051e44f",
-    "control.iso": "550bae9808d538b05d23a3a19789b3c5cb92b782d54af1e5fd181b262d2599a5",
+    "seed.iso": "dd552815e946e245cfbdac497680db45cca4dc82e4362b46b322fbdd81af9954",
+    "control.iso": "71dc4c22d7ad7b5efc7d4d1de35d870cffa598680b046e30454fddf8af3fff9e",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
-MEDIA_ROLLBACK_INSTALLER_SHA256 = "17ca91b0b62b384729f5a2fbf151ddf3bdc1385d0b55118121e63a7973e8a0c3"
+MEDIA_ROLLBACK_INSTALLER_SHA256 = "10bc4f29018ee09e9a6d79e6a52602bfa32b79c39baad5b0267b0070175e8365"
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2

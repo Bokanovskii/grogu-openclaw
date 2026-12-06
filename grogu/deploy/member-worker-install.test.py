@@ -89,11 +89,9 @@ class WorkerCustodyTest(unittest.TestCase):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
 
-    def test_forward_recovery_replaces_worker_seed_and_control_without_a_new_disk(self):
+    def test_production_media_transition_replaces_only_the_seed(self):
         previous, candidate, changed = worker.media_replacement_contract()
-        self.assertEqual(changed, {"worker", "seed.iso", "control.iso"})
-        for name in ("kernel", "initrd", "root.img"):
-            self.assertEqual(previous[name], candidate[name], name)
+        self.assertEqual(changed, {"seed.iso"})
         self.assertEqual(worker.media_replacement_contract(reverse=True),
                          (candidate, previous, changed))
 

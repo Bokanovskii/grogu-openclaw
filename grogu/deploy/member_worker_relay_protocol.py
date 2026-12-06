@@ -69,6 +69,8 @@ FIELDS = {
     "native.start": {"workspaceId", "jobId"},
     "native.claim": {"workspaceId", "jobId"},
     "native.exchange": {"workspaceId", "jobId", "frame"},
+    "native.journal.restore": {"workspaceId", "jobId", "leaseId", "name", "offset", "chunk"},
+    "native.journal.read": {"workspaceId", "jobId", "leaseId", "name", "offset", "limit"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
     "workspace.output": {"workspaceId", "jobId", "offset", "limit"},
@@ -124,6 +126,28 @@ def decode_chunk(value):
     return decoded
 
 
+def journal_offset(value):
+    if integer(value, 0, SCRATCH_BYTES - 1) % CHUNK_BYTES:
+        raise Refused("invalid_range")
+    return value
+
+
+def validate_journal_chunk(value, offset, limit=CHUNK_BYTES):
+    journal_offset(offset)
+    integer(limit, 1, CHUNK_BYTES)
+    if (not isinstance(value, dict) or set(value) != {"data", "totalBytes", "eof"}
+            or type(value["eof"]) is not bool):
+        raise Refused("invalid_fields")
+    total = integer(value["totalBytes"], offset + 1, SCRATCH_BYTES)
+    expected = min(CHUNK_BYTES, total - offset)
+    if expected > limit or value["eof"] != (offset + expected == total):
+        raise Refused("invalid_range")
+    decoded = decode_chunk(value["data"])
+    if len(decoded) != expected:
+        raise Refused("invalid_bytes")
+    return decoded
+
+
 def validate_request(value):
     if not isinstance(value, dict):
         raise Refused("invalid_request")
@@ -175,7 +199,7 @@ def validate_request(value):
         raise Refused("invalid_fields")
     if value["version"] != VERSION:
         raise Refused("invalid_version")
-    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId",
+    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId", "leaseId",
                  "parentWorkspaceId"):
         if name in value:
             handle(value[name])
@@ -188,6 +212,12 @@ def validate_request(value):
         integer(value["limit"], 1, CHUNK_BYTES)
     if "data" in value:
         decode_chunk(value["data"])
+    if op in ("native.journal.restore", "native.journal.read"):
+        if value["name"] not in ("events.jsonl", "workspace.yaml"):
+            raise Refused("invalid_path")
+        journal_offset(value["offset"])
+        if op == "native.journal.restore":
+            validate_journal_chunk(value["chunk"], value["offset"])
     if op == "workspace.write":
         if not isinstance(value["sha256"], str) or not SHA256.fullmatch(value["sha256"]):
             raise Refused("invalid_digest")

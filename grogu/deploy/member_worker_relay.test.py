@@ -42,6 +42,51 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_journal_requests_bind_exact_names_and_aligned_ranges(self):
+        context = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID, "leaseId": TRANSFER_ID}
+        read = request("native.journal.read", **context, name="events.jsonl",
+                       offset=protocol.CHUNK_BYTES, limit=5)
+        restore = request("native.journal.restore", **context, name="workspace.yaml",
+                          offset=0, chunk={"data": "YWJj", "totalBytes": 3, "eof": True})
+        self.assertEqual(protocol.validate_request(read), read)
+        self.assertEqual(protocol.validate_request(restore), restore)
+        for invalid in (
+            {**read, "name": "../events.jsonl"},
+            {**read, "name": "workspace.json"},
+            {**read, "offset": 1},
+            {**read, "limit": protocol.CHUNK_BYTES + 1},
+            {**read, "leaseId": "stale"},
+            {**restore, "path": "events.jsonl"},
+            {**restore, "chunk": {**restore["chunk"], "eof": False}},
+            {**restore, "chunk": {**restore["chunk"], "data": "YWJj\n"}},
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(protocol.Refused):
+                    protocol.validate_request(invalid)
+
+    def test_journal_chunk_matches_exact_file_extent_and_terminal_bit(self):
+        offset = protocol.CHUNK_BYTES
+        full = base64.b64encode(bytes(protocol.CHUNK_BYTES)).decode("ascii")
+        self.assertEqual(
+            protocol.validate_journal_chunk(
+                {"data": full, "totalBytes": 2 * offset + 3, "eof": False}, offset, offset,
+            ),
+            bytes(protocol.CHUNK_BYTES),
+        )
+        final = {"data": "YWJj", "totalBytes": offset + 3, "eof": True}
+        self.assertEqual(protocol.validate_journal_chunk(final, offset, 3), b"abc")
+        for chunk, limit in (
+            ({**final, "eof": 1}, 3),
+            ({**final, "data": ""}, 3),
+            ({**final, "data": "YWI="}, 3),
+            ({**final, "totalBytes": offset}, 3),
+            ({**final, "totalBytes": protocol.SCRATCH_BYTES + 1}, 3),
+            ({**final, "data": full + "AAAA"}, 3),
+            (final, 2),
+        ):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_journal_chunk(chunk, offset, limit)
+
     def test_connection_waits_for_previous_handler_to_return_its_slot(self):
         relay = MagicMock()
         bootstrap = MagicMock()

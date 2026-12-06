@@ -58,12 +58,14 @@ Malformed frames without an admitted envelope close the connection.
 `memberKey` is an opaque scheduling key from the host broker.
 It is not a member-selected identity or an authorization token.
 The broker owns member/session/run authorization and rechecks live authority before side effects.
-The guest independently limits active executions to one per key and two globally.
-Two resident workspaces can share one key so an idle parent can hand off to its specialist.
-A third resident workspace receives `capacity` immediately, without an indefinite wait.
-The two slots can serve independent native or owner inference turns for one
-member or for different members. Jobs that use scripts keep the existing
-same-member exclusion and paired-script rules.
+Unqualified worker images keep the two-workspace limit. A qualified native
+image can include `ai.grogu.native-workspace-peak-bytes`, a measured footprint
+in bytes for one workspace. The guest uses that footprint, Linux memory
+pressure, available memory, and cgroup usage to decide whether to open another
+workspace. It leaves space for the guest supervisor and for already-admitted
+work to grow. Insufficient capacity is an immediate refusal, not a queue.
+This does not change the host's limit, per-job containment, or the
+same-member exclusion and paired-script rules for jobs that use scripts.
 
 When a native chat fails to start or close, the host keeps ownership of any
 possibly open workspace until the worker confirms settlement. The next

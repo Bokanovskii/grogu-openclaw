@@ -42,6 +42,66 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_dynamic_admission_reserves_growth_and_recovers_only_above_high_water(self):
+        resources = sys.modules["member_worker_relay_engine"]
+        mib = 1024**2
+        total = 4 * 1024 * mib
+        engine = SimpleNamespace(available=True)
+        available = 3900 * mib
+        stalled = False
+        io_failed = False
+
+        def read_guest_memory():
+            if io_failed:
+                raise OSError("synthetic memory counter read failure")
+            return total, available
+
+        def workspace(identity, member):
+            return SimpleNamespace(identity=identity, member_key=member, group=Path(identity),
+                                   retiring_group=False)
+
+        groups_removed = set()
+
+        def read_cgroup_memory(group):
+            if group in groups_removed:
+                raise FileNotFoundError(group)
+            return 0
+
+        def open_workspace(index):
+            identity = f"00000000-0000-4000-8000-{index:012x}"
+            return relay.dispatch(request("workspace.open", workspaceId=identity,
+                                          memberKey=REQUEST_ID))
+
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(resources, "CGROUP", Path(temp)),
+              patch.object(resources, "guest_memory", side_effect=read_guest_memory),
+              patch.object(resources, "memory_stalled", side_effect=lambda: stalled),
+              patch.object(resources, "cgroup_memory", side_effect=read_cgroup_memory),
+              patch.object(resources.shutil, "disk_usage", return_value=SimpleNamespace(free=total)),
+              patch.object(relay_module, "Workspace", side_effect=workspace)):
+            policy = resources.MemoryAdmission(512 * mib, 256 * mib)
+            relay = relay_module.Relay(engine, memory_admission=policy)
+            for index in range(1, 7):
+                self.assertTrue(open_workspace(index)["opened"])
+            self.assertEqual(open_workspace(7)["error"], "capacity")
+            completed = next(iter(relay.workspaces.values()))
+            groups_removed.add(completed.group)
+            self.assertEqual(open_workspace(7)["error"], "not-ready")
+            completed.retiring_group = True
+            self.assertTrue(open_workspace(7)["opened"])
+            relay.workspaces.clear()
+            stalled = True
+            self.assertEqual(open_workspace(8)["error"], "capacity")
+            stalled = False
+            available = total * 12 // 100
+            self.assertEqual(open_workspace(8)["error"], "capacity")
+            available = 3900 * mib
+            io_failed = True
+            self.assertEqual(open_workspace(8)["error"], "not-ready")
+            self.assertTrue(engine.available)
+            io_failed = False
+            self.assertTrue(open_workspace(8)["opened"])
+
     def test_native_cache_miss_does_not_consume_the_workspace(self):
         engine = sys.modules["member_worker_relay_engine"]
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),

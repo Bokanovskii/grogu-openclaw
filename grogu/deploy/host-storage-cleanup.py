@@ -20,13 +20,17 @@ from pathlib import Path
 
 GIB = 1024**3
 DAY = 86400
+CLEANUP_FLOOR = 34 * GIB
+EARLY_SWEEP_INTERVAL = 3600
 STATE = ".grogu-scratch-settled"
 LEASE = ".grogu-scratch-lease"
+P0_KINDS = ("p0-builder", "p0-overlay", "p0-qualify")
 PATTERN = re.compile(
     r"grogu-(?:stage|build|soak|proof)-[A-Za-z0-9_]{8}"
     r"|grogu-(?:(?:forward|resident|auth|warm|combined|entry-timing)-[0-9a-f]{8}"
     r"|(?:admission-soak|elastic-soak|parity865|warm864(?:-proof)?)\.[A-Za-z0-9]{8}"
     r"|(?:release-[0-9a-f]{8}|unmeasured-888)\.[A-Za-z0-9]{8})"
+    r"|(?:" + "|".join(P0_KINDS) + r")-[A-Za-z0-9_]{8}"
 )
 ROOT_STATE = Path("/private/var/db/ai.grogu.host-storage")
 PROTECTED = Path("/Users/groguProtected")
@@ -186,26 +190,68 @@ def cached_tools(home):
         yield str(path)
 
 
-def scan(user, now, apply):
+@contextmanager
+def release_lock(apply):
     if apply:
         try:
             RELEASE_LOCK.mkdir(mode=0o700)
         except FileExistsError:
-            print("Host scratch cleanup deferred: protected release lock exists.", flush=True)
-            return False
+            yield False
+            return
     elif os.path.lexists(RELEASE_LOCK):
-        print("Host scratch preview deferred: protected release lock exists.", flush=True)
-        return False
+        yield False
+        return
     try:
+        yield True
+    finally:
+        if apply:
+            RELEASE_LOCK.rmdir()
+
+
+def scan(user, now, apply):
+    with release_lock(apply) as acquired:
+        if not acquired:
+            print("Host scratch scan deferred: protected release lock exists.", flush=True)
+            return False
         pins = [str(path.resolve()) for path in PINS]
         count = as_user(user, [sys.executable, "-I", "-S", str(Path(__file__).resolve()),
                                "sweep", str(now), "apply" if apply else "preview", *pins],
                         timeout=900)
         print(f"Host scratch {'removed' if apply else 'eligible'}: {int(count)}.", flush=True)
         return True
-    finally:
-        if apply:
-            RELEASE_LOCK.rmdir()
+
+
+def prune_protected_store():
+    with release_lock(True) as acquired:
+        if not acquired:
+            print("Protected pnpm prune deferred: protected release lock exists.", flush=True)
+            return False
+        service = pwd.getpwnam("groguProtected")
+        if (Path(service.pw_dir) != PROTECTED or PROTECTED.resolve(strict=True) != PROTECTED
+                or service.pw_uid == 0 or PROTECTED.stat().st_uid != service.pw_uid):
+            raise ValueError("Invalid protected account home.")
+        tools = PROTECTED / "runtime"
+        store = PROTECTED / "Library/pnpm/store"
+        if store.resolve() != store or (store.exists()
+                                        and (not store.is_dir() or store.stat().st_uid != service.pw_uid)):
+            raise ValueError("Invalid protected pnpm store.")
+        if not store.exists():
+            return True
+        command = [str(tools / "node/bin/node"), str(tools / "pnpm/lib/node_modules/pnpm/bin/pnpm.mjs"),
+                   "--store-dir", str(store), "store"]
+        target = Path(os.fsdecode(as_user(service, [*command, "path"], timeout=20).strip()))
+        if (target.parent != store or not re.fullmatch(r"v[0-9]+", target.name)
+                or target.resolve() != target or not target.is_dir()
+                or target.stat().st_uid != service.pw_uid):
+            raise ValueError("Invalid protected pnpm versioned store.")
+        if any(entry.is_symlink() for entry in target.iterdir()):
+            raise ValueError("Protected pnpm store has an aliased entry.")
+        as_user(service, [*command, "prune"], timeout=550)
+        return True
+
+
+def early_sweep_due(free, now, last_sweep):
+    return free < CLEANUP_FLOOR and now - last_sweep >= EARLY_SWEEP_INTERVAL
 
 
 def driver(operator, apply):
@@ -237,14 +283,15 @@ def driver(operator, apply):
         daily = (local.tm_hour, local.tm_min) >= (3, 15) and receipt["swept"] != day
         sent, due = tiers(free, set(receipt["sent"]))
         problems = False
-        early = free < 30 * GIB and receipt.get("early") != day
+        early = early_sweep_due(free, now, receipt.get("earlyAt", 0))
         if daily or early or due:
             try:
                 if scan(user, now, True):
                     if daily:
                         receipt["swept"] = day
-                    if free < 30 * GIB:
+                    if free < CLEANUP_FLOOR:
                         receipt["early"] = day
+                        receipt["earlyAt"] = now
                     save(receipt)
             except (subprocess.SubprocessError, OSError, ValueError):
                 print("Host scratch cleanup did not finish.", file=sys.stderr, flush=True)
@@ -267,6 +314,14 @@ def driver(operator, apply):
                 save(receipt)
             except (subprocess.SubprocessError, OSError):
                 print("Host package cache cleanup did not finish.", file=sys.stderr, flush=True)
+                problems = True
+        if (receipt["swept"] == day or receipt.get("early") == day) and receipt.get("protectedPruned") != day:
+            try:
+                if prune_protected_store():
+                    receipt["protectedPruned"] = day
+                    save(receipt)
+            except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+                print("Protected pnpm store cleanup did not finish.", file=sys.stderr, flush=True)
                 problems = True
         if problems:
             raise SystemExit(1)
@@ -314,7 +369,8 @@ def cache_lease(home, *, shared=False):
 
 
 def run_stage(home, kind, command, *, keep_completed=False):
-    stage = Path(tempfile.mkdtemp(prefix=f"grogu-{kind}-", dir=home))
+    prefix = kind if kind in P0_KINDS else f"grogu-{kind}"
+    stage = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=home))
     print(f"Host scratch: {stage}", flush=True)
     with lease(stage / LEASE, os.O_RDWR | os.O_CREAT | os.O_EXCL) as lock:
         result = subprocess.call(
@@ -360,7 +416,7 @@ def main(args):
             result = subprocess.call(args[1:], pass_fds=(lock,))
             raise SystemExit(result if result >= 0 else 128 - result)
     elif (len(args) > 2 and args[0] == "stage"
-          and args[1] in ("stage", "build", "soak", "proof") and os.geteuid() != 0):
+          and args[1] in ("stage", "build", "soak", "proof", *P0_KINDS) and os.geteuid() != 0):
         keep_completed = args[2] == "--keep-completed"
         command = args[3:] if keep_completed else args[2:]
         if not command:

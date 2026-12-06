@@ -443,6 +443,20 @@ class BootstrapTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "never a refreshed seed"):
                     media.refresh_seed(stage, "service")
 
+    def test_production_composition_refuses_stale_relay_engine_before_outputs(self):
+        revision, pins = media.SERVICE_RELAY_SOURCE
+        old_closure = (revision, {**pins, "member_worker_relay_engine.py": "0" * 64})
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve() / "new-stage"
+            with patch.object(media.sys, "platform", "darwin"), \
+                    patch.object(media.os, "getuid", return_value=501), \
+                    patch.object(media, "SERVICE_RELAY_SOURCE", old_closure), \
+                    patch.object(media, "fetch_relay_sources") as fetch:
+                with self.assertRaisesRegex(ValueError, "guest and pinned relay engine"):
+                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64)
+                fetch.assert_not_called()
+            self.assertFalse(stage.exists())
+
     def test_production_composition_admits_manifest_and_refuses_image_or_profile_override(self):
         sources = {name: "pass\n" for name in prepare.RELAY_FILES}
         sources["member_worker_relay.py"] = Path(__file__).with_name("member_worker_relay.py").read_text()

@@ -67,18 +67,47 @@ func reserveDisk(rootImage: URL, at url: URL) throws {
     "The host did not retain the complete 8 GiB reservation.")
 }
 
+enum WorkerMemoryEnvelope {
+  case fixed
+  case elasticProof
+
+  static let floor: UInt64 = 2 * 1024 * 1024 * 1024
+  static let ceiling: UInt64 = 10 * 1024 * 1024 * 1024
+  static let hostReserve: UInt64 = 6 * 1024 * 1024 * 1024
+
+  var maximum: UInt64 {
+    switch self {
+    case .fixed: return Self.floor
+    case .elasticProof: return Self.ceiling
+    }
+  }
+
+  func validate(_ configuration: VZVirtualMachineConfiguration) throws {
+    let devices = configuration.memoryBalloonDevices
+    try require(configuration.memorySize == maximum, "Unexpected worker memory ceiling.")
+    switch self {
+    case .fixed:
+      try require(devices.isEmpty, "Unexpected fixed worker balloon device.")
+    case .elasticProof:
+      try require(devices.count == 1 && devices[0] is VZVirtioTraditionalMemoryBalloonDeviceConfiguration,
+        "The elastic proof requires one Virtio memory balloon.")
+    }
+  }
+}
+
 func validateIsolation(
   _ configuration: VZVirtualMachineConfiguration, control: Bool = false,
-  nativeNetwork: Bool = false
+  nativeNetwork: Bool = false, memory: WorkerMemoryEnvelope = .fixed
 )
   throws
 {
+  try memory.validate(configuration)
   let network = configuration.networkDevices
   let matchesNetwork = nativeNetwork
     ? network.count == 1 && network[0].attachment is VZNATNetworkDeviceAttachment
     : network.isEmpty
   try require(
-    configuration.cpuCount == 2 && configuration.memorySize == 2 * 1024 * 1024 * 1024
+    configuration.cpuCount == 2
       && matchesNetwork && configuration.directorySharingDevices.isEmpty
       && configuration.socketDevices.count == 1
       && configuration.socketDevices[0] is VZVirtioSocketDeviceConfiguration
@@ -87,7 +116,7 @@ func validateIsolation(
       && configuration.entropyDevices.count == 1 && configuration.serialPorts.count == 1
       && configuration.entropyDevices[0] is VZVirtioEntropyDeviceConfiguration
       && configuration.serialPorts[0] is VZVirtioConsoleDeviceSerialPortConfiguration
-      && configuration.memoryBalloonDevices.isEmpty && configuration.graphicsDevices.isEmpty
+      && configuration.graphicsDevices.isEmpty
       && configuration.audioDevices.isEmpty && configuration.keyboards.isEmpty
       && configuration.pointingDevices.isEmpty && configuration.usbControllers.isEmpty,
     "The prototype device configuration violates isolation."
@@ -106,12 +135,17 @@ func validateIsolation(
 
 func makeConfiguration(
   stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false,
-  nativeNetwork: Bool = false
+  nativeNetwork: Bool = false, memory: WorkerMemoryEnvelope = .fixed
 ) throws
   -> VZVirtualMachineConfiguration
 {
   try require(!production || control, "Production boot requires read-only control media.")
   try require(!nativeNetwork || production, "Native job networking requires production boot.")
+  if case .elasticProof = memory {
+    try require(production && nativeNetwork, "The elastic proof requires native replacement media.")
+    try require(ProcessInfo.processInfo.physicalMemory >= memory.maximum + WorkerMemoryEnvelope.hostReserve,
+      "The host has insufficient physical memory for the elastic proof ceiling.")
+  }
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))
   boot.initialRamdiskURL = stage.appendingPathComponent("initrd")
@@ -127,7 +161,10 @@ func makeConfiguration(
   }
   configuration.bootLoader = boot
   configuration.cpuCount = 2
-  configuration.memorySize = 2 * 1024 * 1024 * 1024
+  configuration.memorySize = memory.maximum
+  if case .elasticProof = memory {
+    configuration.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
+  }
   configuration.networkDevices = []
   if nativeNetwork {
     boot.commandLine += " grogu.member_network=nat"
@@ -156,7 +193,7 @@ func makeConfiguration(
   serial.attachment = VZFileHandleSerialPortAttachment(
     fileHandleForReading: nil, fileHandleForWriting: console.fileHandleForWriting)
   configuration.serialPorts = [serial]
-  try validateIsolation(configuration, control: control, nativeNetwork: nativeNetwork)
+  try validateIsolation(configuration, control: control, nativeNetwork: nativeNetwork, memory: memory)
   return configuration
 }
 

@@ -718,6 +718,7 @@ final class WorkerService: VMOwner {
   let rootCheck = RootCheckConsole()
   #if MEMBER_WORKER_TEST
   var proofConsole: (@Sendable (Data) -> Void)?
+  var elasticMemoryProof = false
   #endif
   var accepting: DispatchSourceRead?
   var clients = Set<Int32>()
@@ -766,7 +767,20 @@ final class WorkerService: VMOwner {
     startVM()
   }
 
-  override func started() { probeBoot() }
+  override func started() {
+    #if MEMBER_WORKER_TEST
+    if elasticMemoryProof {
+      guard let balloon = vm.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice
+      else {
+        finish(code: 69, message: "The elastic proof balloon is unavailable.", graceful: true)
+        return
+      }
+      // This request is not evidence of reclaimed guest memory.
+      balloon.targetVirtualMachineMemorySize = WorkerMemoryEnvelope.floor
+    }
+    #endif
+    probeBoot()
+  }
 
   func recordMaintenance(_ status: GuestMaintenance) {
     if status.sequence > maintenanceSequence {

@@ -3,11 +3,15 @@ import type { ProtectedServiceStatus } from "../../packages/gateway-protocol/src
 
 export const protectedMaintenanceRetrySeconds = 3;
 export const protectedUserDrainMs = 120_000;
+export const protectedSeatsAeroCallbackPath =
+  "/api/protected/v1/personal-connections/seats-aero/callback";
 
 export function isProtectedUserMutation(request: Request, pathname: string) {
   return (
     !["GET", "HEAD"].includes(request.method) ||
-    (request.method === "GET" && pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH)
+    (request.method === "GET" &&
+      (pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH ||
+        pathname === protectedSeatsAeroCallbackPath))
   );
 }
 

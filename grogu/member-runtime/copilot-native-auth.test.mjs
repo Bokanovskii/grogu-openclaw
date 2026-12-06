@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { createConnection, createServer as createSocketServer } from "node:net";
@@ -8,6 +8,45 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CopilotClient } from "@microsoft/copilot-sdk";
+import { createNativeSdkTiming } from "./copilot-sdk-timing.mjs";
+
+test("native SDK timing releases only fixed phases and removes its raw export", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "native-sdk-timing-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const timing = await createNativeSdkTiming(scratch);
+  assert.equal(timing.telemetry.captureContent, false);
+  const sendMs = timing.startSend();
+  const timestamp = (ms) => [Math.floor(ms / 1000), (ms % 1000) * 1e6];
+  const start = Date.now();
+  const span = {
+    type: "span",
+    name: "session.timing.connector_credential_resolution",
+    startTime: timestamp(start),
+    endTime: timestamp(start + 23),
+    traceId: "private-id",
+    attributes: { token: "fake-credential", prompt: "private-text" },
+  };
+  await writeFile(
+    timing.telemetry.filePath,
+    [span, { ...span, name: "private-phase" }, { ...span, endTime: timestamp(start - 1) }]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+  const report = await timing.report(sendMs);
+  assert.equal(report.status, "recorded");
+  assert.equal(report.spans.length, 1);
+  const [{ startMs }] = report.spans;
+  assert.ok(Number.isInteger(startMs) && startMs >= sendMs);
+  assert.deepEqual(report, {
+    status: "recorded",
+    sendMs,
+    spans: [{ phase: "session.timing.connector_credential_resolution", startMs, durationMs: 23 }],
+  });
+  await writeFile(timing.telemetry.filePath, "malformed private-text");
+  assert.deepEqual(await timing.report(sendMs), { status: "unavailable" });
+  await timing.dispose();
+  assert.deepEqual(await readdir(scratch), []);
+});
 
 test("native Claude bootstraps through GitHub sign-in without a custom provider", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-copilot-auth-"));
@@ -372,23 +411,23 @@ test("native provider exceptions reach the bound turn without exposing credentia
     ["unrecognized_provider_error", "unclassified"],
     ["unsupported_parameter", "model_unavailable"],
   ]) {
-    await t.test(code, async (t) => {
-      t.mock.method(CopilotClient.prototype, "start", async () => {});
-      t.mock.method(CopilotClient.prototype, "stop", async () => {});
+    await t.test(code, async (subtest) => {
+      subtest.mock.method(CopilotClient.prototype, "start", async () => {});
+      subtest.mock.method(CopilotClient.prototype, "stop", async () => {});
       const error = Object.assign(
         new TypeError(`Provider refused. Bearer ${token} ${"é".repeat(900)}`),
         {
           data: { errorType: "query", statusCode: 400, providerErrorCode: code },
         },
       );
-      t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+      subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
         setTools: async () => {},
         on: () => () => {},
         sendAndWait: async () => {
           throw error;
         },
       }));
-      const { send, receive, worker } = await nativeSocketFixture(t);
+      const { send, receive, worker } = await nativeSocketFixture(subtest);
       send({
         type: "open",
         sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",

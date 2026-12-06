@@ -242,6 +242,7 @@ test("native chat waits for confirmed workspace and start capacity without repla
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const deniedWorkspace = Promise.withResolvers<void>();
   const deniedStart = Promise.withResolvers<void>();
+  const setupStages: string[] = [];
   let workspaceAvailable = false;
   let startAvailable = false;
   const { broker, calls } = fixture(async (request) => {
@@ -261,19 +262,25 @@ test("native chat waits for confirmed workspace and start capacity without repla
         }
         return { accepted: true };
       case "native.exchange":
+        assert.ok(setupStages.includes("nativeStartAccepted"));
         return { admitted: true, frame: request.frame ? { type: "ready" } : null };
       default:
         return undefined;
     }
   });
   t.after(() => broker.shutdown());
-  const opening = broker.openNativeCopilot(invocation().scope, {
-    type: "open",
-    sessionId: randomUUID(),
-    model: "fixture",
-    github: { kind: "member-oauth", token: "gho_synthetic" },
-    sparky: null,
-  });
+  const opening = broker.openNativeCopilot(
+    invocation().scope,
+    {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: { kind: "member-oauth", token: "gho_synthetic" },
+      sparky: null,
+    },
+    undefined,
+    (stage) => setupStages.push(stage),
+  );
   // Observe the rejection during the pre-fix run without an unhandled promise.
   const result = opening.then(
     (session) => ({ session }),
@@ -284,10 +291,17 @@ test("native chat waits for confirmed workspace and start capacity without repla
   workspaceAvailable = true;
   t.mock.timers.tick(250);
   assert.equal(await Promise.race([deniedStart.promise, result]), undefined);
+  assert.deepEqual(setupStages, ["nativeWorkspaceReady"]);
   await setImmediate();
   startAvailable = true;
   t.mock.timers.tick(250);
   const session = await opening;
+  assert.deepEqual(setupStages, [
+    "nativeWorkspaceReady",
+    "nativeStartAccepted",
+    "nativeWorkerReady",
+    "nativeSdkReady",
+  ]);
   assert.deepEqual(
     calls.map(({ op }) => op),
     [
@@ -302,6 +316,76 @@ test("native chat waits for confirmed workspace and start capacity without repla
     ],
   );
   await session.close();
+});
+
+test("native timing is bound to a selected worker and its foreground turn", async (t) => {
+  const report = {
+    status: "recorded",
+    sendMs: 20,
+    spans: [{ phase: "session.timing.context_assembly", startMs: 30, durationMs: 10 }],
+  };
+  for (const traceSdk of [undefined, true] as const) {
+    await t.test(traceSdk ? "selected" : "unselected", async (child) => {
+      let pendingCompletion: { type: "complete"; turnId: string; text: string } | undefined;
+      let opened = false;
+      const { broker } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true };
+          case "workspace.open":
+            return { opened: true };
+          case "native.start":
+            assert.equal(request.traceSdk, traceSdk);
+            return { accepted: true };
+          case "native.exchange":
+            if (request.frame?.type === "open") {
+              assert.ok(!("traceSdk" in request.frame));
+              opened = true;
+              return { admitted: true, frame: { type: "ready", traceSdk } };
+            }
+            if (request.frame?.type === "turn") {
+              const { turnId } = request.frame;
+              pendingCompletion = { type: "complete", turnId, text: "Done." };
+              return { admitted: true, frame: { type: "sdkTiming", turnId, report } };
+            }
+            return { admitted: true, frame: opened ? pendingCompletion : null };
+          default:
+            return undefined;
+        }
+      });
+      child.after(() => broker.shutdown());
+      const { scope } = invocation();
+      const session = await broker.openNativeCopilot(scope, {
+        type: "open",
+        sessionId: randomUUID(),
+        model: "fixture",
+        github: { kind: "member-oauth", token: "gho_synthetic" },
+        sparky: null,
+        traceSdk,
+      });
+      const received: unknown[] = [];
+      const turn = session.send({
+        turn: { model: "fixture", prompt: "Hello.", tools: [] },
+        authority: scope,
+        onEvent(event) {
+          if (event.type === "sdkTiming") {
+            received.push(event.report);
+          }
+        },
+        onTool() {
+          assert.fail("No tool was requested.");
+        },
+      });
+      if (traceSdk) {
+        assert.deepEqual(await turn, { type: "complete", text: "Done." });
+        assert.deepEqual(received, [report]);
+        await session.close();
+      } else {
+        await assert.rejects(turn, { reason: "invalid-request" });
+        assert.deepEqual(received, []);
+      }
+    });
+  }
 });
 
 test("cancelling the first native workspace waiter releases the next waiter", async (t) => {
@@ -483,7 +567,6 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     return undefined;
   });
   t.after(() => broker.shutdown());
-  const setupStages: string[] = [];
   const session = await broker.openNativeCopilot(
     scope,
     {
@@ -498,9 +581,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
       model: "fixture",
       resolveCredential: async () => secret,
     },
-    (stage) => setupStages.push(stage),
   );
-  assert.deepEqual(setupStages, ["nativeWorkspaceReady", "nativeWorkerReady", "nativeSdkReady"]);
   let usageEvents = 0;
   const reasoning: string[] = [];
   const input: Parameters<typeof session.send>[0] = {

@@ -257,6 +257,7 @@ export type ProtectedTurn = {
   ownerEmbeddedRule?: OwnerRouteRule;
   nativeHistory?: readonly ProtectedMessage[];
   nativeOwner?: true;
+  traceNativeSdk?: true;
   assertNativePrimaryAccount?: () => void;
   prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
   /** Owner connector reads for native chats; never set for isolated automations. */
@@ -323,6 +324,7 @@ export type ProtectedTurn = {
   markTiming: (phase: "providerRequestStartMs" | "firstProviderOutputMs") => void;
   markStep: (step: ProtectedTurnMark) => void;
   noteTiming?: ProtectedTurnTimer["note"];
+  noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
   /** Reports one finished tool call of the turn or of a specialist it started. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
   scriptEvidence?: Pick<

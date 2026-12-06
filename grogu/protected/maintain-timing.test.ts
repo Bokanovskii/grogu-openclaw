@@ -150,6 +150,11 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   const stateDir = path.join(home, "state");
   await mkdir(path.join(stateDir, "logs"), { recursive: true });
   t.after(() => rm(home, { recursive: true, force: true }));
+  const nativeSdk = {
+    status: "recorded",
+    sendMs: 15,
+    spans: [{ phase: "session.timing.model_websocket_connect", startMs: 40, durationMs: 8 }],
+  };
   const records = Array.from({ length: 25 }, (_, accessChecks) =>
     JSON.stringify({
       admissionMs: 1,
@@ -167,6 +172,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             turnOrdinal: 7,
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
+            nativeSdk,
             admissionSteps: {
               storedAccount: { wallMs: 42, loopStallMs: 9, raw: "do-not-export" },
               copilotCatalog: { wallMs: 3, loopStallMs: "private text" },
@@ -188,7 +194,15 @@ void test("maintenance returns only recent timing fields and allowlisted script 
           }
         : {}),
       ...(accessChecks === 23
-        ? { outcome: "private text", activeTurns: -1, marks: "private text" }
+        ? {
+            outcome: "private text",
+            activeTurns: -1,
+            marks: "private text",
+            nativeSdk: {
+              ...nativeSdk,
+              spans: [{ ...nativeSdk.spans[0], attributes: "do-not-export" }],
+            },
+          }
         : {}),
     }),
   );
@@ -257,6 +271,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       called: ["script_execute"],
       workerOutcome: "exited",
     },
+    nativeSdk,
   });
   assert.deepEqual(Object.keys(record(19)).slice(timingKeys.length), [
     "outcome",
@@ -266,6 +281,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     "admissionSteps",
     "marks",
     "scripts",
+    "nativeSdk",
   ]);
   await writeFile(path.join(stateDir, "logs", "runtime.stdout.log"), "unrelated log text\n");
   const empty = run();

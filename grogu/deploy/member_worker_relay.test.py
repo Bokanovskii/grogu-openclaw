@@ -42,6 +42,15 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_native_sdk_timing_is_opt_in_at_launch_only(self):
+        start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                        traceSdk=True)
+        self.assertEqual(protocol.validate_request(start), start)
+        for invalid in ({**start, "traceSdk": False}, {**start, "traceSdk": 1},
+                        {**start, "op": "workspace.status"}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request(invalid)
+
     def test_native_sdk_prepare_requires_literal_true_on_open(self):
         opening = {"type": "open", "sessionId": REQUEST_ID, "model": "gpt-6-luna",
                    "github": None, "sparky": None, "prepareSdk": True}

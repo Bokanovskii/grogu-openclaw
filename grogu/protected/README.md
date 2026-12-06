@@ -3358,7 +3358,9 @@ reasoning, or tool input), and `childTextEnqueued` marks the first child text th
 server sends to an attached stream. It does not confirm receipt by the browser.
 Native turns mark when host tools and the prompt are ready, when the scratch
 workspace and worker socket are ready, and when the SDK session acknowledges
-open. These are host-observed steps and include control-channel polling.
+open. `nativeStartAccepted` marks the worker's acknowledgement of the start
+request, after any capacity retries. The next gap, to `nativeWorkerReady`,
+includes waiting for worker admission and polling the control channel.
 Native turns with a configured provider reuse the confined model runtime
 prepared at listener startup. Each turn still admits its own host tools and
 checks its current authority. If the shared runtime is unavailable, the turn
@@ -3374,6 +3376,15 @@ nonempty text delta. It excludes tool setup before the send.
 and `0` if the SDK reports that it did not. `nativeFirstRequestWsFallbackMs`
 reports the elapsed time of a WebSocket attempt that fell back during that call.
 The runtime omits measurements that it does not receive.
+
+An authenticated owner test request can add `X-Alcove-Native-SDK-Timing: 1` to
+trace one native GitHub Copilot turn. Other requests do not enable tracing.
+The trace leaves tools and model settings unchanged. The SDK writes without
+content capture to memory-backed scratch private to that worker. The worker
+removes the raw trace and sends only fixed phase names and elapsed times.
+`nativeSdk.sendMs` and span start times use the same worker startup clock.
+Spans can overlap. A phase that does not appear was not measured.
+If no trace was collected, the report records `unavailable`.
 Install a host that accepts `sdkFirstTextMs` before you activate worker media
 that sends it. The new host accepts older worker media without this field.
 `modelRequests` counts the turn's finished model requests (the turn itself plus
@@ -3418,8 +3429,8 @@ The field does not contain prompts, arguments, output, or user identifiers.
 
 On the macOS host, the operator can read up to 20 recent timing records with
 `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run turn-timings`.
-The command returns only the numeric timing fields, the fixed outcome, and the
-fixed step names. It prints nothing when no recent records are available.
+The command returns only numeric timing fields, fixed outcomes, and allowlisted
+step and trace names. It prints nothing when no recent records are available.
 
 When the runtime fails to start, it writes two lines to its stderr log. The first is
 the fixed guidance. The second starts with `Startup failure:`. It names each error in

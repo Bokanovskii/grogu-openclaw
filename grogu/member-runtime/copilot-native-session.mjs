@@ -263,7 +263,7 @@ function observeTools(turnId, nativeBrowserServer, publish) {
   };
 }
 
-export async function runNativeCopilotSocket(socket) {
+export async function runNativeCopilotSocket(socket, traceSdk = false) {
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
   socket.once("close", cancel);
@@ -275,6 +275,8 @@ export async function runNativeCopilotSocket(socket) {
   let active;
   let pendingImages;
   let githubToken;
+  let sdkTiming;
+  let tracingSettled = false;
   try {
     await once(socket, "connect");
     // The relay authenticates this process before the SDK can delay startup.
@@ -291,7 +293,16 @@ export async function runNativeCopilotSocket(socket) {
       return;
     }
     const directory = process.cwd();
-    runtime = prepareNativeCopilotRuntime(directory);
+    if (traceSdk) {
+      const { createNativeSdkTiming } = await import("./copilot-sdk-timing.mjs");
+      try {
+        // Docker gives each job its own memory-backed /dev/shm, outside the reusable workspace.
+        sdkTiming = await createNativeSdkTiming("/dev/shm");
+      } catch {
+        process.stderr.write("Native SDK timing scratch is unavailable.\n");
+      }
+    }
+    runtime = prepareNativeCopilotRuntime(directory, sdkTiming?.telemetry);
     for await (const frame of readFrames(socket)) {
       if (!frame || typeof frame !== "object") {
         throw new Error("Invalid native session request.");
@@ -337,6 +348,7 @@ export async function runNativeCopilotSocket(socket) {
           reasoningSummaries: true,
           streamReasoning: true,
           ...(frame.prepareSdk && { prepareSdk: true }),
+          ...(traceSdk && { traceSdk: true }),
         });
         continue;
       }
@@ -400,6 +412,7 @@ export async function runNativeCopilotSocket(socket) {
       if (
         frame.type !== "turn" ||
         turn ||
+        tracingSettled ||
         !isId(frame.turnId) ||
         !isModel(frame.model) ||
         (frame.reasoningEffort !== undefined && !isId(frame.reasoningEffort)) ||
@@ -419,6 +432,24 @@ export async function runNativeCopilotSocket(socket) {
       const attachments = pendingImages?.blobs;
       pendingImages = undefined;
       turn = accepted;
+      const sendMs = sdkTiming?.startSend();
+      const finishTiming = async () => {
+        tracingSettled = true;
+        let report;
+        try {
+          // The SDK flushes the local exporter when the owned runtime stops.
+          await session.close();
+          report = await sdkTiming?.report(sendMs);
+        } catch {
+          report = undefined;
+        }
+        lifetime.signal.throwIfAborted();
+        writeFrame(socket, {
+          type: "sdkTiming",
+          turnId: accepted.id,
+          report: report ?? { status: "unavailable" },
+        });
+      };
       active = session
         .send({
           model: frame.model,
@@ -444,11 +475,17 @@ export async function runNativeCopilotSocket(socket) {
           async (text) => {
             // The SDK can finish at [DONE] before the host ends its bound response.
             await sparky?.waitForEnd(accepted.id);
+            if (traceSdk) {
+              await finishTiming();
+            }
             lifetime.signal.throwIfAborted();
             turn = undefined;
             writeFrame(socket, { type: "complete", turnId: accepted.id, text });
           },
-          (error) => {
+          async (error) => {
+            if (traceSdk && !lifetime.signal.aborted) {
+              await finishTiming();
+            }
             if (lifetime.signal.aborted) {
               throw error;
             }
@@ -485,6 +522,9 @@ export async function runNativeCopilotSocket(socket) {
       try {
         await sparky?.close();
       } finally {
+        await sdkTiming?.dispose().catch(() => {
+          process.stderr.write("Native SDK timing scratch could not be removed.\n");
+        });
         socket.destroy();
       }
     }
@@ -493,7 +533,10 @@ export async function runNativeCopilotSocket(socket) {
 
 if (import.meta.main) {
   try {
-    await runNativeCopilotSocket(createConnection("/run/grogu-copilot-session.sock"));
+    await runNativeCopilotSocket(
+      createConnection("/run/grogu-copilot-session.sock"),
+      process.env.GROGU_NATIVE_SDK_TIMING === "1",
+    );
   } catch {
     process.stderr.write("Native Copilot session did not settle normally.\n");
     process.exitCode = 1;

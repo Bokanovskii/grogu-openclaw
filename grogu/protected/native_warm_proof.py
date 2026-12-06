@@ -15,15 +15,13 @@ def read_traces(lines):
         record = json.loads(line)
         if "nativeSdk" not in record:
             continue
-        ordinal = record["turnOrdinal"]
-        require(ordinal not in traces or traces[ordinal] == record,
-                "An ordinal changed across snapshots; check whether the host restarted.")
-        traces[ordinal] = record
-    return traces
+        # Ordinals reset on restart. Only identical records are safe to coalesce.
+        traces[json.dumps(record, sort_keys=True)] = record
+    return traces.values()
 
 
 def check_trace(row, traces):
-    eligible = [record for record in traces.values()
+    eligible = [record for record in traces
                 if record["completionMs"] is not None and record["admissionMs"] is not None
                 and abs(record["finishedAtSec"] * 1000 - row["settledAtUnixMs"]) <= 1500
                 and abs(record["finishedAtSec"] * 1000 - record["completionMs"]

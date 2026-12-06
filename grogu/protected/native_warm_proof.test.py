@@ -17,7 +17,7 @@ class NativeWarmProofTest(unittest.TestCase):
             "nativeSdk": {"status": "recorded"},
             "marks": {"nativeWorkerReady": 200},
         }
-        other = {**matching, "turnOrdinal": 1, "finishedAtSec": 16,
+        other = {**matching, "finishedAtSec": 16,
                  "marks": {"nativeHotClaimed": 100}}
         checker = [sys.executable, "-B", "-I", str(Path(__file__).with_name("native_warm_proof.py"))]
 
@@ -33,8 +33,12 @@ class NativeWarmProofTest(unittest.TestCase):
         missed = check(other, matching)
         self.assertEqual(missed.returncode, 1)
         self.assertIn("actual native promotion disagree", missed.stderr)
-        confirmed = check(other, {**matching, "marks": {"nativeHotClaimed": 100}})
+        promoted = {**matching, "marks": {"nativeHotClaimed": 100}}
+        confirmed = check(other, promoted, promoted)
         self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
+        ambiguous = check(promoted, {**promoted, "finishedAtSec": 22})
+        self.assertEqual(ambiguous.returncode, 1)
+        self.assertIn("not exactly one traced record", ambiguous.stderr)
 
 
 if __name__ == "__main__":

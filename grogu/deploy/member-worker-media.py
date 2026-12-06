@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -54,12 +55,13 @@ COPILOT_RELAY_SOURCE = (
     },
 )
 SERVICE_RELAY_SOURCE = (
-    "48282ea410c2419b6bed7c1f8050e1eb20e58e1a",
+    "d8dc4a23bf5b90dea2249953f4e6ee8e65a6faf0",
     {
         **RELAY_SOURCE_PINS,
-        "member_worker_relay.py": "70c116d77f9003b6c3f5c93c2bcd4e7ab984a47b16cc7a154d2bcd69e55a7124",
-        "member_worker_relay_engine.py": "6e52dec6ca48e37afc7530c772744d6298cecf6574946890295815485bf5482b",
-        "member_worker_relay_protocol.py": "327dff4a193b92feadc197e10830511c14c0766c9dbe89f43098e0a6b3672def",
+        "member_worker_resources.py": "732d31973ef37a7b8e13d287d827921dae095222a27b30ad96a064174845de69",
+        "member_worker_relay.py": "cb1531e56f20f5733e8929a69f4529b94b8868ad9a6e7734bf249b994efbf032",
+        "member_worker_relay_engine.py": "46ef6f54c61b5a5a813104b11eec2c89427497b0fc547a2c993dd52ab7d5c9d1",
+        "member_worker_relay_protocol.py": "9b8960686b49dd082b7edb5cc25e7f7f59ad3c1a332012d0805f0d4a191e201f",
         "member_worker_relay_ipc.py": "00941e26e12df8e19f26be6e58c395f70e5efde9b42852baecf090489c11f5a6",
     },
 )
@@ -153,9 +155,15 @@ def fetch_relay_sources(owner, revision, pins, *, owner_copilot=False):
 
 
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
-            browser_proof_artifact=None, *, copilot_control_proof=False, owner_copilot=False):
+            browser_proof_artifact=None, *, copilot_control_proof=False, owner_copilot=False,
+            live_image_digest=None):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise ValueError("Use the native operator Mac without sudo.")
+    if operation == "service":
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", live_image_digest or ""):
+            raise ValueError("Service media requires the exact live OCI image digest.")
+    elif live_image_digest is not None:
+        raise ValueError("Only service media accepts a live image digest.")
     if browser_proof_artifact is not None:
         if operation != "relay-proof":
             raise ValueError("The fixed browser artifact is only for operator relay-proof.")
@@ -291,6 +299,8 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
             "operation": operation, "files": files}
     if image_digest:
         data["imageDigest"] = image_digest
+    if production:
+        data["liveImageDigest"] = live_image_digest
     if copilot_control_proof or owner_copilot:
         data["copilotControlProof"] = True
     if owner_copilot:
@@ -384,6 +394,8 @@ if __name__ == "__main__":
     parser.add_argument("--inputs-sha256")
     parser.add_argument("--recipe", type=Path)
     parser.add_argument("--image-digest")
+    parser.add_argument("--live-image-digest",
+                        help="Exact installed OCI digest, or the target digest for a fresh install.")
     parser.add_argument("--browser-proof-artifact", type=Path,
                         help="Exact admitted per-job browser artifact; operator relay-proof only.")
     parser.add_argument("--copilot-control-proof", action="store_true",
@@ -395,7 +407,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if (args.refresh_seed or args.export_plan) and (args.inputs or args.inputs_sha256 or args.recipe
-                                                      or args.image_digest or args.browser_proof_artifact
+                                                      or args.image_digest or args.live_image_digest
+                                                      or args.browser_proof_artifact
                                                       or args.copilot_control_proof or args.owner_copilot):
             raise ValueError("Seed refresh and plan export do not accept build inputs.")
         if args.export_plan:
@@ -407,6 +420,7 @@ if __name__ == "__main__":
         else:
             prepare(args.stage, args.operation, args.inputs, args.inputs_sha256, args.recipe,
                     args.image_digest, args.browser_proof_artifact,
-                    copilot_control_proof=args.copilot_control_proof, owner_copilot=args.owner_copilot)
+                    copilot_control_proof=args.copilot_control_proof, owner_copilot=args.owner_copilot,
+                    live_image_digest=args.live_image_digest)
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"Control media preparation failed: {error}")

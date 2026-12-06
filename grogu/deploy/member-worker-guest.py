@@ -341,6 +341,8 @@ def verify_media():
                              and data.get("copilotControlProof") is True)
     OWNER_COPILOT = production and data.get("ownerCopilot") is True
     keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service") else set())
+    if production:
+        keys.add("liveImageDigest")
     if COPILOT_CONTROL_PROOF:
         keys.add("copilotControlProof")
     if OWNER_COPILOT:
@@ -349,6 +351,12 @@ def verify_media():
             and data["kind"] == ("member-worker-service-v1" if production else "grogu-trusted-build-v1")
             and data["operation"] == OPERATION,
             "Unknown control media kind or operation.")
+    live_image = None
+    if production:
+        live_digest = data["liveImageDigest"]
+        require(isinstance(live_digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", live_digest),
+                "Service media lacks its exact live image digest.")
+        live_image = f"{RUNTIME_IMAGE_NAME}@{live_digest}"
     expected = {"docker.tgz", "buildkit.tgz", "seccomp.json"}
     if OPERATION in ("apt-plan", "runtime"):
         expected |= {"inputs.tar", "recipe.tar"}
@@ -377,6 +385,7 @@ def verify_media():
                 "Control artifact failed its byte/digest contract.")
         total += descriptor["bytes"]
     require(total <= ARTIFACT_LIMIT, "Combined media exceeds 2 GiB.")
+    return live_image
 
 
 def launch(args, ready):
@@ -469,7 +478,7 @@ def bootstrap():
     EVIDENCE["filesystemBytes"] = os.statvfs("/").f_blocks * os.statvfs("/").f_frsize
     require(EVIDENCE["filesystemBytes"] > 7 * 1024**3, "ext4 did not fill the fixed device.")
     require(Path("/sys/fs/cgroup/cgroup.controllers").is_file(), "Unified cgroup v2 is required.")
-    verify_media()
+    live_image = verify_media()
     EVIDENCE["mediaManifestSHA256"] = MANIFEST_SHA
     ROOT.mkdir(mode=0o700, exist_ok=production)
     if production:
@@ -528,6 +537,7 @@ def bootstrap():
     EVIDENCE["aggregate"] = {name: (CGROUP / name).read_text().strip()
                              for name in ("cpu.max", "memory.max", "memory.swap.max", "io.max")}
     EVIDENCE["device"] = device
+    return live_image
 
 
 def install_browser_profile():
@@ -773,16 +783,17 @@ def import_runtime(archive, image_digest, inventory=True):
     return image_ref
 
 
-def prune_service_images(current):
+def prune_service_images(retained):
     # An interrupted boot can leave stored containers referencing an older image.
     if (execute(docker("ps", "--all", "--quiet"))[1].strip()
             or execute(ctr("containers", "list", "--quiet"))[1].strip()):
         return False
     pattern = re.escape(RUNTIME_IMAGE_NAME.encode()) + rb"@sha256:[0-9a-f]{64}"
+    retained_bytes = {ref.encode("ascii") for ref in retained}
     obsolete = [
         ref.decode("ascii")
         for ref in execute(ctr("images", "list", "--quiet"))[1].splitlines()
-        if re.fullmatch(pattern, ref) and ref != current.encode("ascii")
+        if re.fullmatch(pattern, ref) and ref not in retained_bytes
     ]
     if obsolete:
         execute(ctr("images", "rm", "--sync", *obsolete), seconds=30)
@@ -1143,6 +1154,7 @@ class GuestBoot:
         self.cleanup_thread = None
         self.cleanup_sequence = 0
         self.cleanup_result = "pending"
+        self.retained_images = frozenset()
         self.deadline = time.monotonic() + 120
 
     def maintenance_tick(self):
@@ -1164,7 +1176,7 @@ class GuestBoot:
             except (OSError, ValueError, subprocess.SubprocessError):
                 result = "failed"
         try:
-            if not self.relay.prune_idle_images(lambda: prune_service_images(self.pins["image"])):
+            if not self.relay.prune_idle_images(lambda: prune_service_images(self.retained_images)):
                 if result == "ok":
                     result = "busy"
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -1288,7 +1300,7 @@ class GuestBoot:
             END = self.deadline
             execute(["systemctl", "restart", "systemd-journald.service"], seconds=10)
             execute(["systemd-tmpfiles", "--remove", SERVICE_TMPFILES], seconds=10)
-            bootstrap()
+            live_image = bootstrap()
             phase = "media"
             require(IMAGE_DIGEST == self.pins["image"].split("@", 1)[1]
                     and EVIDENCE["seccompSHA256"] == self.pins["seccompSha256"],
@@ -1302,12 +1314,13 @@ class GuestBoot:
             inspect_service_oci(archive, IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
             image = self.pins["image"]
+            retained_images = frozenset({image, live_image})
 
             def prepare_image():
                 nonlocal phase
                 phase = "image-import"
                 require(self.initializing(), "Guest initialization lost its boot authority.")
-                prune_service_images(image)
+                prune_service_images(retained_images)
                 _, refs = execute(ctr("images", "list", "--quiet"))
                 if image.encode("ascii") not in refs.splitlines():
                     # The local importer can stage identical blobs before deduplicating them.
@@ -1337,6 +1350,7 @@ class GuestBoot:
                 if death is not None:
                     death.stage = "ready"
                 END = float("inf")
+                self.retained_images = retained_images
                 self.phase = "ready"
                 engine = None
         except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError,

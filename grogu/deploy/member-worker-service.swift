@@ -946,7 +946,7 @@ final class WorkerService: VMOwner {
   private var balloonUnsettled = 0
   private var maintenanceConnection: VZVirtioSocketConnection?
   private var maintenanceSequence = 0
-  private var lowGuestDisk = false
+  private var guestDiskWarnings = GuestDiskWarnings()
   private var maintenanceProbeFailed = false
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
@@ -1022,14 +1022,20 @@ final class WorkerService: VMOwner {
           "Guest disk cleanup: \(status.result.rawValue, privacy: .public); \(status.freeBytes, privacy: .public) bytes free.")
       }
     }
-    let low = status.freeBytes < 1_073_741_824
-    if low && !lowGuestDisk {
-      maintenanceLog.error(
-        "Guest disk below 1 GiB; \(status.freeBytes, privacy: .public) bytes free. Check guest disk cleanup.")
-    } else if !low && lowGuestDisk {
+    let warnings = guestDiskWarnings.sample(freeBytes: status.freeBytes)
+    for tier in warnings.due {
+      switch tier {
+      case .warning:
+        maintenanceLog.notice(
+          "Guest disk below 1 GiB; \(status.freeBytes, privacy: .public) bytes free. Check guest disk cleanup before updating.")
+      case .critical:
+        maintenanceLog.error(
+          "Guest disk below 768 MiB; \(status.freeBytes, privacy: .public) bytes free. An image update may not fit.")
+      }
+    }
+    if warnings.recovered {
       maintenanceLog.notice("Guest disk recovered above the warning threshold.")
     }
-    lowGuestDisk = low
   }
 
   func scheduleMaintenanceProbe() {

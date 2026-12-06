@@ -1183,10 +1183,69 @@ class BootstrapTests(unittest.TestCase):
                     (layout / "index.json").write_text(json.dumps({"manifests": [manifest]}))
                     if peak:
                         with self.assertRaisesRegex(ValueError, "unqualified native workspace peak"):
-                            control.inspect_oci(layout, unmeasured=True)
+                            control.runtime_payload(control.inspect_oci(layout)[1], "")
                     else:
-                        self.assertEqual(control.inspect_oci(layout, unmeasured=True),
-                                         manifest["digest"])
+                        self.assertEqual(control.runtime_payload(control.inspect_oci(layout)[1], ""),
+                                         {"architecture": "arm64", "os": "linux",
+                                          "config": {"Labels": {}}})
+
+    def test_qualification_uses_the_peak_from_the_exact_measured_oci(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context = Path(directory)
+            image = "sha256:" + "1" * 64
+            inputs = "2" * 64
+            seal = "3" * 64
+            memory = {"peakBytes": 210 * 1024**2, "memoryEvents": {"oom": 0, "oom_kill": 0}}
+            sample = {"phase": "turn-complete", "session": memory, "aggregate": memory}
+            config = {"rootfs": {"diff_ids": ["sha256:" + "4" * 64]},
+                      "config": {"Env": ["HOME=/work/home"], "Labels": {}}}
+            control_archive = context / "control.iso"
+            manifest = json.dumps({
+                "kind": "member-worker-service-v1", "operation": "service", "imageDigest": image,
+                "files": {"inputs.tar": {"sha256": inputs}},
+            }).encode()
+            with tarfile.open(control_archive, "w") as archive:
+                entry = tarfile.TarInfo("manifest.json")
+                entry.size = len(manifest)
+                archive.addfile(entry, io.BytesIO(manifest))
+            receipt = {"nativeMeasurement": {
+                "image": retained_proof.native_measurement_image(control_archive),
+                "baseline": {"shutdownExitCode": 143},
+                "measure": {"manifestSha256": seal, "shutdownExitCode": 143,
+                            "overload": {"completed": 2}, "resources": [sample] * 17},
+            }}
+
+            def write_plan():
+                measurement = context / "native-measurement.json"
+                measurement.write_text(json.dumps(receipt))
+                (context / "qualification.json").write_text(json.dumps({
+                    "sourceImageDigest": image, "sourceArchiveSHA256": inputs,
+                    "measurementSHA256": control.sha(measurement), "measuredSealSHA256": seal,
+                }))
+
+            write_plan()
+            with patch.object(control, "OPERATION", "runtime", create=True), \
+                 patch.object(control, "EVIDENCE", {}) as evidence, \
+                 patch.object(control, "inspect_service_oci", return_value=(image, config)) as inspect, \
+                 patch.object(control, "import_oci") as import_image, \
+                 patch.object(control, "execute"):
+                peak, payload = control.prepare_qualification(context, inputs)
+                self.assertEqual(evidence["nativeWorkspaceQualification"]["peakBytes"], 210 * 1024**2)
+                recipe = (context / "Dockerfile").read_text()
+                self.assertIn(f"@{image} AS runtime", recipe)
+                self.assertIn(f'LABEL ai.grogu.native-workspace-peak-bytes="{210 * 1024**2}"', recipe)
+                self.assertEqual(control.runtime_payload({
+                    **config, "history": [{"empty_layer": True}],
+                    "config": {**config["config"], "Labels": {control.WORKSPACE_PEAK_LABEL: peak}},
+                }, peak), payload)
+                inspect.assert_called_once_with(control.MEDIA / "inputs.tar", image)
+                import_image.assert_called_once()
+
+                receipt["nativeMeasurement"]["image"]["digest"] = "sha256:" + "5" * 64
+                write_plan()
+                with self.assertRaisesRegex(ValueError, "exact completed measurement pair"):
+                    control.prepare_qualification(context, inputs)
+                import_image.assert_called_once()
 
     def test_oci_import_refuses_changed_blob_and_outside_descriptor(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1205,7 +1264,7 @@ class BootstrapTests(unittest.TestCase):
                 {"digest": "sha256:" + manifest_sha, "size": len(manifest),
                  "platform": {"os": "linux", "architecture": "arm64"}}
             ]}))
-            self.assertEqual(control.inspect_oci(layout, "sha256:" + manifest_sha),
+            self.assertEqual(control.inspect_oci(layout, "sha256:" + manifest_sha)[0],
                              "sha256:" + manifest_sha)
             archive_path = Path(directory) / "control-inputs.tar"
 
@@ -1215,7 +1274,7 @@ class BootstrapTests(unittest.TestCase):
                         archive.add(entry, arcname=entry.name)
 
             archive_layout()
-            self.assertEqual(control.inspect_service_oci(archive_path, "sha256:" + manifest_sha),
+            self.assertEqual(control.inspect_service_oci(archive_path, "sha256:" + manifest_sha)[0],
                              "sha256:" + manifest_sha)
             with self.assertRaisesRegex(ValueError, "The base digest changed"):
                 control.inspect_oci(layout, "sha256:" + config_sha)

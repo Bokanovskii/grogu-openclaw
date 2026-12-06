@@ -237,6 +237,17 @@ An unconfirmed stop records its native PID and preserves `run/` for inspection.
 Inspect a failed result instead of replaying it.
 Keep only files needed by active review or handoff.
 
+For a measured native runtime, give the same `runtime` operation the verified
+unmeasured OCI as `--inputs` and a reviewed qualification archive as `--recipe`.
+The archive contains only `native-measurement.json` (the completed sealed pair
+receipt with its exact input image digest and archive SHA-256) and
+`qualification.json` (`sourceImageDigest`, `sourceArchiveSHA256`,
+`measurementSHA256`, and `measuredSealSHA256`). The build checks that the receipt
+matches the input, derives the label from the highest observed workspace peak,
+and runs a BuildKit label-only build on that input by digest. It refuses output
+if the root filesystem or runtime configuration changes beyond that label.
+Keep ordinary recipe builds unmeasured. Do not apply a peak from an older image.
+
 The separate `proof` operation imports that exact archive without rebuilding it.
 It runs fixed synthetic container jobs and the image owner's content/sandbox smoke.
 It does not add a member-facing execution API.

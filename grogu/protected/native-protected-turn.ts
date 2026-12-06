@@ -648,6 +648,19 @@ export async function runNativeProtectedTurn(options: {
           } as const
         )[hot.outcome],
       );
+      if (hot.outcome === "no-lease" && hot.reason) {
+        turn.markStep(
+          (
+            {
+              "host-busy": "nativeHotMissNoLeaseHostBusy",
+              unavailable: "nativeHotMissNoLeaseUnavailable",
+              capacity: "nativeHotMissNoLeaseCapacity",
+              "not-ready": "nativeHotMissNoLeaseNotReady",
+              "start-failed": "nativeHotMissNoLeaseStartFailed",
+            } as const
+          )[hot.reason],
+        );
+      }
     }
     const sessionId = randomUUID();
     const session = await openSession(sessionId, binding ? "seed" : undefined);

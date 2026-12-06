@@ -13,6 +13,7 @@ import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { loadGuestBrowserModule, validateGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
+  MemberWorkerFailure,
   OWNER_WORKER_EXTENDED_PROMPT,
   type MemberWorkerControl,
   type MemberWorkerRequest,
@@ -245,6 +246,8 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
   const warmStarted = Promise.withResolvers<void>();
   const finishWarmOpen = Promise.withResolvers<void>();
   let holdWarmOpen = true;
+  let openFailure: "capacity" | "not-ready" | undefined;
+  let failStart = false;
   let claimResult: "claimed" | "unready" | "disconnected" = "claimed";
   let closeUnavailable = false;
   const { broker, calls, errors } = fixture(async (request) => {
@@ -252,12 +255,18 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
       case "readiness.native":
         return { ready: true, warmAdmission: true };
       case "workspace.open":
+        if (request.priority === "warm" && openFailure) {
+          throw new MemberWorkerFailure(openFailure, request.op);
+        }
         if (request.priority === "warm" && holdWarmOpen) {
           warmStarted.resolve();
           await finishWarmOpen.promise;
         }
         return { opened: true };
       case "native.start":
+        if (failStart) {
+          throw new MemberWorkerFailure("execution-failed", request.op);
+        }
         return { accepted: true };
       case "native.claim":
         if (claimResult === "disconnected") {
@@ -306,6 +315,12 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
   };
   broker.requestHot(scope, "binding", opening.model, github);
   await warmStarted.promise;
+  const secondScope = { ...scope, sessionId: randomUUID() };
+  broker.requestHot(secondScope, "binding", opening.model, github);
+  assert.deepEqual(broker.takeReadyHot(secondScope, "binding", opening.model, github), {
+    outcome: "no-lease",
+    reason: "host-busy",
+  });
   for (let index = 0; index < 5; index++) {
     broker.requestHot({ ...scope, sessionId: randomUUID() }, "binding", opening.model, github);
   }
@@ -318,6 +333,32 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
   holdWarmOpen = false;
   finishWarmOpen.resolve();
   await setImmediate();
+
+  for (const reason of ["capacity", "not-ready"] as const) {
+    openFailure = reason;
+    broker.requestHot(scope, "binding", opening.model, github);
+    await setImmediate();
+    assert.deepEqual(broker.takeReadyHot(scope, "binding", opening.model, github), {
+      outcome: "no-lease",
+      reason,
+    });
+    assert.deepEqual(broker.takeReadyHot(scope, "binding", opening.model, github), {
+      outcome: "no-lease",
+    });
+  }
+  openFailure = undefined;
+  failStart = true;
+  broker.requestHot(scope, "binding", opening.model, github);
+  await setImmediate();
+  assert.deepEqual(broker.takeReadyHot(scope, "other-binding", opening.model, github), {
+    outcome: "no-lease",
+  });
+  assert.deepEqual(broker.takeReadyHot(scope, "binding", opening.model, github), {
+    outcome: "no-lease",
+    reason: "start-failed",
+  });
+  assert.equal(errors.length, 1);
+  failStart = false;
 
   broker.requestHot(scope, "binding", opening.model, github);
   await setImmediate();

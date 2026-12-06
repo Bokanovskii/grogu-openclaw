@@ -110,7 +110,10 @@ without waiting for warm-up or its cleanup. An uncertain claim stops the turn
 rather than trying a second session.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing
 lease, pending preparation, a binding mismatch, or a confirmed guest refusal.
-The worker prepares at most one speculative session at a time. Cleanup retries
+For a missing lease, it records a matching recent admission or startup failure
+when one is available. The worker prepares at most one speculative session at a
+time. Warm and cold work use the same measured workspace footprint for memory
+admission. Foreground work can still preempt an idle warm workspace. Cleanup retries
 run outside Send. New drafts warm an ordinary SDK session without retained
 state, which first-turn admission cannot use. Existing chats can warm a
 retention-capable session if the guest supports it. Only an eligible Send can

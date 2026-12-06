@@ -70,8 +70,10 @@ enum RetainedWorkerProof {
         available: Int64(volume.f_bavail) * Int64(volume.f_bsize))
       try require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0, "The diagnostic listener is invalid.")
       let console = Pipe()
+      let nativeNetwork = phase == "next"
       let configuration = try makeConfiguration(stage: media,
-        disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true, production: true)
+        disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
+        production: true, nativeNetwork: nativeNetwork)
       guard let boot = configuration.bootLoader as? VZLinuxBootLoader else {
         throw WorkerError.refused("The retained boot configuration changed.")
       }
@@ -88,7 +90,7 @@ enum RetainedWorkerProof {
       if phase == "next" || previousOwnerMedia {
         boot.commandLine += " systemd.journald.forward_to_console=1"
       }
-      try validateIsolation(configuration, control: true)
+      try validateIsolation(configuration, control: true, nativeNetwork: nativeNetwork)
       let service = WorkerService(configuration: configuration, listener: listener, disk: disk,
         peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
       let capture = try ProofConsole(path: stage.appendingPathComponent("\(phase)-console.log").path)

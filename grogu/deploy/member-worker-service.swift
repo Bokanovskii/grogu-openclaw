@@ -1022,7 +1022,7 @@ final class WorkerService: VMOwner {
         let configuration = try makeConfiguration(
           stage: URL(fileURLWithPath: workerBase + "/payload"),
           disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
-          production: true)
+          production: true, nativeNetwork: true)
         let service = WorkerService(
           configuration: configuration, listener: listener, disk: disk,
           peer: peer, console: console)

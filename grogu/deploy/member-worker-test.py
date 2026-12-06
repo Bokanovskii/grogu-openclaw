@@ -82,7 +82,7 @@ class BootstrapTests(unittest.TestCase):
                 def exchange(op, **fields):
                     nonlocal provider_finished
                     calls.append(op)
-                    if op in ("readiness", "readiness.owner"):
+                    if op in ("readiness", "readiness.native", "readiness.owner"):
                         return {"ready": True}
                     if op == "workspace.open":
                         return {"opened": True}
@@ -115,6 +115,7 @@ class BootstrapTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(RuntimeError, "lost ordered text, usage, or completion"):
                             retained_proof.probe("next", child, True)
+                self.assertEqual(calls[:3], ["readiness", "readiness.native", "readiness.owner"])
                 self.assertEqual(calls[-1], "workspace.close")
 
     def test_browser_artifact_refuses_wrong_pin_size_links_and_modes_before_fetch(self):
@@ -529,9 +530,10 @@ class BootstrapTests(unittest.TestCase):
                 boot.sample = 1796000000000000000
                 relay = MagicMock()
                 engine = MagicMock()
+                create_engine = MagicMock(return_value=engine)
                 modules = {
                     "member_worker_relay": SimpleNamespace(Relay=relay),
-                    "member_worker_relay_engine": SimpleNamespace(Engine=lambda *_: engine),
+                    "member_worker_relay_engine": SimpleNamespace(Engine=create_engine),
                     "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
                 }
                 free = 16 * 1024**2 if failure == "space-floor" else 1024**3
@@ -539,6 +541,8 @@ class BootstrapTests(unittest.TestCase):
                         patch.object(control.shutil, "disk_usage", return_value=SimpleNamespace(free=free)), \
                         patch.multiple(control, execute=MagicMock(return_value=(0, b"")),
                                        bootstrap=MagicMock(), IMAGE_DIGEST=image,
+                                       native_network_requested=MagicMock(return_value=True),
+                                       install_native_job_network=MagicMock(return_value="grogu-native-jobs"),
                                        COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
                                        EVIDENCE={"seccompSHA256": seccomp},
                                        inspect_service_oci=MagicMock(),
@@ -565,6 +569,9 @@ class BootstrapTests(unittest.TestCase):
                             boot.reply({**ready, "control": True})
                 else:
                     self.assertEqual(boot.phase, "ready")
+                    create_engine.assert_called_once_with(
+                        image_ref, control.ROOT / "seccomp.json", seccomp,
+                        native_network="grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
                                                  **({"owner_turn": True} if seed else {}))
 
@@ -711,14 +718,17 @@ class BootstrapTests(unittest.TestCase):
             stage = Path(directory)
             identities = []
             bodies = []
+            network_configs = []
 
             def compose(args, **_):
                 seed = Path(args[-1])
                 identities.append((seed / "meta-data").read_text())
                 bodies.append((seed / "user-data").read_text())
+                network_configs.append((seed / "network-config").read_text())
                 Path(args[-2]).write_bytes(b"synthetic ISO")
 
             with patch.object(prepare.subprocess, "run", side_effect=compose):
+                prepare.write_seed(stage)
                 for manifest in ("a" * 64, "a" * 64, "b" * 64):
                     prepare.write_seed(stage, "service", manifest, relay_sources, "c" * 40)
                 prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
@@ -731,6 +741,10 @@ class BootstrapTests(unittest.TestCase):
                 owner_sources = {**relay_sources, adapter: Path(__file__).with_name(adapter).read_text()}
                 prepare.write_seed(stage, "service", "b" * 64, owner_sources, "c" * 40,
                                    owner_image=owner_image)
+            self.assertEqual(network_configs[0], "version: 2\nethernets: {}\n")
+            self.assertEqual(set(network_configs[1:]), {"version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"})
+            identities.pop(0)
+            bodies.pop(0)
             self.assertEqual(identities[0], identities[1])
             self.assertNotEqual(identities[0], identities[2])
             self.assertNotEqual(identities[0], "instance-id: member-worker-service-v1\n")

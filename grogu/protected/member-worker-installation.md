@@ -136,8 +136,16 @@ The prototype and finite operator command lines stay unchanged. This does not
 delete backups, create another cleanup scheduler, or change installed state.
 
 For replacement media, the production seed derives its NoCloud instance ID
-from the complete guest configuration. A changed seed runs the guest setup
-again on the retained disk. The native boot masks both legacy units,
+from the guest configuration and network seed. The production launcher adds
+one NAT interface, and the production seed configures IPv4 DHCP on `eth0`.
+Native job readiness requires the guest's admitted job network. Ordinary
+script containers stay networkless unless their existing policy admits a
+separate network bridge. Pair the launcher with the matching seed and relay;
+do not install it against older networkless media. The prototype and finite
+operator boots still have no NIC.
+
+A changed seed runs the guest setup again on the retained disk. The native boot
+masks both legacy units,
 `grogu-member-worker.service` and `grogu-member-runtime.service`, even if an
 older seed enabled them. Cloud-init queues the new service on every boot.
 The service waits for cloud-final to succeed, so it cannot start while
@@ -694,8 +702,9 @@ bash grogu/deploy/member-worker-build.sh "$stage" --retained-proof
 /usr/bin/python3 -B -I grogu/deploy/member-worker-retained-proof.py "$stage" "$reviewed_inputs" "$pins_sha"
 ```
 
-The diagnostic uses the real native boot protocol with a private operator peer,
-not the installed launchd socket or account. It requires the old guest to reach
+The diagnostic boots the old media without a NIC and requires native network
+readiness on the replacement boot. It uses the real boot protocol with a private
+operator peer, not the installed launchd socket or account. It requires the old guest to reach
 readiness without orchestration, then boots the replacement against the same
 disposable disk. It requires an ordered fixed Copilot stream, confirmed workspace
 and VM settlement, and disk removal for a passing receipt. Do not retry or remove

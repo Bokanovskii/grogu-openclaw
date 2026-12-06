@@ -7,7 +7,6 @@ import { reserveSeatsAeroUsage } from "./seats-aero-usage.js";
 import type { ProtectedTurn } from "./turns.js";
 
 const serverName = "alcove-travel-seats-aero";
-const scopes = "seats.reference.read seats.awards.read seats.awards.live";
 
 export type ProtectedTravelTool = ReturnType<typeof createSeatsAeroTool>;
 export type ProtectedTravelTurn = Pick<
@@ -19,17 +18,11 @@ export type ProtectedTravelTurn = Pick<
   | "travelEligible"
   | "privateReplay"
   | "automationDraft"
-  | "automationContextAccess"
 >;
 
 export function createProtectedTravelTools(stateDir: string) {
   return (turn: ProtectedTravelTurn): ProtectedTravelTool | undefined => {
-    if (
-      !turn.travelEligible ||
-      turn.privateReplay ||
-      turn.automationDraft ||
-      turn.automationContextAccess !== undefined
-    ) {
+    if (!turn.travelEligible || turn.privateReplay || turn.automationDraft) {
       return undefined;
     }
     return createSeatsAeroTool({
@@ -43,7 +36,6 @@ export function createProtectedTravelTools(stateDir: string) {
         turn.assertCurrent();
         return await resolveMcpOAuthAccessToken({
           identity: operatorMcpOAuthIdentity(serverName, seatsAeroEndpoint),
-          config: { scope: scopes },
           signal,
         });
       },
@@ -56,7 +48,12 @@ export function createProtectedTravelTools(stateDir: string) {
         assertCurrent();
         return await reserveSeatsAeroUsage(
           stateDir,
-          { profileId: turn.profileId, tool, live: tool === "live_search", now: Date.now() },
+          {
+            profileId: turn.profileId,
+            tool: tool ?? "discover",
+            live: tool !== undefined,
+            now: Date.now(),
+          },
           { assertCurrent, signal: invocation.signal },
         );
       },

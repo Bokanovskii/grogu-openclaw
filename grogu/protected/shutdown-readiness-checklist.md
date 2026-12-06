@@ -15,7 +15,10 @@ Keep the personal Gateway on until the owner approves shutdown. A passing chat j
 - [ ] Make sure that `web_fetch` succeeds on Yahoo. The larger-header fix is live, but Yahoo is unverified.
 - [x] Record elastic worker memory on live backend `fb926979`.
 - [x] Record all four passing browser checks. Composer focus starts warm-up, opening a chat alone does not, and the first send in a new chat can claim a ready session.
-- [x] Record current Luna new-chat timings on `ff7d3849` with frontend `b05ac097` and the qualified 512 MiB worker. The post-cutover Chromium and WebKit checks passed at both widths.
+- [x] Record Luna new-chat timings on the earlier `ff7d3849` release. The post-cutover Chromium and WebKit checks passed at both widths.
+- [x] Record the platform checks and Luna Medium smoke on `14b88356` with frontend `b05ac097` and worker `d45dcc00`. The reply saved, and a read after deletion confirmed the chat was gone.
+- [x] Record four passing live browser cases on `14b88356` and `b05ac097`. Saved replies and script output survived reload. The automation view used synthetic data.
+- [ ] Qualify latency on the current release. The separate run stopped at 8 of 10 samples and did not yield a valid p95.
 - [ ] Use a matched comparison before attributing any first-turn speedup to warm-up.
 - [x] Record the verified Automations UI and the successful manual run. The run left the queue after 779 ms and saved a native Luna reply without fallback.
 - [ ] Make sure that Sparky replies finish and are saved when worker cleanup is pending. The fix shipped with the current backend.

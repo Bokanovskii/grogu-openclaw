@@ -12,11 +12,15 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Current release and recovery
 
-Backend `ff7d3849`, frontend `b05ac097`, and the qualified 512 MiB worker went live at 15:36:20 UTC on December 6. Native chat resumed after the earlier guest disk outage.
+Backend `14b88356`, frontend `b05ac097`, and worker `d45dcc00` are live. Platform checks passed. One Luna Medium smoke test saved a complete reply. A versioned delete returned HTTP 200, and a follow-up read of the same chat returned HTTP 404. First paint took 11,098 ms in this single run. That is not a latency benchmark.
 
-All four browser checks passed after the cutover: Chromium and WebKit at 390 and 1280 pixels. On Luna, new-chat open took 39 ms at p50 and 55 ms at p95. Time to first text was 3,432 ms at p50 and 4,886 ms at p95. These figures describe this release, not a measured warm-up speedup.
+On `14b88356` and `b05ac097`, all four Chromium and WebKit journey cases passed from 17:04:13 to 17:04:58 UTC. All four exact replies survived reload. WebKit at 390 pixels also showed script stdout and exit status 0 after reload. The automation view used synthetic data. Both versioned deletes returned HTTP 200, and exact reads returned HTTP 404. No case retried, fell back, or hit an active route failure.
 
-A Sparky turn that requested GitHub tools fell back to another model. The cause is under investigation. That turn does not verify GitHub tools on Sparky.
+The separate latency run completed 8 of 10 planned samples. Seven used a prepared session. One warm request returned HTTP 204 without a worker lease ([#903](https://github.com/Bokanovskii/grogu-openclaw/pull/903)). No completed sample exceeded 5,036 ms. All eight replies saved and their test chats were cleaned up. The incomplete run does not yield a valid p95.
+
+On the earlier `ff7d3849` cutover with the qualified 512 MiB worker, all four browser checks passed: Chromium and WebKit at 390 and 1280 pixels. On Luna, new-chat open took 39 ms at p50 and 55 ms at p95. Time to first text was 3,432 ms at p50 and 4,886 ms at p95. These figures do not measure a warm-up speedup or qualify the current release.
+
+In that earlier release, a Sparky turn that requested GitHub tools fell back to another model. That turn does not verify GitHub tools on Sparky.
 
 Native scripts passed live verification. The tool row shows stdout and exit status ([#872](https://github.com/Bokanovskii/grogu-openclaw/pull/872)) and keeps them when the chat reopens ([#877](https://github.com/Bokanovskii/grogu-openclaw/pull/877)).
 

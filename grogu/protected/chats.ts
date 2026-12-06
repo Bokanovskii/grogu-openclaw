@@ -130,8 +130,8 @@ import {
 import {
   openCommittedSdkJournal,
   publishSdkJournalSnapshot,
-  readCommittedSdkJournalEvents,
   readCommittedSdkJournalImage,
+  readCommittedSdkJournalRecords,
 } from "./sdk-journal-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
@@ -812,7 +812,7 @@ export function createProtectedChats(options: {
       journal.generation,
       assertCurrent,
       async function* () {
-        yield* readCommittedSdkJournalEvents({ chatId: id, journal, files });
+        yield* readCommittedSdkJournalRecords({ chatId: id, journal, files });
         const current = await readEntry(authority, id);
         if (
           current.protectedSdkJournal?.generation !== journal.generation ||
@@ -1790,7 +1790,6 @@ export function createProtectedChats(options: {
       const current = await readEntry(authority, id);
       files.assertCurrent();
       if (
-        !bytes ||
         current.protectedSdkJournal?.generation !== journal.generation ||
         current.lifecycleRevision !== journal.lifecycleRevision
       ) {

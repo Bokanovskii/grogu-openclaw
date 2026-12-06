@@ -3,6 +3,11 @@ import { test } from "node:test";
 import { createSdkJournalProjectionCache, projectSdkJournal } from "./sdk-journal-projection.js";
 
 const chatId = "fixture-chat";
+const project = (events: unknown[]) =>
+  projectSdkJournal(
+    chatId,
+    events.map((event) => ({ event })),
+  );
 
 test("projects visible SDK turns and stable fork anchors without replay checkpoints", async () => {
   const user = {
@@ -15,7 +20,7 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
       transformedContent: "Do not publish the wire prompt.",
     },
   };
-  const result = await projectSdkJournal(chatId, [
+  const result = await project([
     user,
     {
       ...user,
@@ -56,7 +61,7 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     },
   ]);
   assert.deepEqual([...result.userEventByMessageId], [["member-message", "root-event"]]);
-  const failed = await projectSdkJournal(chatId, [
+  const failed = await project([
     user,
     {
       type: "assistant.message",
@@ -76,7 +81,7 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     text: "Partial text",
     status: "failed",
   });
-  const rejected = await projectSdkJournal(chatId, [
+  const rejected = await project([
     user,
     {
       type: "session.error",
@@ -90,7 +95,7 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     text: "",
     status: "failed",
   });
-  const interrupted = await projectSdkJournal(chatId, [
+  const interrupted = await project([
     user,
     { type: "assistant.turn_start", id: "active", data: { turnId: "3" } },
     { type: "abort", id: "cancelled", data: { reason: "user_initiated" } },
@@ -102,14 +107,14 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     text: "",
     status: "interrupted",
   });
-  const idleAbort = await projectSdkJournal(chatId, [
+  const idleAbort = await project([
     user,
     { type: "assistant.turn_start", id: "active", data: { turnId: "3" } },
     { type: "assistant.turn_end", id: "ended", data: { turnId: "3" } },
     { type: "abort", id: "unbound", data: { reason: "user_initiated" } },
   ]);
   assert.deepEqual(idleAbort.messages, result.messages.slice(0, 1));
-  const steered = await projectSdkJournal(chatId, [
+  const steered = await project([
     user,
     { type: "assistant.turn_start", id: "first-start", data: { turnId: "1" } },
     {
@@ -142,9 +147,11 @@ test("chat projection reuses one committed generation without sharing it across 
   let loads = 0;
   const load = () => [
     {
-      type: "user.message",
-      id: `event-${++loads}`,
-      data: { content: `Load ${loads}`, clientTurnId: "submitted" },
+      event: {
+        type: "user.message",
+        id: `event-${++loads}`,
+        data: { content: `Load ${loads}`, clientTurnId: "submitted" },
+      },
     },
   ];
   const original = await cache.read(scope, old, assertCurrent, load);

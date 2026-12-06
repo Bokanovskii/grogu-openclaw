@@ -52,11 +52,16 @@ They never inherit agent credentials or silently choose another member's account
 Explicit device and visit credentials keep their existing request path.
 
 Clients negotiate `automations-models-v1` for personal primary models and
-one optional `fallbackModel: {provider, id}`.
+one optional `fallbackModel: {provider, id, accountGrantId?}`.
 The catalog reports `capabilities.automations.models: true` independently of connected accounts.
 Sparky remains the default. Existing definitions have no fallback.
 Both models must be available to the member, and `fallbackModel: null` clears a patch.
-The fallback uses its catalog's default reasoning, not the primary model's effort.
+Clients negotiate `automations-model-settings-v1` for `capabilities.automations.modelSettings`
+and can set the primary `contextSize`, and the fallback's `thinking` and `contextSize`.
+Send `model-context-v1` to see available context sizes in the automation catalog.
+Each model uses its own catalog's default (smaller) context size if it offers a choice
+and none is set. `contextSize: null` in a patch restores the primary default.
+Replacing a fallback without `thinking` or `contextSize` restores that model's defaults.
 Shared automations execute once with their central owner's permission.
 Followers do not supply credentials. Copies use the copying member's eligibility.
 
@@ -64,7 +69,12 @@ The canonical logical-turn owner admits fallback only for rate limits,
 server errors, overload, or provider timeouts before tool work or visible output.
 Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
 Completed tools and automation checks are not replayed.
+Protected chats and automation runs retry an individual HTTP 429 or 503 inference
+rejection up to twice, honoring `Retry-After` within a one-minute retry window.
+They do not retry accepted streams. Exhausted Copilot rate limits surface as
+`provider_rate_limited` in the turn stream and `provider_busy` in saved automation history.
 Chat messages and completion events report the actual `answeringModel` and optional `fallbackReason`.
+The runtime's `model.failover` diagnostic records the source model, destination model, and reason.
 Reload derives the same attribution from the canonical transcript.
 Private result and lifecycle schemas remain unchanged.
 Older clients receive neither fallback fields nor personal-primary automation records.
@@ -2773,7 +2783,7 @@ Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
 and keeps its version. The client then rereads `/research`. Reconciliation preserves
 a saved pause across service restarts. Research starts on admitted Sparky with
 medium reasoning and an isolated context. A member can change their own
-Research `model`, `fallbackModel`, `thinking`, and `quietHours` through the same patch, for
+Research `model`, `fallbackModel`, `thinking`, `contextSize`, and `quietHours` through the same patch, for
 example to a server GitHub Copilot model they can use. Its reserved creation
 identity, objective, schedule, deletion, publication, and generic authoring are
 not member-editable.
@@ -3345,7 +3355,7 @@ take several minutes to write a widget. While a turn runs, the turn stream sends
 a blank line every 15 seconds. The blank line keeps the Cloudflare tunnel from
 closing a quiet response, and clients skip it. A provider failure reaches the
 client as a code and a fixed message, without provider text: `provider_busy`,
-`rate_limit`, `provider_timeout`, `provider_rejected`, `plan_limit`,
+`rate_limit`, `provider_rate_limited`, `provider_timeout`, `provider_rejected`, `plan_limit`,
 `chat_too_long`, `model_unavailable`, `thinking_unavailable`, or `provider_failed`.
 
 Alcove accepts one active turn per chat. Independent chats can run together.

@@ -20,6 +20,12 @@ export const providerTimeout = () =>
     "provider_timeout",
     "The model took too long to answer. Send again, or ask for a shorter reply.",
   );
+export const copilotRateLimited = () =>
+  new ProtectedError(
+    429,
+    "provider_rate_limited",
+    "Copilot rate limit. Try again in a few minutes.",
+  );
 
 // Codes stay outside 401/409/412 so clients never read a provider failure as a session or chat
 // conflict. Client copy treats rate_limit and plan_limit codes as personal plan limits.
@@ -27,20 +33,29 @@ function providerFailure({ reason, provider }: FailoverError): ProtectedError {
   const sparky = provider === "sparky";
   switch (reason) {
     case "rate_limit":
-    case "overloaded":
-      return sparky || reason === "overloaded"
+      if (provider === "github-copilot") {
+        return copilotRateLimited();
+      }
+      // Other providers keep their existing account-limit or service-busy error.
+      return sparky
         ? new ProtectedError(
             503,
             "provider_busy",
-            sparky
-              ? "Sparky could not accept this request. Try again later or choose another model."
-              : "The model service is busy. Wait a minute, then send again.",
+            "Sparky could not accept this request. Try again later or choose another model.",
           )
         : new ProtectedError(
             429,
             "rate_limit",
             "The model account reached its rate limit. Wait, then send again.",
           );
+    case "overloaded":
+      return new ProtectedError(
+        503,
+        "provider_busy",
+        sparky
+          ? "Sparky could not accept this request. Try again later or choose another model."
+          : "The model service is busy. Wait a minute, then send again.",
+      );
     case "timeout":
       return providerTimeout();
     case "auth":

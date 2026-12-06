@@ -6,6 +6,7 @@ import {
   isProtectedAgentSelection,
   isProtectedAutomationPatchRequest,
   PROTECTED_AUTOMATION_INTRADAY_CAPABILITY,
+  PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
   protectedAutomationIntradayLimits,
   protectedAutomationPacingLimits,
   isProtectedCreateChat,
@@ -1045,7 +1046,12 @@ export function createProtectedHttp(options: {
   const memberCopilotCatalog = async (
     request: Request,
     authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
-    selection?: { accountGrantId?: string; required?: boolean; confinedTestTurn?: boolean },
+    selection?: {
+      accountGrantId?: string;
+      required?: boolean;
+      confinedTestTurn?: boolean;
+      includeContextSizes?: boolean;
+    },
   ): Promise<ProtectedModel[]> => {
     const delegated = hasClientCapability(
       request.headers,
@@ -1115,7 +1121,9 @@ export function createProtectedHttp(options: {
         models = (
           await fetchServerCopilotModels(request, account, {
             includeVendor: hasClientCapability(request.headers, "model-vendor-v1"),
-            includeContextSizes: hasClientCapability(request.headers, "model-context-v1"),
+            includeContextSizes:
+              selection?.includeContextSizes ||
+              hasClientCapability(request.headers, "model-context-v1"),
           })
         ).map(({ model }) => model);
         catalogs.set(account.authProfileId, models);
@@ -1155,7 +1163,10 @@ export function createProtectedHttp(options: {
       return catalog;
     }
     const personalModels = modelAccounts.available()
-      ? await memberCopilotCatalog(request, authority, { confinedTestTurn })
+      ? await memberCopilotCatalog(request, authority, {
+          confinedTestTurn,
+          includeContextSizes: true,
+        })
       : [];
     return {
       ...catalog,
@@ -2792,7 +2803,8 @@ export function createProtectedHttp(options: {
       const models = await timing.admissionStep("copilotCatalog", () =>
         serverAccount
           ? fetchServerCopilotModels(request, serverAccount, {
-              includeContextSizes: data.contextSize !== undefined,
+              includeContextSizes:
+                context.automationId !== undefined || data.contextSize !== undefined,
               ...(pilot ? { freshPublicAccountEndpoint: pilot.baseUrl } : {}),
               note: timing.note,
             })
@@ -2826,10 +2838,7 @@ export function createProtectedHttp(options: {
         "This reasoning level is not available.",
       );
     }
-    if (
-      data.contextSize !== undefined &&
-      !copilotModel?.model.contextSizes?.options.includes(data.contextSize)
-    ) {
+    if (data.contextSize !== undefined && !model.contextSizes?.options.includes(data.contextSize)) {
       throw new ProtectedError(
         422,
         "context_size_unavailable",
@@ -2845,7 +2854,9 @@ export function createProtectedHttp(options: {
       ...(data.requestId ? { requestId: data.requestId } : {}),
       ...(data.mentions ? { mentions: data.mentions } : {}),
       thinking: data.thinking ?? model.thinking?.default,
-      ...(data.contextSize === undefined ? {} : { contextSize: data.contextSize }),
+      contextSize:
+        data.contextSize ??
+        (context.automationId === undefined ? undefined : model.contextSizes?.default),
       ...(copilotModel ? { copilotModel } : {}),
       ...(isRecord(credential)
         ? {
@@ -2874,11 +2885,11 @@ export function createProtectedHttp(options: {
           : undefined;
       fallbackServerAccount = fallbackAccount;
       const fallbackCopilot = fallbackAccount
-        ? (await fetchServerCopilotModels(request, fallbackAccount)).find(
-            ({ model: candidateModel }) => candidateModel.id === selection.id,
-          )
+        ? (
+            await fetchServerCopilotModels(request, fallbackAccount, { includeContextSizes: true })
+          ).find(({ model: candidateModel }) => candidateModel.id === selection.id)
         : undefined;
-      const fallback =
+      const fallbackModel =
         fallbackCopilot?.model ??
         (selection.provider === "sparky"
           ? options.turns.models.find(
@@ -2887,18 +2898,40 @@ export function createProtectedHttp(options: {
                 candidateModel.id === selection.id,
             )
           : undefined);
-      if (!fallback) {
+      if (!fallbackModel) {
         throw new ProtectedError(
           422,
           "model_unavailable",
           "The configured fallback model is not available.",
         );
       }
+      const fallback = withThinking(fallbackModel);
+      if (
+        selection.thinking !== undefined &&
+        !fallback.thinking?.levels.includes(selection.thinking)
+      ) {
+        throw new ProtectedError(
+          422,
+          "thinking_unavailable",
+          "The fallback reasoning level is not available.",
+        );
+      }
+      if (
+        selection.contextSize !== undefined &&
+        !fallback.contextSizes?.options.includes(selection.contextSize)
+      ) {
+        throw new ProtectedError(
+          422,
+          "context_size_unavailable",
+          "The fallback context size is not available.",
+        );
+      }
       input.fallback = {
         provider: fallback.provider,
         model: fallback.id,
         ...(selection.accountGrantId ? { accountGrantId: selection.accountGrantId } : {}),
-        thinking: withThinking(fallback).thinking?.default,
+        thinking: selection.thinking ?? fallback.thinking?.default,
+        contextSize: selection.contextSize ?? fallback.contextSizes?.default,
         ...(fallbackCopilot ? { copilotModel: fallbackCopilot } : {}),
         ...(fallbackAccount
           ? { credential: fallbackAccount.credential, assertCurrent: fallbackAccount.assertCurrent }
@@ -3387,6 +3420,10 @@ export function createProtectedHttp(options: {
             ? {}
             : { boundAutomationId: authoring.automationId }),
           sent: authoring.input,
+          modelSettings: hasClientCapability(
+            request.headers,
+            PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
+          ),
           admitStorage: async () =>
             authoring.admitStorage(
               profile.id,
@@ -4764,11 +4801,13 @@ export function createProtectedHttp(options: {
               ({ chat, usage } = await chats.readWithUsage(runAuthority, id));
               await checkRun();
             }
+            const usageProvider = answeringModel?.provider ?? input.provider;
+            const usageModel = answeringModel?.id ?? input.model;
             if (
               contextBudget !== undefined &&
               responseId !== null &&
-              usage?.provider === input.provider &&
-              usage.model === input.model
+              usage?.provider === usageProvider &&
+              usage.model === usageModel
             ) {
               const size = contextBudget;
               const completedResponseId = responseId;
@@ -4794,7 +4833,7 @@ export function createProtectedHttp(options: {
               }
             }
             failed = false;
-            if (usage && usage.provider === input.provider && usage.model === input.model) {
+            if (usage && usage.provider === usageProvider && usage.model === usageModel) {
               send({
                 type: "usage",
                 contextTokens: usage.contextTokens,
@@ -5276,6 +5315,7 @@ export function createProtectedHttp(options: {
         model: definition.model.id,
         text: prompt,
         ...(definition.thinking ? { thinking: definition.thinking } : {}),
+        ...(definition.contextSize === undefined ? {} : { contextSize: definition.contextSize }),
         ...(definition.model.provider === "github-copilot" ? { account: "server" } : {}),
         ...(definition.model.accountGrantId
           ? { accountGrantId: definition.model.accountGrantId }
@@ -5661,7 +5701,7 @@ export function createProtectedHttp(options: {
       automation.enabled && automationSchedulerStarted
         ? automationScheduler.nextCheck(automation.id, automation.version)
         : null;
-    const { contextAccess, pacing, fallbackModel, quietHours, ...record } = automation;
+    const { contextAccess, pacing, fallbackModel, quietHours, contextSize, ...record } = automation;
     if (
       (record.model.accountGrantId || fallbackModel?.accountGrantId) &&
       !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)
@@ -5683,11 +5723,26 @@ export function createProtectedHttp(options: {
       );
     }
     const includePacing = hasClientCapability(request.headers, automationPacingCapability);
+    const includeModelSettings = hasClientCapability(
+      request.headers,
+      PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
+    );
     return {
       ...record,
+      ...(includeModelSettings && contextSize !== undefined ? { contextSize } : {}),
       ...(hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
       fallbackModel
-        ? { fallbackModel }
+        ? {
+            fallbackModel: includeModelSettings
+              ? fallbackModel
+              : {
+                  provider: fallbackModel.provider,
+                  id: fallbackModel.id,
+                  ...(fallbackModel.accountGrantId
+                    ? { accountGrantId: fallbackModel.accountGrantId }
+                    : {}),
+                },
+          }
         : {}),
       ...(hasClientCapability(request.headers, automationContextCapability)
         ? { contextAccess: contextAccess ?? "member" }
@@ -6690,7 +6745,10 @@ export function createProtectedHttp(options: {
             "model_unavailable",
             "chat_too_long",
           ] as const;
-          const providerErrorCode = providerError.find((code) => code === issue.code);
+          const providerErrorCode =
+            issue.code === "provider_rate_limited"
+              ? "provider_busy"
+              : providerError.find((code) => code === issue.code);
           const errorCode: ProtectedAutomationRunError =
             scheduledReadFailure?.code ??
             (skipped
@@ -10653,10 +10711,27 @@ export function createProtectedHttp(options: {
           return notFound();
         }
         await revalidate();
+        const modelSettings = hasClientCapability(
+          request.headers,
+          PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
+        );
+        const catalogProjection = {
+          ...automationCatalog,
+          models: hasClientCapability(request.headers, "model-context-v1")
+            ? automationCatalog.models
+            : automationCatalog.models.map(({ contextSizes: _contextSizes, ...model }) => model),
+          capabilities: {
+            ...automationCatalog.capabilities,
+            automations: {
+              ...automationCatalog.capabilities.automations,
+              ...(modelSettings ? { modelSettings: true as const } : {}),
+            },
+          },
+        };
         const baseCatalog: ProtectedAutomationCatalog | ProtectedAutomationCatalogV1 =
           hasClientCapability(request.headers, "agents-v1")
-            ? { ...automationCatalog, agents: protectedAutomationAgents(listAgentsV1()) }
-            : automationCatalog;
+            ? { ...catalogProjection, agents: protectedAutomationAgents(listAgentsV1()) }
+            : catalogProjection;
         const deletionCatalog =
           (hasClientCapability(request.headers, "automation-delete-v1") ||
             hasClientCapability(request.headers, automationDeleteRunChatsCapability)) &&

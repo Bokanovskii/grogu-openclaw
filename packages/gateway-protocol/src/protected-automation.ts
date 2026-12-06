@@ -5,6 +5,7 @@ import { MAX_DATE_TIMESTAMP_MS } from "./schema/cron-shared.js";
 
 export const ProtectedAutomationCapabilitiesSchema = node({
   models: Type.Optional(Type.Boolean()),
+  modelSettings: Type.Optional(Type.Literal(true)),
   catalog: Type.Boolean(),
   draftValidation: Type.Boolean(),
   list: Type.Boolean(),
@@ -100,6 +101,13 @@ export const ProtectedAutomationModelSchema = node({
   id,
   accountGrantId: Type.Optional(id),
 });
+export const PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY = "automations-model-settings-v1";
+const contextSize = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+const fallbackModel = node({
+  ...ProtectedAutomationModelSchema.properties,
+  thinking: Type.Optional(ProtectedThinkLevelSchema),
+  contextSize: Type.Optional(contextSize),
+});
 export const PROTECTED_AUTOMATION_INTRADAY_CAPABILITY = "automations-intraday-v1";
 export const protectedAutomationIntradayLimits = {
   minuteList: { minimum: 0, maximum: 59 },
@@ -159,8 +167,9 @@ const protectedAutomationDraftFields = {
   doneWhen: Type.Optional(Type.String({ minLength: 1, maxLength: 2_000, pattern: "\\S" })),
   agentId: protectedAgentId,
   model: ProtectedAutomationModelSchema,
-  fallbackModel: Type.Optional(ProtectedAutomationModelSchema),
+  fallbackModel: Type.Optional(fallbackModel),
   thinking: Type.Optional(ProtectedThinkLevelSchema),
+  contextSize: Type.Optional(contextSize),
   contextAccess: Type.Optional(Type.Union([Type.Literal("isolated"), Type.Literal("member")])),
   schedule: ProtectedAutomationScheduleSchema,
   pacing: Type.Optional(protectedAutomationPacing),
@@ -181,8 +190,9 @@ export const ProtectedAutomationPatchRequestSchema = node({
   ),
   agentId: Type.Optional(protectedAgentId),
   model: Type.Optional(protectedAutomationDraftFields.model),
-  fallbackModel: Type.Optional(Type.Union([ProtectedAutomationModelSchema, Type.Null()])),
+  fallbackModel: Type.Optional(Type.Union([fallbackModel, Type.Null()])),
   thinking: Type.Optional(Type.Union([ProtectedThinkLevelSchema, Type.Null()])),
+  contextSize: Type.Optional(Type.Union([contextSize, Type.Null()])),
   schedule: Type.Optional(ProtectedAutomationScheduleSchema),
   pacing: Type.Optional(Type.Union([protectedAutomationPacing, Type.Null()])),
   quietHours: Type.Optional(Type.Union([ProtectedAutomationQuietHoursSchema, Type.Null()])),

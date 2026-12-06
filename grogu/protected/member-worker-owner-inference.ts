@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { parseRetryAfterHeadersSeconds } from "@openclaw/ai/internal/retry-after";
 import type { ImageContent } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInputImage, ResponseInputText } from "openai/resources/responses/responses";
@@ -8,9 +9,8 @@ import { Value } from "typebox/value";
 import { sanitizeCopilotReplayResponsePayload } from "../../extensions/github-copilot/connection-bound-ids.js";
 import { buildCopilotRuntimeHeaders } from "../../extensions/github-copilot/runtime-identity.js";
 import { collectTextContentBlocks } from "../../src/agents/content-blocks.js";
+import { retryRejectedModelRequest } from "../../src/agents/provider-admission-retry.js";
 import { normalizeUsage, type NormalizedUsage } from "../../src/agents/usage.js";
-import { sleepWithAbort } from "../../src/infra/backoff.js";
-import { parseRetryAfterHeaderSeconds } from "../../src/infra/retry-after.js";
 import { formatProtectedSkillDirectory, type ProtectedAgentDefinition } from "./agents.js";
 import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import {
@@ -19,7 +19,7 @@ import {
   NOTIFICATION_DECISION_TOOL_NAME,
 } from "./automations-chat/contract.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
-import { ProtectedError } from "./errors.js";
+import { copilotRateLimited, ProtectedError } from "./errors.js";
 import type {
   MainConnectorBindings,
   MainConnectorToolName,
@@ -401,7 +401,7 @@ export function createOwnerWorkerInference(options: {
   onProviderFailure?: (failure: {
     status: number;
     retryAfterSeconds: number | null;
-    attempt: 1 | 2;
+    attempt: number;
   }) => void;
   baseUrl: string;
   model: string;
@@ -743,38 +743,33 @@ export function createOwnerWorkerInference(options: {
         body,
       });
     };
-    let response = await send();
-    for (const attempt of [1, 2] as const) {
-      if (
-        response.ok &&
-        response.body &&
-        response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "text/event-stream"
-      ) {
-        break;
+    const isEventStream = (response: Response) =>
+      response.ok &&
+      response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "text/event-stream";
+    let attempt = 0;
+    const response = await retryRejectedModelRequest(async (retrying) => {
+      const result = await send(retrying);
+      attempt++;
+      if (!result.body || !isEventStream(result)) {
+        options.onProviderFailure?.({
+          status: result.status,
+          retryAfterSeconds: parseRetryAfterHeadersSeconds(result.headers) ?? null,
+          attempt,
+        });
       }
-      const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
-      options.onProviderFailure?.({
-        status: response.status,
-        retryAfterSeconds: retryAfterSeconds ?? null,
-        attempt,
-      });
+      return result;
+    }, signal);
+    if (!response.body || !isEventStream(response)) {
       await response.body?.cancel();
+      if (copilot && response.status === 429) {
+        throw copilotRateLimited();
+      }
       if (response.status === 429 || response.status === 503) {
-        // Retry only a rejected initial request, never a streamed result or tool continuation.
-        if (attempt === 1 && !continuation && (retryAfterSeconds ?? 0) <= 5) {
-          await sleepWithAbort(Math.max(250, (retryAfterSeconds ?? 0) * 1000), signal);
-          signal.throwIfAborted();
-          response = await send(true);
-          continue;
-        }
         throw new ProtectedError(503, "provider_busy", "The model provider is busy.");
       }
       if (copilot && (response.status === 401 || response.status === 403)) {
         throw new ProtectedError(401, "provider_auth_failed", "Reconnect this provider first.");
       }
-      throw responseFailure();
-    }
-    if (!response.body) {
       throw responseFailure();
     }
     const responseBody = response.body;

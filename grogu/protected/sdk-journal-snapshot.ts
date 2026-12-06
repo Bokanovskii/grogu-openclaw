@@ -1,9 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
   MEMBER_WORKER_CHUNK_BYTES,
+  MEMBER_WORKER_VERSION,
   memberWorkerJournalNameSchema,
+  parseMemberWorkerJournalRead,
+  parseMemberWorkerResponse,
+  type MemberWorkerControl,
 } from "./member-worker-contract.js";
 
 const uuid = Type.String({ pattern: "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" });
@@ -90,7 +94,7 @@ export async function stageSdkJournalSnapshotFile(
       eof: boolean;
     }>;
   },
-  writePrivateChunk: (data: Uint8Array) => Promise<void>,
+  writePrivateChunk: (data: Uint8Array, offset: number, eof: boolean) => Promise<void>,
 ): Promise<void> {
   const hash = createHash("sha256");
   for (let offset = 0; offset < file.bytes;) {
@@ -107,10 +111,72 @@ export async function stageSdkJournalSnapshotFile(
       throw new Error("The SDK journal changed during snapshot transfer.");
     }
     hash.update(chunk.data);
-    await writePrivateChunk(chunk.data);
+    await writePrivateChunk(chunk.data, offset - limit, chunk.eof);
   }
   source.assertCurrent();
   if (hash.digest("hex") !== file.sha256) {
     throw new Error("The SDK journal snapshot checksum did not match.");
   }
+}
+
+export function bindSdkJournalWorkerTransfer(options: {
+  workspaceId: string;
+  jobId: string;
+  leaseId: string;
+  signal: AbortSignal;
+  assertCurrent(): void;
+  exchange: MemberWorkerControl["exchange"];
+}) {
+  const { workspaceId, jobId, leaseId, signal } = options;
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    options.assertCurrent();
+  };
+  const envelope = () =>
+    ({
+      version: MEMBER_WORKER_VERSION,
+      requestId: randomUUID(),
+      workspaceId,
+      jobId,
+      leaseId,
+    }) as const;
+  return {
+    async restore(
+      files: SdkJournalSnapshotManifest["files"],
+      read: Parameters<typeof stageSdkJournalSnapshotFile>[1]["read"],
+    ) {
+      for (const file of files) {
+        await stageSdkJournalSnapshotFile(
+          file,
+          { assertCurrent, read },
+          async (data, offset, eof) => {
+            const request = {
+              ...envelope(),
+              op: "native.journal.restore",
+              name: file.name,
+              offset,
+              chunk: { data: Buffer.from(data).toString("base64"), totalBytes: file.bytes, eof },
+            } as const;
+            const response = await options.exchange(request, assertCurrent, signal);
+            assertCurrent();
+            parseMemberWorkerResponse(
+              request,
+              {
+                nextOffset: Type.Literal(offset + data.byteLength),
+                complete: Type.Literal(eof),
+              },
+              response,
+            );
+          },
+        );
+      }
+    },
+    async read(name: JournalName, offset: number, limit: number) {
+      const request = { ...envelope(), op: "native.journal.read", name, offset, limit } as const;
+      assertCurrent();
+      const response = await options.exchange(request, assertCurrent, signal);
+      assertCurrent();
+      return parseMemberWorkerJournalRead(request, response);
+    },
+  };
 }

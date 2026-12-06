@@ -57,6 +57,7 @@ type LifecycleOptions = {
 
 const freshScheduledStart: unique symbol = Symbol("fresh scheduled automation start");
 const freshScheduledStarts = new WeakMap<object, FreshScheduledStart>();
+const issuedScheduledStarts = new WeakSet<FreshScheduledStart>();
 export type FreshScheduledStart = {
   [freshScheduledStart]: true;
   occurrence: NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
@@ -71,7 +72,7 @@ export function bindFreshScheduledOccurrence(
   start: FreshScheduledStart,
   live: ScheduledOccurrenceAuthority,
 ) {
-  if (start[freshScheduledStart] !== true) {
+  if (!issuedScheduledStarts.has(start)) {
     throw new Error("A settled fresh scheduled start is required.");
   }
   const occurrence = Object.freeze({ ...start.occurrence });
@@ -103,7 +104,11 @@ export async function writeProtectedAutomationLifecycle(
   authority: ProtectedAutomationLifecycleAuthority,
   options?: LifecycleOptions,
 ) {
-  if (original.kind === "reserve-private" || original.kind === "claim-private") {
+  if (
+    original.kind === "reserve-private" ||
+    original.kind === "claim-private" ||
+    original.kind === "confirm-private-running"
+  ) {
     throw new Error("Private scheduled custody requires a live handoff.");
   }
   return writeLifecycle(stateDir, original, authority, { kind: "member" }, undefined, options);
@@ -111,28 +116,41 @@ export async function writeProtectedAutomationLifecycle(
 
 export function writeProtectedScheduledCustody(
   stateDir: string,
-  kind: "reserve-private" | "claim-private",
+  kind: "reserve-private" | "claim-private" | "confirm-private-running",
   start: FreshScheduledStart,
   member: ProtectedAdmissionIdentity,
   target: { chatId: string; sessionKey: string; lifecycleRevision: string },
   authority: ProtectedAutomationLifecycleAuthority,
   assertNativeCurrent: () => void,
 ) {
-  if (start[freshScheduledStart] !== true || start.occurrence.profileId !== member.profileId) {
+  if (!issuedScheduledStarts.has(start) || start.occurrence.profileId !== member.profileId) {
     throw new Error("Private scheduled custody requires a confirmed fresh occurrence.");
   }
-  return writeLifecycle(
-    stateDir,
-    {
-      ...start.occurrence,
-      member,
-      target,
-      kind,
-      now: Date.now(),
-    },
-    authority,
-    { kind: "member" },
-    assertNativeCurrent,
+  const exactTarget = { ...target };
+  const command = {
+    ...start.occurrence,
+    member: { ...member },
+    target: exactTarget,
+    kind,
+    now: Date.now(),
+  };
+  const write = (assertCurrent: () => void) =>
+    writeLifecycle(stateDir, command, authority, { kind: "member" }, assertCurrent);
+  if (kind !== "confirm-private-running") {
+    return write(assertNativeCurrent);
+  }
+  return Promise.all([import("./chats.js"), import("./research-storage.js")]).then(
+    ([{ requirePrivateScheduledNativeHandoff }, { requirePrivateScheduledResearchDrain }]) =>
+      write(() => {
+        const researchGuard = requirePrivateScheduledNativeHandoff(
+          stateDir,
+          start.occurrence,
+          exactTarget,
+          assertNativeCurrent,
+        );
+        requirePrivateScheduledResearchDrain(stateDir, start.occurrence, researchGuard);
+        assertNativeCurrent();
+      }),
   );
 }
 
@@ -435,10 +453,11 @@ async function writeLifecycle(
       // The exact native receipt matched this plan. This is commit evidence, not live authority.
       if (outcome.value.status === "committed" && receipt.write.scheduledStart) {
         const scheduledRead = options?.scheduledRead;
-        const freshStart: FreshScheduledStart = {
+        const freshStart = Object.freeze<FreshScheduledStart>({
           [freshScheduledStart]: true,
           occurrence: Object.freeze({ ...receipt.write.scheduledStart }),
-        };
+        });
+        issuedScheduledStarts.add(freshStart);
         const runScheduledRead =
           scheduledRead && !scheduledRead.signal.aborted
             ? scheduledRead.owner.start(freshStart, {

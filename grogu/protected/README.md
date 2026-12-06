@@ -1659,9 +1659,11 @@ request bodies are not retained in these rows. Detailed runtime timings,
 worker diagnostics, and aggregate route decisions in process logs do not have
 an exact chat or run link, so the reader does not return them.
 Time-window queries omit member rows whose chat link was removed.
-Owner turn telemetry can include a short `errorDiagnostic` from native Copilot.
-It contains the exception name and message, plus the provider status and code
-when available. The worker masks credentials before sending the diagnostic.
+Owner turn telemetry can include a short `errorDiagnostic`. A private worker
+refusal records the fixed reason and, for a bound worker reply, the control
+operation. Native Copilot diagnostics contain the exception name and message,
+plus the provider status and code when available. The worker masks credentials
+before sending the Copilot diagnostic.
 The diagnostic is only included for the owner's own chats in this reader. It
 does not appear in member-facing error messages. It follows the existing
 telemetry retention and is cleared when chat evidence is removed.

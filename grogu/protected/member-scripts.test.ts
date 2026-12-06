@@ -151,6 +151,101 @@ test("the broker declines member Research when either worker capability is missi
   }
 });
 
+test("a failed native start does not disable later turns after workspace settlement", async (t) => {
+  for (const failure of ["capacity", "workspace-open", "unconfirmed-close"] as const) {
+    await t.test(failure, async (subtest) => {
+      const { scope } = invocation();
+      let workspace: string | undefined;
+      let settled = false;
+      let allowClose = false;
+      let closeAttempts = 0;
+      const { broker } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true };
+          case "workspace.open":
+            if (workspace === undefined) {
+              workspace = request.workspaceId;
+              if (failure === "capacity") {
+                return { error: "capacity" };
+              }
+              if (failure === "workspace-open") {
+                throw new Error("Open reply lost.");
+              }
+            } else {
+              assert.ok(
+                settled || failure === "capacity",
+                "Previous workspace must settle before opening another.",
+              );
+            }
+            return { opened: true };
+          case "workspace.close":
+            if (request.workspaceId === workspace) {
+              closeAttempts++;
+              if (failure === "capacity") {
+                return { error: "not-found" };
+              }
+              if (!allowClose) {
+                throw new Error("Close reply lost.");
+              }
+              settled = true;
+            }
+            return { closing: true, settled: true };
+          case "native.start":
+            return request.workspaceId === workspace ? { error: "not-ready" } : { accepted: true };
+          case "native.exchange":
+            if (request.frame?.type === "turn") {
+              return {
+                admitted: true,
+                frame: { type: "complete", turnId: request.frame.turnId, text: "Recovered." },
+              };
+            }
+            return { admitted: true, frame: request.frame ? { type: "ready" } : null };
+          default:
+            return undefined;
+        }
+      });
+      subtest.after(async () => {
+        allowClose = true;
+        await broker.shutdown();
+      });
+      const open = () =>
+        broker.openNativeCopilot(scope, {
+          type: "open",
+          sessionId: randomUUID(),
+          model: "fixture",
+          github: { kind: "member-oauth", token: "gho_synthetic" },
+          sparky: null,
+        });
+      if (failure === "capacity") {
+        await assert.rejects(open(), /Script worker: capacity/);
+      } else if (failure === "workspace-open") {
+        allowClose = true;
+        await assert.rejects(open(), /Open reply lost/);
+      } else {
+        await assert.rejects(open(), /retirement was not confirmed/);
+        await assert.rejects(open(), /Close reply lost/);
+        allowClose = true;
+      }
+      const next = await open();
+      assert.equal(
+        closeAttempts,
+        { capacity: 0, "workspace-open": 1, "unconfirmed-close": 3 }[failure],
+      );
+      assert.deepEqual(
+        await next.send({
+          authority: scope,
+          turn: { model: "fixture", prompt: "Try again.", tools: [] },
+          onEvent() {},
+          onTool: async () => assert.fail("Unexpected tool call."),
+        }),
+        { type: "complete", text: "Recovered." },
+      );
+      await next.close();
+    });
+  }
+});
+
 test("native Sparky keeps authorization on the host and refuses a different upstream model", async (t) => {
   const { scope } = invocation();
   const requestId = randomUUID();
